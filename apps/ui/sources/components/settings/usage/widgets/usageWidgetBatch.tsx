@@ -510,7 +510,8 @@ const UsageWidgetPageDemandHost = React.memo(function UsageWidgetPageDemandHost(
 export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidgetBodyModel {
   const batch = React.useContext(UsageWidgetBodyBatchContext);
   const auth = useAuth();
-  const viewer = useActiveServerAccountScope();
+  const standalone = batch === null;
+  const viewer = useActiveServerAccountScope(undefined, standalone);
   const { id, registration } = demand;
   const scope = React.useMemo(
     () =>
@@ -519,7 +520,6 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
         : null,
     [viewer?.serverId, viewer?.accountId],
   );
-  const standalone = batch === null;
   const ownPlan = React.useMemo(
     () => standalone
       ? buildUsageWidgetQueryPlan(scope, registration ? new Map([[id, registration]]) : new Map())

@@ -1047,6 +1047,61 @@ describe('Usage widget shared Resource selection', () => {
             await expect.poll(values).toEqual([3]);
         } finally { cancelled?.resolve(response()); held?.resolve(response()); await screen.unmount(); }
     });
+    it('keeps a batched Usage open and reopen independent of standalone Profile observation', async () => {
+        const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ granularity: 'day' }));
+        const input = { metric: 'cost', period: { startMs: 1_000, endMs: 2_000 }, breakdown: ['agent'] };
+        const ids = Array.from({ length: 7 }, (_, index) => `fact-${index}`);
+        function FactBody() {
+            useUsageWidgetModel(input, 'usage_breakdowns');
+            return null;
+        }
+        function Page({ shown }: Readonly<{ shown: boolean }>) {
+            return <UsageWidgetBatchProvider clauses={clauses}>
+                {shown ? ids.map(id => <FactBody key={id} />) : null}
+            </UsageWidgetBatchProvider>;
+        }
+        // Scope observations are independent of accounting I/O. Use the real store and real
+        // batch provider while the auth boundary supplies no credentials for reads.
+        const tree = (children: React.ReactNode) => <InjectedAuthProvider credentials={null}>
+            {children}
+        </InjectedAuthProvider>;
+        const subscribe = storage.subscribe;
+        const startingScope = storage.getState().profileScope;
+        let notifications = 0;
+        const observation = vi.spyOn(storage, 'subscribe').mockImplementation((listener, scope) => {
+            if (scope?.profileScope !== true || Object.keys(scope).length !== 1) return subscribe(listener, scope);
+            return subscribe((state, previous) => {
+                notifications += 1;
+                listener(state, previous);
+            }, scope);
+        });
+        let accountId = 'account-a';
+        const publishScope = async () => {
+            const before = notifications;
+            accountId = accountId === 'account-a' ? 'account-b' : 'account-a';
+            await act(async () => storage.setState({ profileScope: { serverId: 'usage-home', accountId } }));
+            return notifications - before;
+        };
+        const screen = await renderScreen(tree(<Page shown={false} />));
+        try {
+            const closed = await publishScope();
+            await screen.update(tree(<Page shown />));
+            const cold = await publishScope();
+            await screen.update(tree(<Page shown={false} />));
+            expect(await publishScope()).toBe(closed);
+            await screen.update(tree(<Page shown />));
+            const reopened = await publishScope();
+            expect.soft({ cold, reopened }, 'adding seven batched bodies adds no Profile observers')
+                .toEqual({ cold: closed, reopened: closed });
+            await screen.update(tree(<FactBody />));
+            expect(await publishScope(), 'the standalone body still observes Account scope').toBeGreaterThan(closed);
+        } finally {
+            await screen.unmount();
+            observation.mockRestore();
+            storage.setState({ profileScope: startingScope });
+        }
+    });
+
     it('renders seven admitted fact bodies once on unchanged reopen while frame refresh activity remains truthful', async () => {
         let amount = 1;
         let held: ReturnType<typeof createDeferred<Response>> | undefined;
