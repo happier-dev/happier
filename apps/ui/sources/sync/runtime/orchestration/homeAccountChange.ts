@@ -1,4 +1,5 @@
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { isProjectSourceAccountChangeEntityIdV1, isProjectSourceRowOnlyWakeV1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
@@ -30,6 +31,7 @@ import {
     accountChangeKindsAffectWorkflowDefinitions,
     accountChangeKindsAffectWorkflowPluginSources,
     planSyncActionsFromChanges,
+    type PlannedChangeActions,
     type WorkflowSectionChanges,
     planSyncActionsFromHomeWake,
     plannedChangesAffectProfileCatalog,
@@ -52,6 +54,11 @@ import {
     type ReviewCommentChange,
 } from './changesPlanner';
 import { log } from '@/log';
+
+type HomeProjectSourceChanges = Readonly<{
+    accountId: string;
+    rows: readonly ProjectSourceRowChangeHintV1['projectSourceChange'][];
+}>;
 
 type HomeDeploymentReceiptCompletion = Readonly<{
     projectSourceId: string;
@@ -114,6 +121,8 @@ export type HomeAccountChangeEvent = Readonly<{
     sessionFollowSourceIds?: readonly string[];
     /** The detailed page passed planner dispatch, not a cursor checkpoint or materialization proof. */
     feedPageConsumed?: true;
+    /** A classified page whose only effects are these admitted Source row changes. */
+    sourceChanges?: HomeProjectSourceChanges;
     /** Revision hints from the consumed change page; never inferred from a socket wake. */
     entityRevisions?: Readonly<Record<string, number>>;
     /** The focused change applier has already published these exact Run summaries to the shared store. */
@@ -223,6 +232,7 @@ type HomeAccountChangeDetails = Readonly<{
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     changesCatchUp?: true;
     feedPageConsumed?: true;
+    sourceChanges?: HomeProjectSourceChanges;
     changeKinds?: readonly ChangeEntry['kind'][];
     artifactKinds?: readonly string[];
     resourceSpaceMembershipSpaceIds?: readonly string[];
@@ -642,6 +652,35 @@ export function publishConsumedAccountSettingsChange(
     });
 }
 
+export function readProjectSourcePushedChangesPage(
+    wake: HomeAccountChangeWake,
+): PushedAccountChangesPageV1 | undefined {
+    return wake.t === 'account-change' && isProjectSourceRowOnlyWakeV1(wake.entityIds)
+        ? readPushedAccountChangesPageV1(wake) ?? undefined
+        : undefined;
+}
+
+export function projectContiguousPushedAccountChangesPage(
+    pushed: PushedAccountChangesPageV1, cursor: number,
+): ReturnType<typeof projectPushedChangesPageAt> {
+    const projected = projectPushedChangesPageAt(pushed, cursor);
+    // A socket requesting Account rows may omit other change kinds.
+    return projected && projected.page.changes.length === projected.page.nextCursor - cursor
+        && projected.page.changes.every((row, index) => row.cursor === cursor + index + 1)
+        ? projected : null;
+}
+
+function readSecondarySourceWakePlan(wake: HomeAccountChangeWake, cursor: number): PlannedChangeActions | undefined {
+    if (wake.t !== 'account-change' || wake.changeKinds?.length !== 1 || wake.changeKinds[0] !== 'account') return;
+    const pushed = readProjectSourcePushedChangesPage(wake);
+    if (!pushed || pushed.page.nextCursor !== cursor) return;
+    const projected = projectContiguousPushedAccountChangesPage(pushed, pushed.after);
+    if (!projected || projected.full || !projected.page.changes.every(row =>
+        row.kind === 'account' && isProjectSourceAccountChangeEntityIdV1(row.entityId))) return;
+    const plan = planSyncActionsFromChanges(projected.page.changes);
+    if (plan.projectSourceChanges && !plan.projectSourceChanges.needsRefresh) return plan;
+}
+
 /** Both Home ingress paths retain producer facts without claiming feed materialization. */
 export function publishHomeAccountChangeWake(
     serverId: string,
@@ -649,9 +688,19 @@ export function publishHomeAccountChangeWake(
     source: 'socket' | 'catch-up-pending',
     isSessionListMember?: (sessionId: string) => boolean,
     routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect' | 'managedMachineChanges' | 'teamIds' | 'deploymentSavedCheckEnvironmentIds'>>,
-    options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
+    options?: Readonly<{
+        changedAccountSettingsKeys?: readonly string[];
+        socketAccountChange?: Readonly<{ accountId: string; cursor: number }>;
+    }>,
 ): HomeAccountChangeEvent {
     if (wake.t === 'account-change') {
+        // A secondary Home applies a self-contained change to its held rows without
+        // owning the durable cursor. Gaps and incomplete hints keep the normal wake.
+        const recipient = source === 'socket' ? options?.socketAccountChange : undefined;
+        const sourcePlan = recipient ? readSecondarySourceWakePlan(wake, recipient.cursor) : undefined;
+        const sourceChanges = recipient && sourcePlan?.projectSourceChanges
+            ? { accountId: recipient.accountId, rows: sourcePlan.projectSourceChanges.rows }
+            : undefined;
         // The focused Home reads durable changes. A named secondary wake already has the address.
         const quotaOnly = source === 'socket'
             && wake.changeKinds?.length === 1 && wake.changeKinds[0] === 'account'
@@ -671,6 +720,7 @@ export function publishHomeAccountChangeWake(
             teamIds: routing?.teamIds,
             deploymentSavedCheckEnvironmentIds: routing?.deploymentSavedCheckEnvironmentIds,
             source, changeKinds: wake.changeKinds, artifactKinds: wake.artifactKinds, sessionSystemRecords: wake.sessionSystemRecords,
+            ...(sourceChanges ? { sourceChanges } : {}),
             deploymentReceiptCompletions: wake.changeKinds?.includes('account') ? readDeploymentReceiptCompletions(wake.entityIds) : undefined,
             ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
                 discussionSettingsChangedIds: routing.discussionSettingsChangedIds,
@@ -679,7 +729,7 @@ export function publishHomeAccountChangeWake(
             ...(routing?.teamSharedResourcesAffect === false && wake.changeKinds?.length === 1
                 && wake.changeKinds[0] === 'session' ? { teamSharedResourcesAffect: false } : {}),
             ...(recordIds?.length ? { providerAccountUsageRecordIds: recordIds } : {}),
-        }, isSessionListMember);
+        }, isSessionListMember, sourcePlan);
     }
     // This synthetic row routes an admitted socket fact through the incumbent
     // planner only. It advances no cursor and is never checkpoint evidence.
@@ -695,6 +745,7 @@ export function publishHomeAccountChangeForRouting(
     entityIds?: readonly string[],
     details?: HomeAccountChangeDetails,
     isSessionListMember?: (sessionId: string) => boolean,
+    admittedAccountWakePlan?: PlannedChangeActions,
 ): HomeAccountChangeEvent {
     // Advance before any consumer can synchronously start its refresh. An adapter
     // listener would depend on insertion order and could join a pre-wake read.
@@ -717,11 +768,12 @@ export function publishHomeAccountChangeForRouting(
     const otherAccountEntityIds = accountEntityIds?.filter(id => parseProjectAccountRowPhysicalKeyV1(id) === null);
     const projectAccountRowsOnly = otherAccountEntityIds?.length === 0 && !details?.settingsDocumentChange
         && details?.source !== 'connected' && details?.source !== 'snapshot';
-    const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
-        ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })),
-            details.source === 'socket' && details.managedMachineInventoryAffect === undefined && details.managedMachineChangedIds === undefined
-                ? { legacyAccountWake: true } : undefined)
-        : null;
+    const accountWakePlan = admittedAccountWakePlan ?? (
+        (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
+            ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })),
+                details.source === 'socket' && details.managedMachineInventoryAffect === undefined && details.managedMachineChangedIds === undefined
+                    ? { legacyAccountWake: true } : undefined)
+            : null);
     // An addressed Account row uses the planner's recovery for the projections
     // it can affect. Session and Account access changes keep the broad wake.
     const accountSessionListUnaffected = accountWakePlan !== null
@@ -848,6 +900,7 @@ export function publishHomeAccountChangeForRouting(
                     && WorkflowDefinitionIdV1Schema.safeParse(id).success)) } : {}),
         workflowSectionChanges: details?.workflowSectionChanges ?? accountWakePlan?.workflowSectionChanges,
         ...(details?.feedPageConsumed ? { feedPageConsumed: true as const } : {}),
+        ...(details?.sourceChanges ? { sourceChanges: details.sourceChanges } : {}),
         ...(details?.entityRevisions ? { entityRevisions: Object.freeze({ ...details.entityRevisions }) } : {}),
         ...(details?.reviewCommentChanges !== undefined
             ? { reviewCommentChanges: Object.freeze([...details.reviewCommentChanges]) } : {}),

@@ -1,3 +1,4 @@
+import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
@@ -1958,6 +1959,8 @@ class ApiSocket {
                     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
                 ),
                 ...(socketRole.clientType === 'user-scoped' ? {
+                    // Source wakes can carry the Account rows they just committed.
+                    ...buildAccountChangeRowsSocketAuthV1(['account']),
                     deviceLabel: resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS }),
                 } : {}),
             },

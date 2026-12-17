@@ -1,4 +1,5 @@
 import { createHappierSocket, type HappierSocket } from '@happier-dev/sync-client';
+import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -28,9 +29,10 @@ export function createConcurrentServerSocketTransport(params: Readonly<{
         token: params.token,
         clientType: 'user-scoped',
         clientPurpose: 'concurrent-server-cache',
-        authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
-            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-        ),
+        authExtras: {
+            ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            ...buildAccountChangeRowsSocketAuthV1(['account']),
+        },
         ...resolveSocketIoTransportOptionsForCarrier(params.carrier),
         ...(params.homeCarrier ? { websocketFactory: params.homeCarrier.createWebSocket } : {}),
     });

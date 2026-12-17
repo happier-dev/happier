@@ -12,7 +12,7 @@ import {
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourceOwnerV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
     type ProjectSourceAttachmentIntentV1, type ProjectSourcesFailureV1,
     type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1,
-    type ProjectSourcePublicationPatchV1,
+    type ProjectSourcePublicationPatchV1, type ProjectSourceRowChangeHintV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isProjectSourceAttachmentKindV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { applyPromptStackIntentV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
@@ -26,7 +26,7 @@ import { defaultRepeatKeyExpiresAt, fetchRepeatKey, lockPostgresRepeatKeyInTx, s
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { markAccountChangesBatch, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { acquireArtifactPublicationLocksInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { retireDeploymentPreviewsForSourceReplacementInTx, type DeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
 import {
@@ -34,6 +34,7 @@ import {
     type TeamOperationAuthenticationContext, type TeamActorContext,
 } from '@/app/teams/actorContext';
 import { projectSourcePrincipalCanRead, projectSourceAdmitsGroup } from './projectSourcePrincipalAccess';
+import { projectSourceRowChangeEntityId, type StoredProjectSourceRowChange } from './projectSourceRowChange';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
 import { resolveShareAccountSubjectsInTx } from '@/app/teams/shareEligibility';
 import {
@@ -42,7 +43,7 @@ import {
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from './projectSourceReadCapture';
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
-import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
+import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readScopedTeamProjectSourceCountsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
 import { mayPublishProjectSourceSetupArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
@@ -283,6 +284,76 @@ export async function resolveProjectSourceAudienceInTx(
 /** Content-free AccountChange invalidation reuses the existing commit-boundary publisher. */
 async function publishInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<void> {
     await markAccountsChanged(tx, { accountIds: await resolveProjectSourceAudienceInTx(tx, sources), entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+}
+
+function sourceTeamPrincipals(source: ProjectSourceV1) {
+    return [sourceOwner(source), ...source.audience.map(grant => grant.principal)];
+}
+
+function sourceShareScope(source: ProjectSourceV1, teamId: string, groupIds: ReadonlySet<string>) {
+    const principals = sourceTeamPrincipals(source);
+    return resourceTeamShareScopeV1({
+        team: principals.some(principal => principal.kind === 'team' && principal.teamId === teamId),
+        group: principals.some(principal => principal.kind === 'group' && principal.teamId === teamId && groupIds.has(principal.groupId)),
+    });
+}
+
+/** Store an address only. The consuming credential supplies permission for any disclosed facts. */
+async function publishSourceRowInTx(tx: Tx, change: StoredProjectSourceRowChange, sources: readonly ProjectSourceV1[]): Promise<void> {
+    await markAccountChangesBatch(tx, [{
+        accountIds: await resolveProjectSourceAudienceInTx(tx, sources),
+        entityId: projectSourceRowChangeEntityId(change),
+        hint: change,
+        wakeEntityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    }]);
+}
+
+function publishSourceCatalogRowInTx(tx: Tx, source: ProjectSourceV1, previous?: ProjectSourceV1): Promise<void> {
+    const sources = previous ? [previous, source] : [source];
+    const teamIds = [...new Set(sources.flatMap(row => sourceTeamPrincipals(row)
+        .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId])))];
+    return publishSourceRowInTx(tx, { kind: 'catalog', sourceId: source.id, revision: source.revision, teamIds }, sources);
+}
+
+export async function readProjectSourceRowChangesInTx(
+    tx: Tx,
+    actorAccountId: string,
+    changes: readonly (StoredProjectSourceRowChange & Readonly<{ cursor: number }>)[],
+    authentication: Authentication,
+): Promise<ReadonlyMap<number, ProjectSourceRowChangeHintV1>> {
+    const affectedTeamIds = [...new Set(changes.flatMap(change => change.kind === 'catalog' ? change.teamIds : []))];
+    const teamActors = affectedTeamIds.length === 0 ? [] : [...(await resolveTeamActorContextsInTx(tx, {
+        actorAccountId, teamIds: affectedTeamIds,
+    })).values()];
+    const admitted = await resolveProjectSourcesAccessInTx(tx, actorAccountId, changes.map(change => change.sourceId),
+        authentication, { admittedTeamActors: teamActors });
+    const counts = await readScopedTeamProjectSourceCountsInTx(tx, {
+        actorAccountId, authentication, admittedTeamActors: teamActors.filter(actor => actor.capabilities.viewTeam),
+    });
+    const hints = new Map<number, ProjectSourceRowChangeHintV1>();
+    for (const change of changes) {
+        const access = admitted.get(change.sourceId);
+        if (access?.ok && access.source.revision !== change.revision) continue;
+        if (change.kind === 'metadata') {
+            if (!access?.ok) continue;
+            const { id, revision, name, defaultRef, subdir } = access.source;
+            hints.set(change.cursor, { projectSourceChange: { kind: 'metadata', source: { id, revision, name, defaultRef, subdir } } });
+            continue;
+        }
+        const teams = change.teamIds.flatMap(teamId => {
+            const count = counts.get(teamId);
+            if (count === undefined || count === null) return [];
+            const groupIds = new Set(access?.ok ? access.effectivePrincipals.flatMap(principal =>
+                principal.kind === 'group' && principal.teamId === teamId ? [principal.groupId] : []) : []);
+            const sharedWithTeamScope = access?.ok ? sourceShareScope(access.source, teamId, groupIds) : undefined;
+            return [{ teamId, count, ...(sharedWithTeamScope ? { sharedWithTeamScope } : {}) }];
+        });
+        if (access?.ok || teams.length > 0) hints.set(change.cursor, { projectSourceChange: {
+            kind: 'catalog', ...(access?.ok ? { source: access.source } : {}),
+            canManage: access?.ok === true && access.canManage, teams,
+        } });
+    }
+    return hints;
 }
 
 /** Remove erased identity data while keeping surviving Source content and references. */
@@ -563,7 +634,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
     const source = sourceFromRow(row);
     if (!source.success) throw new Error('Canonical Source write failed stored admission');
     await saveRepeatKey(tx, requestKey, `${digest}:${row.id}`, defaultRepeatKeyExpiresAt(now));
-    await publishInTx(tx, [source.data]);
+    await publishSourceCatalogRowInTx(tx, source.data);
     return { ok: true, source: projectSourceWithAudienceTeams(source.data, admission), canManage: true, canManageOwner: true, canManageSessionDefaults: true };
 }
 
@@ -617,6 +688,10 @@ export async function prepareProjectSourcePublicationInTx(tx: Tx, actorAccountId
     if (patch.audience && !await validateAudienceInTx(tx, actorAccountId, patch.audience, admission, source.audience)) return denied();
     return { ok: true, source: projectSourceWithAudienceTeams({ ...source, owner, audience }, admission), owner,
         canManage: admission.canManage(owner, audience), canManageOwner };
+}
+
+function sourceStructure({ name: _name, defaultRef: _defaultRef, subdir: _subdir, ...source }: ProjectSourceV1) {
+    return source;
 }
 
 /** Revision CAS protects metadata and exact attachment intents, never document rights or bytes. */
@@ -686,7 +761,14 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         await retireDeploymentPreviewsForSourceReplacementInTx(tx, { projectSourceId: source.id,
             ...(presetPoolSelectionsByAccount ? { presetPoolSelectionsByAccount } : {}) });
     }
-    if (changed) { next.revision++; await publishInTx(tx, [source, next]); }
+    if (changed) {
+        const metadataOnly = !defaults?.write && isDeepStrictEqual(sourceStructure(source), sourceStructure(next));
+        next.revision++;
+        if (metadataOnly) await publishSourceRowInTx(tx, { kind: 'metadata', sourceId: next.id, revision: next.revision }, [next]);
+        else if (!defaults?.write && (ownerChanged || !isDeepStrictEqual(source.audience, next.audience))) {
+            await publishSourceCatalogRowInTx(tx, next, source);
+        } else await publishInTx(tx, [source, next]);
+    }
     if (defaults?.ok && defaults.write) await defaults.write();
     const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
         : previousDefaults!;
@@ -728,12 +810,7 @@ export async function listProjectSourcesInTx(tx: Tx, actorAccountId: string, inp
         const source = sourceFromRow(row);
         if (!source.success) return invalid();
         const teamId = parsed.data.sharedWithTeamId;
-        const principals = [sourceOwner(source.data), ...source.data.audience.map(grant => grant.principal)];
-        const sharedWithTeamScope = teamId ? resourceTeamShareScopeV1({
-            team: principals.some(principal => principal.kind === 'team' && principal.teamId === teamId),
-            group: principals.some(principal => principal.kind === 'group' && principal.teamId === teamId
-                && scope.sharedWithTeamGroupIds.has(principal.groupId)),
-        }) : undefined;
+        const sharedWithTeamScope = teamId ? sourceShareScope(source.data, teamId, scope.sharedWithTeamGroupIds) : undefined;
         sources.push({ ...source.data, ...(sharedWithTeamScope ? { sharedWithTeamScope } : {}) });
     }
     return { ok: true, sources, coverage: { complete, nextCursor: complete ? null : sources.at(-1)?.id ?? null } };

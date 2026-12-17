@@ -41,7 +41,8 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
         ? activeLifetime && areServerAccountScopesEqual(activeLifetime.scope, scope) ? activeLifetime : null
         : options.lifetime;
     const inventoryStatus = useMachineListStatusForServer(scope.serverId);
-    const catalog = lifetime ? readProjectSourcesCatalog(lifetime, execute) : null;
+    const wantsCatalog = options.catalog !== false;
+    const catalog = wantsCatalog && lifetime ? readProjectSourcesCatalog(lifetime, execute) : null;
     const controller = React.useMemo(() => createProjectSourcesController({ serverId: scope.serverId, accountId: scope.accountId }, execute,
         () => readProjectSourceAddressMachines(scope.serverId), catalog?.read, options.sharedWithTeamId, options.limit),
         [scope.serverId, scope.accountId, execute, catalog, options.sharedWithTeamId, options.limit]);
@@ -56,9 +57,9 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
         // captured owner resumes; scope replacement still retires the old one.
         controller.resume();
         const retirement = lifetime?.onRetire(() => { controller.retireCatalog(); controller.dispose(); });
-        if (options.enabled !== false && options.catalog !== false) void controller.load(undefined, undefined, undefined, 'reuse-retained');
+        if (options.enabled !== false && wantsCatalog) void controller.load(undefined, undefined, undefined, 'reuse-retained');
         return () => retirement?.dispose();
-    }, [controller, options.enabled, options.catalog, lifetime]);
+    }, [controller, options.enabled, wantsCatalog, lifetime]);
     React.useEffect(() => () => { controller.dispose(); }, [controller]);
     React.useEffect(() => {
         if (options.enabled === false || state.addressResolution.kind !== 'waiting_for_machines'
@@ -68,10 +69,10 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     }, [controller, inventoryStatus, lifetime, options.enabled, scope, state.addressResolution]);
     React.useEffect(() => {
         if (options.enabled === false) return;
-        const stopDemand = options.catalog !== false ? catalog?.demand() : undefined;
-        const stopDetail = observeProjectSources(controller, { detailOnly: Boolean(catalog) });
+        const stopDemand = catalog?.demand();
+        const stopDetail = observeProjectSources(controller, { detailOnly: !wantsCatalog || Boolean(catalog) });
         return () => { stopDemand?.(); stopDetail(); };
-    }, [catalog, controller, options.enabled, options.catalog]);
+    }, [catalog, controller, options.enabled, wantsCatalog]);
     return { state, controller, repositoryFacts };
 }
 

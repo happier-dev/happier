@@ -1,4 +1,4 @@
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, isProjectSourceRowOnlyWakeV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import {
     TeamsPageV1Schema,
     TeamSummaryV1Schema,
@@ -145,6 +145,25 @@ function toSnapshotError(failure: HomeDomainFailure): ScopedSnapshotError {
         ...(failure.details === undefined ? {} : { details: failure.details }) };
 }
 
+function sourceWakeAffectsTeam(event: Pick<HomeAccountChangeEvent, 'source' | 'entityIds'>): boolean {
+    return event.source !== 'catch-up-pending'
+        && event.entityIds?.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1) === true;
+}
+
+function sourceCountsForTeamWake(event: HomeAccountChangeEvent, scope: ServerAccountScope) {
+    if (!event.sourceChanges || isHomeAdministrationAccountChange(event)
+        || event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
+        || event.entityIds?.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1)) return null;
+    const counts = new Map<string, number>();
+    if (event.sourceChanges.accountId !== scope.accountId) return counts;
+    for (const change of event.sourceChanges.rows) {
+        if (change.kind === 'catalog') {
+            for (const { teamId, count } of change.teams) counts.set(teamId, count);
+        }
+    }
+    return counts;
+}
+
 const loader = createScopedSnapshotLoader<TeamsDirectoryTarget>({
     // A settled directory keeps its Teams wake and admission retirement across navigation, so a
     // consumer that remounts (every Session switch remounts the composer's credential catalog)
@@ -190,10 +209,25 @@ const loader = createScopedSnapshotLoader<TeamsDirectoryTarget>({
     invalidateTarget: ({ scope, queryKey }) => {
         invalidateTeamsDirectorySnapshot(scope, queryKey);
     },
-    prepareWake: () => true,
+    prepareWake: (event, { scope, queryKey }) => {
+        const counts = sourceCountsForTeamWake(event, scope);
+        if (!counts) return true;
+        if (counts.size === 0) return false;
+        const snapshot = getTeamsDirectorySnapshot(scope, queryKey);
+        if (snapshot?.status !== 'ready' || snapshot.stale || !snapshot.data) return true;
+        const items = snapshot.data.map(team => {
+            const count = counts.get(team.id);
+            return count === undefined || team.hasSetup === (count > 0) ? team : { ...team, hasSetup: count > 0 };
+        });
+        if (items.some((team, index) => team !== snapshot.data![index])) {
+            applyTeamsDirectoryPage({ scope, queryKey, items, nextCursor: snapshot.nextCursor,
+                observedAt: snapshot.lastObservedAt ?? Date.now() });
+        }
+        return false;
+    },
     matchesWake: (event) => event.entityIds === undefined
         || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
-        || event.entityIds.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1),
+        || sourceWakeAffectsTeam(event),
 });
 
 type TeamTarget = ScopedLoadTarget & Readonly<{
@@ -248,13 +282,25 @@ const teamLoader = createScopedSnapshotLoader<TeamTarget>({
     invalidateTarget: ({ scope, address }) => {
         invalidateTeamSnapshot(scope, address);
     },
-    prepareWake: (event, target) => isHomeAdministrationAccountChange(event)
-        || event.entityIds?.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
-        || isTeamHomeAccountChange(event, target.address.teamId),
+    prepareWake: (event, { scope, address }) => {
+        const counts = sourceCountsForTeamWake(event, scope);
+        if (!counts) return isHomeAdministrationAccountChange(event)
+            || sourceWakeAffectsTeam(event) || isTeamHomeAccountChange(event, address.teamId);
+        const count = counts.get(address.teamId);
+        if (count === undefined) return false;
+        const snapshot = getTeamSnapshot(scope, address);
+        if (snapshot?.status !== 'ready' || snapshot.stale || !snapshot.data) return true;
+        const hasSetup = count > 0;
+        if (snapshot.data.hasSetup !== hasSetup) {
+            applyTeamProjection({ scope, address, team: { ...snapshot.data, hasSetup },
+                observedAt: snapshot.lastObservedAt ?? Date.now() });
+        }
+        return false;
+    },
     // Home defaults are part of teams.get, so the same demanded projection must refresh.
     matchesWake: (event) => isHomeAdministrationAccountChange(event)
         || event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
-        || event.entityIds?.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1) === true,
+        || sourceWakeAffectsTeam(event),
 });
 
 type SharedSummaryTarget = TeamTarget & Readonly<{ lifetime: ServerAccountScopeLifetime }>;
@@ -273,11 +319,23 @@ const sharedSummaryLoader = createScopedSnapshotLoader<SharedSummaryTarget>({
     },
     shouldLoadOnObserve: ({ scope, address }) => (getTeamSharedResourcesSummarySnapshot(scope, address)?.status ?? 'loading') === 'loading',
     invalidateServer: () => {},
-    prepareWake: (event, target) => event.teamSharedResourcesAffect !== false
-        || event.entityIds?.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
-        || isTeamHomeAccountChange(event, target.address.teamId),
+    prepareWake: (event, { scope, address, lifetime }) => {
+        const counts = event.teamSharedResourcesAffect === false ? sourceCountsForTeamWake(event, scope) : null;
+        if (!counts) return (event.teamSharedResourcesAffect !== false
+            && !(event.source === 'catch-up-pending' && isProjectSourceRowOnlyWakeV1(event.entityIds)))
+            || event.entityIds?.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
+            || isTeamHomeAccountChange(event, address.teamId);
+        const count = counts.get(address.teamId);
+        if (count === undefined) return false;
+        const snapshot = getTeamSharedResourcesSummarySnapshot(scope, address);
+        if (snapshot?.status !== 'ready' || !snapshot.data) return true;
+        applyTeamSharedResourcesSummary(scope, address, snapshot.data.map(row => row.kind === 'projectSources'
+            ? { kind: 'projectSources', status: 'available', count } : row), lifetime);
+        return false;
+    },
     invalidateTarget: ({ scope, address }) => invalidateTeamSharedResourcesSummary(scope, address),
-    matchesWake: event => event.teamSharedResourcesAffect !== false
+    matchesWake: event => event.sourceChanges !== undefined
+        || event.teamSharedResourcesAffect !== false
         || event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
         || event.entityIds?.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1) === true,
 });

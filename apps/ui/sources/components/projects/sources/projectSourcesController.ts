@@ -1,3 +1,4 @@
+import type { ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from 'zod/mini';
 import {
@@ -27,6 +28,13 @@ export type ProjectSourceCreationDraft = Readonly<{
     audience: NonNullable<ProjectSourceDraft['audience']>;
     repository: ProjectSourceDraft['repository'] | null;
 }>;
+function applySourceMetadata(
+    { defaultRef: _defaultRef, subdir: _subdir, ...source }: ProjectSourceListItemV1,
+    metadata: Extract<ProjectSourceRowChangeHintV1['projectSourceChange'], { kind: 'metadata' }>['source'],
+): ProjectSourceListItemV1 {
+    return { ...source, ...metadata };
+}
+
 type CreationFields = Pick<ProjectSourceCreationDraft, 'name' | 'address' | 'defaultRef' | 'subdir' | 'audience'>;
 export type ProjectSourcesState = Readonly<{
     rows: readonly ProjectSourceListItemV1[];
@@ -221,8 +229,8 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     : detailRead ? { detailStatus: 'refused' as const } : {}) });
         }
     }
-    function acknowledge(source: ProjectSourceV1, canManage: boolean, created = false) {
-        catalog?.acknowledgeCatalog(source, created);
+    function acknowledge(source: ProjectSourceV1, canManage: boolean, created = false, updateCatalog = true) {
+        if (updateCatalog) catalog?.acknowledgeCatalog(source, created);
         if (created && listRequest) {
             // The pending catalog predates our acknowledged row. Retire that
             // projection and ask the incumbent list Action for the current catalog.
@@ -244,6 +252,13 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         }
         if (state.selectedId === source.id) publish({ current: source, canManage, detailStatus: 'ready', conflict: null, issue: null });
     }
+    function applyRead(source: ProjectSourceV1, canManage: boolean, cached: ProjectSourceV1 | undefined, updateCatalog = true) {
+        if (state.draft && cached && cached.revision !== source.revision) {
+            conflicts.set(source.id, source);
+            publish({ detailStatus: 'ready', canManage, conflict: source, issue: 'source_conflict' });
+            uncertainSources.delete(source.id);
+        } else acknowledge(source, canManage, false, updateCatalog);
+    }
     function mutationFailure(error: unknown, sourceId: string | null, draft?: ProjectSourceDraft) {
         const code = errorCode(error);
         if (code === 'outcome_unknown') {
@@ -259,6 +274,47 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 ...(code === 'home_unreachable' || code === 'source_save_failed' ? { detailStatus: 'offline' as const } : {}) } : {}) });
     }
     const controller = {
+        applySourceChanges(changes: readonly ProjectSourceRowChangeHintV1['projectSourceChange'][], detailOnly: boolean): boolean {
+            // Search and audience filters are decided by the canonical list query.
+            if (!detailOnly && (state.catalogQuery !== '' || state.catalogAudience !== undefined)) return false;
+            for (const change of changes) {
+                const { kind, source } = change;
+                if (!source) return false; // The catalog changed, but this credential has no row to apply.
+                if (!detailOnly) {
+                    const row = state.rows.find(candidate => candidate.id === source.id);
+                    if (kind === 'metadata') {
+                        if (row && source.revision > row.revision + 1) return false;
+                        if (row && source.revision === row.revision + 1) {
+                            publish({ rows: state.rows.map(candidate => candidate === row ? applySourceMetadata(row, source) : candidate) });
+                        }
+                    } else {
+                        const team = sharedWithTeamId === undefined ? undefined : change.teams.find(affected => affected.teamId === sharedWithTeamId);
+                        if (!sharedWithTeamId || team) {
+                            const inScope = !sharedWithTeamId || team?.sharedWithTeamScope !== undefined;
+                            const withScope = { ...source, ...(team?.sharedWithTeamScope ? { sharedWithTeamScope: team.sharedWithTeamScope } : {}) };
+                            if (row && row.revision <= source.revision) {
+                                publish({ rows: reconcileRows(inScope ? state.rows.map(candidate => candidate === row ? withScope : candidate)
+                                    : state.rows.filter(candidate => candidate !== row)) });
+                            } else if (!row && inScope) {
+                                if (!state.hasLoaded || state.status !== 'ready' || !state.coverage.complete) return false;
+                                publish({ rows: [...state.rows, withScope] });
+                            }
+                        }
+                    }
+                }
+                const current = state.current;
+                if (state.selectedId !== source.id) continue;
+                if (current?.id !== source.id) return false;
+                if (source.revision < current.revision) continue;
+                if (kind === 'metadata' && source.revision > current.revision + 1) return false;
+                if (state.mutation !== 'idle' || (kind === 'metadata' && source.revision === current.revision)) continue;
+                // Any detail read now in flight predates the principal's admitted change.
+                detailRequest?.abort(); detailRequest = null;
+                if (kind === 'metadata') applyRead(applySourceMetadata(current, source), state.canManage, current, false);
+                else applyRead(source, change.canManage, current, false);
+            }
+            return true;
+        },
         scope: Object.freeze({ ...scope }),
         sharedWithTeamId,
         getSnapshot: () => state,
@@ -387,11 +443,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         return;
                     }
                     publish({ setupLink: result.setupLink ?? null });
-                    if (state.draft && cached && cached.source.revision !== result.source.revision) {
-                        conflicts.set(sourceId, result.source);
-                        publish({ detailStatus: 'ready', canManage: result.canManage, conflict: result.source, issue: 'source_conflict' });
-                        uncertainSources.delete(sourceId);
-                    } else acknowledge(result.source, result.canManage);
+                    applyRead(result.source, result.canManage, cached?.source);
                 } else domainFailure(result, sourceId, true);
             } catch (error) {
                 if (!disposed && detailRequest === request && !request.signal.aborted) {

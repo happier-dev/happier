@@ -44,6 +44,8 @@ import { AuthoringMemoryChangeHintV1Schema } from '@happier-dev/protocol/account
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readSavedSecretDisclosureActivityEntityIdV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProjectAccountRowChangeHintV1Schema, PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1, buildProjectAccountRowPhysicalKeyV1, parseProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { isProjectSourceAccountChangeEntityIdV1, ProjectSourceRowChangeHintV1Schema,
+    type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionDraftChangeHintV1Schema, type SessionDraftChangeHintV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { SessionDraftChangeHintV2Schema, canonicalSessionDraftAddressV2, readSessionDraftAccountChangeEntityIdV2, type SessionDraftAddressV2, type SessionDraftChangeHintV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -152,6 +154,10 @@ export type WorkflowSectionChanges = 'none' | 'all' | readonly string[];
 
 export type PlannedChangeActions = {
     changes: ApiChangeEntry[];
+    projectSourceChanges?: Readonly<{
+        rows: readonly ProjectSourceRowChangeHintV1['projectSourceChange'][];
+        needsRefresh: boolean;
+    }>;
     /** The planner's resource/source/authority decision, independent of unrelated Account domains. */
     machineResourcesAffect: boolean;
     /** Structural managed membership/access invalidation; exact content uses the row ids below. */
@@ -276,6 +282,7 @@ export function plannedChangesAffectMachineResources(planned: PlannedChangeActio
 /** Team counts include the resource catalogs plus Session, sharing and Discussion membership. */
 export function plannedChangesAffectTeamSharedResources(planned: PlannedChangeActions): boolean {
     return plannedChangesAffectMachineResources(planned) || planned.invalidate.artifacts
+        || planned.projectSourceChanges?.needsRefresh === true
         || planned.changes.some(change => change.kind === 'share' || change.kind === 'discussion'
             || (change.kind === 'session' && sessionChangeAffectsTeamSharedResourcesV1(change, planned.afterCursor)));
 }
@@ -620,6 +627,8 @@ export function planSyncActionsFromChanges(
     const kvKeys = new Set<string>();
     const sessionDrafts = new Map<string, { address: SessionDraftAddressV2; revision: number }>();
     const authoringMemoryKeys = new Set<string>();
+    const sourceRows: ProjectSourceRowChangeHintV1['projectSourceChange'][] = [];
+    let sourceNeedsRefresh = false;
     const projectAccountRowKeys = new Set<string>();
     const workflowRunIdsToRefresh = new Set<string>();
 
@@ -761,6 +770,12 @@ export function planSyncActionsFromChanges(
         }
 
         if (kind === 'account') {
+            if (isProjectSourceAccountChangeEntityIdV1(change.entityId)) {
+                const hint = ProjectSourceRowChangeHintV1Schema.safeParse(change.hint);
+                if (hint.success) sourceRows.push(hint.data.projectSourceChange);
+                else sourceNeedsRefresh = true;
+                continue;
+            }
             // The currentness witness carries reseal completion. No Account document needs refreshing.
             if (change.entityId === ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1) continue;
             if (change.entityId.startsWith(MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1)
@@ -964,6 +979,9 @@ export function planSyncActionsFromChanges(
 
     return {
         changes: [...changes],
+        ...(sourceRows.length > 0 || sourceNeedsRefresh
+            ? { projectSourceChanges: { rows: sourceRows, needsRefresh: sourceNeedsRefresh } }
+            : {}),
         machineResourcesAffect,
         managedMachineInventoryAffect,
         ...(managedMachineInventoryAffect || unsupportedChanges.length || managedMachineChangedIds.size === 0 ? {} : { managedMachineChangedIds: [...managedMachineChangedIds] }),
@@ -1418,7 +1436,8 @@ export function plannedChangesAffectUsageQuery(planned: PlannedChangeActions): b
         if (readSessionSystemRecordChangeV1(change)?.address.namespace === 'surface') return false;
         if (['machine', 'machinePool', 'artifact', 'feed', 'friends', 'friend_request', 'friend_accepted',
             'pet', 'automation', 'kv', 'pluginDomain', 'savedSecretResource'].includes(change.kind)) return false;
-        if (change.kind === 'account' && (change.entityId === 'public-profile'
+        if (change.kind === 'account' && (isProjectSourceAccountChangeEntityIdV1(change.entityId)
+            || change.entityId === 'public-profile'
             || change.entityId === ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1
             || change.entityId.startsWith(MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1)
             || change.entityId === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1

@@ -22,6 +22,16 @@ import { ProjectSourcesReadInputV1Schema, type ProjectSourcesReadInputV1 } from 
 export { ProjectSourcesReadInputV1Schema, type ProjectSourcesReadInputV1 } from './projectSourceRefV1.js';
 
 export const PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'projects:sources' as const;
+export const PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1 = `${PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1}:row:`;
+
+export function isProjectSourceAccountChangeEntityIdV1(entityId: string): boolean {
+  return entityId === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 || entityId.startsWith(PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1);
+}
+
+export function isProjectSourceRowOnlyWakeV1(entityIds: readonly string[] | undefined): boolean {
+  return entityIds?.some(id => id.startsWith(PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1)) === true
+    && entityIds.every(isProjectSourceAccountChangeEntityIdV1);
+}
 
 export const ProjectSourceRepositorySelectorV1Schema: typeof ScmCredentialFreeRepositorySelectorV1Schema = ScmCredentialFreeRepositorySelectorV1Schema;
 export type ProjectSourceRepositorySelectorV1 = z.infer<typeof ProjectSourceRepositorySelectorV1Schema>;
@@ -88,6 +98,27 @@ export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
   audienceTeams: z.optional(z.array(ProjectSourceAudienceTeamV1Schema)),
 }));
 export type ProjectSourceV1 = z.infer<typeof ProjectSourceV1Schema>;
+
+/** Current Source row facts and permission-qualified Team counts from the change feed. */
+export const ProjectSourceRowChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  projectSourceChange: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('metadata'),
+      source: z.pick(ProjectSourceV1Schema, { id: true, revision: true, name: true, defaultRef: true, subdir: true }),
+    }),
+    z.strictObject({
+      kind: z.literal('catalog'),
+      source: z.optional(ProjectSourceV1Schema),
+      canManage: z.boolean(),
+      teams: z.array(z.strictObject({
+        teamId: z.string().check(z.minLength(1)),
+        count: z.number().check(z.int(), z.nonnegative()),
+        sharedWithTeamScope: z.optional(z.enum(['team', 'group', 'team_and_group'])),
+      })),
+    }),
+  ]),
+}));
+export type ProjectSourceRowChangeHintV1 = z.infer<typeof ProjectSourceRowChangeHintV1Schema>;
 
 export function readProjectDesignSystemAttachmentV1(source: ProjectSourceV1 | undefined): ProjectDesignSystemAttachmentV1 | undefined {
   return source?.attachments?.find(attachment => attachment.purpose === 'design_system');

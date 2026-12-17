@@ -28,7 +28,7 @@ import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { repairTeamLabelEnvelopes } from './ops/teams/teamLabelEnvelopes';
@@ -46,7 +46,9 @@ import {
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
     publishSessionRecordHistorySocketUpdate,
+    projectContiguousPushedAccountChangesPage,
     readHomeAccountReadRevision,
+    readProjectSourcePushedChangesPage,
     subscribeHomeAccountChange,
     subscribeHomeCredentialChange,
 } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -9244,7 +9246,7 @@ class Sync {
           }
       }
 
-      private requestChangesCatchUp = (wakeCursor?: number): void => {
+      private requestChangesCatchUp = (wakeCursor?: number, pushedPage?: PushedAccountChangesPageV1): void => {
           if (isEmbedWindowContext() && !this.embedSessionScope) return;
           if (wakeCursor !== undefined) {
               const appliedCursor = Number(this.changesCursor);
@@ -9256,7 +9258,7 @@ class Sync {
           }
           const activeResume = this.resumeInFlight;
           if (!activeResume) {
-              fireAndForget(this.resumeSync('changes-catch-up'), { tag: 'Sync.resumeSync.changes-catch-up' });
+              fireAndForget(this.resumeSync('changes-catch-up', pushedPage), { tag: 'Sync.resumeSync.changes-catch-up' });
               return;
           }
 
@@ -9283,7 +9285,10 @@ class Sync {
           if (queued !== null) this.requestChangesCatchUp(queued === 'unknown' ? undefined : queued);
       };
 
-      public resumeSync = (reason: 'app-foreground' | 'socket-reconnect' | 'changes-catch-up' | 'manual' | 'server-reachable'): Promise<void> => {
+      public resumeSync = (
+          reason: 'app-foreground' | 'socket-reconnect' | 'changes-catch-up' | 'manual' | 'server-reachable',
+          pushedPage?: PushedAccountChangesPageV1,
+      ): Promise<void> => {
           return runWithInFlightDedupe(
               {
                   get: () => this.resumeInFlight,
@@ -9398,6 +9403,7 @@ class Sync {
                       accountId,
                       shouldContinue,
                       signal,
+                      pushedPage,
                   });
                   if (!shouldContinue()) return;
                   if (status === 'aborted') {
@@ -15044,6 +15050,7 @@ class Sync {
           accountId: string;
           shouldContinue?: () => boolean;
           signal?: AbortSignal;
+          pushedPage?: PushedAccountChangesPageV1;
       }): Promise<ResumeViaChangesOutcome> {
           const CHANGES_PAGE_LIMIT = this.syncTuning.changesPageLimit;
           const embedScope = this.embedSessionScope;
@@ -15099,7 +15106,15 @@ class Sync {
               },
               afterCursor,
               changesPageLimit: CHANGES_PAGE_LIMIT,
-                fetchChanges: (params) => fetchChanges({ ...params, request, serverId: transportTarget.serverId, ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}) }),
+                fetchChanges: async (params) => {
+                    const cursor = params.afterCursor === null ? -1 : Number(params.afterCursor);
+                    const pushed = opts.pushedPage && Number.isSafeInteger(cursor)
+                        ? projectContiguousPushedAccountChangesPage(opts.pushedPage, cursor) : null;
+                    if (pushed) {
+                        return { status: 'ok', changes: pushed.page.changes, nextCursor: String(pushed.page.nextCursor), full: pushed.full };
+                    }
+                    return fetchChanges({ ...params, request, serverId: transportTarget.serverId, ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}) });
+                },
                 fetchCurrentCursor: (params) => fetchCurrentChangesCursor({ ...params, request }),
                 checkpointCursor: async (cursor, context) => {
                     if (!canWriteCursor()) {
@@ -15378,8 +15393,13 @@ class Sync {
                                     const header = artifact?.rawHeader ?? artifact?.header;
                                     return header && typeof header === 'object' ? tryDeriveArtifactStoredKindV1(header as Record<string, unknown>) : null;
                                 };
+                                const sourcePlan = publishedPlan.projectSourceChanges;
+                                const sourceChanges = sessionRecordChangeScope && sourcePlan && !sourcePlan.needsRefresh
+                                    ? { accountId: sessionRecordChangeScope.accountId, rows: sourcePlan.rows }
+                                    : undefined;
                                 publishHomeAccountChange(plannedServerId, changedEntityIds, {
                                     feedPageConsumed: true,
+                                    ...(sourceChanges ? { sourceChanges } : {}),
                                     teamIds: readTeamChangeTargetsV1(changes, cursor => cursor === publishedAccountChangeCursors.get(teamChangeCursorKey)),
                                     deploymentSavedCheckEnvironmentIds: readDeploymentSavedCheckChangeTargetsV1(changes),
                                     sessionFollowSourceIds: plannedSessionFollowSourceIds(publishedPlan),
@@ -15411,7 +15431,8 @@ class Sync {
                                     automationRunsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectAutomationRuns(publishedPlan),
                                     ...(materialization?.workflowRunsMaterialized ? {} : { workflowDefinitionAutomationIds: plannedWorkflowDefinitionAutomationIds(publishedPlan, resolveKnownArtifactStoredKind) }),
                                     machineResourcesAffect: plannedChangesAffectMachineResources(publishedPlan),
-                                    teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(publishedPlan),
+                                    teamSharedResourcesAffect: Boolean(sourcePlan && !sourceChanges)
+                                        || plannedChangesAffectTeamSharedResources(publishedPlan),
                                     managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(publishedPlan),
                                     managedMachineChangedIds: publishedPlan.managedMachineChangedIds,
                                     accountSettingsAffects: materialization?.workflowRunsMaterialized ? false : publishedPlan.invalidate.settings || publishedPlan.unsupportedChanges.length > 0,
@@ -15896,7 +15917,10 @@ class Sync {
                   const wakeCursor = (wake.t === 'account-change' || wake.t === 'account-settings-changed')
                       && parsedUpdate && parsedUpdate.seq > 0
                       ? parsedUpdate.seq : undefined;
-                  this.requestChangesCatchUp(wakeCursor);
+                  const pushedPage = wakeCursor !== undefined && !this.embedSessionScope
+                      && context.credentials === this.credentials && shouldContinue()
+                      ? readProjectSourcePushedChangesPage(wake) : undefined;
+                  this.requestChangesCatchUp(wakeCursor, pushedPage);
               },
               artifactDataKeys: this.artifactDataKeys,
               applySessions: (sessions) => {

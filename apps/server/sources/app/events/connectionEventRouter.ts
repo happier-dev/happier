@@ -40,8 +40,10 @@ import { PRESENCE_DEADLINE_EVENT, type PresenceDeadlineNotification } from '@/ap
 import { getDbProviderFromEnv } from '@/storage/db';
 import {
     cutAccountChangesPage, isAccountChangeRowVisibleToCompatibility, projectAccountChangesPage, readAccountChangeRowsPendingRunIds,
-    readAccountChangeRowsSessionAccess, withAccountChangesReads, type AccountChangeRowFacts,
+    readAccountChangeRowsSessionAccess, readAccountChangeRowsSourceChanges, withAccountChangesReads, type AccountChangeRowFacts,
 } from '@/app/changes/readAccountChangesPage';
+import { isProjectSourceRowChange } from '@/app/projects/sources/projectSourceRowChange';
+import { readTeamOperationAuthenticationFromRequest, type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 
 import {
@@ -104,6 +106,7 @@ type AccountChangeRowsGroup = {
     compatibility: ReturnType<typeof readAccountStoredContentCompatibilityForSocket>;
     visibleKindKey: string;
     visibleRows: AccountChangeRowFacts[];
+    sourceAuthentication?: TeamOperationAuthenticationContext;
 };
 
 class EventRouter {
@@ -781,7 +784,7 @@ class EventRouter {
 
         const groups = new Map<string, AccountChangeRowsGroup>();
         const laterRows = full ? sorted.slice(rows.length) : [];
-        const selections = new Map<string, { visibleKindKey: string; visibleRows: AccountChangeRowFacts[]; hasLaterRows: boolean; hasSessions: boolean }>();
+        const selections = new Map<string, { visibleKindKey: string; visibleRows: AccountChangeRowFacts[]; hasLaterRows: boolean; hasSessions: boolean; hasSourceChanges: boolean }>();
         const afterByRecipient = new Map<AccountChangeRowsRecipient, number>();
         const requiresCatchUp: AccountChangeRowsRecipient[] = [];
         for (const recipient of included) {
@@ -794,7 +797,8 @@ class EventRouter {
                 const visibleRows = rows.filter(row => visibleKinds.has(row.kind));
                 selection = { visibleRows, visibleKindKey: [...new Set(visibleRows.map(row => row.kind))].sort().join(','),
                     hasLaterRows: laterRows.some(row => visibleKinds.has(row.kind)),
-                    hasSessions: visibleRows.some(row => row.kind === 'session') };
+                    hasSessions: visibleRows.some(row => row.kind === 'session'),
+                    hasSourceChanges: visibleRows.some(isProjectSourceRowChange) };
                 selections.set(selectionKey, selection);
             }
             let demandDelivery = this.accountChangeRowsDemandDelivery.get(demand);
@@ -812,8 +816,13 @@ class EventRouter {
             }
             afterByRecipient.set(recipient, after);
             const supportsWitness = compatibility.supportsSessionAccessWitnessProtocol;
+            const socketData = recipient.socket.data;
+            const sourceAuthentication = supportsWitness && selection.hasSourceChanges
+                && socketData.authTokenKind === 'account' && socketData.authAuthority === 'present_user'
+                && !socketData.ephemeralRunnerAdmission
+                ? readTeamOperationAuthenticationFromRequest(socketData) : undefined;
             let credentialKey = '';
-            if (supportsWitness && selection.hasSessions) {
+            if (supportsWitness && (selection.hasSessions || sourceAuthentication)) {
                 // Row-demand admission belongs to an unrestricted socket. The
                 // verified credential facts are fixed for that demand's lifetime.
                 if (demandDelivery.sessionCredentialKey === undefined) {
@@ -823,13 +832,14 @@ class EventRouter {
                 credentialKey = demandDelivery.sessionCredentialKey;
             }
             // Only an access-bearing page needs the socket's credential facts in its group key.
-            const key = `${selection.visibleKindKey}:${supportsWitness}:${credentialKey}`;
+            const key = `${selection.visibleKindKey}:${supportsWitness}:${credentialKey}:${sourceAuthentication?.legacyHomeCredential ?? ''}:${sourceAuthentication?.authenticatedTokenEpoch ?? ''}`;
             const group = groups.get(key);
             if (group) group.recipients.push(recipient);
             else groups.set(key, { recipients: [recipient], compatibility, socket: recipient.socket,
-                visibleKindKey: selection.visibleKindKey, visibleRows: selection.visibleRows });
+                visibleKindKey: selection.visibleKindKey, visibleRows: selection.visibleRows, sourceAuthentication });
         }
-        const needsReads = [...groups.values()].some(group => group.visibleRows.some(row => row.kind === 'session'));
+        const needsReads = [...groups.values()].some(group =>
+            group.sourceAuthentication || group.visibleRows.some(row => row.kind === 'session'));
         const pages = new Map<AccountChangeRowsGroup, ReturnType<typeof projectAccountChangesPage>>();
         try {
             const project = async (read?: <R>(operation: (tx: Tx) => Promise<R>, singleStatement?: boolean) => Promise<R>) => {
@@ -843,8 +853,11 @@ class EventRouter {
                             ? await read(tx => readAccountChangeRowsSessionAccess(tx, delivery.accountId, group.visibleRows,
                                 () => readSessionAccessAuthenticationFromSocket(group.socket)))
                             : [];
+                    const sourceAuthentication = group.sourceAuthentication;
+                    const sourceChanges = read && sourceAuthentication ? await read(tx =>
+                        readAccountChangeRowsSourceChanges(tx, delivery.accountId, group.visibleRows, sourceAuthentication, beforeWake)) : undefined;
                     pages.set(group, projectAccountChangesPage({ visibleRows: group.visibleRows, after: beforeWake, nextCursor, full,
-                        pendingRunIdsBySessionId, sessionAccessResolutions }));
+                        pendingRunIdsBySessionId, sessionAccessResolutions, sourceChanges }));
                 }
             };
             if (needsReads) await withAccountChangesReads(project);
@@ -860,9 +873,10 @@ class EventRouter {
                 requiresCatchUp.push(...group.recipients.filter(target => !coveredByView.has(target)));
                 continue;
             }
-            // Every other field comes from the same committed row set. The
-            // projected witness is the only credential-specific fact in a page.
-            const projectionKey = `${group.visibleKindKey}:${JSON.stringify(page.page.sessionAccessWitness)}`;
+            // Source rows and Session witnesses are each qualified for this credential.
+            const projectionKey = JSON.stringify([group.visibleKindKey, page.page.sessionAccessWitness,
+                page.page.changes.flatMap(row => (row.kind === 'account' && row.hint && typeof row.hint === 'object' && 'projectSourceChange' in row.hint)
+                    ? [row.hint] : [])]);
             for (const recipient of group.recipients) {
                 const after = afterByRecipient.get(recipient)!;
                 const covered = coveredByView.has(recipient);

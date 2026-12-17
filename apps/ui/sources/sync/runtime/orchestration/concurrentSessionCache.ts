@@ -1598,7 +1598,10 @@ async function connectManagedServer(
                             const wake = parsedAccountUpdate.data.body;
                             accountEvent = publishHomeAccountChangeWake(entry.id, wake, 'socket',
                                 sessionId => Boolean(storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId]),
-                                parsedAccountUpdate.data);
+                                parsedAccountUpdate.data,
+                                ingressAccountId && entry.credentials === credentials ? {
+                                    socketAccountChange: { accountId: ingressAccountId, cursor: parsedAccountUpdate.data.seq },
+                                } : undefined);
                         } else {
                             const account = parsedAccountUpdate?.success && parsedAccountUpdate.data.body.t === 'update-account'
                                 ? parsedAccountUpdate.data.body : undefined;

@@ -11,6 +11,9 @@ import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/chan
 import { projectAccountKvChangeHint } from './accountKvChangeHint';
 import { isSessionOrganizationRowChangeEntity, projectSessionOrganizationRowChangeHint } from './sessionOrganizationChangeHint';
 import { PluginDomainDataCollectionChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomain';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { isProjectSourceRowChange, readStoredProjectSourceRowChange } from '@/app/projects/sources/projectSourceRowChange';
+import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 
 function canProjectPendingExecutionRunTargets(value: unknown): boolean {
     if (value === null || value === undefined) return true;
@@ -126,6 +129,27 @@ export async function readAccountChangeRowsSessionAccess(
         resolution: resolutions.get(sessionId) ?? { status: 'unavailable' as const } }));
 }
 
+/** Read only current row facts that this credential may receive. */
+export async function readAccountChangeRowsSourceChanges(
+    tx: Tx,
+    accountId: string,
+    rows: readonly AccountChangeRowFacts[],
+    authentication: TeamOperationAuthenticationContext,
+    after: number,
+): Promise<ReadonlyMap<number, ProjectSourceRowChangeHintV1>> {
+    let contiguous = after;
+    const changes = rows.flatMap(row => {
+        // A catalog row can coalesce. A gap may conceal an earlier audience
+        // change whose old Team is absent from the latest stored row.
+        if (row.cursor === contiguous + 1) contiguous = row.cursor;
+        const change = readStoredProjectSourceRowChange(row);
+        return change && (change.kind === 'metadata' || contiguous === row.cursor) ? [{ ...change, cursor: row.cursor }] : [];
+    });
+    if (changes.length === 0) return new Map();
+    const { readProjectSourceRowChangesInTx } = await import('@/app/projects/sources/projectSourceService');
+    return readProjectSourceRowChangesInTx(tx, accountId, changes, authentication);
+}
+
 /**
  * Runs the change-feed reads on one admitted connection. Each statement must see newly committed
  * retention/access changes: READ COMMITTED preserves those fresh phases on PostgreSQL (a repeatable
@@ -157,6 +181,7 @@ export function projectAccountChangesPage(input: Readonly<{
     pendingRunIdsBySessionId: ReadonlyMap<string, readonly string[]>;
     /** Undefined when the peer does not consume the Session access witness. */
     sessionAccessResolutions: readonly SessionAccessResolutionEntry[] | undefined;
+    sourceChanges?: ReadonlyMap<number, ProjectSourceRowChangeHintV1>;
 }>): Exclude<AccountChangesPageRead, Readonly<{ status: 'account-not-found' | 'cursor-gone' }>> {
     const { visibleRows, nextCursor, sessionAccessResolutions } = input;
     let unavailableSessionIds: Set<string> | null = null;
@@ -194,8 +219,12 @@ export function projectAccountChangesPage(input: Readonly<{
         const row = visibleRows[i]!;
         const changedAt = row.changedAt.getTime();
         const kind = row.kind;
+        let entityId = row.entityId;
         let hint: unknown;
-        if (kind === 'session') {
+        if (isProjectSourceRowChange(row)) {
+            entityId = PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1;
+            hint = input.sourceChanges?.get(row.cursor) ?? null;
+        } else if (kind === 'session') {
             if (unavailableSessionIds !== null && unavailableSessionIds.has(row.entityId.trim())) {
                 // The access-loss event itself: only an authoritative deletion fact survives.
                 const deletion = readAuthoritativeSessionDeletionChangeV1({
@@ -223,7 +252,7 @@ export function projectAccountChangesPage(input: Readonly<{
         } else {
             hint = row.hint ?? null;
         }
-        changes[i] = { cursor: row.cursor, kind, entityId: row.entityId, changedAt, hint };
+        changes[i] = { cursor: row.cursor, kind, entityId, changedAt, hint };
     }
     return { status: 'ok', page: {
         changes,
@@ -429,6 +458,7 @@ export async function readAccountChangesPage(input: Readonly<{
     sessionId?: string;
     compatibility: AccountStoredContentCompatibilityEvaluation;
     readAuthentication: () => SessionAccessAuthentication;
+    readSourceAuthentication?: () => TeamOperationAuthenticationContext;
 }>): Promise<AccountChangesPageRead> {
     const { accountId: userId, after, limit, sessionId, compatibility } = input;
     const selectedKinds = input.kinds;
@@ -436,6 +466,11 @@ export async function readAccountChangesPage(input: Readonly<{
     // Released readers reject those fields and drain by the requested row count.
     const supportsFull = compatibility.supportsSessionAccessWitnessProtocol;
     const readThroughSnapshot = selectedKinds !== undefined || !supportsFull;
+    const readSourceAuthentication = input.readSourceAuthentication;
+    const readSourceChanges = (rows: readonly AccountChangeRowFacts[]) =>
+        readSourceAuthentication && supportsFull && rows.some(isProjectSourceRowChange)
+            ? inReadSnapshot(tx => readAccountChangeRowsSourceChanges(tx, userId, rows, readSourceAuthentication(), after))
+            : undefined;
     // Fill a legacy page with visible rows so its length still signals exhaustion.
     const hiddenKinds = resolveHiddenAccountChangeKinds(compatibility);
     const kindFilter = selectedKinds === undefined && hiddenKinds.length === 0 ? {} : { kind: {
@@ -495,6 +530,7 @@ export async function readAccountChangesPage(input: Readonly<{
                 ...(supportsFull ? { full } : {}),
                 pendingRunIdsBySessionId,
                 sessionAccessResolutions,
+                sourceChanges: await readSourceChanges(visibleRows),
             });
         }
     }
@@ -572,5 +608,5 @@ export async function readAccountChangesPage(input: Readonly<{
         ? account.seq
         : rows.length > 0 ? rows[rows.length - 1]!.cursor : after;
     return projectAccountChangesPage({ visibleRows, after, nextCursor, ...(supportsFull ? { full } : {}),
-        pendingRunIdsBySessionId, sessionAccessResolutions });
+        pendingRunIdsBySessionId, sessionAccessResolutions, sourceChanges: await readSourceChanges(visibleRows) });
 }

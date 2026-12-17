@@ -7,6 +7,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { resolveSessionHostReferenceForAuthenticationInTx } from "@/app/session/pluginCollectionHostReferenceAdapter";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, ChangeKindSchema, CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
@@ -166,6 +167,10 @@ export function changesRoutes(app: Fastify) {
             accountId: userId, after, limit, sessionId, compatibility,
             ...(selectedKinds === undefined ? {} : { kinds: selectedKinds }),
             readAuthentication: () => readSessionAccessAuthenticationFromRequest(request),
+            ...(request.authTokenKind === 'account' && request.authAuthority === 'present_user' && !request.sessionRuntimePrincipal
+                && !request.externalActionExecutionAuthorized ? {
+                readSourceAuthentication: () => readTeamOperationAuthenticationFromRequest(request),
+            } : {}),
         });
         if (read.status === 'account-not-found') {
             // Should be impossible for authenticated requests, but keep the contract explicit.

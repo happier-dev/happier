@@ -181,21 +181,35 @@ export function projectSourcePostgresVisibilitySql(input: Readonly<{
     return { ctes, where };
 }
 
-/** The directory asks for presence, with one admission and portable native reads per page. */
-export async function readScopedTeamProjectSourcePresenceInTx(tx: Tx, input: Readonly<{
+type ScopedTeamProjectSources = Readonly<{
     actorAccountId: string;
     authentication?: Partial<TeamOperationAuthenticationContext>;
     admittedTeamActors: readonly TeamActorContext[];
-}>): Promise<ReadonlyMap<string, boolean | null>> {
-    const presence = new Map<string, boolean | null>();
-    if (input.admittedTeamActors.length === 0) return presence;
+}>;
+
+/** The directory asks for presence without counting the matched Sources. */
+export async function readScopedTeamProjectSourcePresenceInTx(tx: Tx, input: ScopedTeamProjectSources): Promise<ReadonlyMap<string, boolean | null>> {
+    const matches = await readScopedTeamProjectSourceMatchesInTx(tx, input, 'presence');
+    return new Map([...matches].map(([teamId, count]) => [teamId, count === null ? null : count !== 0]));
+}
+
+/** A row change asks for absolute counts on just the Teams it affects. */
+export function readScopedTeamProjectSourceCountsInTx(tx: Tx, input: ScopedTeamProjectSources): Promise<ReadonlyMap<string, number | null>> {
+    return readScopedTeamProjectSourceMatchesInTx(tx, input, 'count');
+}
+
+async function readScopedTeamProjectSourceMatchesInTx(tx: Tx, input: ScopedTeamProjectSources,
+    mode: 'presence' | 'count',
+): Promise<ReadonlyMap<string, number | null>> {
+    const counts = new Map<string, number | null>();
+    if (input.admittedTeamActors.length === 0) return counts;
     const visibility = await resolveSourceVisibilityInTx(tx, input);
-    if (!visibility) return presence;
+    if (!visibility) return counts;
     const table = sourceTable();
     const selections: { teamId: string; arm: Prisma.Sql }[] = [];
     for (const { team: { id } } of input.admittedTeamActors) {
         const selection = visibility.selectTeam(id);
-        presence.set(id, selection.kind === 'unavailable' ? null : false);
+        counts.set(id, selection.kind === 'unavailable' ? null : 0);
         if (selection.kind !== 'selected') continue;
         // Each requested Team can use the native containment indexes before the
         // shared reader predicate is applied. The same Source can match multiple Teams.
@@ -208,21 +222,25 @@ export async function readScopedTeamProjectSourcePresenceInTx(tx: Tx, input: Rea
                 FROM ${table} s WHERE ${column('deletedAt')} IS NULL AND ${selection.where}`,
         });
     }
+    const countField = mode === 'count' ? prismaRuntime.sql`, COUNT(*) AS source_count` : prismaRuntime.sql`, 1 AS source_count`;
+    const grouping = mode === 'count' ? prismaRuntime.sql`GROUP BY matching.team_ordinal` : prismaRuntime.empty;
+    const distinct = mode === 'presence' ? prismaRuntime.sql`DISTINCT` : prismaRuntime.empty;
     for (const chunk of portableQueryChunks({
         values: selections,
         bindingsPerValue: ({ arm }) => arm.values.length,
         fixedBindings: visibility.readable.values.length,
         compoundSelectsPerValue: 1,
     })) {
-        const rows = await tx.$queryRaw<Readonly<{ team_ordinal: number | bigint }>[]>(prismaRuntime.sql`
-            SELECT DISTINCT matching.team_ordinal
+        const rows = await tx.$queryRaw<Readonly<{ team_ordinal: number | bigint; source_count: number | bigint }>[]>(prismaRuntime.sql`
+            SELECT ${distinct} matching.team_ordinal${countField}
             FROM (${prismaRuntime.join(chunk.map(({ arm }) => arm), ' UNION ALL ')}) matching
             JOIN ${table} s ON ${column('id')} = matching.source_id
             WHERE ${visibility.readable}
+            ${grouping}
         `);
-        for (const { team_ordinal } of rows) presence.set(selections[Number(team_ordinal)]!.teamId, true);
+        for (const { team_ordinal, source_count } of rows) counts.set(selections[Number(team_ordinal)]!.teamId, Number(source_count));
     }
-    return presence;
+    return counts;
 }
 
 export function projectSourceListFiltersSql(input: ProjectSourcesListInputV1): Prisma.Sql {

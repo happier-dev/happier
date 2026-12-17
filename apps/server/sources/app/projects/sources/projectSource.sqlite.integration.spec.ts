@@ -1,5 +1,5 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -22,11 +22,23 @@ import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sou
 import { createDbMaintenanceClient, db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
+import { eventRouter } from '@/app/events/eventRouter';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { io as connectSocket, type Socket as ClientSocket } from 'socket.io-client';
+import { buildAccountChangeRowsSocketAuthV1, ChangeKindSchema, readPushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
+import { auth } from '@/app/auth/auth';
+import { startSocket } from '@/app/api/socket';
+import {
+    buildAccountStoredContentCompatibilitySocketAuthV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, deleteProjectSourceInTx, listProjectSourcesInTx, resolveProjectSourceAudiencesInTx } from './projectSourceService';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 
@@ -34,7 +46,7 @@ const repository = { provider: { id: 'happier.scm.forge.github/github', kind: 'g
 const serverId = 'home';
 describe('Source catalog real SQLite owner', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-source-catalog-', initEncrypt: true }); }, 180_000);
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-source-catalog-', initEncrypt: true, initAuth: true }); }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
     const account = () => db.account.create({ data: { encryptionMode: 'plain' } });
 
@@ -410,6 +422,190 @@ describe('Source catalog real SQLite owner', () => {
         if (!result.ok) throw new Error(result.error);
         return result.source;
     }
+    it.each([
+        ['rename', { name: 'Renamed in the authorized catalog' }],
+        ['combined metadata edit', { name: 'Renamed in the authorized catalog', defaultRef: 'release', subdir: 'services/backend' }],
+        ['subdirectory removal', { subdir: null }],
+    ] as const)('replays a Source %s only through the current credential and publishes nothing for a no-op', async (edit, patch) => {
+        const owner = await account();
+        const reader = await createRotatedE2eeAccount();
+        const outsider = await account();
+        const team = await db.team.create({ data: { name: 'Source wake audience' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: reader.accountId, role: 'member' },
+            { teamId: team.id, accountId: outsider.id, role: 'guest' },
+        ] });
+        const created = await source(owner.id, [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }]);
+        const initial = await inTx(tx => updateProjectSourceInTx(tx, owner.id, {
+            serverId, sourceId: created.id, expectedRevision: created.revision,
+            patch: { defaultRef: 'main', subdir: 'packages/app' },
+        }));
+        if (!initial.ok) throw new Error(`Preparing Source metadata failed: ${initial.error}`);
+        const row = initial.source;
+        const expectedName = 'name' in patch ? patch.name : row.name;
+        const updatedMetadata = 'defaultRef' in patch
+            ? { defaultRef: patch.defaultRef, subdir: patch.subdir }
+            : { defaultRef: row.defaultRef, ...(edit === 'subdirectory removal' ? {} : { subdir: row.subdir }) };
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        } } });
+        const beforeRename = await db.account.findUniqueOrThrow({ where: { id: reader.accountId }, select: { seq: true } });
+        const publish = vi.spyOn(eventRouter, 'emitUpdate');
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        vi.stubEnv('HAPPIER_SOCKET_ADAPTER', 'memory');
+        const app = createAuthenticatedTestApp();
+        projectSourceRoutes(app);
+        changesRoutes(app);
+        const stopSocket = startSocket(app);
+        const clients: ClientSocket[] = [];
+        const received = () => publish.mock.calls.flatMap(([event]) => event.payload.body.t === 'account-change'
+            && event.payload.body.entityIds?.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1)
+            ? [{ accountId: event.userId, payload: UpdateContainerSchema.parse(event.payload) }] : []);
+        try {
+            const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+            const observe = async (qualified: boolean) => {
+                const token = await auth.createToken(reader.accountId, undefined, {
+                    signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                    ...(qualified ? { authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } : {}),
+                });
+                const client = connectSocket(origin, {
+                    path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
+                    auth: { token, clientType: 'user-scoped', clientPurpose: 'sync',
+                        ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ...buildAccountChangeRowsSocketAuthV1(['account']) },
+                });
+                clients.push(client);
+                const page = new Promise<ReturnType<typeof readPushedAccountChangesPageV1>>(resolve => {
+                    client.on('update', update => {
+                        const { body, seq } = UpdateContainerSchema.parse(update);
+                        if (seq > beforeRename.seq && body.t === 'account-change'
+                            && body.entityIds?.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1)) resolve(readPushedAccountChangesPageV1(body));
+                    });
+                });
+                await new Promise<void>((resolve, reject) => {
+                    client.once('connect', resolve);
+                    client.once('connect_error', reject);
+                    client.connect();
+                });
+                await client.timeout(7_500).emitWithAck('ping');
+                return { page };
+            };
+            const [allowedSocket, deniedSocket] = await Promise.all([observe(true), observe(false)]);
+            const updateSource = (expectedRevision: number) => app.inject({
+                method: 'PATCH', url: `/v1/projects/sources/${row.id}`,
+                headers: { 'x-test-user-id': owner.id },
+                payload: { serverId, sourceId: row.id, expectedRevision, patch },
+            });
+            const renamed = await updateSource(row.revision);
+            expect(renamed.statusCode).toBe(200);
+            expect(renamed.json()).toMatchObject({ ok: true, source: { id: row.id, revision: row.revision + 1,
+                name: expectedName, ...updatedMetadata } });
+            if (edit === 'subdirectory removal') expect(renamed.json().source).not.toHaveProperty('subdir');
+            const wakes = received();
+            expect(wakes.map(({ accountId }) => accountId).sort()).toEqual([owner.id, reader.accountId].sort());
+            for (const { payload } of wakes) {
+                expect(JSON.stringify(payload)).not.toContain(expectedName);
+            }
+
+            const readChanges = async (evidence?: string) => {
+                const response = await app.inject({
+                    method: 'GET', url: `/v2/changes?after=${beforeRename.seq}&limit=200`,
+                    headers: {
+                        'x-test-user-id': reader.accountId,
+                        'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION),
+                        ...(evidence ? { 'x-test-authentication-evidence': evidence } : {}),
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const evidence = JSON.stringify([{ kind: 'home_method', methodId: 'key_challenge' }]);
+            const unqualified = await readChanges();
+            expect(JSON.stringify(unqualified)).not.toContain(expectedName);
+            const qualified = await readChanges(evidence);
+            expect(qualified.changes).toEqual(expect.arrayContaining([expect.objectContaining({ hint: expect.objectContaining({
+                projectSourceChange: expect.objectContaining({
+                    source: expect.objectContaining({ id: row.id, revision: row.revision + 1, name: expectedName, ...(edit === 'rename' ? {} : updatedMetadata) }),
+                }),
+            }) })]));
+            if (edit === 'subdirectory removal') {
+                const change = qualified.changes.find(({ hint }: { hint?: { projectSourceChange?: unknown } }) => hint?.projectSourceChange);
+                expect(change.hint.projectSourceChange.source).not.toHaveProperty('subdir');
+            }
+            expect(unqualified.nextCursor).toBe(qualified.nextCursor);
+            const [allowed, denied] = await Promise.all([allowedSocket.page, deniedSocket.page]);
+            expect(allowed?.page).toMatchObject({ nextCursor: qualified.nextCursor, changes: qualified.changes });
+            expect(denied?.page).toMatchObject({ nextCursor: unqualified.nextCursor, changes: unqualified.changes });
+
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: reader.accountId } });
+            expect(JSON.stringify(await readChanges(evidence))).not.toContain(expectedName);
+            publish.mockClear();
+            const repeated = await updateSource(row.revision + 1);
+            expect(repeated.statusCode).toBe(200);
+            expect(received()).toEqual([]);
+        } finally {
+            for (const client of clients) client.disconnect();
+            await stopSocket();
+            eventRouter.clearIo();
+            await app.close();
+            publish.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+    it('projects the first Team Source and an audience transfer with absolute counts for only the affected Teams', async () => {
+        const owner = await account();
+        const reader = await account();
+        const makeTeam = (name: string) => db.team.create({ data: { name, memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: reader.id, role: 'member' },
+        ] } } });
+        const first = await makeTeam('Source received first');
+        const second = await makeTeam('Source received second');
+        const unrelated = await makeTeam('Unrelated existing Sources');
+        const grant = (teamId: string) => ({ principal: { kind: 'team' as const, teamId }, level: 'view' as const });
+        await source(owner.id, [grant(unrelated.id)]);
+        const moving = await source(owner.id);
+        await withAuthenticatedTestApp(app => { projectSourceRoutes(app); changesRoutes(app); }, async app => {
+            const submit = async (target: string, revision: number) => {
+                const before = await db.account.findUniqueOrThrow({ where: { id: reader.id }, select: { seq: true } });
+                const updated = await app.inject({
+                    method: 'PATCH', url: `/v1/projects/sources/${moving.id}`,
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { serverId, sourceId: moving.id, expectedRevision: revision, patch: { audience: [grant(target)] } },
+                });
+                expect(updated.statusCode, updated.body).toBe(200);
+                expect(updated.json()).toMatchObject({ ok: true, source: { id: moving.id, revision: revision + 1 } });
+                const response = await app.inject({
+                    method: 'GET', url: `/v2/changes?after=${before.seq}&limit=200`,
+                    headers: {
+                        'x-test-user-id': reader.id,
+                        'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION),
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().changes).toHaveLength(1);
+                return response.json().changes[0].hint?.projectSourceChange;
+            };
+            expect(await submit(first.id, moving.revision)).toMatchObject({
+                kind: 'catalog',
+                source: { id: moving.id, revision: moving.revision + 1 },
+                canManage: false,
+                teams: [{ teamId: first.id, count: 1 }],
+            });
+            const moved = await submit(second.id, moving.revision + 1);
+            expect(moved).toMatchObject({
+                kind: 'catalog',
+                source: { id: moving.id, revision: moving.revision + 2 },
+                canManage: false,
+            });
+            expect(moved.teams).toHaveLength(2);
+            expect(moved.teams).toEqual(expect.arrayContaining([
+                expect.objectContaining({ teamId: first.id, count: 0 }),
+                expect.objectContaining({ teamId: second.id, count: 1 }),
+            ]));
+        });
+    });
+
     it('replays one create intent as current state, refusing changed payloads and deleted rows without duplicating', async () => {
         const owner = await account();
         const input = { serverId, requestKey: 'one-create-intent', name: 'Retry source', repository };

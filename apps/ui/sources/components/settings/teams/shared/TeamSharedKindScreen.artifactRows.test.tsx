@@ -1,9 +1,17 @@
 import * as React from 'react';
+import type { Socket } from 'socket.io-client';
+import { buildAccountChangeRowsSocketAuthV1, PushedAccountChangesPageV1Schema, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { teamDirectoryQueryKeyV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import {
   act,
+  flushHookEffects,
+  renderHook,
   renderScreen,
   standardCleanup,
   teamCapabilitiesFixture,
@@ -15,7 +23,7 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -42,10 +50,14 @@ installSettingsViewCommonModuleMocks({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
-const { resetTeamsSnapshotsForTests } =
+const { getTeamSnapshot, getTeamsDirectorySnapshot, getTeamSharedResourcesSummarySnapshot, resetTeamsSnapshotsForTests } =
   await import('@/sync/store/teams/teamsSnapshots');
-const { resetTeamsDirectoryEngineForTests } =
+const { observeTeamsDirectory, resetTeamsDirectoryEngineForTests } =
   await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { createTeamAddress } = await import('@/sync/domains/teams/teamAddress');
+const { sync } = await import('@/sync/syncEngine');
+const { useProjectSources } = await import('@/components/projects/sources/useProjectSources');
 const { resetTeamActionClientForTests } =
   await import('@/sync/ops/teams/teamActionClient');
 const { TeamSharedKindScreen } = await import('./TeamSharedKindScreen');
@@ -57,7 +69,10 @@ const HOME_URL = 'https://shared-rows.example';
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 const FIRST_PAGE_FILLERS = Array.from({ length: 49 }, (_, index) => `review-filler-${index}`);
 
-async function addHome(): Promise<string> {
+async function addHome(options?: Readonly<{
+  configureSocket: (socket: Socket) => void;
+  readChanges: () => { changes: ChangeEntry[]; nextCursor: number; full: boolean };
+}>): Promise<string> {
   const serverId = await harness.addHome({
     name: 'Home A',
     serverUrl: HOME_URL,
@@ -70,10 +85,20 @@ async function addHome(): Promise<string> {
       capabilities: teamCapabilitiesFixture({ viewRoster: true }),
     }),
   });
+  if (options) {
+    harness.answer(serverId, '/v2/cursor', { select: () => ({ body: {
+      cursor: options.readChanges().nextCursor, changesFloor: 0,
+    } }) });
+    harness.answer(serverId, '/v2/changes', { select: (_input, request) => {
+      const page = options.readChanges();
+      const after = Number(new URL(request.url).searchParams.get('after') ?? 0);
+      return { body: { ...page, changes: page.changes.filter(change => change.cursor > after) } };
+    } });
+  }
   const home = harness.findByServerUrl(HOME_URL);
   if (!home?.token) throw new Error('Expected the Team Home credential');
   connection = await restoreServerAccountForTest({ serverUrl: HOME_URL, accountId: 'account-ada',
-    credentials: { token: home.token }, request: harness.request });
+    credentials: { token: home.token }, request: harness.request, configureSocket: options?.configureSocket });
   installHomeGovernanceBoundaries(harness);
   await harness.selectHomes([serverId]);
   return serverId;
@@ -190,6 +215,188 @@ describe('Team shared Artifact rows', () => {
     const destination = new URL(push.mock.calls[0]![0], HOME_URL);
     expect(destination.searchParams.get('source')).toBe('source-50');
     expect(destination.searchParams.get('serverId')).toBe(serverId);
+  });
+
+  it.each(['rename', 'firstTeamSource', 'audience', 'renameWithGap'] as const)('measures a committed Source save and its Home wake: %s', async operation => {
+    let socket: Socket | undefined;
+    let nextCursor = 0;
+    let rows: ChangeEntry[] = [];
+    const readChanges = () => ({ changes: rows, nextCursor, full: false });
+    const serverId = await addHome({ readChanges, configureSocket: candidate => {
+      configureConnectedServerSocketBoundary(candidate);
+      socket = candidate;
+    } });
+    await sync.resumeSync('socket-reconnect');
+    const teamId = 'team-1';
+    const listPath = '/v1/projects/sources';
+    const id = 'source-saved-in-team';
+    const detailPath = `${listPath}/${id}`;
+    const summary = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, { v: 1, teamId });
+    const teamListPath = '/v1/teams/list';
+    const teamDetailPath = '/v1/teams/get';
+    const paths = [listPath, detailPath, teamListPath, teamDetailPath, summary.path];
+    const requests = () => harness.requests.flatMap(request => {
+      const path = new URL(request.path, HOME_URL).pathname;
+      return [...paths, '/v2/changes'].includes(path) ? [{ method: request.method, path }] : [];
+    });
+    let row: ProjectSourceV1 = { id, revision: 1, name: 'Before rename',
+      owner: operation === 'firstTeamSource' ? { kind: 'account', accountId: 'account-ada' } : { kind: 'team', teamId },
+      audience: [], createdByAccountId: 'account-ada' };
+    const rename = operation === 'rename' || operation === 'renameWithGap';
+    const gap = operation === 'renameWithGap';
+    const patch = rename ? { name: 'After rename' } : {
+      audience: [{ principal: { kind: 'team' as const, teamId: operation === 'firstTeamSource' ? teamId : 'team-elsewhere' }, level: 'view' as const }],
+    };
+    const isInTeam = () => (row.owner.kind === 'team' && row.owner.teamId === teamId)
+      || row.audience.some(({ principal }) => principal.kind === 'team' && principal.teamId === teamId);
+    const team = () => teamSummaryFixture({ id: teamId, hasSetup: isInTeam(), capabilities: teamCapabilitiesFixture({ viewRoster: true }) });
+    harness.answer(serverId, teamListPath, { select: () => ({ body: { items: [team()], nextCursor: null } }) });
+    harness.answer(serverId, teamDetailPath, { select: () => ({ body: team() }) });
+    harness.answer(serverId, summary.path, { select: () => ({ body: { teamId,
+      kinds: [{ kind: 'projectSources', status: 'available', count: Number(isInTeam()) }] } }) });
+    harness.answer(serverId, listPath, { select: (_input, request) => ({ body: { ok: true,
+      sources: !new URL(request.url).searchParams.has('sharedWithTeamId') || isInTeam() ? [row] : [],
+      coverage: { complete: true, nextCursor: null } } }) });
+    harness.answer(serverId, detailPath, { select: () => ({ body: { ok: true, source: row, canManage: true } }) });
+    harness.answer(serverId, `PATCH ${detailPath}`, {
+      select: (input) => {
+        const update = ProjectSourcesUpdateInputV1Schema.parse(input);
+        expect(update).toMatchObject({ serverId, sourceId: id, expectedRevision: row.revision, patch });
+        row = { ...row, revision: 2, name: update.patch.name ?? row.name, audience: update.patch.audience ?? row.audience };
+        return { body: { ok: true, source: row, canManage: true } };
+      },
+    });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    const address = createTeamAddress(serverId, teamId);
+    if (!lifetime?.isCurrent() || !address) throw new Error('Expected the addressed Team Account');
+    const listInput: TeamsListInputV1 = { v: 1, scope: 'member', archived: 'active' };
+    const releaseDirectory = observeTeamsDirectory(lifetime.scope, listInput);
+    const readDirectoryTeam = () => getTeamsDirectorySnapshot(lifetime.scope, teamDirectoryQueryKeyV1(listInput))?.data?.[0];
+    const readTeam = () => getTeamSnapshot(lifetime.scope, address)?.data;
+    const readSourceCount = () => getTeamSharedResourcesSummarySnapshot(lifetime.scope, address)?.data
+      ?.find(kind => kind.kind === 'projectSources')?.count;
+    try {
+      const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId={teamId} kind="projectSources" />);
+      const editor = await renderHook(() => useProjectSources(lifetime.scope, { catalog: false, lifetime }));
+      const { controller } = editor.getCurrent();
+      await act(async () => { await controller.select(id); });
+      await waitForHomeGovernance(() => {
+        expect(Boolean(screen.findHostByTestId(`team-shared-kind-row:${id}`))).toBe(isInTeam());
+        expect(readDirectoryTeam()?.hasSetup).toBe(isInTeam());
+        expect(readTeam()?.hasSetup).toBe(isInTeam());
+        expect(readSourceCount()).toBe(Number(isInTeam()));
+        expect(editor.getCurrent().state.current?.revision).toBe(1);
+        expect(new Set(requests().map(request => request.path).filter(path => path !== '/v2/changes'))).toEqual(new Set(paths));
+      });
+      const beforeSave = requests().length;
+      await act(async () => {
+        controller.edit(patch);
+        await controller.save();
+      });
+      expect(editor.getCurrent().state.current).toMatchObject({ revision: 2, ...patch });
+      const sourceChange = rename
+        ? { kind: 'metadata', source: { id, revision: row.revision, name: row.name } }
+        : { kind: 'catalog', source: row, canManage: true,
+          teams: [{ teamId, count: 1, sharedWithTeamScope: 'team' }] };
+      nextCursor = gap ? 2 : 1;
+      const sourceRow: ChangeEntry = { cursor: nextCursor, kind: 'account', entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        changedAt: NOW, hint: { projectSourceChange: sourceChange } };
+      rows = gap ? [{ cursor: 1, kind: 'kv', entityId: 'self', changedAt: NOW, hint: { keys: [] } }, sourceRow] : [sourceRow];
+      const update = { id: 'source-save', seq: nextCursor, createdAt: NOW, body: {
+        t: 'account-change', changeKinds: ['account'], entityIds: [
+          PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+          `${PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1}:row:${'a'.repeat(64)}`,
+        ],
+        rows: PushedAccountChangesPageV1Schema.parse({ v: 1, after: 0, page: { changes: [sourceRow], nextCursor, full: false } }),
+      } };
+      const connected = socket;
+      if (!connected) throw new Error('Expected the Home socket');
+      await act(async () => {
+        for (const listener of connected.listenersAny()) listener('update', update);
+        for (const listener of connected.listeners('update')) listener(update);
+      });
+      await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(`team-shared-kind-row:${id}`)).toBeTruthy();
+        expect(readDirectoryTeam()?.hasSetup).toBe(true);
+        expect(readTeam()?.hasSetup).toBe(true);
+        expect(readSourceCount()).toBe(1);
+        expect(screen.getTextContent()).toContain(row.name);
+        expect((sync as unknown as { changesCursor: string | null }).changesCursor).toBe(String(nextCursor));
+      });
+      await flushHookEffects();
+      const afterSave = requests().slice(beforeSave);
+      console.info('Mounted Team Source save and wake HTTP', operation, JSON.stringify(afterSave));
+      expect(afterSave.filter(request => request.method === 'PATCH')).toEqual([{ method: 'PATCH', path: detailPath }]);
+      const preflight = rename ? [] : [{ method: 'GET', path: detailPath }];
+      const recovery = gap ? [{ method: 'GET', path: '/v2/changes' }] : [];
+      expect(afterSave).toEqual([...preflight, { method: 'PATCH', path: detailPath }, ...recovery]);
+    } finally { releaseDirectory(); }
+  });
+
+  it('renders a qualified Source wake on a second Home without reloading either catalog', async () => {
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT', '1');
+    const focused = await addHome();
+    const secondUrl = 'https://other-shared-rows.example';
+    const secondary = await harness.addHome({ name: 'Home B', serverUrl: secondUrl, accountId: 'account-lin',
+      currentAccount: true, teamsEnabled: true, active: false });
+    const home = harness.findByServerUrl(secondUrl);
+    if (!home?.token) throw new Error('Expected the credential for Home B');
+    let secondarySocket: Socket | undefined;
+    const socketBoundary = installDisconnectedServerSocketBoundary(candidate => {
+      configureConnectedServerSocketBoundary(candidate);
+      secondarySocket = candidate;
+    }, { serverUrl: secondUrl, token: home.token });
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const id = 'same-source-id';
+    const teamId = 'team-1';
+    const path = '/v1/projects/sources';
+    const focusedRow: ProjectSourceV1 = { id, name: 'Focused Home Source', revision: 1,
+      owner: { kind: 'team', teamId }, createdByAccountId: 'account-ada', audience: [] };
+    let namedRow: ProjectSourceV1 = { ...focusedRow, name: 'Secondary Home Source', createdByAccountId: 'account-lin' };
+    const summaryPath = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, { v: 1, teamId }).path;
+    for (const [serverId, row] of [[focused, () => focusedRow], [secondary, () => namedRow]] as const) {
+      harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: teamId, hasSetup: true }) });
+      harness.answer(serverId, summaryPath, { body: { teamId, kinds: [{ kind: 'projectSources', status: 'available', count: 1 }] } });
+      harness.answer(serverId, path, { select: () => ({ body: { ok: true, sources: [row()], coverage: { complete: true, nextCursor: null } } }) });
+    }
+    try {
+      await harness.selectHomes([focused, secondary]);
+      startConcurrentSessionCacheSync();
+      const activeScreen = await renderScreen(<TeamSharedKindScreen serverId={focused} teamId={teamId} kind="projectSources" />);
+      const namedScreen = await renderScreen(<TeamSharedKindScreen serverId={secondary} teamId={teamId} kind="projectSources" />);
+      await waitForHomeGovernance(() => {
+        expect(activeScreen.getTextContent()).toContain(focusedRow.name);
+        expect(namedScreen.getTextContent()).toContain(namedRow.name);
+        expect(secondarySocket?.connected).toBe(true);
+      });
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: focused, accountId: 'account-ada' });
+      const reads = () => harness.requests.filter(request => [path, '/v1/teams/get', summaryPath, '/v2/changes'].includes(new URL(request.path, HOME_URL).pathname));
+      const before = reads().length;
+      namedRow = { ...namedRow, name: 'Renamed on Home B', revision: 2 };
+      const sourceRow: ChangeEntry = { cursor: 9, kind: 'account', entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        changedAt: NOW, hint: { projectSourceChange: { kind: 'metadata', source: { id, name: namedRow.name, revision: namedRow.revision } } } };
+      const socket = secondarySocket;
+      if (!socket) throw new Error('Expected Home B to connect');
+      const update = { id: 'secondary-source-rename', seq: 9, createdAt: NOW, body: {
+        t: 'account-change', changeKinds: ['account'],
+        entityIds: [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, `${PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1}:row:${'b'.repeat(64)}`],
+        rows: PushedAccountChangesPageV1Schema.parse({ v: 1, after: 8, page: { changes: [sourceRow], nextCursor: 9, full: false } }),
+      } };
+      await act(async () => {
+        for (const listener of socket.listenersAny()) listener('update', update);
+        for (const listener of socket.listeners('update')) listener(update);
+      });
+      await waitForHomeGovernance(() => expect(namedScreen.getTextContent()).toContain(namedRow.name));
+      await flushHookEffects();
+      expect(activeScreen.getTextContent()).toContain(focusedRow.name);
+      expect(activeScreen.getTextContent()).not.toContain(namedRow.name);
+      expect(reads().slice(before).map(request => ({ serverId: request.serverId, method: request.method, path: request.path }))).toEqual([]);
+      expect(socket.auth).toMatchObject(buildAccountChangeRowsSocketAuthV1(['account']));
+    } finally {
+      stopConcurrentSessionCacheSync();
+      socketBoundary.dispose();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([
