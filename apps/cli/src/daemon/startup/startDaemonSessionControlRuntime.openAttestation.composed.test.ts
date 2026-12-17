@@ -409,6 +409,23 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     throw new Error('Expected the capability selection');
   }
   expect(Object.keys(selection.result.facts.metadata).sort()).toEqual(['mcpSelectionRestartRequiredV1', 'mcpSelectionV1']);
+  const readHome = vi.mocked(axios.get).getMockImplementation();
+  if (!readHome) throw new Error('Expected the Home HTTP boundary');
+  try {
+    for (const { status, code, body } of [
+      { status: 401, code: 'not_authenticated', body: {} },
+      { status: 403, code: 'session_access_denied', body: { error: 'session_access_denied' } },
+    ]) {
+      vi.mocked(axios.get).mockImplementation(async (url, config) =>
+        new URL(url).pathname === `/v2/sessions/${sessionId}` && config?.headers?.Authorization === `Bearer ${credentials.token}`
+          ? { status, data: body }
+          : await readHome(url, config));
+      await expect(readSelection()).resolves.toMatchObject({ ok: false, error: {
+        code, failureCause: { phase: 'requester.capability_selection', errorCode: code, httpStatus: status },
+      } });
+    }
+  } finally { vi.mocked(axios.get).mockImplementation(readHome); }
+  expect(await readSelection()).toMatchObject({ ok: true, result: { facts: { kind: 'capability_selection' } } });
   const statusFacts = (captured: typeof desiredMcp) => ({ ...publication, requestId: 'capability-status', ownerRuntimeFacts: {
     capabilitySelectionApply: { op: 'status' as const, status: { reason: 'next_turn' }, mcp: { applied: appliedMcp, captured } } } });
   // A refusal decided for an older desired selection writes no status for the newer one.
