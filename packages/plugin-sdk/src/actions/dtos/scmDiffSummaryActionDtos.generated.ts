@@ -2,8 +2,9 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
+import type { JsonValue } from '../../identity.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_05d91050fb7cbd60, ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_2468b9bf58223a79, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_6157439ed56e57c7, ActionDtoShape_77633ed47a8d59aa, ActionDtoShape_864722e2392066e5, ActionDtoShape_8a935637951b864a, ActionDtoShape_93f289539f64fac2, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_cc15fc287481a101, ActionDtoShape_cfac68324f9038e7, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d634296942fd1e91, ActionDtoShape_d7766be84932065f, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_ed34ace4718cecfe, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_2468b9bf58223a79, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_26dd4f27ec8a32b7, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_56665c050edd69d4, ActionDtoShape_59203e6d1aa7ebf6, ActionDtoShape_77633ed47a8d59aa, ActionDtoShape_864722e2392066e5, ActionDtoShape_93f289539f64fac2, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_cc15fc287481a101, ActionDtoShape_cfac68324f9038e7, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d634296942fd1e91, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_e680026a73aa4535, ActionDtoShape_ed34ace4718cecfe, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmDiffSummaryActionInputById = {
@@ -20,7 +21,9 @@ export type ScmDiffSummaryActionInputById = {
         cwd: string;
         sessionId?: SessionTargetV1<true> | undefined;
         comparisonId?: string | undefined;
-        projection?: ActionDtoShape_8a935637951b864a;
+        projection?: undefined | ActionDtoShape_56665c050edd69d4 | {
+            kind: 'pullRequestHead';
+        };
         backendPreference?: ActionDtoShape_35743730220635d7;
         source?: ActionDtoShape_cfac68324f9038e7;
         turnId?: string | undefined;
@@ -198,12 +201,23 @@ export type ScmDiffSummaryActionResultById = {
         effectAttempted?: boolean | undefined;
     } | ActionDtoShape_cc15fc287481a101 | {
         success: true;
-        comparison: ActionDtoShape_05d91050fb7cbd60;
+        comparison: ActionDtoShape_e680026a73aa4535;
         metadata: ActionDtoShape_f3458e214d55b4a6;
         page?: ActionDtoShape_3f3b39d5e1a2a163;
+    } | {
+        success: true;
+        observation: null | {
+            kind: 'pullRequestHead';
+            locator: {
+                providerId: string;
+                repository: string;
+                number: number;
+            };
+            headOid: string & JsonValue;
+        };
     };
-    readonly "scm.diffSummary.draftPullRequest": ActionDtoShape_d7766be84932065f;
-    readonly "scm.diffSummary.generate": ActionDtoShape_d7766be84932065f;
+    readonly "scm.diffSummary.draftPullRequest": ActionDtoShape_26dd4f27ec8a32b7;
+    readonly "scm.diffSummary.generate": ActionDtoShape_26dd4f27ec8a32b7;
     readonly "scm.diffSummary.result.list": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_afaceba5a5b8fe16 | {
         success: true;
         results: {
@@ -257,18 +271,18 @@ export type ScmDiffSummaryActionResultById = {
             };
         })[];
     };
-    readonly "scm.diffSummary.commitPlan.accept": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.commitPlan.stop": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.commitPlan.includeHookChanges": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.commitPlan.cancel": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.commitPlan.recover": ActionDtoShape_6157439ed56e57c7;
+    readonly "scm.diffSummary.commitPlan.accept": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.commitPlan.stop": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.commitPlan.includeHookChanges": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.commitPlan.cancel": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.commitPlan.recover": ActionDtoShape_59203e6d1aa7ebf6;
     readonly "scm.diffSummary.reviewed.mark": ActionDtoShape_f7052c96eb7a4dca;
     readonly "scm.diffSummary.reviewed.unmark": ActionDtoShape_f7052c96eb7a4dca;
-    readonly "scm.diffSummary.result.read": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.result.edit": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.result.undo": ActionDtoShape_6157439ed56e57c7;
+    readonly "scm.diffSummary.result.read": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.result.edit": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.result.undo": ActionDtoShape_59203e6d1aa7ebf6;
     readonly "scm.diffSummary.result.delete": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_afaceba5a5b8fe16 | ActionDtoShape_a111c55e93b2fe12;
-    readonly "scm.diffSummary.refine": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.addOutputs": ActionDtoShape_6157439ed56e57c7;
-    readonly "scm.diffSummary.discuss": ActionDtoShape_6157439ed56e57c7;
+    readonly "scm.diffSummary.refine": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.addOutputs": ActionDtoShape_59203e6d1aa7ebf6;
+    readonly "scm.diffSummary.discuss": ActionDtoShape_59203e6d1aa7ebf6;
 };
