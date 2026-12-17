@@ -2,7 +2,6 @@ import { getArtifactTeamResourceStoredKindsV1,
     type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
@@ -181,25 +180,6 @@ export async function resolveTeamArtifactScopeInTx(tx: Tx, input: TeamArtifactQu
 }
 
 export type TeamArtifactScope = Extract<Awaited<ReturnType<typeof resolveTeamArtifactScopeInTx>>, { ok: true }>;
-
-/** Review applies metadata, space and triage filters in its Prisma query before it pages. */
-export async function resolveTeamArtifactQueryInTx(tx: Tx, input: TeamArtifactQuery & Readonly<{
-    teamResourceKind: 'reviews'; selectedArtifactIds?: readonly string[]; fixedBindings: number;
-}>): Promise<Readonly<{ ok: true; received: readonly Prisma.ArtifactWhereInput[] }> | QueryFailure> {
-    const scope = await resolveTeamArtifactScopeInTx(tx, input);
-    if (!scope.ok) return scope;
-    const { sql: runtime, identifier: id, mysql } = storageSql();
-    const sql = runtime.sql;
-    const rows = await tx.$queryRaw<Array<{ artifactId: string }>>(sql`SELECT DISTINCT a.${id('id')} AS ${id('artifactId')}
-        FROM ${id('Artifact')} a JOIN (${scope.candidates}) candidates ON candidates.${id('artifactId')} = a.${id('id')}
-        WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
-            ${scope.bucket === undefined ? runtime.empty : sql`AND ${scope.bucket}`}`);
-    const selected = input.selectedArtifactIds === undefined ? null : new Set(input.selectedArtifactIds);
-    const artifactIds = rows.flatMap(row => !selected || selected.has(row.artifactId) ? [row.artifactId] : []);
-    const chunks = portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: input.fixedBindings });
-    const received = chunks.map(chunk => ({ id: { in: [...chunk] } }));
-    return { ok: true, received };
-}
 
 type TeamArtifactPagePosition = Readonly<{ id: string; updatedAt: Date; sharingScope: ResourceTeamShareScopeV1 | undefined }>;
 

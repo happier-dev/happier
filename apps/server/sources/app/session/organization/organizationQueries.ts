@@ -1037,8 +1037,8 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
 }
 
 /** The caller composes this personal predicate with grant admission before taking a page. */
-export function createArtifactResourceSpaceMembershipWhere({ accountId, spaceId }: Readonly<{ accountId: string; spaceId: string }>): Prisma.ArtifactWhereInput {
-    return { resourceSpaceMemberships: { some: { accountId, spaceId, resourceKind: 'artifact' } } };
+export function createArtifactResourceSpaceMembershipWhere({ accountId, spaceId }: Readonly<{ accountId: string; spaceId: string }>) {
+    return { resourceSpaceMemberships: { some: { accountId, spaceId, resourceKind: 'artifact' } } } satisfies Prisma.ArtifactWhereInput;
 }
 
 /** Read only the demanded Space's accessible opaque ids; personal organization never admits access. */

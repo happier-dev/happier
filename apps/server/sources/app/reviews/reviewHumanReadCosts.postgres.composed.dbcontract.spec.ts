@@ -18,7 +18,6 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
@@ -303,9 +302,9 @@ it('bounds My work request-state reads by its admitted candidate page on Postgre
     const measured = await readMeasured();
     console.info('[review-my-work-page]', { baseline: baseline.joins, measured: measured.joins, statements: measured.statements });
     expect(measured).toEqual(baseline);
-    expect(measured.joins).toHaveLength(2);
+    expect(measured.joins).toHaveLength(1);
     expect(measured.statements).toBe(measured.joins.length);
-    expect(measured.joins.every(join => join.rows === 4)).toBe(true);
+    expect(measured.joins[0]?.rows).toBe(2);
     expect(measured.page.items.map(item => item.reviewId)).toEqual([newerOpen]);
     expect(measured.page.items[0]?.needsYou.requestedVerdict).toBe(true);
     expect(measured.page.cursor).not.toBeNull();
@@ -326,7 +325,7 @@ it('bounds My work request-state reads by its admitted candidate page on Postgre
     expect(peerPage.page.cursor).toBeNull();
 });
 
-it('scans 1k and 10k settled My work requests in larger windows without skipping Reviews tied at the boundary', async () => {
+it('bounds sparse and empty My work reads across 1k and 10k tied settled requests', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
     const projectSourceId = randomUUID();
@@ -354,8 +353,22 @@ it('scans 1k and 10k settled My work requests in larger windows without skipping
         }
     };
     await seed(open, false);
-    const limit = 50;
-    const window = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+    const counts: Record<'sparse' | 'empty', { statements: number; requestStatements: number }[]> = { sparse: [], empty: [] };
+    const readMeasured = async (settled: number, outcome: keyof typeof counts) => {
+        statements.length = 0;
+        const startedAt = performance.now();
+        const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+            headers: { authorization: `Bearer ${token}` }, payload: { scope: 'myWork', limit: 50, projectSourceId } });
+        const cost = {
+            statements: statements.length,
+            requestStatements: statements.filter(query => query.includes('"ReviewRequestedReviewerAccount"')).length,
+        };
+        counts[outcome].push(cost);
+        console.info('[review-my-work-settled]', { settled, outcome, ...cost,
+            elapsedMs: Math.round(performance.now() - startedAt), bytes: Buffer.byteLength(response.body), status: response.statusCode });
+        expect(response.statusCode, response.body).toBe(200);
+        return ReviewListResponseV1Schema.parse(response.json());
+    };
     let settled = 0;
     for (const inventory of [1_000, 10_000]) {
         while (settled < inventory) {
@@ -363,24 +376,22 @@ it('scans 1k and 10k settled My work requests in larger windows without skipping
             await seed(ids, true);
             settled += ids.length;
         }
-        // Every tied settled ID sorts before the open IDs. At 1k the open ones begin a new window.
-        statements.length = 0;
-        const startedAt = performance.now();
-        const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
-            headers: { authorization: `Bearer ${token}` }, payload: { scope: 'myWork', limit, projectSourceId } });
-        const requestStatements = statements.filter(query => query.includes('ReviewRequestedReviewerAccount') && query.includes('caller')).length;
-        console.info('[review-my-work-settled]', { settled, statements: statements.length, requestStatements,
-            elapsedMs: Math.round(performance.now() - startedAt), status: response.statusCode });
-        expect.soft(response.statusCode, response.body).toBe(200);
-        if (response.statusCode !== 200) continue;
-        const page = ReviewListResponseV1Schema.parse(response.json());
+        // Every tied settled ID sorts before the two open IDs.
+        const page = await readMeasured(settled, 'sparse');
         expect.soft(page.items.map(row => row.reviewId)).toEqual(open);
         expect.soft(page.items.every(row => row.updatedAt === at.getTime() && row.needsYou.requestedVerdict)).toBe(true);
         expect.soft(page.cursor).toBeNull();
-        expect.soft(requestStatements, `${settled} settled in-scope requests`).toBe(
-            1 + Math.ceil((settled + open.length - (limit + 1)) / window),
-        );
+
+        await db.reviewVerdict.createMany({ data: open.map(reviewId => ({ reviewId, roundOrdinal: 1,
+            accountId: reader.id, verdict: 'approve' })) });
+        try {
+            expect.soft(await readMeasured(settled + open.length, 'empty')).toEqual({ items: [], cursor: null });
+        } finally {
+            await db.reviewVerdict.deleteMany({ where: { reviewId: { in: open }, roundOrdinal: 1, accountId: reader.id } });
+        }
     }
+    expect.soft(counts.sparse[1], 'settled inventory does not multiply reads for a sparse page').toEqual(counts.sparse[0]);
+    expect.soft(counts.empty[1], 'settled inventory does not multiply reads for an empty page').toEqual(counts.empty[0]);
 });
 
 it.each(['plain', 'e2ee'] as const)('preserves the Review list cursor refusal through the %s Account Action', async encryptionMode => {
@@ -520,12 +531,13 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
                 if (!result.ok) throw new Error('Expected authorized metadata page');
                 const page = ReviewListResponseV1Schema.parse(result.result);
                 measured.countQueries = statements.filter(query => /GROUP BY c\."review_id"/.test(query)).length;
-                measured.artifactQueries = statements.filter(query => /FROM "public"\."Artifact"/.test(query)
+                measured.artifactQueries = statements.filter(query => /FROM (?:"public"\.)?"Artifact"/.test(query)
                     && /LIMIT/.test(query)).length;
                 measured.requestQueries = statements.filter(query => query.includes('ReviewRequestedReviewerAccount') && query.includes('caller')).length;
                 measured.statements = statements.length;
                 expect(measured.countQueries).toBe(1);
-                expect(measured.requestQueries).toBe(request.scope === 'myWork' ? 1 : 0);
+                const needsRequestState = request.scope !== 'myWork' || page.items.some(item => item.reviewId === wanted[0]!.id);
+                expect(measured.requestQueries).toBe(Number(request.scope === 'myWork') + Number(needsRequestState));
                 expect(measured.candidateRows).toBeLessThanOrEqual(4 * (request.limit + 1));
                 expect(statements.some(query => /^\s*(?:INSERT|UPDATE|DELETE)\b/.test(query))).toBe(false);
                 measurements.push(measured);
@@ -663,14 +675,16 @@ it('keeps list and Inbox reads bodyless and proportional to current rounds while
                     accountId: owner.id, revision: 1, body: 'historical prose '.repeat(128) }) } })) });
             history += rounds.length;
         }
-        for (const consumer of ['list', 'Inbox'] as const) {
-            const measured = { requests: 0, verdicts: 0, bytes: 0 };
+        for (const consumer of ['list', 'attention-reader'] as const) {
+            const measured = { requestRows: 0, requestReads: 0, bytes: 0 };
             statements.length = 0;
             const restore = observePrismaRequests(db, { after: (request, rows) => {
-                const kind = request.model === 'ReviewRequestedReviewer' ? 'requests' : request.model === 'ReviewVerdict' ? 'verdicts' : null;
-                if (!kind || request.action !== 'findMany' || !Array.isArray(rows)) return;
-                measured[kind] += rows.length;
-                measured.bytes += Buffer.byteLength(JSON.stringify(rows));
+                expect(request.model).not.toBe('ReviewRequestedReviewer');
+                expect(request.model).not.toBe('ReviewVerdict');
+                if (!request.rawSql?.includes('ReviewRequestedReviewerAccount') || !request.rawSql.includes('caller') || !Array.isArray(rows)) return;
+                measured.requestReads += 1;
+                measured.requestRows += rows.length;
+                measured.bytes += Buffer.byteLength(JSON.stringify(rows, (_key, value: unknown) => typeof value === 'bigint' ? Number(value) : value));
                 for (const row of rows) expect(row).not.toHaveProperty('content');
             } });
             try {
@@ -681,11 +695,11 @@ it('keeps list and Inbox reads bodyless and proportional to current rounds while
                     expect(needsYou).toMatchObject({ roundOrdinal: currentRoundOrdinal, requestedVerdict: true, needsYou: true });
                 });
             } finally { restore(); }
-            expect(measured).toMatchObject({ requests: 1, verdicts: 0 });
+            expect(measured).toMatchObject({ requestReads: 1, requestRows: 1 });
             expect(statements.some(query => /^\s*(?:INSERT|UPDATE|DELETE)\b|"(?:Session|Machine)"/.test(query))).toBe(false);
             const sqlStatements = statements.length;
             measurements.push({ ...measured, statements: sqlStatements });
-            console.info(`[review-human-read] consumer=${consumer} history=${history} sessions=${size === 10000 ? 1000 : 0} machines=${size === 10000 ? 100 : 0} rows=${measured.requests + measured.verdicts} bytes=${measured.bytes} statements=${sqlStatements}`);
+            console.info(`[review-human-read] consumer=${consumer} history=${history} sessions=${size === 10000 ? 1000 : 0} machines=${size === 10000 ? 100 : 0} rows=${measured.requestRows} bytes=${measured.bytes} statements=${sqlStatements}`);
         }
     }
     expect(measurements.every(row => row.bytes === measurements[0]!.bytes)).toBe(true);

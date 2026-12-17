@@ -1,9 +1,11 @@
-import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
-import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import { resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import { artifactFolderAccessSqlPredicate } from '@/app/artifacts/artifactSharedFolderStorage';
+import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
-import { mergeResourceGrantArmPages } from '@/app/teams/resourceGrantAccess';
-import { resolveTeamArtifactQueryInTx } from '@/app/artifacts/artifactTeamResourceQuery';
+import { resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
+import { resolveTeamArtifactScopeInTx } from '@/app/artifacts/artifactTeamResourceQuery';
 import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organization/organizationQueries';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
@@ -11,7 +13,7 @@ import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
 import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewDetailAdmission } from './reviewAccess';
-import { readAdmittedReviewNeedsYouInTx, readCurrentReviewRequestStateInTx } from './reviewHumanService';
+import { openRequestedReviewIdsSql, readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import { type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
@@ -27,10 +29,6 @@ function dialect() {
     const identifier = (name: string) => prismaRuntime.raw(mysql ? `\`${name}\`` : `"${name}"`);
     const col = (alias: string, name: string) => sql`${prismaRuntime.raw(alias)}.${identifier(name)}`;
     return { identifier, col, mysql };
-}
-function reviewNeedsDecisionWhere(): Prisma.ReviewCommentWhereInput {
-    return { parentCommentId: null, findingIdentity: { not: null }, tombstoneJson: null, state: { notIn: [...REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1] },
-        OR: [{ reviewTriageStatus: null }, { reviewTriageStatus: { in: [...REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1] } }] };
 }
 function actionable(alias: string) {
     const { col } = dialect();
@@ -49,32 +47,69 @@ const millis = (value: Date | string | number | bigint) => value instanceof Date
     : typeof value === 'bigint' ? Number(value) : typeof value === 'number' ? value : new Date(value).getTime();
 function filters(input: ReviewListRequestV1) { const { cursor: _cursor, limit: _limit, ...rest } = input; return rest; }
 
-/** Merge admitted grant arms before projecting list rows. My work can cross settled candidates. */
+/** Admit and filter each grant arm before the keyset page. */
+async function readReviewCandidateIdsInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }, before?: Readonly<{ id: string; updatedAt: Date }>): Promise<string[]> {
+    const { sql: runtime, identifier: name, dialect: provider, mysql } = storageSql();
+    const { col } = dialect();
+    const { actorAccountId, limit, updated, needsDecision, workflowRunId, reviewIds, spaceId, spaceMembershipMode, sharedWithTeamId, scope } = input;
+    const artifactId = col('a', 'id');
+    const accountId = col('a', 'accountId');
+    const updatedAt = col('a', 'updatedAt');
+    const artifact = name('Artifact');
+    const metadata = { projectSourceId: input.projectSourceId, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
+        state: input.state, workflowId: input.workflowId, sourceSessionId: input.sourceSessionId };
+    const smart = Object.entries(metadata).flatMap(([key, value]) => value === undefined ? [] : [sql`${col('m', key)} = ${value}`]);
+    if (workflowRunId !== undefined) smart.push(sql`EXISTS (SELECT 1 FROM ${name('ReviewWorkflowRun')} w
+        WHERE ${col('w', 'reviewId')} = ${artifactId} AND (${col('w', 'runId')} = ${workflowRunId} OR ${col('w', 'composedWorkflowRunId')} = ${workflowRunId}))`);
+    if (updated?.op === 'between') smart.push(sql`${updatedAt} BETWEEN ${new Date(updated.fromMs)} AND ${new Date(updated.toMs)}`);
+    else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
+    else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);
+    if (needsDecision !== undefined) {
+        const finding = sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable('c')})`;
+        smart.push(needsDecision ? finding : sql`NOT ${finding}`);
+    }
+    let selection = smart;
+    if (spaceId !== undefined) {
+        const { some } = createArtifactResourceSpaceMembershipWhere({ accountId: actorAccountId, spaceId }).resourceSpaceMemberships;
+        const manual = sql`EXISTS (SELECT 1 FROM ${name('ResourceSpaceMembership')} s WHERE ${col('s', 'resourceId')} = ${artifactId}
+            AND ${col('s', 'accountId')} = ${some.accountId} AND ${col('s', 'spaceId')} = ${some.spaceId}
+            AND ${col('s', 'resourceKind')} = ${some.resourceKind})`;
+        selection = spaceMembershipMode === 'filter_or_manual'
+            ? smart.length ? [sql`((${runtime.join(smart, ' AND ')}) OR ${manual})`] : []
+            : [manual];
+    }
+    const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...selection];
+    if (reviewIds !== undefined) common.push(sql`${artifactId} IN (${sqlTextSetSubquery(provider, reviewIds, 'utf8mb4_unicode_ci')})`);
+    if (before) common.push(sql`(${updatedAt} < ${before.updatedAt} OR (${updatedAt} = ${before.updatedAt} AND ${artifactId} < ${before.id}))`);
+    const owned = sql`${accountId} = ${actorAccountId}`;
+    const open = scope === 'myWork' ? sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})` : undefined;
+    const take = limit + 1;
+    const page = (where: readonly ReturnType<typeof sql>[]) => sql`
+        SELECT ${artifactId} AS id, ${updatedAt} AS ${name('updatedAt')}
+        FROM ${artifact} a JOIN ${name('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${artifactId}
+        WHERE ${runtime.join([...common, ...where], ' AND ')}
+        ORDER BY ${updatedAt} DESC, ${artifactId} DESC LIMIT ${take}`;
+    let candidateQuery;
+    if (sharedWithTeamId === undefined) {
+        const received = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+        const grants = sql`${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)}`;
+        const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, sql`${artifactId} IN (${grants})`, ...(open ? [open] : [])]);
+        candidateQuery = sql`SELECT id FROM (
+            SELECT * FROM (${page([owned])}) owned_reviews
+            UNION ALL SELECT * FROM (${receivedPage}) received_reviews
+        ) admitted ORDER BY ${name('updatedAt')} DESC, id DESC LIMIT ${take}`;
+    } else {
+        const team = await resolveTeamArtifactScopeInTx(tx, { actorAccountId, sharedWithTeamId, teamResourceKind: 'reviews' });
+        if (!team.ok) throw Object.assign(new Error(team.error), { code: team.error });
+        const granted = sql`${artifactId} IN (SELECT c.${name('artifactId')} FROM (${team.candidates}) c)`;
+        candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(open ? [sql`(${owned} OR ${open})`] : [])]);
+    }
+    return (await tx.$queryRaw<{ id: string }[]>(candidateQuery)).map(row => row.id);
+}
+
 export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }): Promise<ReviewListResponseV1> {
     const { actorAccountId, ...parsed } = input;
-    const { needsDecision: _needsDecision, sharedWithTeamId: _team, cursor: _cursor,
-        limit: _limit, spaceId: _space, spaceMembershipMode: _mode, reviewIds, updated, scope, workflowRunId, ...metadata } = parsed;
-    const smart: Prisma.ArtifactWhereInput = { reviewMetadata: { is: {
-        ...metadata,
-        ...(workflowRunId === undefined ? {} : { workflowRuns: { some: {
-            OR: [{ runId: workflowRunId }, { composedWorkflowRunId: workflowRunId }],
-        } } }),
-    } },
-        ...(updated === undefined ? {} : { updatedAt: updated.op === 'between'
-            ? { gte: new Date(updated.fromMs), lte: new Date(updated.toMs) }
-            : updated.op === 'before' ? { lt: new Date(updated.atMs) } : { gt: new Date(updated.atMs) } }),
-        ...(parsed.needsDecision === undefined ? {} : { reviewComments: {
-            [parsed.needsDecision ? 'some' : 'none']: reviewNeedsDecisionWhere(),
-        } }),
-    };
-    const membership = parsed.spaceId === undefined ? null : createArtifactResourceSpaceMembershipWhere({ accountId: actorAccountId, spaceId: parsed.spaceId });
-    const selection: Prisma.ArtifactWhereInput = membership === null ? smart
-        : parsed.spaceMembershipMode === 'filter_or_manual' ? { reviewMetadata: { isNot: null }, OR: [smart, membership] }
-        : { reviewMetadata: { isNot: null }, ...membership };
     let before: Readonly<{ id: string; updatedAt: Date }> | undefined;
-    const unsharedReviewIds = reviewIds !== undefined && parsed.sharedWithTeamId === undefined
-        ? [...new Set(reviewIds)]
-        : undefined;
     if (parsed.cursor) {
         let decoded: unknown;
         try { decoded = JSON.parse(Buffer.from(parsed.cursor, 'base64url').toString('utf8')); }
@@ -87,77 +122,15 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         if (Number.isNaN(at.getTime())) throw new ReviewCommentOperationError('review_comment_invalid_filter', 'Invalid Review continuation timestamp');
         before = { id: decoded.id, updatedAt: at };
     }
-    const myWork = scope === 'myWork';
-    const selectionBindings = Object.keys(metadata).length + 2 * Number(workflowRunId !== undefined) + Number(myWork)
-        + Number(myWork && parsed.sharedWithTeamId !== undefined)
-        + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length;
-    const team = parsed.sharedWithTeamId === undefined ? null : await resolveTeamArtifactQueryInTx(tx, {
-        actorAccountId, sharedWithTeamId: parsed.sharedWithTeamId, teamResourceKind: 'reviews', selectedArtifactIds: reviewIds,
-        // The selection plus update range, keyset, space membership and Prisma paging.
-        fixedBindings: selectionBindings + 2 + 3 + 2 + 2,
-    });
-    if (team && !team.ok) throw Object.assign(new Error(team.error), { code: team.error });
-    const access = team?.ok ? { owned: null, received: team.received } : await readArtifactCandidateAccessInTx(tx, actorAccountId);
-    const currentRequests = myWork ? new Map<string, boolean>() : undefined;
-    const baseFixedBindings = selectionBindings + 20;
-    const idChunks: readonly (readonly string[] | undefined)[] = unsharedReviewIds === undefined ? [undefined]
-        : portableQueryChunks({ values: unsharedReviewIds, bindingsPerValue: 1, fixedBindings: baseFixedBindings });
-    // Apply My work inside each received arm, including ownership when the Team
-    // selection already admits that Review. The human-state owner decides request openness.
-    const eligibleRequest: Prisma.ArtifactWhereInput | undefined = myWork
-        ? { requestedReviewers: { some: { eligibleAccounts: { some: { accountId: actorAccountId } } } } }
-        : undefined;
-    const receivedMyWork = team?.ok && eligibleRequest
-        ? { OR: [{ accountId: actorAccountId }, eligibleRequest] }
-        : eligibleRequest;
-    const take = parsed.limit + 1;
+    const candidateIds = await readReviewCandidateIdsInTx(tx, input, before);
     const candidateSelect = { id: true, accountId: true, createdAt: true, updatedAt: true, reviewMetadata: true } as const;
     type Candidate = Prisma.ArtifactGetPayload<{ select: typeof candidateSelect }>;
-    const loadCandidates = async (position: typeof before, windowSize: number): Promise<Candidate[]> => {
-        const conditions: Prisma.ArtifactWhereInput[] = [selection];
-        if (position) conditions.push({ OR: [
-            { updatedAt: { lt: position.updatedAt } },
-            { updatedAt: position.updatedAt, id: { lt: position.id } },
-        ] });
-        const pages: Candidate[][] = [];
-        for (const chunk of idChunks) {
-            const chunkConditions = chunk === undefined ? conditions : [...conditions, { id: { in: [...chunk] } }];
-            const received = artifactReceivedCandidateArms(access, actorAccountId,
-                baseFixedBindings + (chunk?.length ?? 0));
-            const arms = [...(access.owned ? [[access.owned]] : []),
-                ...received.map(arm => receivedMyWork ? [arm, receivedMyWork] : [arm])];
-            for (const arm of arms) {
-                pages.push(await tx.artifact.findMany({
-                    where: { ...artifactVisibleWhere, AND: [...chunkConditions, ...arm] },
-                    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: windowSize, select: candidateSelect,
-                }));
-            }
-        }
-        return mergeResourceGrantArmPages(pages,
-            (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id.localeCompare(left.id), windowSize);
-    };
-    const accepted: Candidate[] = [];
-    let windowSize = take;
-    while (accepted.length < take) {
-        const candidates = await loadCandidates(before, windowSize);
-        if (!currentRequests) {
-            accepted.push(...candidates);
-            break;
-        }
-        const states = await readCurrentReviewRequestStateInTx(tx, actorAccountId, candidates.map(row => row.id));
-        for (const row of candidates) {
-            const state = states.get(row.id);
-            if (row.accountId !== actorAccountId && state !== true) continue;
-            if (state !== undefined) currentRequests.set(row.id, state);
-            accepted.push(row);
-            if (accepted.length === take) break;
-        }
-        if (candidates.length < windowSize) break;
-        // The next candidate window continues from the source, including rejected rows.
-        // The public cursor below still continues from the last returned Review.
-        before = candidates.at(-1);
-        windowSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+    const candidates = new Map<string, Candidate>();
+    for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1 })) {
+        const rows = await tx.artifact.findMany({ where: { id: { in: [...ids] } }, select: candidateSelect });
+        for (const row of rows) candidates.set(row.id, row);
     }
+    const accepted = candidateIds.map(id => candidates.get(id)!);
     const rows = accepted.map(row => {
         const { artifactId: _artifactId, ...metadata } = row.reviewMetadata!;
         return { ...metadata, reviewId: row.id, ownerAccountId: row.accountId, createdAt: row.createdAt, updatedAt: row.updatedAt };
@@ -165,6 +138,8 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     const page = rows.slice(0, parsed.limit);
     if (page.length === 0) return { items: [], cursor: null };
     const sharedIds = page.filter(row => row.ownerAccountId !== actorAccountId).map(row => row.reviewId);
+    // A received My work row could only enter this page through an open request.
+    const currentRequests = parsed.scope === 'myWork' ? new Map<string, boolean>(sharedIds.map(id => [id, true])) : undefined;
     const reviewIdsOnPage = page.map(row => row.reviewId);
     const byId = await readAdmittedReviewCountsInTx(tx, reviewIdsOnPage);
     const firstWorkflowRuns = new Map((await tx.reviewWorkflowRun.findMany({

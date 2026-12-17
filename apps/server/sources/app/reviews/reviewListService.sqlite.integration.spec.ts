@@ -9,6 +9,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -18,12 +19,36 @@ import { createReviewCommentOperations } from './comments/operations';
 import { createSqlReviewCommentStore } from './comments/store';
 import { registerReviewReadRoutes } from './readRoutes';
 
+type ExplainNode = Readonly<{
+    'Relation Name'?: string;
+    'Actual Rows': number;
+    'Actual Loops': number;
+    'Rows Removed by Filter'?: number;
+    Plans?: readonly ExplainNode[];
+}>;
+
+function artifactRowsVisited(plan: ExplainNode): number {
+    const here = plan['Relation Name'] === 'Artifact'
+        ? (plan['Actual Rows'] + (plan['Rows Removed by Filter'] ?? 0)) * plan['Actual Loops'] : 0;
+    return here + (plan.Plans ?? []).reduce((rows, node) => rows + artifactRowsVisited(node), 0);
+}
+
 describe('Review metadata demand', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
-    beforeAll(async () => { harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-review-list-', initAuth: true }); }, 180_000);
+    let candidateStatements: DriverStatement[] | undefined;
+    beforeAll(async () => {
+        harness = await createDatabaseIntegrationHarness({
+            tempDirPrefix: 'happier-review-list-', initAuth: true,
+            onPostgresStatement: statement => {
+                if (statement.query.includes('"Artifact"') && /ORDER BY[\s\S]+"updatedAt"[\s\S]+LIMIT\b/i.test(statement.query)) {
+                    candidateStatements?.push(statement);
+                }
+            },
+        });
+    }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('admits earlier finding links without rechecking their IDs', async () => {
+    it('pages admitted grants and earlier finding links without loading unrelated Reviews', async () => {
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Accessible Review candidates' } });
@@ -87,7 +112,7 @@ describe('Review metadata demand', () => {
                 const exactIdReads: number[] = [];
                 const stop = observePrismaRequests(db, { after: ({ model, action, args, rawSql }, result) => {
                     if (!Array.isArray(result)) return;
-                    if ((model === 'Artifact' && action === 'findMany' && JSON.stringify(args).includes('"reviewMetadata":true'))
+                    if ((model === 'Artifact' && action === 'findMany' && args && typeof args === 'object' && 'orderBy' in args)
                         || (rawSql?.includes('ReviewMetadata') && /ORDER BY[\s\S]+LIMIT/i.test(rawSql))) candidateRequests.push(result.length);
                     if (rawSql && /SELECT\s+a\."id"\s+FROM\s+"Artifact"\s+a\s+WHERE\s+a\."id"\s+IN/i.test(rawSql)) exactIdReads.push(result.length);
                 } });
@@ -106,6 +131,43 @@ describe('Review metadata demand', () => {
             const secondPage = ReviewListResponseV1Schema.parse(second.body);
             expect(secondPage.items.map(item => item.reviewId)).toEqual([teamOnly, direct, owned].map(item => item.reviewId));
             expect(secondPage.cursor).toBeNull();
+            const candidatePlans: Readonly<{ scale: number; filtered: boolean; rows: number; statements: number | undefined; bytes: number }>[] = [];
+            if (process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
+                for (const [from, to] of [[0, 1000], [1000, 10000]] as const) {
+                    for (let offset = from; offset < to; offset += 200) {
+                        const inventory = Array.from({ length: Math.min(200, to - offset) }, (_, index) => {
+                            const position = offset + index;
+                            return { id: randomUUID(), at: new Date(30_000 + position), matchesProject: position % 2 === 0 };
+                        });
+                        await db.artifact.createMany({ data: inventory.map(row => ({ id: row.id, accountId: owner.id, kind,
+                            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                            createdAt: row.at, updatedAt: row.at })) });
+                        await db.reviewMetadata.createMany({ data: inventory.map(row => ({ artifactId: row.id,
+                            projectSourceId: row.matchesProject ? projectSourceId : 'other-project', subjectKind: 'comparison',
+                            sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: row.at })) });
+                    }
+                    await db.$executeRawUnsafe('ANALYZE');
+                    for (const filter of [{ projectSourceId }, {}]) {
+                        const statements: DriverStatement[] = [];
+                        candidateStatements = statements;
+                        let page: Awaited<ReturnType<typeof read>>;
+                        try { page = await read('/v1/reviews/list', { ...filter, limit: 3 }); }
+                        finally { candidateStatements = undefined; }
+                        expect(ReviewListResponseV1Schema.parse(page.body).items.map(row => row.reviewId))
+                            .toEqual([selected, inherited, groupOnly].map(row => row.reviewId));
+                        expect(statements).toHaveLength(page.candidateRequests.length);
+                        let rows = 0;
+                        for (const statement of statements) {
+                            const [explain] = await db.$queryRawUnsafe<{ 'QUERY PLAN': [{ Plan: ExplainNode }] }[]>(
+                                `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement.query}`, ...statement.params);
+                            rows += artifactRowsVisited(explain!['QUERY PLAN'][0].Plan);
+                        }
+                        const costs = { scale: to, filtered: Boolean(filter.projectSourceId), rows, statements: page.sql, bytes: page.bytes };
+                        candidatePlans.push(costs);
+                        console.info('[review-access-plan-cost]', JSON.stringify(costs));
+                    }
+                }
+            }
             await make(6, { folderOnly: true, unclassified: true });
             const path = '/v1/reviews/history/list';
             const earlier = await read(path, { reviewId: selected.reviewId, findingIdentity });
@@ -115,6 +177,17 @@ describe('Review metadata demand', () => {
             console.info('[review-access-cost]', JSON.stringify({ first: first.candidateRequests, second: second.candidateRequests,
                 listSql: [first.sql, second.sql], listBytes: [first.bytes, second.bytes], historySql: earlier.sql, earlierIdReads: earlier.exactIdReads, seenBeforeBytes: earlier.bytes }));
             expect(earlier.exactIdReads, 'only the independently addressed Review needs an exact-ID check').toEqual([1]);
+            expect(first.candidateRequests).toHaveLength(1);
+            expect(second.candidateRequests).toHaveLength(1);
+            expect(first.candidateRequests[0]).toBeLessThanOrEqual(firstPage.items.length + 1);
+            expect(second.candidateRequests[0]).toBeLessThanOrEqual(secondPage.items.length);
+            for (const filtered of [false, true]) {
+                const [small, large] = candidatePlans.filter(row => row.filtered === filtered);
+                if (!small || !large) continue;
+                expect(large.bytes).toBe(small.bytes);
+                expect(large.statements).toBe(small.statements);
+                expect(large.rows).toBeLessThanOrEqual(small.rows);
+            }
         } finally { await app.close(); }
     });
 
@@ -146,6 +219,8 @@ describe('Review metadata demand', () => {
         await request(separate, [reader.id, peer.id]);
         await submit(separate);
         await request(separate, [reader.id]);
+        await db.artifactGrant.create({ data: { artifactId: separate, principalKind: 'account', accountId: peer.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
         const settled = await make(3);
         await request(settled, [reader.id, peer.id]);
         await submit(settled);
@@ -166,10 +241,12 @@ describe('Review metadata demand', () => {
         registerReviewReadRoutes(app);
         try {
             const token = await auth.createToken(reader.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
-            const inject = (payload: object) => app.inject({ method: 'POST', url: '/v1/reviews/list',
-                headers: { authorization: `Bearer ${token}` }, payload });
-            const read = async (payload: object) => {
-                const response = await inject(payload);
+            const peerToken = await auth.createToken(peer.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const inject = (payload: object, bearer = token) => app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${bearer}` }, payload });
+            const read = async (payload: object, bearer = token) => {
+                const response = await inject(payload, bearer);
                 expect(response.statusCode, response.body).toBe(200);
                 return ReviewListResponseV1Schema.parse(response.json());
             };
@@ -206,6 +283,24 @@ describe('Review metadata demand', () => {
             const third = await read({ ...input, cursor: second.cursor });
             expect(third.items.map(row => row.reviewId)).toEqual([owned]);
             expect(third.cursor).toBeNull();
+
+            const attentionReads: string[] = [];
+            const stop = observePrismaRequests(db, { before: ({ model, action, rawSql }) => {
+                if (action === 'findMany' && (model === 'ReviewRequestedReviewer' || model === 'ReviewVerdict')) {
+                    attentionReads.push(model);
+                } else if (rawSql?.includes('ReviewRequestedReviewerAccount') && rawSql.includes('caller')) {
+                    attentionReads.push('request-state');
+                }
+            } });
+            let peerPage: Awaited<ReturnType<typeof read>>;
+            try { peerPage = await read({ projectSourceId, limit: 10 }, peerToken); }
+            finally { stop(); }
+            expect(peerPage.items.map(item => item.reviewId)).toEqual([separate]);
+            expect(peerPage.items[0]?.needsYou).toMatchObject({ requestedVerdict: false, needsYou: false });
+            expect(ordinary.items.find(row => row.reviewId === separate)?.needsYou).toEqual(second.items[0]?.needsYou);
+            expect((await read({ ...input, limit: 10 }, peerToken)).items).toEqual([]);
+            console.info('[review-collective-attention-cost]', { reads: attentionReads });
+            expect(attentionReads).toEqual(['request-state']);
         } finally {
             await app.close();
         }

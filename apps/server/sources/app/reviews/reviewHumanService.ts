@@ -1,7 +1,6 @@
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import {
     projectReviewNeedsYouV1,
-    projectReviewRequestStateV1,
     ReviewVerdictContentV1Schema,
     type ReviewHumanStateV1,
     type ReviewNeedsYouV1,
@@ -101,49 +100,42 @@ type HumanReadInput = Readonly<{
     currentRequests?: ReadonlyMap<string, boolean>;
 }>;
 
-/** Review human-state selection for ordered lists. Each request settles independently. */
-export async function readCurrentReviewRequestStateInTx(tx: Tx, actorAccountId: string,
-    reviewIds: readonly string[]): Promise<ReadonlyMap<string, boolean>> {
-    if (reviewIds.length === 0) return new Map();
+/** Current-round request state. A verdict settles only the requests whose admitted Accounts include its author. */
+function currentReviewRequestStatesSql(actorAccountId: string, reviewIds?: readonly string[]) {
     const { sql: runtime, identifier: name } = storageSql();
     const sql = runtime.sql;
     const review = name('reviewId');
     const round = name('roundOrdinal');
     const request = name('requestId');
     const account = name('accountId');
+    return sql`
+        SELECT r.${review} AS ${review}, MAX(CASE WHEN NOT EXISTS (
+            SELECT 1 FROM ${name('ReviewRequestedReviewerAccount')} eligible
+            JOIN ${name('ReviewVerdict')} v ON v.${review} = r.${review}
+               AND v.${round} = r.${round} AND v.${account} = eligible.${account}
+            WHERE eligible.${request} = r.id
+        ) THEN 1 ELSE 0 END) AS ${name('isOpen')}
+        FROM ${name('ReviewRequestedReviewerAccount')} caller
+        JOIN ${name('ReviewRequestedReviewer')} r ON r.id = caller.${request}
+        JOIN ${name('ReviewMetadata')} m ON m.${name('artifactId')} = r.${review} AND m.${name('currentRoundOrdinal')} = r.${round}
+        WHERE caller.${account} = ${actorAccountId}
+            ${reviewIds === undefined ? runtime.empty : sql`AND r.${review} IN (${runtime.join(reviewIds)})`}
+        GROUP BY r.${review}`;
+}
+
+/** A structural selection predicate, composed with Artifact access and the list keyset. */
+export function openRequestedReviewIdsSql(actorAccountId: string) {
+    const { sql, identifier: name } = storageSql();
+    return sql.sql`SELECT r.${name('reviewId')} FROM (${currentReviewRequestStatesSql(actorAccountId)}) r WHERE r.${name('isOpen')} = 1`;
+}
+
+/** Project only the admitted rows whose request state is still unknown. */
+async function readCurrentReviewRequestStateInTx(tx: Tx, actorAccountId: string,
+    reviewIds: readonly string[]): Promise<ReadonlyMap<string, boolean>> {
     const result = new Map<string, boolean>();
     for (const chunk of portableQueryChunks({ values: reviewIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.$queryRaw<{
-            reviewId: string; roundOrdinal: number; requestId: string; accountId: string; submittedBy: string | null;
-        }[]>(sql`
-            SELECT r.${review} AS ${review}, r.${round} AS ${round}, r.id AS ${request},
-                eligible.${account} AS ${account}, v.${account} AS ${name('submittedBy')}
-            FROM ${name('ReviewRequestedReviewerAccount')} caller
-            JOIN ${name('ReviewRequestedReviewer')} r ON r.id = caller.${request}
-            JOIN ${name('ReviewMetadata')} m ON m.${name('artifactId')} = r.${review} AND m.${name('currentRoundOrdinal')} = r.${round}
-            JOIN ${name('ReviewRequestedReviewerAccount')} eligible ON eligible.${request} = r.id
-            LEFT JOIN ${name('ReviewVerdict')} v ON v.${review} = r.${review}
-                AND v.${round} = r.${round} AND v.${account} = eligible.${account}
-            WHERE r.${review} IN (${runtime.join(chunk)}) AND caller.${account} = ${actorAccountId}
-        `);
-        for (const [reviewId, members] of groupByReview(rows)) {
-            const roundOrdinal = members[0]!.roundOrdinal;
-            const byRequest = new Map<string, string[]>();
-            const submitted = new Set<string>();
-            for (const member of members) {
-                const prior = byRequest.get(member.requestId);
-                if (prior) prior.push(member.accountId);
-                else byRequest.set(member.requestId, [member.accountId]);
-                if (member.submittedBy !== null) submitted.add(member.submittedBy);
-            }
-            const state = projectReviewRequestStateV1({
-                actorAccountId,
-                roundOrdinal,
-                requests: [...byRequest.values()].map(eligibleAccountIds => ({ roundOrdinal, eligibleAccountIds })),
-                verdicts: [...submitted].map(accountId => ({ roundOrdinal, accountId })),
-            });
-            if (state.eligible) result.set(reviewId, state.open);
-        }
+        const rows = await tx.$queryRaw<{ reviewId: string; isOpen: number | bigint }[]>(currentReviewRequestStatesSql(actorAccountId, chunk));
+        for (const row of rows) result.set(row.reviewId, Number(row.isOpen) === 1);
     }
     return result;
 }
@@ -247,53 +239,22 @@ export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInp
     const result = new Map<string, ReviewNeedsYouV1>();
     if (input.reviews.length === 0) return result;
     const counts = input.facts === undefined ? await readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
-    // The caller Account plus Prisma's implicit LIMIT and OFFSET also consume bindings.
-    for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 2, fixedBindings: 3 })) {
+    const requestStates = await readCurrentReviewRequestStateInTx(tx, input.actorAccountId,
+        input.reviews.filter(access => !input.currentRequests?.has(access.reviewId)).map(access => access.reviewId));
+    for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 1 })) {
         const metadataRows = input.facts === undefined
             ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: accesses.map(access => access.reviewId) } },
                 select: { artifactId: true, currentRoundOrdinal: true } })
             : accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }));
-        const currentRequests = input.currentRequests;
-        if (currentRequests !== undefined) {
-            const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
-            for (const access of accesses) {
-                const metadata = metadataById.get(access.reviewId);
-                if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
-                const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
-                result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
-                    roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: access.level !== 'view', pendingDecisionCount,
-                    requestState: { eligible: currentRequests.has(access.reviewId), open: currentRequests.get(access.reviewId) === true },
-                }));
-            }
-            continue;
-        }
-        const currentRounds = metadataRows.map(row => ({ reviewId: row.artifactId, roundOrdinal: row.currentRoundOrdinal }));
-        const requestRows = currentRounds.length === 0 ? [] : await tx.reviewRequestedReviewer.findMany({
-            where: { OR: currentRounds, eligibleAccounts: { some: { accountId: input.actorAccountId } } },
-            select: { reviewId: true, roundOrdinal: true, eligibleAccounts: { select: { accountId: true } } },
-        });
         const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
-        const requestsById = groupByReview(requestRows);
-        // Verdicts only affect requestedVerdict when the caller is eligible on at least one current-round request.
-        const requestedRounds = [...requestsById.keys()].map(reviewId => ({
-            reviewId, roundOrdinal: metadataById.get(reviewId)!.currentRoundOrdinal,
-        }));
-        const verdictRows = requestedRounds.length === 0 ? [] : await tx.reviewVerdict.findMany({
-            where: requestedRounds.length === 1 ? requestedRounds[0] : { OR: requestedRounds },
-            select: { reviewId: true, accountId: true, roundOrdinal: true },
-        });
-        const verdictsById = groupByReview(verdictRows);
         for (const access of accesses) {
             const metadata = metadataById.get(access.reviewId);
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
             const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
+            const open = input.currentRequests?.get(access.reviewId) ?? requestStates.get(access.reviewId);
             result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
-                roundOrdinal: metadata.currentRoundOrdinal, actorAccountId: input.actorAccountId,
-                canRead: true, canDecide: access.level !== 'view',
-                pendingDecisionCount,
-                requests: (requestsById.get(access.reviewId) ?? []).map(row => ({ roundOrdinal: row.roundOrdinal,
-                    eligibleAccountIds: row.eligibleAccounts.map(account => account.accountId) })),
-                verdicts: verdictsById.get(access.reviewId) ?? [],
+                roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: access.level !== 'view', pendingDecisionCount,
+                requestState: { eligible: open !== undefined, open: open === true },
             }));
         }
     }
