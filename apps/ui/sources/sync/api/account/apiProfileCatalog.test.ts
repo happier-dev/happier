@@ -246,7 +246,7 @@ describe('Profile catalog captured Account transport', () => {
             profileRequests.length = 0;
             artifactRequests.length = 0;
             const result = await withProfileAccount(scope, undefined, context => createUiProfileActionExecuteV1(context)({
-                actionId: 'launch_profiles.save', input: { profile: { ...profile, updatedAt: 2 }, expectedRevision: 2,
+                actionId: 'launch_profiles.save', input: { id: profile.id, profile: { ...profile, updatedAt: 2 }, expectedRevision: 2,
                     secretBindings: { TEST_API_KEY: null } },
             }, {}));
             expect(result).toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 3 } });
@@ -267,7 +267,7 @@ describe('Profile catalog captured Account transport', () => {
 
             profileRequests.length = 0;
             const again = await withProfileAccount(scope, undefined, context => createUiProfileActionExecuteV1(context)({
-                actionId: 'launch_profiles.save', input: { profile: { ...profile, updatedAt: 3 }, expectedRevision: 3,
+                actionId: 'launch_profiles.save', input: { id: profile.id, profile: { ...profile, updatedAt: 3 }, expectedRevision: 3,
                     secretBindings: { TEST_OTHER_KEY: null } },
             }, {}));
             expect(again).toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 4 } });
