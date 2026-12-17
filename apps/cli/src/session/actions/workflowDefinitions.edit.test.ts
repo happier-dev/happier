@@ -154,7 +154,7 @@ describe('workflow.definition.edit through the real Action and Artifact owners',
     const rename = { definitionId, expectedRevision, ops: [{ kind: 'set_block_name', blockId: 'list', name: 'List starters' }] };
     const original = structuredClone(saved());
     await expect(executor.execute('workflow.definition.edit', rename, context)).resolves.toMatchObject({ ok: false,
-      errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'caller_agent_unavailable' } });
+      errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'engine_unavailable' } });
     expect(saved()).toEqual(original);
     expect(http.post).not.toHaveBeenCalled();
     selectionAvailable = true;

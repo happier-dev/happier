@@ -43,6 +43,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   metadata: Readonly<Record<string, unknown>> | null;
   appliedChildSelection?: ExecutionRunAppliedParentSelection;
   directParentCustody?: true;
+  /** Fresh, unrelated child Start consumes caller identity for Role defaults. */
+  useCallerAgentForRoles?: true;
   /** Workflow daemon birth only: resolved child engine, never origin readback. */
   workflowStepRoleDefaultEngine?: RoleEngineV1;
   starterDepth: number | undefined;
@@ -76,7 +78,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   const applied = !workflowRun && input.appliedChildSelection?.status === 'applied' ? input.appliedChildSelection : undefined;
   const { modelSelection: model, defaultEngine: engineBaseline } = readCliSessionEngineBaselineV1({ backendTarget: input.backendTarget,
     appliedChildSelection: applied });
-  const defaultEngine = applied || workflowRun ? engineBaseline : input.workflowStepRoleDefaultEngine;
+  const defaultEngine = applied || workflowRun || input.useCallerAgentForRoles ? engineBaseline : input.workflowStepRoleDefaultEngine;
   // Workflow materialization needs the applied source. Generic child configuration
   // leaves custody to the attached launch owner.
   let appliedTeamModelSelection: AgentStartContextV1['baseline']['appliedTeamModelSelection'];
@@ -105,7 +107,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     // Check completeness before availability filtering can hide an unfrozen
     // Role. Pending metadata or an implicit engine cannot fill that gap.
     if (!defaultEngine && Object.values(resolveRolesSnapshotV1(roleInputs)).some(role => !role.engine)) {
-      return refuse('caller_agent_unavailable');
+      return refuse('engine_unavailable');
     }
     Object.assign(roles, resolveRolesSnapshotV1({ ...roleInputs,
       availableAgentTargetKeys: input.availableAgentTargetKeys,

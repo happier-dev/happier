@@ -2473,9 +2473,15 @@ export type ActionExecutorDeps = Readonly<{
    * Account work policy. An explicit Run choice is forwarded only when no
    * child consumes a Role snapshot. An attached Run can carry a known direct
    * custody refusal to concrete child selection without an applied baseline.
+   * A fresh, Role-free Session Start may specify its own Agent target.
    */
   resolveAgentStartContext?: (context: ActionExecutorContext,
-    options?: Readonly<{ purpose?: 'session_scope' | 'workflow_scope' | 'attached_execution_run'; readBotPause?: true; executionRunChildSelection?: ExecutionRunStartRequest['childSelection'] }>) => Promise<AgentStartContextV1 | ReturnType<typeof actionStartTargetUnavailableV1> | null>;
+    options?: Readonly<{
+      purpose?: 'session_scope' | 'workflow_scope' | 'attached_execution_run';
+      readBotPause?: true;
+      executionRunChildSelection?: ExecutionRunStartRequest['childSelection'];
+      freshSessionTarget?: AgentExecutionTargetV1;
+    }>) => Promise<AgentStartContextV1 | ReturnType<typeof actionStartTargetUnavailableV1> | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
   /**

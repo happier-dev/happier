@@ -92,7 +92,7 @@ describe('host agent-start snapshots', () => {
         agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: 'pending-provider', modelId: 'pending-model',
       }, updatedAt: 10 } }, appliedChildSelection,
     });
-    expect(context).toMatchObject({ ok: false, details: { reason: 'caller_agent_unavailable' } });
+    expect(context).toMatchObject({ ok: false, details: { reason: 'engine_unavailable' } });
   });
   it('inherits fully frozen Roles without fabricating a live baseline and refuses a newly unfrozen source', () => {
     const roles = resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(backendTarget), modelId: 'frozen-model' } });
@@ -109,7 +109,7 @@ describe('host agent-start snapshots', () => {
       status: 'ready', diagnostics: [], entries: [...input.roleSourceInventory.entries,
         { roleId: 'plugin:external.roles/new-role', role: BUILT_IN_ROLES_V1.builder,
           shared: false, viewOnly: false, migratedFromV0_2: false }],
-    } })).toMatchObject({ ok: false, details: { reason: 'caller_agent_unavailable' } });
+    } })).toMatchObject({ ok: false, details: { reason: 'engine_unavailable' } });
   });
   it('uses the explicit Workflow child engine only for unfrozen Roles without certifying origin intent', () => {
     const childEngine = { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), modelId: 'child-model' };
@@ -128,7 +128,7 @@ describe('host agent-start snapshots', () => {
     expect(context?.roles.reviewer.engine).toEqual(childEngine);
     expect(context?.roles['plugin:external.roles/unfrozen'].engine).toEqual(childEngine);
     expect(context?.baseline).toEqual({ machineId: 'machine', directory: '/repo' });
-    expect(resolveCliAgentStartContextV1(origin)).toMatchObject({ ok: false, details: { reason: 'caller_agent_unavailable' } });
+    expect(resolveCliAgentStartContextV1(origin)).toMatchObject({ ok: false, details: { reason: 'engine_unavailable' } });
   });
   it('preserves a complete frozen snapshot without borrowing current Account authority', () => {
     const frozen = { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', workspaceWrites: 'deny' as const,

@@ -2374,7 +2374,7 @@ describe('createCliActionDeps workflow boundary', () => {
         expect(transportErrors, JSON.stringify(transportErrors)).toEqual([]);
         if (miswiredSelection) {
           expect(response).toMatchObject({ ok: false, errorCode: 'target_unavailable',
-            details: { reason: 'caller_agent_unavailable' } });
+            details: { reason: 'engine_unavailable' } });
           expect(authenticatedReads).not.toContain('admit');
           return response;
         }

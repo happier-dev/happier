@@ -3146,6 +3146,209 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it('admits a fresh OpenCode Start from the hosted OpenRouter Codex caller over internal MCP', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions');
+    const { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
+    const { V2SessionByIdResponseSchema } = await import('@happier-dev/protocol/sessions/control/contract');
+    const { createDaemonSessionAccountActionExecutor } = await import('@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor');
+    const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+    const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
+    const { createSessionDaemonAuthorityFixture } = await import('@/mcp/runtime/sessionDaemonAuthority.testkit');
+    const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
+    const { createNativeAgentSessionOperations } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession');
+    const { buildSessionMetadataEnvelopeCreateFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+    const { ApiSessionClient: SessionClient } = await import('@/api/session/sessionClient');
+
+    const accountId = 'codex-start-owner';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
+    const sessionId = 'c666666666666666666666673';
+    const childId = 'c666666666666666666666674';
+    const origin = 'https://codex-agent-start.test';
+    const serverId = 'srv_runtime_catalog_fixture';
+    const machineId = 'machine-1';
+    const receiverId = 'opencode-machine';
+    const callerTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+    const directory = '/tmp/workspace';
+    const modelSelection = { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
+      agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: 'pc_deepseek', modelId: 'deepseek-flash' } };
+    const settings = accountSettingsParse({
+      actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } },
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' } },
+    });
+    const settingsProvider = createActionSettingsProvider({ accountSettings: settings });
+    const harness = runWithServerHttpBaseUrl(origin, () => createHarness(sessionId, { credentials }));
+    const accountContext = harness.opts.accountSettingsContext;
+    if (!accountContext) throw new Error('Missing caller Account settings');
+    const snapshot = { ...accountContext, settings };
+    setActiveAccountSettingsSnapshot(snapshot);
+    harness.opts.accountSettingsContext = snapshot;
+    if (!runtimeRegistryLease) throw new Error('Missing Agent inventory fixture');
+    const support = readLeasedAgentProviderRequirements({ lease: runtimeRegistryLease, agentId: 'codex' });
+    if (!support) throw new Error('Missing Codex Provider support');
+    const agentTargetKey = buildBackendTargetKeyV2(callerTarget);
+    const handoff = lateExternalProviderBindingHandoff({ connectionId: 'pc_openrouter', modelId: 'openai/gpt-5.3-codex', agentTargetKey });
+    harness.opts.backendTarget = callerTarget;
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey,
+      providerConnectionId: handoff.sessionBindingMetadata.connectionId, modelId: handoff.sessionBindingMetadata.model.id } };
+    harness.config.flavor = 'codex';
+    harness.config.policyAgentId = 'codex';
+    harness.config.pluginRuntimeRegistryLease = runtimeRegistryLease;
+    harness.config.providerBindingAdmission = 'runtime';
+    harness.config.startRuntimeBeforeFirstPrompt = true;
+    harness.session.getServerBinding = () => ({ serverId, serverUrl: origin });
+    harness.session.getWorkDepth = () => 0;
+    harness.session.getHostTurnWorkDepth = (turnId: string) => SessionClient.prototype.getHostTurnWorkDepth.call(harness.session, turnId);
+    await harness.session.updateMetadata((current: Metadata) => ({ ...current, path: directory, machineId,
+      flavor: 'codex', backendTarget: callerTarget }));
+    // Native Codex admits the input without publishing its model yet.
+    const native = createNativeAgentSessionOperations({ send: async () => ({ status: 'admitted' }),
+      watch: () => ({ dispose() {} }), dispose() {} }, sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+      cwd: directory, connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    });
+    onTestFinished(() => native.resetOrDisposeRuntime());
+    setSessionRuntimeFactory(harness.config, () => ({ operations: harness.runtime, nativeRuntime: native,
+      admittedProviderBindingHandoff: { ...handoff, sessionBindingMetadata: { ...handoff.sessionBindingMetadata,
+        runtimeBindingBasis: { ...handoff.sessionBindingMetadata.runtimeBindingBasis, agentSupport: support } } },
+    }));
+
+    let recipient = true;
+    let restricted = false;
+    const readHomeSession = () => {
+      const fields = buildSessionMetadataEnvelopeCreateFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+        credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+        // Home owns this metadata tuple. Live host publications supply the
+        // applied baseline separately, through the Role context below.
+        metadata: createTestMetadata({ path: directory, machineId, permissionMode: 'default',
+          ...(restricted ? { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } : {}) }),
+      });
+      return { session: createSessionRecordFixture({
+        id: sessionId, machineId, encryptionMode: 'plain', workDepth: 0,
+        share: recipient ? { accessLevel: 'admin', canApprovePermissions: true } : null,
+        metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+        ...(recipient ? {} : { ownerMetadata: fields.ownerMetadata }),
+      }) };
+    };
+    const restoreProjects = installEmptyProjectAccountRowsHttpBoundary();
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+      if (path !== `/v2/sessions/${sessionId}`) return { status: 404, data: {} };
+      return { status: 200, data: readHomeSession() };
+    });
+    const diagnostic = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => { restoreProjects(); diagnostic.mockRestore(); });
+
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      await params.onAfterStart?.();
+      const prompt = { text: 'Start the OpenCode Session', localId: 'codex-input', userMessageSeq: 1 };
+      params.onBeforeTurnBegin?.(prompt, null);
+      await params.runtime.sendTurnPrompt(prompt.text, { localId: prompt.localId, turnId: 'codex-turn',
+        userMessageSeq: prompt.userMessageSeq,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+      SessionClient.prototype.observeHostTurnFacts.call(harness.session, { turnId: 'codex-turn', facts: { initiator: 'user', workDepth: 0 } });
+      const host = applyRunnerMcpSessionContext(harness.session as ApiSessionClient, {});
+      const roles = host.getSessionRoleContext?.();
+      if (!roles) throw new Error('The caller host did not publish its Role context');
+
+      const target = { kind: 'machine' as const, machineId: receiverId };
+      const executionTarget = { serverId, machineId: receiverId };
+      const launch = vi.fn<NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+        type: 'success', disposition: 'created', sessionId: childId, executionTarget,
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+      }));
+      const homeAuthorization = vi.fn<NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']>>(
+        async ({ operation, sessionActionOrigin }) => {
+          expect(sessionActionOrigin).toMatchObject({ caller: { kind: 'session', sessionId }, sourceTurnId: 'codex-turn',
+            agentStartAdmission: { workDepth: 1 } });
+          const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: operation.requestId, target, input: operation.input });
+          return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-authorization', binding: {
+            accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: serverId,
+            machineId: receiverId, custodianAccountId: accountId, installationId: 'receiver-installation',
+            actionId: operation.actionId, requestId: operation.requestId, target, accountEncryptionMode: 'plain',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            sessionActionOrigin, sessionActionSource: { machineId, installationId: 'caller-installation' },
+          } }) };
+        });
+      const execute = createDaemonSessionAccountActionExecutor({
+        serverId, serverHttpBaseUrl: origin, token: credentials.token, credentials, machineId,
+        readAccountEncryptionMode: async () => 'plain', prepareExternalActionAuthorization: homeAuthorization,
+        createExecutor: getCurrentTurnWorkDepth => {
+          const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId, mode: 'plain', ctx: null,
+            serverId, serverHttpBaseUrl: origin, getCurrentSessionMetadata: () => host.getMetadataSnapshot(),
+            getCurrentSessionBackendTarget: () => host.getBackendTarget?.() ?? null, getCurrentTurnWorkDepth,
+            getSessionRoleContext: () => roles, actionsSettingsProvider: settingsProvider,
+            resolveServerFeaturesSnapshot: async () => harnessHomeFeatures });
+          return createActionExecutor({
+            actionAutomations: deps.actionAutomations,
+            resolveAgentStartContext: deps.resolveAgentStartContext,
+            readApprovalProfile: deps.readApprovalProfile,
+            readActionsSettings: settingsProvider.getActionsSettings,
+            sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'not_required' }),
+            sessionSpawnNew: launch,
+          });
+        },
+      });
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: settings,
+        execute: operation => execute(operation, { sessionId, isCurrent: async () => true }),
+      });
+      const mcp = createHappierMcpServer(host, { actionsSettingsProvider: settingsProvider });
+      const client = new Client({ name: 'internal-mcp-agent-start', version: '1' });
+      const [transport, endpoint] = InMemoryTransport.createLinkedPair();
+      try {
+        await mcp.mcp.connect(endpoint);
+        await client.connect(transport);
+        const start = async (creationKey: string) => {
+          const response = await client.callTool({ name: 'action_execute', arguments: {
+            actionId: 'session.spawn_new', input: { creationKey, executionTarget,
+              directory: { kind: 'path', path: directory }, agentTarget, modelSelection, terminal: { mode: 'plain' }, permissionMode: 'default' },
+          } });
+          const block = Array.isArray(response.content) ? response.content.find(value => value.type === 'text') : undefined;
+          if (block?.type !== 'text') throw new Error('MCP Action returned no text result');
+          return JSON.parse(block.text);
+        };
+        V2SessionByIdResponseSchema.parse(readHomeSession());
+        expect(await start('recipient')).toMatchObject({ errorCode: 'target_unavailable', details: { reason: 'session_not_owner' } });
+        expect(homeAuthorization).not.toHaveBeenCalled();
+        expect(launch).not.toHaveBeenCalled();
+
+        recipient = false;
+        V2SessionByIdResponseSchema.parse(readHomeSession());
+        const result = await start('owner');
+        expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+          reason: 'model_transition_unavailable', transitionPhase: 'before_connected_services', transitionReason: 'runtime_model_unconfirmed',
+        }));
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', sessionId: childId });
+        expect(homeAuthorization).toHaveBeenCalledOnce();
+        expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentTarget, modelSelection, manager: { sessionId },
+          workDepth: 1 }));
+
+        restricted = true;
+        V2SessionByIdResponseSchema.parse(readHomeSession());
+        const refusal = await start('restricted');
+        expect(refusal, JSON.stringify(refusal)).toMatchObject({ errorCode: 'approvals_not_supported' });
+        expect(launch).toHaveBeenCalledOnce();
+      } finally {
+        await client.close();
+        await mcp.mcp.close();
+        await daemon.close();
+      }
+    };
+    await runWithServerHttpBaseUrl(origin, () => runHostSessionRuntime(harness.opts, harness.config, harness.deps));
+  }, 30_000);
+
   it.each([
     { backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, viaGateway: false },
     { backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, viaGateway: false },

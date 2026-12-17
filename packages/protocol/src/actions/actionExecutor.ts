@@ -114,7 +114,7 @@ import { SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_
 import { REVIEW_IMPORT_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
-import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
+import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
@@ -654,6 +654,7 @@ import {
   admitSessionSpawnNewActionInputV2,
   projectSessionSpawnNewActionInputV2,
   type SessionSpawnNewActionAuthoringInputV2,
+  type SessionSpawnNewActionInputV2,
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
@@ -3866,11 +3867,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : request.childSelection === 'agentDefault');
       const attachedRoleFreeRun = roleFreeNativeRun && !explicitRunDefault && request.sessionId !== null
         && readRecord(request.target).kind !== 'detached' && request.resumeHandle === undefined;
+      const sessionSpawn = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !roleSelected
+        ? admittedInput as SessionSpawnNewActionInputV2 : undefined;
+      const freshSessionTarget = sessionSpawn?.agentTarget && readSessionSpawnConfigurationSource(sessionSpawn) !== 'retained'
+        ? sessionSpawn.agentTarget : undefined;
       const resolved = admittedWorkflowLeafStart ? ctx.agentStartContext : await resolveActionAgentStartContextV1(deps,
         { ...ctx, callerPermissionMode: caller.effectiveCallerMode }, typeof targetSessionId === 'string' ? targetSessionId : undefined,
         {
           ...(explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
+          ...(freshSessionTarget ? { freshSessionTarget } : {}),
           ...(agentStartAction && !userRoleStart ? { readBotPause: true } : {}),
         });
       if (resolved && 'ok' in resolved) return classifyExecutionRunStartPreDispatchFailure(actionId, resolved);

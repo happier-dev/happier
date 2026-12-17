@@ -40,6 +40,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'qa-owner' })).toString('base64url')}.signature`;
   const metadata = { machineId, path: '/tmp', flavor: 'codex' };
   let selectionAvailable = true;
+  let backendAvailable = true;
   let roleSourceAvailable = true;
   let botPausedAt: number | null = null;
   const readAppliedChildSelection = (): ExecutionRunAppliedParentSelection => selectionAvailable
@@ -68,7 +69,8 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   });
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId,
     mode: 'plain', ctx: null, serverId, serverHttpBaseUrl: 'https://spawn-owner.test',
-    getCurrentSessionMetadata: () => metadata, getCurrentSessionBackendTarget: () => backendTarget,
+    getCurrentSessionMetadata: () => backendAvailable ? metadata : { machineId, path: metadata.path },
+    getCurrentSessionBackendTarget: () => backendAvailable ? backendTarget : null,
     getCurrentSessionWorkDepth: () => 0, getCurrentTurnWorkDepth: id => id === 'cont6-turn-2' ? 0 : undefined,
     getSessionRoleContext: () => roles,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
@@ -126,6 +128,12 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   expect(sessionSpawnNew).not.toHaveBeenCalled();
   roleSourceAvailable = true;
   selectionAvailable = false;
+  const missingAppliedEngine = await invoke(inheritedCodexInput);
+  expect.soft(missingAppliedEngine).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+    details: { code: 'target_unavailable', reason: 'engine_unavailable' } });
+  expect(sessionSpawnNew).not.toHaveBeenCalled();
+
+  backendAvailable = false;
   await expect(invoke(inheritedCodexInput)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
     details: { code: 'target_unavailable', reason: 'caller_agent_unavailable' } });
   expect(sessionSpawnNew).not.toHaveBeenCalled();
@@ -215,7 +223,7 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
   for (const selection of [{}, { connectedServices: null }, { childSelection: 'agentDefault', roleId: 'second_opinion' }]) {
     expect(await invoke(selection)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
       details: { executionRunStart: { runCreation: 'noRunCreated',
-        refusal: { code: 'caller_agent_unavailable', phase: 'agent_start_context' } } } });
+        refusal: { code: 'engine_unavailable', phase: 'agent_start_context' } } } });
   }
   expect(executionRunStart).not.toHaveBeenCalled();
 
@@ -244,11 +252,13 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
   });
   expect(reviewed, JSON.stringify(reviewed)).toMatchObject({ ok: true, result: { results: [choiceRequired] } });
   expect(await invokeSibling('session.spawn_new', inheritedCodexInput)).toMatchObject({
-    ok: false, errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'caller_agent_unavailable' },
+    ok: false, errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'engine_unavailable' },
   });
   for (const reason of ['not_registered', 'validation_failed'] as const) {
     appliedSelection = { status: 'unavailable', reason };
-    expect(await invoke({})).toMatchObject(runParentUnavailable);
+    expect(await invoke({})).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { executionRunStart: { runCreation: 'noRunCreated',
+        refusal: { code: 'engine_unavailable', phase: 'agent_start_context' } } } });
   }
   expect(executionRunStart).not.toHaveBeenCalled();
   appliedSelection = { status: 'unavailable', reason: 'direct_custody' };

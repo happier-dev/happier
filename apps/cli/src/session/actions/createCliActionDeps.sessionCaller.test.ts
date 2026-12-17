@@ -1399,7 +1399,7 @@ describe('daemon Account Action Session caller context', () => {
       await expect(deps.resolveAgentStartContext?.({ surface: 'agent',
         actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 }, defaultSessionId: sessionId,
         callerPermissionMode: 'default' })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
-          details: { reason: 'caller_agent_unavailable' } });
+          details: { reason: 'agent_probe_failed' } });
       await expect(deps.resolveAgentStartContext?.({ surface: 'agent',
         actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 }, defaultSessionId: sessionId,
         callerPermissionMode: 'default' }, { purpose: 'session_scope' })).resolves.toMatchObject({
@@ -1567,7 +1567,7 @@ describe('daemon Account Action Session caller context', () => {
       await expect(deps.resolveAgentStartContext?.({ surface: 'agent',
         actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 }, defaultSessionId: sessionId,
         callerPermissionMode: 'default' })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
-          details: { reason: 'caller_agent_unavailable' } });
+          details: { reason: 'engine_unavailable' } });
       await expect(deps.resolveAgentStartContext?.({ surface: 'agent',
         actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 }, defaultSessionId: 'foreign-session',
         callerPermissionMode: 'default' })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
