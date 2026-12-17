@@ -54,8 +54,9 @@ test('remote source controller auth status remains reachable after a public URL 
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
 
+  // This fixture has no retained runtime. Select the checkout CLI directly.
   const result = await runNodeCapture([join(stackDir, 'bin', 'hstack.mjs'), 'stack', 'happier', fixture.stackName,
-    '--runtime=source', '--', 'auth', 'status', '--json'], {
+    '--source', '--', 'auth', 'status', '--json'], {
     cwd: stackDir,
     env: { ...fixture.baseEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_PUBLIC_SERVER_URL: publicOrigin,
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1', TSX_DISABLE_CACHE: '1' },
@@ -65,19 +66,28 @@ test('remote source controller auth status remains reachable after a public URL 
   assert.equal(status?.kind, 'auth_status', 'signed-out status must reach the CLI instead of refusing profile reconciliation');
   assert.equal(result.code, 1, 'the CLI JSON contract reports signed-out status as an expected failure');
   assert.deepEqual(status, {
-    v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated' },
+    v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated', credentialState: 'missing' },
   });
   const settings = JSON.parse(await readFile(join(fixture.stackCliHome, 'settings.json'), 'utf8'));
   assert.deepEqual(settings.servers[serverId], profile, 'auth observation must preserve retained Home authority');
 
-  const refused = await runNodeCapture([join(stackDir, 'bin', 'hstack.mjs'), 'stack', 'happier', fixture.stackName,
-    '--runtime=source', '--', 'server', 'current', '--json'], {
+  const runServerCurrent = (...flags) => runNodeCapture([join(stackDir, 'bin', 'hstack.mjs'), 'stack', 'happier', fixture.stackName,
+    '--source', '--', 'server', 'current', ...flags], {
     cwd: stackDir,
     env: { ...fixture.baseEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_PUBLIC_SERVER_URL: publicOrigin,
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1', TSX_DISABLE_CACHE: '1' },
   });
+  const refused = await runServerCurrent('--json');
   assert.equal(refused.code, 1, 'non-auth commands still require authenticated endpoint reconciliation');
-  assert.equal(refused.stdout.trim(), '', 'refused endpoint mutation must not launch the requested command');
+  assert.deepEqual(JSON.parse(refused.stdout.trim() || 'null'), {
+    v: 1, ok: false, kind: 'server_set', error: { code: 'not_authenticated' },
+  }, 'the wrapper must return the profile refusal in place of a server_current result');
+  assert.equal(refused.stderr.trim(), '');
+
+  const textRefusal = await runServerCurrent();
+  assert.equal(textRefusal.code, 1);
+  assert.equal(textRefusal.stdout.trim(), '');
+  assert.match(textRefusal.stderr, /not_authenticated/);
   const retained = JSON.parse(await readFile(join(fixture.stackCliHome, 'settings.json'), 'utf8'));
   assert.deepEqual(retained.servers[serverId], profile, 'refusal preserves the established Home descriptor');
 });

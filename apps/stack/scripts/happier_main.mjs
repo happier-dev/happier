@@ -25,6 +25,7 @@ import { projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs
 import {
   assertStackServerProfileReconciled,
   buildStackServerProfileSetArgs,
+  readStackServerProfileRefusal,
   stackOwnsServerProfile,
   deriveEnvServerIdFromUrl,
   readActiveServerUrlsFromCliSettings,
@@ -46,15 +47,16 @@ function runCliProfileReconciliation({ resolvedCli, env, cliHomeDir, internalSer
   } catch (error) {
     if (error?.code !== 'ESTACKCLIPROFILERECONCILIATION') throw error;
   }
+  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', env };
   const result =
     resolvedCli.kind === 'runtime'
-      ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...args], { windowsHide: true, stdio: 'ignore', env })
-      : spawnSync(process.execPath, ['--no-warnings', '--no-deprecation', ...resolvedCli.nodeArgs, ...args], {
-          stdio: 'ignore',
-          windowsHide: true,
-          env,
-        });
+      ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...args], options)
+      : spawnSync(process.execPath, ['--no-warnings', '--no-deprecation', ...resolvedCli.nodeArgs, ...args], options);
   if (result.error || result.status !== 0) {
+    if (!result.error) {
+      const refusal = readStackServerProfileRefusal({ exitCode: result.status, output: result.stdout });
+      if (refusal) return refusal;
+    }
     const detail = result.error instanceof Error ? result.error.message : `exit=${result.status ?? 'unknown'}`;
     throw new Error(`[happier] failed to refresh the stack-owned relay profile before launch (${detail}).`);
   }
@@ -252,16 +254,24 @@ async function main() {
   // Auth recovery supplies the evidence required to refresh a retained Home's
   // endpoints. Its current endpoint and stable scope are already selected by
   // the environment; keep the authenticated descriptor intact until then.
-  if (isStackScopedInvocation && !prefixServerSelection.hasExplicitSelection && !prefixServerSelection.isAuthCommand) {
-    runCliProfileReconciliation({ resolvedCli, env, cliHomeDir, internalServerUrl, publicServerUrl });
-  }
+  const { onlyServerId } = prefixServerSelection;
   if (
-    isStackScopedInvocation && prefixServerSelection.onlyServerId && !prefixServerSelection.isAuthCommand
-    && stackOwnsServerProfile({ homeDir: cliHomeDir, serverId: prefixServerSelection.onlyServerId, publicServerUrl })
+    isStackScopedInvocation && !prefixServerSelection.isAuthCommand
+    && (!prefixServerSelection.hasExplicitSelection || (onlyServerId
+      && stackOwnsServerProfile({ homeDir: cliHomeDir, serverId: onlyServerId, publicServerUrl })))
   ) {
-    runCliProfileReconciliation({
-      resolvedCli, env, cliHomeDir, internalServerUrl, publicServerUrl, serverId: prefixServerSelection.onlyServerId,
+    const refusal = runCliProfileReconciliation({
+      resolvedCli, env, cliHomeDir, internalServerUrl, publicServerUrl, serverId: onlyServerId ?? undefined,
     });
+    if (refusal) {
+      if (json) {
+        printResult({ json, data: refusal });
+      } else {
+        console.error(`[happier] failed to refresh the stack-owned relay profile before launch (${refusal.error.code}).`);
+      }
+      process.exitCode = 1;
+      return;
+    }
   }
   if (isStackScopedInvocation && requiresStackDaemonPreflight(forwardedArgv)) {
     await ensureStackDaemonPreflight({
