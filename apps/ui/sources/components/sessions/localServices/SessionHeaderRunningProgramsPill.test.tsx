@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import { t } from '@/text';
 
 const sessionSummaryMock = vi.fn<() => LocalServiceSessionProgramSummaryV1 | null>();
@@ -27,7 +28,7 @@ const useLiveFeedsMock = vi.fn((_: { observe?: boolean }) => ({
     refresh: vi.fn(),
     applyLauncherSnapshot: vi.fn(),
 }));
-const buildRowsMock = vi.fn(() => []);
+const buildRowsMock = vi.fn<() => readonly ServiceRow[]>(() => []);
 const onStopManagedServiceMock = vi.fn();
 const onTerminateDetectedServiceMock = vi.fn();
 const onRestartManagedServiceMock = vi.fn();
@@ -36,6 +37,12 @@ const onShowServiceTerminalMock = vi.fn();
 const onStartLauncherTargetMock = vi.fn();
 const openInBrowserMock = vi.fn();
 let mockReviewElement: React.ReactElement | null = null;
+
+type LaunchTargetFixture = Omit<ServiceRow['target'], 'machineId' | 'state' | 'confidence'> & { pid?: number };
+
+function launchTargetFixture(target: LaunchTargetFixture): ServiceRow['target'] {
+    return { machineId: 'machine-1', state: 'available', confidence: 'high', ...target };
+}
 
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -165,7 +172,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-vite', source: 'inventory_entry', actions: ['open'], pid: 4101 },
+                target: launchTargetFixture({ id: 'svc-vite', title: 'vite', source: 'inventory_entry', actions: ['open'], pid: 4101 }),
                 internal: false,
             },
         ]);
@@ -232,7 +239,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-detected', source: 'inventory_entry', actions: ['open', 'terminate_detected'] },
+                target: launchTargetFixture({ id: 'svc-detected', title: 'detected-http', source: 'inventory_entry', actions: ['open', 'terminate_detected'] }),
                 internal: false,
             },
             {
@@ -249,7 +256,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-launcher', source: 'package_script', actions: ['start'] },
+                target: launchTargetFixture({ id: 'svc-launcher', title: 'dev-script', source: 'package_script', actions: ['start'] }),
                 internal: false,
             },
             {
@@ -266,7 +273,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-managed', source: 'managed_service', actions: ['manage'] },
+                target: launchTargetFixture({ id: 'svc-managed', title: 'managed-api', source: 'managed_service', actions: ['manage'] }),
                 internal: false,
             },
         ]);
@@ -313,7 +320,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-managed-1', source: 'managed_service', actions: ['manage'] },
+                target: launchTargetFixture({ id: 'svc-managed-1', title: 'managed-api', source: 'managed_service', actions: ['manage'] }),
                 internal: false,
             },
             {
@@ -330,18 +337,25 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-detected-1', source: 'inventory_entry', actions: ['open', 'terminate_detected'],
-                    sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-detected-1' } },
+                target: launchTargetFixture({ id: 'svc-detected-1', title: 'detected-http', source: 'inventory_entry', actions: ['open', 'terminate_detected'],
+                    sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-detected-1' } }),
                 internal: false,
             },
             {
                 id: 'svc-observed',
                 scope: 'thisSession',
                 title: 'observed-http',
+                portLabel: null,
+                scheme: null,
+                host: null,
+                workspaceLabel: '/repo',
+                processLabel: null,
+                sourceLabel: 'localServices.source.detected',
                 status: 'running',
+                reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-observed', source: 'inventory_entry', actions: ['open'],
-                    sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-observed' } },
+                target: launchTargetFixture({ id: 'svc-observed', title: 'observed-http', source: 'inventory_entry', actions: ['open'],
+                    sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-observed' } }),
                 internal: false,
             },
         ]);
@@ -392,16 +406,18 @@ describe('SessionHeaderRunningProgramsPill', () => {
     it('opens the listening program before scheme detection and stops the exact Session program', async () => {
         const inventoryId = 'listener-1';
         const backgroundId = 'bg:sess-1:term-1:7711';
-        const target = { id: `inventory:${inventoryId}`, source: 'inventory_entry', actions: ['open'],
-            sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } };
-        const secondaryTarget = { id: 'inventory:listener-2', source: 'inventory_entry', actions: ['open'],
-            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-2' } };
+        const target = launchTargetFixture({ id: `inventory:${inventoryId}`, title: 'HTTP worker', source: 'inventory_entry', actions: ['open'],
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } });
+        const secondaryTarget = launchTargetFixture({ id: 'inventory:listener-2', title: 'HTTP worker auxiliary listener', source: 'inventory_entry', actions: ['open'],
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-2' } });
         buildRowsMock.mockReturnValue([{
             id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: null,
-            portLabel: ':8080', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+            portLabel: ':8080', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
+            sourceLabel: 'localServices.source.detected', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
         }, {
             id: secondaryTarget.id, scope: 'thisSession', title: 'HTTP worker auxiliary listener', status: 'running', scheme: null,
-            portLabel: ':9090', primaryAction: null, target: secondaryTarget, internal: false,
+            portLabel: ':9090', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
+            sourceLabel: 'localServices.source.detected', primaryAction: null, target: secondaryTarget, internal: false,
         }]);
         sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [8080, 9090] });
         backgroundPrograms = [{ id: backgroundId, sessionId: 'sess-1', terminalId: 'term-1', restartTerminalKey: 'web',
