@@ -50,8 +50,10 @@ export async function describeExecutionRunProtocolV2(
     const rpcCode = readRpcErrorCode(error);
     // Scope is a local transport refusal; other native/HTTP codes come only
     // from the canonical content-free diagnostic reader, never exception prose.
-    const scopeCode = error !== null && typeof error === 'object' && 'code' in error
-      && error.code === 'server_scope_mismatch' ? error.code : null;
+    const scopeCode = rpcCode === 'server_scope_mismatch'
+      ? rpcCode
+      : error !== null && typeof error === 'object' && 'code' in error
+        && error.code === 'server_scope_mismatch' ? error.code : null;
     const knownRpcCode = rpcCode && Object.values(RPC_ERROR_CODES).some(code => code === rpcCode) ? rpcCode : null;
     causeCode = scopeCode ?? knownRpcCode ?? diagnostic.errorCode;
     refusalCode = scopeCode ?? knownRpcCode ?? (causeCode === 'not_authenticated' ? causeCode : null);
