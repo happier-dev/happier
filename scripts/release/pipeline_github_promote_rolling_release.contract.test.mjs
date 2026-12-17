@@ -681,7 +681,7 @@ test('rolling promotion audits release assets without buffering their bytes in t
 
 for (const [tamper, failure] of [
   ['ALIAS', /differs from immutable source bytes:/],
-  ['SIGNATURE', /signature verification failed/],
+  ['SIGNATURE', /differs from immutable source bytes: checksums-happier-server-v1\.2\.3-preview\.4\.txt\.minisig/],
 ]) {
   test(`rolling promotion rejects staged ${tamper.toLowerCase()} tampering before changing the predecessor`, () => {
     const testFixture = fixture();
@@ -708,6 +708,37 @@ for (const [tamper, failure] of [
     }
   });
 }
+
+test('rolling promotion verifies the immutable envelope once when the draft lacks digests', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const probe = join(f.root, 'verification-count.mjs');
+  const log = join(f.root, 'verification-count');
+  // Count process launches while running the real verifier against the signed fixture.
+  writeFileSync(probe, `
+import childProcess from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const run = childProcess.execFileSync;
+childProcess.execFileSync = (command, args, options) => {
+  if (args?.[0] === 'scripts/pipeline/release/verify-artifacts.mjs') {
+    appendFileSync(${JSON.stringify(log)}, 'verify\\n');
+  }
+  return run(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+  const result = spawnSync(process.execPath, ['--import', probe, ...args()], {
+    cwd: repoRoot,
+    env: { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ''}`, HAPPIER_TEST_ASSET_DIGESTS: '0' },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(f.channelRef, 'utf8'), targetSha);
+  assert.match(readFileSync(f.log, 'utf8'), /releases\/assets\/77-/);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['verify']);
+});
 
 test('rolling promotion settles the audited draft identity without downloading published assets again', () => {
   const testFixture = fixture();
