@@ -1461,7 +1461,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(fixture.settleProjects()).rejects.toBeDefined();
     const create = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE);
     if (!create) throw new Error('Create handler is unavailable');
-    const failure = await create({ v: 1, operationId: 'startup-cause-copy', actionInput: { v: 1,
+    const failure = await Promise.resolve(create({ v: 1, operationId: 'startup-cause-copy', actionInput: { v: 1,
       sourceWorkspaceRefId: fixture.sourceRef.id, targetMachineId: fixture.targetRef.machineId,
       targetPath: fixture.targetPath, mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace',
       purpose: 'worker_clean_copy', contentPolicy: fixture.prepareInput.action.contentPolicy,
@@ -1470,7 +1470,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
         installationId: 'parent-installation', role: 'manage', encryptionMode: 'plain' },
       verifyMachineAdmissionCurrent: async () => true,
-    }).catch((error: unknown) => error);
+    })).catch((error: unknown) => error);
     expect(failure instanceof Error ? failure.message : failure).toContain('Initial native list refused');
     expect(failure).toMatchObject({ rpcErrorCode: 'peer_unavailable',
       message: expect.stringContaining('Initial native list refused'), failureCause: { errorCode: 'peer_unavailable' } });
