@@ -2781,7 +2781,11 @@ try {
   }
 });
 
-test('startLocalDaemonWithAuth preserves an existing running daemon when requested', async () => {
+// Recovery and cold-start launches pass preserveExistingRunning. A live daemon whose control
+// endpoint does not answer (busy host, still starting) is present to the lifecycle reconciler,
+// so the launch must keep it rather than stop it to start the same retained generation.
+for (const control of ['healthy', 'unreachable']) {
+test(`startLocalDaemonWithAuth preserves an existing ${control} daemon when requested`, async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-preserve-running-'));
   try {
     const cliDir = join(tmp, 'apps', 'cli');
@@ -2808,13 +2812,14 @@ const cliHomeDir = ${JSON.stringify(cliHomeDir)};
 const internalServerUrl = 'http://127.0.0.1:4301';
 const staleServerUrl = 'http://127.0.0.1:4300';
 const publicServerUrl = 'http://localhost:4301';
+const controlAnswers = ${JSON.stringify(control === 'healthy')};
 const control = http.createServer((req, res) => {
-  if (req.method === 'POST' && req.url === '/ping' && req.headers['x-happier-daemon-token'] === 'state-token') {
+  if (controlAnswers && req.method === 'POST' && req.url === '/ping' && req.headers['x-happier-daemon-token'] === 'state-token') {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ status: 'ok' }));
     return;
   }
-  res.statusCode = 401;
+  res.statusCode = controlAnswers ? 401 : 503;
   res.end();
 });
 await new Promise((resolve) => control.listen(0, '127.0.0.1', resolve));
@@ -2885,10 +2890,12 @@ try {
     assert.equal(res.code, 0, res.stdout + res.stderr);
     assert.match(res.stdout + res.stderr, /dummy-alive/);
     assert.match(res.stdout + res.stderr, /keeping existing daemon/i);
+    assert.doesNotMatch(res.stdout + res.stderr, /Stopping daemon|killed stuck daemon/);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
 });
+}
 
 test('startLocalDaemonWithAuth keeps a background-service-owned daemon when the selected webapp origin differs from the API origin', async () => {
   const scriptsDir = dirname(fileURLToPath(import.meta.url));

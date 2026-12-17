@@ -336,7 +336,11 @@ policy from the selected commit before launching services. Repo-dev follows the
 primary checkout's `origin/v0.3` reflog. Other committed stacks follow the primary
 checkout's HEAD reflog. The follower checks out the selected commit in the detached
 worktree, and Git rewrites only the changed files. When the policy inputs change, the follower also
-refreshes the generated module. The live watchers react as to an edit. The
+refreshes the generated module. The live watchers react as to an edit. A daemon
+reload replaces the running daemon only when it prepared a different source
+generation; an unchanged generation or a failed build keeps it. Daemon recovery
+starts a daemon only when none is present and keeps a live daemon whose control
+endpoint does not answer. The
 reload coordinator coalesces: one advance at a time, and commits landing meanwhile
 end in one advance to the newest commit. `stack dev <stack> --restart` first moves
 the clean worktree to the followed ref's newest commit, then prepares dependencies,

@@ -641,8 +641,11 @@ export function resolveStackDaemonStartVerifyTimeoutMs(env = process.env) {
   );
 }
 
+// A live PID, a live startup lock, or a live PID whose control endpoint does not answer.
+const LIVE_DAEMON_STATUSES = new Set(['running', 'starting', 'unreachable']);
+
 export function shouldContinueDaemonStartVerification({ state, startWrapperAlive = false } = {}) {
-  return startWrapperAlive || ['running', 'starting', 'unreachable'].includes(state?.status);
+  return startWrapperAlive || LIVE_DAEMON_STATUSES.has(state?.status);
 }
 
 export function resolveAttendedStartupTimeoutMs({ isTui, timeoutMs } = {}) {
@@ -2437,7 +2440,7 @@ export async function startLocalDaemonWithAuth({
       env: daemonEnv,
       stackName: resolvedStackName,
     });
-    const hasLiveDaemon = ['running', 'starting', 'unreachable'].includes(existingAtAdmission.status);
+    const hasLiveDaemon = LIVE_DAEMON_STATUSES.has(existingAtAdmission.status);
     const hasHealthyDaemon = existingAtAdmission.status === 'running';
     if (distCheck.degraded === true && hasHealthyDaemon) {
       console.warn(
@@ -2660,11 +2663,14 @@ export async function startLocalDaemonWithAuth({
   }
 
   const existing = preflightState ?? await checkDaemonStatePingAware(cliHomeDir, { serverUrl: internalServerUrl, env: daemonEnv });
+  // Recovery and cold-start launches only fill an absent daemon. A live daemon that
+  // did not answer its ping is present to the lifecycle reconciler; stopping it here
+  // would replace it with the same retained generation.
   if (
     preserveExistingRunning &&
     !forceRestart &&
     runtimeBacked !== true &&
-    (existing.status === 'running' || existing.status === 'starting')
+    LIVE_DAEMON_STATUSES.has(existing.status)
   ) {
     const pid = existing.pid;
     console.warn(
