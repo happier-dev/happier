@@ -371,7 +371,7 @@ it('repairs a shared mounted viewer purpose through the Account catalog without 
                     authentication: { defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', outcomeReconciliation: 'none',
                         fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }] },
                 } } } },
-            resourcesById: { metrics: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
+            resourcesById: { [buildQualifiedPluginContributionKey(consumer)]: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
                 connectedAccountPurposes: [{ purpose: 'read', serviceRefs: [service] }] } },
         });
         const projection = normalizePluginUiProjection(rawProjection);
@@ -544,7 +544,7 @@ it('admits a personal connection pin only from the current Account and refuses s
             installedPackagesById: { [surface.pluginId]: { id: surface.pluginId, displayName: 'Binding', enabled: true, occurrenceId: 'current',
                 source: { kind: 'local', locator: `/plugins/${surface.pluginId}` } } },
             familiesById: { pluginUi: { family: 'pluginUi', entriesById: { 'connection-widget': widget } } },
-            resourcesById: { metrics: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
+            resourcesById: { [buildQualifiedPluginContributionKey(consumer)]: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
                 connectedAccountPurposes: [{ purpose: 'read', serviceRefs: [selected.service] }] } },
         }));
         const descriptor = readWidgetDescriptor(projection, surface)!;

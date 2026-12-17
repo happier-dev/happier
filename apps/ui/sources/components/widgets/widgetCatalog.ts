@@ -27,7 +27,7 @@ import {
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { createPluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
-import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiResourceProjections, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     readWidgetHomeDefault,
     readWidgetTargetKind,
@@ -344,6 +344,8 @@ function describeWidgetPlacements(
             ? placement.connectedAccountPurposeBindings.map((binding) => WidgetConnectedAccountPurposeBindingV1Schema.safeParse(binding)) : [];
         const resources = Array.isArray(placement.resources)
             ? placement.resources.map(resource => PluginContributionIdentityV1Schema.safeParse(resource)) : [];
+        const declaredResources = resources.every(resource => resource.success && resource.data.pluginId === surface.pluginId)
+            ? resources.flatMap(resource => resource.success ? [resource.data] : []) : [];
         candidates.push(Object.freeze({
             sizeDeclaration: sizeDeclaration.data,
             ...(publicPresentation.success ? { publicPresentation: publicPresentation.data } : {}),
@@ -356,10 +358,10 @@ function describeWidgetPlacements(
             icon: resolvePluginSurfaceDestinationIcon(placement),
             homeDefault: readWidgetHomeDefault(placement),
             target: readWidgetTargetKind(placement),
-            ...(resources.length > 0 && resources.every(resource => resource.success && resource.data.pluginId === surface.pluginId)
-                ? { resources: resources.flatMap(resource => resource.success ? [resource.data] : []),
-                    resourceDeclarations: Object.values(projection.resourcesById).filter(resource => resources.some(candidate => candidate.success
-                        && candidate.data.pluginId === resource.pluginId && candidate.data.localId === resource.id)) } : {}),
+            ...(declaredResources.length > 0 ? {
+                resources: declaredResources,
+                resourceDeclarations: readPluginUiResourceProjections(projection.resourcesById, declaredResources),
+            } : {}),
             ...(inputs.success ? { inputs: inputs.data } : {}),
             ...(inputSchema.success ? { inputSchema: inputSchema.data } : {}),
             ...(sessionInputPath.success ? { sessionInputPath: sessionInputPath.data } : {}),

@@ -401,6 +401,23 @@ export function readPluginUiResourceProjection(
     return resource?.pluginId === identity.pluginId && resource.id === identity.localId ? resource : null;
 }
 
+/** Resolve only the declared Resources, once per qualified identity. */
+export function readPluginUiResourceProjections(
+    resourcesById: Readonly<Record<string, PluginUiResourceProjection>> | null | undefined,
+    identities: readonly PluginContributionIdentityV1[] | undefined,
+): PluginUiResourceProjection[] {
+    const seen = new Set<string>();
+    const resources: PluginUiResourceProjection[] = [];
+    for (const identity of identities ?? []) {
+        const key = buildQualifiedPluginContributionKey(identity);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const resource = readPluginUiResourceProjection(resourcesById, identity);
+        if (resource) resources.push(resource);
+    }
+    return resources;
+}
+
 /**
  * One exact lookup over the daemon-admitted raw Action projection. Consumers
  * receive no reconstructed target or availability decision: identity, key, and

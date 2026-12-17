@@ -20,7 +20,7 @@ import { resolvePluginPages } from '@/components/plugins/pages/pluginPages';
 import { selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
 import { usePluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage, useArtifact } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -65,7 +65,7 @@ export function readWidgetAboutSources(input: Readonly<{
         : reference && runtime ? installed?.resources ?? [] : input.descriptor?.resources ?? [];
     const state = storage.getState();
     return resources.map((resource) => {
-        const declaration = Object.values(projection?.resourcesById ?? {}).find((row) => row.pluginId === resource.pluginId && row.id === resource.localId);
+        const declaration = readPluginUiResourceProjection(projection?.resourcesById, resource);
         const origin = readPluginUiContributionOrigin(declaration);
         const machine = origin?.machineId ? resolveServerScopedMachine(state, origin.serverId, origin.machineId) : null;
         return {

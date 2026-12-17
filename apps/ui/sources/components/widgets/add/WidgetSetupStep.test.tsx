@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
 import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
 import { type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -129,7 +130,7 @@ beforeEach(async () => {
                 id: 'acme.options/choice', pluginId: 'acme.options', pluginVersion: '1.0.0', occurrenceId: 'acme.options#1',
                 definition: { id: 'choice', title: 'Choice', semantic: 'choice', valueSchema: { type: 'string' }, options: { resource: 'checks' } },
             } } } },
-        resourcesById: { checks: { id: 'checks', pluginId: 'acme.options', resourceKind: 'config', scope: 'global',
+        resourcesById: { [buildQualifiedPluginContributionKey(consumer)]: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
             connectedAccountPurposes: [{ purpose: 'metrics', serviceRefs: [{ pluginId: 'acme.options', localId: 'cloud' }] }] } } });
     clearDaemonMergedProjectionCacheForTests();
     releaseLoader = await installRealActionExecutorModuleLoader();

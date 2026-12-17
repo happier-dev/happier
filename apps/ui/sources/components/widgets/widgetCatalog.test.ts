@@ -116,6 +116,33 @@ describe('Widget Add candidates', () => {
         });
     });
 
+    it('reads installed App widget declarations without touching unrelated Resources', () => {
+        const pluginId = 'acme.status';
+        const selected = { id: 'check', pluginId, resourceKind: 'config', scope: 'global' } as const;
+        const unrelated = { id: 'other', pluginId: 'acme.other', resourceKind: 'config', scope: 'global' } as const;
+        const ref = { pluginId, localId: selected.id };
+        const projection = projectionOf([
+            { pluginId, localId: 'vitals', target: 'app', resources: [ref, ref, { pluginId, localId: 'unavailable' }] },
+            { pluginId, localId: 'queue', target: 'app', resources: [ref] },
+        ], { [pluginId]: installedPackage(pluginId, 'Status') }, { [`${pluginId}/${selected.id}`]: selected });
+        let unrelatedReads = 0;
+        const inventory = { ...projection.resourcesById };
+        for (let index = 0; index < 512; index++) {
+            const entry = { ...unrelated, id: `other-${index}` };
+            Object.defineProperty(inventory, `${entry.pluginId}/${entry.id}`, {
+                enumerable: true,
+                get() { unrelatedReads++; return entry; },
+            });
+        }
+        const candidates = selectWidgetCandidates({ ...projection, resourcesById: inventory });
+
+        expect(Object.fromEntries(candidates.map(candidate => [candidate.key, candidate.resourceDeclarations]))).toEqual({
+            'acme.status/queue': [selected],
+            'acme.status/vitals': [selected],
+        });
+        expect(unrelatedReads).toBe(0);
+    });
+
     it('describes a plugin widget by its declared purpose line, which Add widget shows under its title', () => {
         const candidates = selectSessionWidgetCandidates(projectionOf(
             [inlineEntry({ pluginId: 'acme.telemetry', localId: 'vitals', title: 'App vitals',

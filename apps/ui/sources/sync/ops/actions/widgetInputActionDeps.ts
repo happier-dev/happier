@@ -28,6 +28,7 @@ import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/s
 import { MachineTargetV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { canUsePrivateProjectAccountAction, createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { readInputTypeOptionsProducer } from '@/sync/domains/plugins/ui/inputTypeOptionsProducer';
+import { readPluginUiResourceProjections } from '@/sync/domains/plugins/ui/projection';
 import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets';
 
 const NO_PURPOSE_BINDINGS: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [] };
@@ -70,7 +71,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         account.assertCurrent();
         context.signal?.throwIfAborted();
         if (!runtime.isCurrent() || !descriptor || profile?.id !== account.accountId) return unavailable;
-        return resolveWidgetConnectedAccountOptionsV1({ descriptor, resources: Object.values(runtime.projection?.resourcesById ?? {}),
+        return resolveWidgetConnectedAccountOptionsV1({ descriptor, resources: readPluginUiResourceProjections(runtime.projection?.resourcesById, descriptor.resources),
             profile, path: fieldPath, now: Date.now() }) ?? unavailable;
     };
     const optionsDeps: ActionExecutorDeps = Object.setPrototypeOf({ widgetConnectedAccountOptions }, deps);
@@ -199,8 +200,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 account.assertCurrent();
                 if ('ok' in runtime || !runtime.isCurrent()) return null;
                 const hydrated = { ...descriptor, connectedAccountDescriptors: runtime.connectedAccountDescriptors ?? [],
-                    resourceDeclarations: Object.values(runtime.projection?.resourcesById ?? {}).filter(resource =>
-                    descriptor.resources?.some(ref => ref.pluginId === resource.pluginId && ref.localId === resource.id)) };
+                    resourceDeclarations: readPluginUiResourceProjections(runtime.projection?.resourcesById, descriptor.resources) };
                 descriptors.set(request, hydrated);
                 return hydrated;
             }
