@@ -17,6 +17,57 @@ vi.mock('node:fs', async (importOriginal) => {
 const dayMs = 86_400_000;
 
 describe('Local History native keep', () => {
+    it('reads one native retention policy when previewing a shorter period for one source', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const now = 100 * dayMs;
+        const retentionReads: string[] = [];
+        const inventories: string[] = [];
+        function source(agentId: string, sourceKey: string): LocalHistorySource {
+            return {
+                key: { agentId, sourceKey }, label: sourceKey, storage: 'files',
+                async listMetadata() {
+                    inventories.push(sourceKey);
+                    return [
+                        { remoteSessionId: 'old', updatedAtMs: now - 20 * dayMs },
+                        { remoteSessionId: 'recent', updatedAtMs: now - 2 * dayMs },
+                    ];
+                },
+                async describe() { return []; },
+                retention: {
+                    async read() {
+                        retentionReads.push(sourceKey);
+                        return { currentDays: 30, never: false, defaultDays: 30,
+                            minDays: 1, neverDays: 36500, presets: [7, 30], writable: true };
+                    },
+                },
+            };
+        }
+        const target = source('native', 'primary');
+        const sources = [source('native', 'secondary'), source('other', 'remote'), target];
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory, now: () => now,
+            discover: async agentIds => sources.filter(item => !agentIds || agentIds.includes(item.key.agentId)),
+            publishKeptDueAtMs() {},
+        });
+        try {
+            const result = await service.status({ retentionPreview: { source: target.key, days: 7 } });
+            expect(result.retentionPreviewCount).toBe(1);
+            expect(result.sources).toContainEqual(expect.objectContaining({
+                source: target.key,
+                retention: expect.objectContaining({ currentDays: 30 }),
+            }));
+            expect(inventories).toEqual(['primary']);
+            expect(retentionReads).toEqual(['primary']);
+
+            const full = await service.status({ includeTotals: true, retentionPreview: { source: target.key, days: 7 } });
+            expect(full.retentionPreviewCount).toBe(1);
+            expect(full.sources.map(row => row.source)).toEqual(sources.map(item => item.key));
+        } finally {
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it.each(['census', 'retention', 'description'] as const)('returns healthy sessions and a typed source row when another Agent refuses %s', async refusal => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         let online = false;

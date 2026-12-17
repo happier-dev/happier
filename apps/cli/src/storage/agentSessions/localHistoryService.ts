@@ -263,14 +263,16 @@ export function createLocalHistoryService(deps: Readonly<{
     }
 
     async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal): Promise<LocalHistoryStatusResultV1> {
-        const sources = await discover(undefined, signal);
+        const preview = input.retentionPreview;
+        const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
+        const discovered = await discover(previewOnly ? [previewOnly.agentId] : undefined, signal);
+        const sources = previewOnly ? discovered.filter(source => sameSource(source.key, previewOnly)) : discovered;
         const retentionRows = await Promise.all(sources.map(source =>
             readLocalHistorySource(source, () => readRetention(source, signal), signal)));
         const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources) : [];
         // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
         // older included. A longer period removes none, so it has no count.
         let retentionPreviewCount: number | undefined;
-        const preview = input.retentionPreview;
         if (preview && preview.days !== 'never') {
             const row = retentionRows.find(outcome => sameSource(outcome.source.key, preview.source));
             if (!row) nativeFailure('not_found', 'Local History source could not be resolved');
