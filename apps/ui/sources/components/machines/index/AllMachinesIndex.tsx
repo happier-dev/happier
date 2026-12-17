@@ -59,7 +59,7 @@ import { useMachineAttention } from '@/sync/domains/machines/resources/useMachin
 import { MachinesNeedsYouList } from '@/components/machines/attention/MachinesNeedsYouList';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
-import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
+import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
 import { readCardAttentionKey, useMachineIndexCardAttention } from './machineIndexCardAttention';
 import { MachineSummaryColumnCaptions, MachineSummaryStrip, machineSummaryMetricTitle, type MachineSummaryColumnsShape } from '@/components/machines/summary/MachineSummaryStrip';
@@ -70,7 +70,8 @@ import type { MachineSummaryMetric, MachineSummaryStyle } from '@/components/mac
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { readMachineUpdateFacts, readMachineUpdateWord } from '@/components/machines/updates/machineFleetUpdates';
-import { useMachineField } from '@/sync/store/hooks';
+import { useMachineField, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import { readMachineField } from '@/sync/store/machineFieldRead';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import { useMachineResourceSummary, type MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
@@ -718,13 +719,13 @@ const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Rea
     const { item } = props;
     // The same per-machine owner as the list column's row, from the daemon's published facts: the page's fleet
     // attention arrives seconds later, so reading it here said "No work" first (WAVE-ACCEPT-1118D d1).
-    const attention = useMachineRowNeedsAttention(item.serverId, machineKeyOf(item).machineId);
+    const attention = useMachinePublishedHeadlineReason(item.serverId, item.online ? machineKeyOf(item).machineId : '');
     if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
     const quiet = item.reason ?? (item.online ? null : item.presence);
     if (quiet !== null) return <Text numberOfLines={1} style={stylesheet.quiet}>{quiet}</Text>;
     if (!attention) return <MachineWorkCell item={item} />;
     return <MachineIndexMeter item={item} enabled={!props.columns}>
-        <MachineListRowSummary testID={`machines.index.strip.${item.key}`} serverId={item.serverId}
+        <MachineListRowSummaryContent publishedHeadline={attention} testID={`machines.index.strip.${item.key}`} serverId={item.serverId}
             machineId={machineKeyOf(item).machineId} online={item.online} quietWord={null} figure={!props.columns} />
     </MachineIndexMeter>;
 });
@@ -791,7 +792,9 @@ function useMachineIndexRowItem(item: MachineIndexItem, reader: MachineAttention
     const entry = useMachineAttentionRow(reader, key !== null && cardAttentionKeys.has(key) ? key : null);
     const attentionReason = entry ? selectHeadlineReason(entry.attention) ?? undefined : undefined;
     const language = usePreferredLanguage();
-    const host = useMachineField(machineId, 'daemonState', 'resources', { serverId, enabled: Boolean(machineId) })?.host;
+    const targets = React.useMemo(() => machineId ? [{ serverId, machineId }] : [], [serverId, machineId]);
+    const host = useServerScopedMachineRecordSelection(targets, state =>
+        machineId ? readMachineField(state, machineId, 'daemonState', 'resources', serverId)?.host : undefined);
     const facts = React.useMemo(() => host ? t('machineVitals.header.coresMemory', {
         cores: resolveMachineCoreCount(host), memory: formatMachineBytes(host.memoryTotalBytes, 'memory'),
     }) : undefined, [host, language]);

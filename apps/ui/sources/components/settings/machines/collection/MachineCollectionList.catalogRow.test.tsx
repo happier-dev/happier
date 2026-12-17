@@ -19,12 +19,12 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
     return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
 
-const { MachineCollectionRail, MachineCollectionList } = await import('./MachineCollectionList');
+const { MachineCollectionRail } = await import('./MachineCollectionList');
 const { machineCollectionHref } = await import('./machineCollectionModel');
 const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
-afterEach(() => standardCleanup());
+afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
 it('counts active presets in the Machines rail without opening their bodies', async () => {
     await home.reset();
@@ -41,18 +41,15 @@ it('counts active presets in the Machines rail without opening their bodies', as
     home.answer(profileId, '/v1/machines/presets/list', { select: input => {
         const { projection } = input as { projection?: string };
         projections.push(projection);
-        return projection === 'revisions'
-            ? { body: { kind: 'revisions', presets: [
-                { id: 'active', homeId: 'srv_studio', revision: 1, setupRevision: 1 },
-                { id: 'archived', homeId: 'srv_studio', revision: 2, setupRevision: 1, archivedAt: 10 },
-            ] } }
+        return projection === 'count'
+            ? { body: { kind: 'count', count: 1 } }
             : { body: { kind: 'listed', presets: [] } };
     } });
     await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [createMachineFixture()]);
     const screen = await renderScreen(<MachineCollectionRail />);
     const presetRequests = () => home.requests.filter(request => request.path === '/v1/machines/presets/list');
     await waitForHomeGovernance(() => expect(presetRequests(), JSON.stringify(home.requests.map(request => request.path))).toHaveLength(1));
-    expect(projections).toEqual(['revisions']);
+    expect(projections).toEqual(['count']);
     await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props?.testID === 'settings.machines.presets'
         && node.props.detail === '1').length).toBeGreaterThan(0));
 });
@@ -101,11 +98,6 @@ it.each([false, true])('gives the machine its identity glyph and whole name row 
     expect(screen.getTextContent()).not.toContain('managedRetention.pageDescriptionShort');
     expect(screen.getTextContent()).toContain('settings.overview');
     expect(screen.getTextContent()).not.toContain('allMachines.rowTitle');
-    // React Test Renderer erases the component's props at its instance boundary.
-    const listProps = screen.tree.findByType(MachineCollectionList).props as React.ComponentProps<typeof MachineCollectionList>;
-    await screen.update(<MachineCollectionList {...listProps} variant="page" />);
-    const pageRow = screen.findByTestId(`settings.machines.row.${profileId}.studio-machine`)!;
-    expect(pageRow.findAll(node => node.type === Icon).some(node => node.props.name === (isThisComputer ? 'laptop' : 'hard-drives'))).toBe(true);
 });
 
 // Owner 2026-11-15 (A5, ade8e626): a "Machines" label sat over "Your machines". The named group heads its machines.
@@ -161,7 +153,19 @@ it('keeps a second line only for an online machine that needs attention', async 
     const calm = online('calm-machine', { resources: { v: 1, vitals: { state: 'reporting' }, host, attention: { level: 'calm', reasons: [] } } });
     const silent = online('silent-machine', {});
     await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [reporting, calm, silent]);
-    const screen = await renderScreen(<MachineCollectionRail />);
+    const activity = await import('@/sync/domains/machines/machineActivity');
+    const subscribeMachineActivity = activity.subscribeMachineActivity;
+    const liveSubscriptions = new Set<object>();
+    let liveSilent = silent;
+    // Observe real attachment/release pairs; setup may replace a presence source before it settles.
+    const subscribe = vi.spyOn(activity, 'subscribeMachineActivity').mockImplementation((machine, listener, markChanged) => {
+        const stop = subscribeMachineActivity(machine, listener, markChanged);
+        const token = {};
+        if ('id' in machine && machine.id === silent.id) { liveSilent = machine as typeof silent; liveSubscriptions.add(token); }
+        return () => { liveSubscriptions.delete(token); stop(); };
+    });
+    const commits = vi.fn();
+    const screen = await renderScreen(<React.Profiler id="rail" onRender={commits}><MachineCollectionRail /></React.Profiler>);
     await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain('silent-machine');
         expect(screen.findByTestId(`settings.machines.row.${profileId}.reporting-machine.summary`)).not.toBeNull();
@@ -171,4 +175,17 @@ it('keeps a second line only for an online machine that needs attention', async 
     const silentRow = screen.tree.findAll(node => typeof node.type !== 'string'
         && node.props.testID === `settings.machines.row.${profileId}.silent-machine` && 'title' in node.props)[0]!;
     expect(silentRow.props.subtitle).toBeUndefined();
+    // The full rail owns section presence, fleet attention and Pool lifecycle presence.
+    // A row must add no singleton presence reader; released setup attachments do not count as live work.
+    expect(liveSubscriptions.size).toBe(3);
+    commits.mockClear();
+    const { act } = await import('react-test-renderer');
+    const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await act(async () => publishMachineActivityForTest([liveSilent], { active: true, activeAt: Date.now() + 1 }));
+    expect(commits).not.toHaveBeenCalled();
+    // A real presence transition must still arrive through the section's producer.
+    await act(async () => publishMachineActivityForTest([liveSilent], { active: false, activeAt: 1 }));
+    expect(screen.tree.findAll(node => node.props.testID === `settings.machines.row.${profileId}.silent-machine`
+        && node.props.detail === 'machineDetailPage.offline').length).toBeGreaterThan(0);
+    subscribe.mockRestore();
 });

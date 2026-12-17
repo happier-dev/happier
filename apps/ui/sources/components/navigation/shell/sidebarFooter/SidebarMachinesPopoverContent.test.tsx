@@ -215,6 +215,31 @@ describe('SidebarMachinesPopoverContent', () => {
         await connection.dispose();
     });
 
+    it('uses batched presence for rows and commits nothing on an unchanged presence tick', async () => {
+        state.managed = {};
+        state.pools = [];
+        state.source = source([]);
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+            machines: [machine('one'), machine('two'), machine('three')] }];
+        const collection = await import('@/components/settings/machines/collection/useMachineCollection');
+        // Call-through observation of subscription demand: rows consume the batch's result instead of mounting singleton readers.
+        const singleRowPresence = vi.spyOn(collection, 'useMachineCollectionRowPresence');
+        const commits = vi.fn();
+        try {
+            const screen = await renderPopover(undefined, commits);
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.one`)).not.toBeNull();
+            expect(singleRowPresence).not.toHaveBeenCalled();
+            commits.mockClear();
+            await act(async () => publishMachineActivityForTest(state.groups[0]!.machines,
+                { active: true, activeAt: Date.now() + 1 }));
+            expect(commits).not.toHaveBeenCalled();
+            await act(async () => publishMachineActivityForTest([state.groups[0]!.machines[0]!],
+                { active: false, activeAt: 1 }));
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.one`)).toBeNull();
+            expect(screen.findByTestId('sidebar-machines-offline')).not.toBeNull();
+        } finally { singleRowPresence.mockRestore(); }
+    });
+
     it('projects fleet presence once per body render, including activity arrivals', async () => {
         const collection = await import('@/components/settings/machines/collection/useMachineCollection');
         const body = vi.spyOn(collection, 'useMachineCollection');

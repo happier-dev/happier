@@ -47,7 +47,7 @@ export function MachineEnrollmentRecoveryLine(props: Readonly<{ testID?: string 
  * (Offline, Asleep, the owner's name), or nothing. Rows draw no unlabelled sparklines (owner bar 11-16); the
  * instruments stand where they are labelled (the table, the cards, the popover). Subscribes for this one machine only.
  */
-export const MachineListRowSummary = React.memo(function MachineListRowSummary(props: Readonly<{
+type MachineListRowSummaryProps = Readonly<{
     serverId: string;
     machineId: string | null;
     online: boolean;
@@ -56,10 +56,20 @@ export const MachineListRowSummary = React.memo(function MachineListRowSummary(p
     /** `false` where the row's own columns already stand the figure beside it (a phone's All machines row): the word alone. */
     figure?: boolean;
     testID?: string;
+}>;
+
+export const MachineListRowSummary = React.memo(function MachineListRowSummary(props: MachineListRowSummaryProps) {
+    const publishedHeadline = useMachinePublishedHeadlineReason(props.serverId, props.online ? props.machineId ?? '' : '');
+    return <MachineListRowSummaryContent {...props} publishedHeadline={publishedHeadline} />;
+});
+
+/** A row that already reads its headline passes that same result to its second line. */
+export const MachineListRowSummaryContent = React.memo(function MachineListRowSummaryContent(props: MachineListRowSummaryProps & Readonly<{
+    publishedHeadline: ReturnType<typeof useMachinePublishedHeadlineReason>;
 }>) {
     const { theme } = useUnistyles();
     const availability = useMachineResourceSummary({ serverId: props.serverId, machineId: props.machineId ?? '' });
-    const publishedHeadline = useMachinePublishedHeadlineReason(props.serverId, props.online ? props.machineId ?? '' : '');
+    const { publishedHeadline } = props;
     const summary = availability?.kind === 'reporting' ? availability.summary : null;
     const instruments = React.useMemo(() => summary ? buildMachineSummaryInstruments(summary) : null, [summary]);
     if (availability?.kind === 'needs_recovery') return <MachineEnrollmentRecoveryLine testID={props.testID} />;

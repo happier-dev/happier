@@ -6,7 +6,7 @@ import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark, HappierPres
 import { PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker, type CollectionVirtualizerRequest, type PageCollectionGeometry } from '@happier-dev/plugin-ui/advanced';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { useMachineCollection, useMachineCollectionPresenceRows, useMachineFleetPresence, useMachineCollectionRowPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { useMachineCollection, useMachineCollectionPresenceRows, useMachineFleetPresence } from '@/components/settings/machines/collection/useMachineCollection';
 import { describeMachinePresenceCounts } from '@/components/machines/MachinePresenceCounts';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { useMachineAddPaths, useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -131,7 +131,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const machineCount = collection.machineCount;
     const summarySetting = useMachineSummarySettingValue();
     // Values are live only while the popover is open: one batched demand for the online machines it lists.
-    const presenceRows = React.useMemo(() => collection.sections.filter(section => !section.archived).flatMap(section => section.rows), [collection.sections]);
+    const presenceRows = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).flatMap(section => section.rows), [collection.sections, machineCount]);
     // Where each machine stands now: online ones list in their groups, offline ones fold into one pinned row. A
     // created machine keeps its own row (creating, asleep, its recovery), and an unknown presence is not "offline".
     const livePresenceRows = useMachineCollectionPresenceRows(presenceRows, true);
@@ -158,7 +158,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const filter = useCollectionConditionHeader({ testIDPrefix: 'sidebar-machines', registry: POPOVER_FILTER_REGISTRY,
         bindings: filterBindings, filters, setFilters, baseFilter: EMPTY_MACHINE_FILTER, readHeldFacts });
     const matchesConditions = React.useMemo(() => compileEntityListFilterV1(POPOVER_FILTER_REGISTRY, filters), [filters]);
-    const currentRows = React.useMemo(() => new Map(searching && filter.activeCount > 0 ? livePresenceRows.map(row => [machineCollectionRowKey(row), row]) : []), [filter.activeCount, livePresenceRows, searching]);
+    const currentRows = React.useMemo(() => new Map(livePresenceRows.map(row => [machineCollectionRowKey(row), row])), [livePresenceRows]);
     const normalizedQuery = (query ?? '').trim();
     const needle = normalizedQuery.toLocaleLowerCase();
     const matches = React.useCallback((row: MachineCollectionRow) => {
@@ -169,9 +169,9 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     // When the last Machine retires, keep its recovery row within reach. Needs you rows appear only once.
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).map(section => ({
         ...section,
-        rows: section.rows.filter(row => (searching && filter.activeCount > 0 || !offlineKeys.has(machineCollectionRowKey(row)))
+        rows: section.rows.map(row => currentRows.get(machineCollectionRowKey(row)) ?? row).filter(row => (searching && filter.activeCount > 0 || !offlineKeys.has(machineCollectionRowKey(row)))
             && (ordinaryExclusions === null || row.kind !== 'machine' || !ordinaryExclusions.has(JSON.stringify([row.serverId, row.machineId])))),
-    })), [collection.sections, filter.activeCount, machineCount, offlineKeys, ordinaryExclusions, searching]);
+    })), [collection.sections, currentRows, filter.activeCount, machineCount, offlineKeys, ordinaryExclusions, searching]);
     const shownSections = React.useMemo(() => sections
         .map(section => searching ? { ...section, rows: section.rows.filter(matches),
             ...(filter.activeCount > 0 && !section.title ? { title: t('settings.machines') } : {}) } : section)
@@ -342,7 +342,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 {latestGuardAction ? <MachinesSinceYouLastLooked latest={latestGuardAction} /> : null}
                 <MachinesRosterRows rankedKeys={rankedKeys} rankedMembership={rankedMembership} entriesByKey={entriesByKey} searching={searching}
                     sections={shownSections} sectionTotals={sectionTotals} showGuard={showGuard}
-                    metrics={summarySetting.metrics} thisComputerId={thisComputerMachineId} onOpen={open} onOpenRow={openRow} />
+                    style={summarySetting.style} metrics={summarySetting.metrics} thisComputerId={thisComputerMachineId} onOpen={open} onOpenRow={openRow} />
                 {signedOutSections.map((group, index) => (
                     <React.Fragment key={group.serverId}>
                         {showGuard || hasRosterRows || index > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
@@ -405,12 +405,13 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
     sections: readonly MachineCollectionSection[];
     sectionTotals: ReadonlyMap<string, number>;
     showGuard: boolean;
+    style: ReturnType<typeof useMachineSummarySettingValue>['style'];
     metrics: readonly MachineSummaryMetric[];
     thisComputerId: string | null;
     onOpen: (href: string, tag: string) => void;
     onOpenRow: (row: MachineCollectionRow, identity?: readonly unknown[]) => void;
 }>) {
-    const { rankedKeys, rankedMembership, searching, sections, sectionTotals, showGuard, metrics, thisComputerId, onOpen, onOpenRow } = props;
+    const { rankedKeys, rankedMembership, searching, sections, sectionTotals, showGuard, style, metrics, thisComputerId, onOpen, onOpenRow } = props;
     const tracker = useOptionalPluginUiScrollActivityTracker();
     // Keep the roster's build-ahead range on the shared window. Row meters still read the scroller's visible range.
     const buildTracker = React.useMemo(() => tracker && {
@@ -470,9 +471,9 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
                 ? <MachineNeedsYouRosterRow rowKey={cell.key} reader={reader} first={cell.heading !== undefined}
                     last={cell.last} expanded={disclosure.expanded.has(cell.key)} presented={rowPresented} toggle={toggle} onOpen={onOpen} />
                 : <MachinesPopoverRow row={cell.row} thisComputer={cell.row.kind === 'machine' && cell.row.machineId === thisComputerId}
-                    presented={rowPresented} onOpen={onOpenRow} />}
+                    presented={rowPresented} style={style} metrics={metrics} onOpen={onOpenRow} />}
             </>,
-    }), [cells, disclosure.expanded, metrics, onOpen, onOpenRow, reader, thisComputerId, toggle]);
+    }), [cells, disclosure.expanded, style, metrics, onOpen, onOpenRow, reader, thisComputerId, toggle]);
     return buildTracker && cells.length > 0
         ? <PageCollectionVirtualizer request={request} geometry={rosterGeometry} tracker={buildTracker} tabStopKey={null} active={active} />
         : null;
@@ -511,13 +512,15 @@ function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]
  */
 const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonly<{
     row: MachineCollectionRow;
+    style: ReturnType<typeof useMachineSummarySettingValue>['style'];
+    metrics: readonly MachineSummaryMetric[];
     thisComputer: boolean;
     presented: boolean;
     onOpen: (row: MachineCollectionRow, identity?: readonly unknown[]) => void;
 }>) {
     const { theme } = useUnistyles();
     const { onOpen } = props;
-    const row = useMachineCollectionRowPresence(props.row);
+    const row = props.row;
     const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '';
     const showsWorking = row.reason == null && row.online;
     const working = useMachineWorkingCount({ serverId: row.serverId, machineId }, props.presented && showsWorking && Boolean(machineId));
@@ -532,14 +535,13 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const markRef = React.useRef<View>(null);
     const nameRef = React.useRef<React.ComponentRef<typeof Text>>(null);
     const onPress = React.useCallback(() => onOpen(row, [markRef.current, nameRef.current]), [onOpen, row]);
-    const setting = useMachineSummarySettingValue();
     const availability = useMachineResourceSummary({ serverId: row.serverId, machineId });
-    const columns = row.online && setting.metrics.length > 0 ? (
+    const columns = row.online && props.metrics.length > 0 ? (
         availability?.kind === 'not_reported' ? (
             <Text style={styles.why} numberOfLines={1}>{t(availability.reason === 'older_happier' ? 'machineSummary.olderHappierShort' : 'machineSummary.unsupported')}</Text>
         ) : (
             <MachineSummaryStrip testID={`sidebar-machines-row.${row.serverId}.${id}.summary`}
-                availability={availability} style={setting.style} metrics={setting.metrics} layout="columns" />
+                availability={availability} style={props.style} metrics={props.metrics} layout="columns" />
         )
     ) : null;
     return (
@@ -555,7 +557,7 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
             accessibilityLabel={[row.title, tag, work].filter(Boolean).join(', ')}
             icon={(
                 <MachineResourceLiveDemand machineKeys={[{ serverId: row.serverId, machineId }]} detail="summary"
-                    enabled={row.kind === 'machine' && row.online && setting.metrics.length > 0} viewportRef={markRef}>
+                    enabled={row.kind === 'machine' && row.online && props.metrics.length > 0} viewportRef={markRef}>
                 {measure => <View ref={markRef} collapsable={false} onLayout={measure}>
                     <HappierCollectionListMark>
                         <Icon name={resolveMachineKindGlyph({ isThisComputer: props.thisComputer, platform: row.platform })} size={20} color={theme.colors.text.secondary} />
