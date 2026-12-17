@@ -49,19 +49,27 @@ async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchRead
   return { ok: true, batch: true };
 }
 
-// Source tests need the same published locale/Shiki assets as Expo, plus the
-// atmosphere core. Run the checkout's producers in one existing admission. A
+// These Node configs resolve localeBundleLoaders.ts, which imports authored
+// translations. Only its .native and .web siblings load the compiled maps.
+// Keep generated worklets, browser modules and grammar imports in all three.
+function usesAuthoredTranslations(repoDir, component, config) {
+  const known = (component === 'apps/cli' && (config === 'vitest.config.ts' || config === 'vitest.source.integration.config.ts'))
+    || (component === 'packages/tests' && config === 'vitest.core.slow.config.ts');
+  return known && existsSync(join(repoDir, component, config));
+}
+
+// Run the checkout's producers in one existing admission. A
 // focused test run placed on this machine starts without the shared admission
 // queue (owner ruling 2026-11-16), so its preparation runs the same producers
 // in this process: they reuse current outputs and compile only what changed.
-async function prepareUiSourceAssets(repoDir, env, signal, focusedTest = false, pairedUiAssets) {
+async function prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets, includeLocaleBundles = true }) {
   const uiPackageDir = resolve(repoDir, 'apps/ui');
   const outputDir = resolve(uiPackageDir, '.expo/hstack/source-assets');
   // [module, export, options]: one producer list for both execution forms.
   const steps = [
     [resolve(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'), 'prepareUiBrowserBundles', { uiPackageDir }],
     [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets',
-      { uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME), pairedPreparation: pairedUiAssets }],
+      { uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME), pairedPreparation: pairedUiAssets, includeLocaleBundles }],
   ].filter(([module]) => existsSync(module));
   if (!steps.length) return;
   if (focusedTest) {
@@ -118,6 +126,7 @@ export async function prepareRemoteValidationWorkspace({
   preparationScope = '',
   focusedTest = false,
   pairedUiAssets,
+  vitestConfig,
   defaultBuildMode = validationKind === 'runtime' ? 'source-dev' : 'strict',
   env = process.env,
   signal,
@@ -139,7 +148,10 @@ export async function prepareRemoteValidationWorkspace({
       componentRelativeDir: normalizedComponentPath, validationKind, requiredTools, preparationScope,
     });
     if (nativeCustody) await prepareCliSourceNativeCustody(repoDir, env, nativeCustody);
-    if (componentLoadsUiSource(repoDir, normalizedComponentPath)) await prepareUiSourceAssets(repoDir, env, signal, focusedTest, pairedUiAssets);
+    if (componentLoadsUiSource(repoDir, normalizedComponentPath)) {
+      const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig);
+      await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets, includeLocaleBundles: !authored });
+    }
     const rendererPrep = join(componentDir, 'scripts/preparePublicRendererAssets.mjs');
     if (normalizedComponentPath === 'apps/server' && existsSync(rendererPrep)) {
       await withDependencyConsumption({ installDir: repoDir, env, signal }, async () => {
@@ -199,7 +211,7 @@ export async function prepareRemoteValidationWorkspace({
     await generateBundledPluginUiArtifacts({ repoRoot: resolve(repoDir), mode: 'write', publicationMode: 'live' });
   }
   if (normalizedComponentPath !== 'apps/ui' && componentLoadsUiSource(repoDir, normalizedComponentPath)) {
-    await prepareUiSourceAssets(repoDir, env, signal, focusedTest);
+    await prepareUiSourceAssets({ repoDir, env, signal, focusedTest });
   }
   return result;
 }
@@ -270,6 +282,7 @@ export async function runRemoteValidationPreparationCli() {
       validationKind: kind,
       preparationScope,
       focusedTest: process.argv.includes('--focused-test'),
+      vitestConfig: process.argv.slice(2).find(value => value.startsWith('--vitest-config='))?.slice('--vitest-config='.length),
       requiredTools: process.argv.slice(2).find(value => value.startsWith('--required-tools='))?.slice('--required-tools='.length) ?? '',
       env,
     });

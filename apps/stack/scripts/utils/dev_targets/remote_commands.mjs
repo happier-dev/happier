@@ -826,10 +826,22 @@ function exactCompilerPreparation(steps) {
 }
 
 // Reporter flags can only be passed to a Vitest executable with known argv.
-export function isDirectVitestCommand(args, cwd) {
+function directVitestFacts(args, cwd) {
   const facts = normalizeCommandArguments(args, cwd, COMMAND_REPO_ROOT);
-  return facts.command === 'vitest' || (['vitest.mjs', 'run-vitest-with-heartbeat.mjs'].includes(facts.entry)
-    && (['node', 'nodejs', 'tsx'].includes(facts.command) || facts.managerNode === '1'));
+  if (facts.command === 'vitest' || (['vitest.mjs', 'run-vitest-with-heartbeat.mjs'].includes(facts.entry)
+    && (['node', 'nodejs', 'tsx'].includes(facts.command) || facts.managerNode === '1'))) return facts;
+}
+
+export function isDirectVitestCommand(args, cwd) {
+  return Boolean(directVitestFacts(args, cwd));
+}
+
+// Only a direct run rooted in the prepared package has an unambiguous config.
+export function resolveDirectVitestConfig(args, component) {
+  const facts = directVitestFacts(args, component);
+  if (!facts || facts.resolverOverride !== '0' || facts.component !== component
+    || facts.managerCwd || facts.workspace || facts.binaryContext?.workspace) return;
+  return facts.config;
 }
 
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
@@ -2132,7 +2144,13 @@ export function buildRemoteExecCommand(
         `--validation-kind=${preparation.validationKind}`,
         `--preparation-scope=${policy.preparationScope}`, `--repo-dir=${repoDir}`);
       if (policy.requiredTools) preparationArgs.push(`--required-tools=${policy.requiredTools.replaceAll(' ', ',')}`);
-      body.push(`${cacheEnv}${preparesEnv} node ./apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs ${preparationArgs.map(posixQuote).join(' ')} ${posixQuote(`--default-build-mode=${defaultBuildMode}`)}${FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass) ? ' --focused-test' : ''}`);
+      const setupArgs = [...preparationArgs, `--default-build-mode=${defaultBuildMode}`];
+      if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass)) {
+        setupArgs.push('--focused-test');
+        const config = cwd === preparation.componentRelativeDir && resolveDirectVitestConfig(args, cwd);
+        if (config) setupArgs.push(`--vitest-config=${config}`);
+      }
+      body.push(`${cacheEnv}${preparesEnv} node ./apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs ${setupArgs.map(posixQuote).join(' ')}`);
     }
     body.push(`cd -- ${posixQuote(workingDirectory)}`);
     if (browserPreparation) body.push(browserPreparation.map(posixQuote).join(' '));

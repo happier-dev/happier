@@ -6,7 +6,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
-import { isDirectVitestCommand } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { isDirectVitestCommand, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
@@ -32,20 +32,26 @@ function testVerdictError(phase, verdict, detail) {
   });
 }
 
-async function runVitest({ phase, cwd, scratch, tests, command, component, env, signal }) {
+function vitestCommands(component, tests, command) {
   // Named CLI files share the admission and checkout. The unit config excludes
   // integration files, and either group may contain the intended RED assertion.
   const groups = component === 'apps/cli' && tests.length
     ? Map.groupBy(tests, file => CLI_INTEGRATION_RE.test(file))
     : new Map([[false, tests]]);
+  return Array.from(groups, ([integration, files]) => ({
+    integration, files,
+    args: files === tests ? command : [...command.slice(0, -tests.length),
+      ...(integration ? ['--config', 'vitest.source.integration.config.ts'] : []), ...files],
+  }));
+}
+
+async function runVitest({ phase, cwd, scratch, groups, env, signal }) {
   const reporter = fileURLToPath(new URL('./lib/exactVitestReporter.mjs', import.meta.url));
   const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
   try {
-    for (const [integration, files] of groups) {
+    for (const { integration, files, args } of groups) {
       const output = join(directory, integration ? 'integration.json' : 'run.json');
-      const args = files === tests ? command : [...command.slice(0, -tests.length),
-        ...(integration ? ['--config', 'vitest.source.integration.config.ts'] : []), ...files];
       const reporters = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter=')) ? [] : ['--reporter=default'];
       const argv = [...args, ...reporters, '--reporter=' + reporter];
       const exit = await run(argv[0], argv.slice(1), {
@@ -77,11 +83,12 @@ async function runVitest({ phase, cwd, scratch, tests, command, component, env, 
   }
 }
 
-export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal }) {
+export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal,
+  groups = vitestCommands(component, tests, command) }) {
   const started = Date.now();
   const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
   const status = vitest
-    ? await runVitest({ phase, cwd, scratch, tests, command, component, env, signal })
+    ? await runVitest({ phase, cwd, scratch, groups, env, signal })
     : await run(command[0], command.slice(1), { cwd, env, signal });
   if (status !== expected) {
     const detail = `expected exit ${expected}, received ${status}`;
@@ -167,6 +174,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
       serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
+      const groups = vitestCommands(component, tests, command);
       if (validationKind === 'typecheck') {
         // A raw UI compiler still needs the generated TypeScript browser modules.
         const browserBundles = join(source, 'apps/ui/scripts/prepareUiBrowserBundles.mjs');
@@ -198,12 +206,15 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
         const pairedUiAssets = flags.includes('--paired-ui-assets') && installIdentity
           ? { directory: join(scratch, 'paired-ui-assets'), retain: name === 'RED', installIdentity }
           : undefined;
+        const vitestConfig = component === preparationComponent && groups.length === 1
+          && (!tests.length || flags.includes('--regular-tests'))
+          ? resolveDirectVitestConfig(readExactTreeCommand(groups[0].args).argv, component) : undefined;
         await prepareRemoteValidationWorkspace({ repoDir: source, componentRelativeDir: preparationComponent,
-          validationKind: 'source-test', focusedTest: true, requiredTools,
+          validationKind: 'source-test', focusedTest: true, requiredTools, vitestConfig,
           preparationScope, pairedUiAssets, env, signal });
       }
       try {
-        await runTest({ phase: name, expected: Number(expected), cwd, scratch, tests, command, component,
+        await runTest({ phase: name, expected: Number(expected), cwd, scratch, tests, command, component, groups,
           env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
       } catch (error) {
         if (preparationComponent === 'packages/tests') {

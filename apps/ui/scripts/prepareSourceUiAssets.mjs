@@ -155,14 +155,17 @@ async function readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers) 
 }
 
 async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, retainedRecordPath = recordPath,
-    deferPublication = false, includePublicBrowserWorkers = true, pairedPreparation, preparation }) {
+    deferPublication = false, includePublicBrowserWorkers = true, includeLocaleBundles = true, pairedPreparation, preparation }) {
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
-    const specs = [
+    const localeSpecs = [
         { generate: options => prepareLocaleAssets({ ...options, projection: 'native' }),
             source: SOURCE_UI_ASSET_OUTPUT_PATHS.locales, candidate: 'locales.js' },
         { generate: options => prepareLocaleAssets({ ...options, projection: 'web' }),
             source: SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb, candidate: 'locales.web.js' },
+    ];
+    const specs = [
+        ...(includeLocaleBundles ? localeSpecs : []),
         { generate: generateShikiGrammarAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.shiki, candidate: 'shiki.js' },
         ...await readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers),
     ];
@@ -248,11 +251,12 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         assets.push(result);
         publications.push({ candidatePath: result.outputPath, outputPath: publicationPath });
     }
-    // Omitted public files remain available to a later full preparation. Keep their
+    // Omitted outputs remain available to a later full preparation. Keep their
     // prior fingerprints without publishing them or including them in this run's inputs.
     const publicDirectory = resolve(uiPackageDir, 'public') + sep;
-    const omitted = includePublicBrowserWorkers ? [] : retained?.groups?.filter(
-        group => group.outputPath.startsWith(publicDirectory)) ?? [];
+    const omitted = retained?.groups?.filter(group =>
+        (!includePublicBrowserWorkers && group.outputPath.startsWith(publicDirectory))
+        || (!includeLocaleBundles && localeSpecs.some(({ source }) => group.outputPath === resolve(uiPackageDir, source)))) ?? [];
     const prepared = {
         inputPaths: [...new Set(groups.flatMap(group => group.inputPaths))],
         assetPaths: assets.flatMap(asset => asset.assetPaths),

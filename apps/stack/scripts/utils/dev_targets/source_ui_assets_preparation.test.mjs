@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
-import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { resolveDirectVitestConfig, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 
@@ -268,4 +268,60 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   await prepare();
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'new web inputs are observed before compilation');
   assert.deepEqual(builds, { worklet: 3, worker: 7 });
+});
+
+test('focused Node configs use authored translations while retaining generated UI imports', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-node-locale-demand-' });
+  const ui = fixture.path('apps/ui');
+  const put = (path, contents) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+  };
+  t.mock.property(process, 'env', { ...process.env, HAPPIER_UI_POSTINSTALL_TASKS: '["prepare-atmosphere-renderers"]',
+    HAPPIER_UI_VENDOR_WEB_ASSETS: '0', HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: '0' });
+  put(fixture.path('package.json'), '{"private":true,"type":"module"}');
+  put(join(ui, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
+  symlinkSync(fileURLToPath(new URL('../../../../../node_modules', import.meta.url)), join(ui, 'node_modules'), 'dir');
+  writeGlyphFace(ui);
+  put(join(ui, 'scripts/prepareSourceUiAssets.mjs'),
+    `export * from ${JSON.stringify(new URL('../../../../ui/scripts/prepareSourceUiAssets.mjs', import.meta.url).href)};`);
+  const cli = 'apps/cli';
+  const core = 'packages/tests';
+  const unit = 'vitest.config.ts';
+  const integration = 'vitest.source.integration.config.ts';
+  const slow = 'vitest.core.slow.config.ts';
+  for (const [component, config] of [[cli, unit], [cli, integration], [core, slow]]) {
+    put(fixture.path(component, config), readFileSync(new URL(`../../../../../${component}/${config}`, import.meta.url)));
+  }
+  const prepare = (componentRelativeDir, args) => prepareRemoteValidationWorkspace({
+    repoDir: fixture.root, componentRelativeDir, validationKind: 'source-test', focusedTest: true,
+    vitestConfig: resolveDirectVitestConfig(args, componentRelativeDir),
+  });
+  const map = join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.locales);
+  put(join(ui, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr'];");
+  put(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'bonjour' };");
+  put(join(ui, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+  // Node consumes the worklet and grammar inventory alongside authored copy.
+  for (const [component, args] of [
+    [cli, ['pnpm', 'exec', 'vitest', 'run', 'src/daemon/agentRuntime/nativeSessionMessaging.composed.test.ts']],
+    [cli, ['vitest', 'run', '--config', integration]],
+    [core, ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config=./' + slow]],
+  ]) {
+    await prepare(component, args);
+    assert.equal(existsSync(map), false);
+    assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet), 'utf8'), /createAtmosphereWorkletCore/);
+    assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.shiki), 'utf8'), /SHIKI_LANGUAGE_ASSETS/);
+  }
+  for (const [component, args] of [
+    [core, ['sh', '-c', 'vitest run']],
+    [cli, ['vitest', 'run', '--root=elsewhere']],
+    [cli, ['pnpm', '--dir', '../other', 'exec', 'vitest', 'run']],
+    [cli, ['vitest', 'run', '--config=../other/vitest.config.ts']],
+    ['apps/ui', ['vitest', 'run']],
+  ]) {
+    await prepare(component, args);
+    const bundle = join(dirname(map), /require\("([^"\n]+)"\)/u.exec(readFileSync(map, 'utf8'))[1]);
+    assert.match(readFileSync(bundle, 'utf8'), /bonjour/);
+    unlinkSync(map);
+  }
 });

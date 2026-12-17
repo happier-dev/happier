@@ -1145,9 +1145,9 @@ workerTest('prepares packages/tests before running an exact raw core-slow comman
         import assert from 'node:assert/strict';
         import { mkdirSync, writeFileSync } from 'node:fs';
         import { join } from 'node:path';
-        export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, validationKind, preparationScope, requiredTools }) {
-          assert.deepEqual([componentRelativeDir, validationKind, preparationScope, requiredTools],
-            ['packages/tests', 'source-test', 'host-native', 'go']);
+        export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, validationKind, preparationScope, requiredTools, vitestConfig }) {
+          assert.deepEqual([componentRelativeDir, validationKind, preparationScope, requiredTools, vitestConfig],
+            ['packages/tests', 'source-test', 'host-native', 'go', 'vitest.core.slow.config.ts']);
           writeFileSync(join(repoDir, 'apps/ui/backdropWorkletCore.generated.mjs'),
             "export const renderBackdrop = () => 'BACKDROP_IMPORTED';");
           mkdirSync(join(repoDir, 'apps/cli'), { recursive: true });
