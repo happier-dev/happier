@@ -1,4 +1,5 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { CheckpointFailedScopeV1 } from '@happier-dev/protocol/sessions/control/checkpoints/v1';
 import type { SessionRollbackRangePublicationFailure } from '@happier-dev/protocol/sessions/rollback';
 
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -6,8 +7,9 @@ import { t } from '@/text';
 
 /** The conversation went back, but something beside it did not settle. */
 export type PartialTranscriptRewind =
-    /** The files did not go back, for the owner's reason. */
-    | Readonly<{ kind: 'partial'; message: string | null; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
+    /** The native workspace did not go back, for the provider's reason. */
+    | Readonly<{ kind: 'partial'; workspaceFailure: CheckpointFailedScopeV1; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
+    | Readonly<{ kind: 'partial'; message: string; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     | Readonly<{ kind: 'partial'; failure: ActionExecuteFailure; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     /** Only the transcript record is missing; `filesRestored` says whether the files went back too. */
     | Readonly<{ kind: 'partial'; rangePublicationFailure: SessionRollbackRangePublicationFailure; filesRestored: boolean }>;
@@ -29,13 +31,15 @@ export type TranscriptRewindNotice = Readonly<{
 
 function presentFilesNotRestored(outcome: PartialTranscriptRewind): TranscriptRewindNotice | null {
     if ('filesRestored' in outcome) return null;
+    const workspaceFailure = 'workspaceFailure' in outcome ? outcome.workspaceFailure : null;
+    const message = 'message' in outcome ? outcome.message : workspaceFailure?.message;
     return {
         id: 'files',
         title: t('session.rollback.rewind.partialTitle'),
         reason: 'failure' in outcome
             ? presentActionExecutionFailure(outcome.failure).reason
-            : outcome.message ?? t('session.rollback.rewind.partialFallback'),
-        code: 'failure' in outcome ? outcome.failure.errorCode : null,
+            : message ?? t('session.rollback.rewind.partialFallback'),
+        code: 'failure' in outcome ? outcome.failure.errorCode : workspaceFailure?.code ?? null,
     };
 }
 

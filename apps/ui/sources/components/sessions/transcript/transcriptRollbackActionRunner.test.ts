@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { standardCleanup } from '@/dev/testkit';
+import * as React from 'react';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import type { IModal } from '@/modal';
+import type { SessionRollbackRpcResult } from '@happier-dev/protocol/sessions/rollback';
+import type { TranscriptRewindOutcome } from './transcriptRewindOutcome';
 import { createReducer } from '@happier-dev/session-core/reducer';
 import {
   MessageMetaSchema,
@@ -72,13 +77,13 @@ function modal() {
 /** The person picks `id` in the rewind sheet and presses its primary; the sheet then reports what it showed. */
 function pickInSheet(
   id: string,
-  seen: { choices?: string[]; outcome?: unknown } = {},
+  seen: { choices?: string[]; outcome?: TranscriptRewindOutcome } = {},
 ) {
   modal().show.mockImplementationOnce((config: any) => {
     const { choices, run, onFinish } = config.props;
     seen.choices = choices.map((choice: any) => choice.id);
     const choice = choices.find((candidate: any) => candidate.id === id);
-    void run(choice.selection).then((outcome: unknown) => {
+    void run(choice.selection).then((outcome: TranscriptRewindOutcome) => {
       seen.outcome = outcome;
       onFinish();
     });
@@ -95,6 +100,27 @@ async function run(params: Record<string, unknown>) {
     sessionId: 'session-1',
     ...params,
   } as any);
+}
+
+// The OpenCode adapter emits these code-only workspace failures after confirming the conversation rewind.
+const OPENCODE_WORKSPACE_FAILURES = [
+  'opencode_rollback_snapshot_unavailable',
+  'opencode_rollback_workspace_unconfirmed',
+] as const;
+const PARTIAL_REWIND_TARGET = { type: 'before_user_message', userMessageSeq: 7 } as const;
+
+function openCodePartialResult(code: (typeof OPENCODE_WORKSPACE_FAILURES)[number]) {
+  return {
+    ok: true,
+    result: {
+      ok: true,
+      target: PARTIAL_REWIND_TARGET,
+      effects: {
+        restoredScopes: ['conversation'],
+        failedScopes: [{ scope: 'workspace', code }],
+      },
+    } satisfies SessionRollbackRpcResult,
+  };
 }
 
 describe('executeTranscriptRollbackAction', () => {
@@ -241,10 +267,67 @@ describe('executeTranscriptRollbackAction', () => {
     await run({
       rollbackModes: ['conversation_only', 'conversation_and_workspace'],
     });
-    expect(seen.outcome).toEqual({
-      kind: 'partial',
-      message: 'OpenCode kept no snapshot for that turn.',
+    if (seen.outcome?.kind !== 'partial') throw new Error('expected a partial rewind');
+    const { presentUnsettledTranscriptRewind } = await import('./transcriptRewindOutcome');
+    expect(presentUnsettledTranscriptRewind(seen.outcome)).toEqual([
+      expect.objectContaining({ reason: 'OpenCode kept no snapshot for that turn.' }),
+    ]);
+  });
+
+  it.each(OPENCODE_WORKSPACE_FAILURES)('reveals %s on the native rewind sheet without retrying', async (code) => {
+    executeSpy.mockResolvedValueOnce(openCodePartialResult(code));
+    const closed = run({
+      target: PARTIAL_REWIND_TARGET,
+      restoredDraftText: 'tidy the parser',
+      rollbackModes: ['conversation_only', 'conversation_and_workspace'],
     });
+    const show = modal().show as ReturnType<typeof vi.fn<IModal['show']>>;
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    const [config] = show.mock.calls[0]!;
+    const screen = await renderScreen(React.createElement(config.component, config.props));
+    await screen.pressByTestIdAsync('rewind-scope-choice:conversation_and_workspace');
+    await screen.pressByTestIdAsync('rewind-scope-confirm');
+    expect(screen.getTextContent()).toContain('session.rollback.rewind.partialTitle');
+    expect(screen.getTextContent()).toContain('session.rollback.rewind.partialFallback');
+    expect(screen.getTextContent()).toContain('common.done');
+    expect(screen.getTextContent()).not.toContain(code);
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledOnce();
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledWith(expect.objectContaining({
+      patch: expect.objectContaining({ text: 'tidy the parser' }),
+    }));
+    expect(executeSpy).toHaveBeenCalledOnce();
+    expect(executeSpy).toHaveBeenCalledWith('session.rollback', {
+      sessionId: 'session-1',
+      target: PARTIAL_REWIND_TARGET,
+      mode: 'conversation_and_workspace',
+    }, UI);
+    expect(screen.findByTestId('rewind-scope-outcome-details-toggle')).not.toBeNull();
+    await screen.pressByTestIdAsync('rewind-scope-outcome-details-toggle');
+    expect(screen.getTextContent()).toContain(code);
+    await screen.pressByTestIdAsync('rewind-scope-confirm');
+    await closed;
+    expect(executeSpy).toHaveBeenCalledOnce();
+    await screen.unmount();
+  });
+
+  it.each(OPENCODE_WORKSPACE_FAILURES)('reveals %s in the direct warning technical details', async (code) => {
+    executeSpy.mockResolvedValueOnce(openCodePartialResult(code));
+    // The direct path also consumes daemon receipts when rollback scope metadata is absent.
+    await run({ target: PARTIAL_REWIND_TARGET, restoredDraftText: 'tidy the parser' });
+    expect(modal().show).not.toHaveBeenCalled();
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledOnce();
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledWith(expect.objectContaining({
+      patch: expect.objectContaining({ text: 'tidy the parser' }),
+    }));
+    const alert = modal().alert as ReturnType<typeof vi.fn<IModal['alert']>>;
+    const [title, body, buttons] = alert.mock.calls[0]!;
+    expect(title).toBe('session.rollback.rewind.partialTitle');
+    expect(body).toBe('session.rollback.rewind.partialFallback');
+    const technical = buttons?.find((button) => button.text === 'approvals.technicalDetails');
+    expect(technical?.onPress).toBeTypeOf('function');
+    technical?.onPress?.();
+    expect(alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining(code));
+    expect(executeSpy).toHaveBeenCalledOnce();
   });
 
   it('keeps the Action failure typed for the sheet when the Machine is unreachable', async () => {

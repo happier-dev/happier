@@ -6,6 +6,7 @@ import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExe
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import {
+    SessionRollbackEffectsSchema,
     SessionRollbackRangePublicationFailureSchema,
     type SessionRollbackMode,
     type SessionRollbackTarget,
@@ -47,20 +48,6 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function isApprovalRequestCreated(value: unknown): boolean {
     return asRecord(value)?.kind === 'approval_request_created';
-}
-
-function restoredWorkspace(result: Readonly<Record<string, unknown>>): boolean {
-    const restoredScopes = asRecord(result.effects)?.restoredScopes;
-    return Array.isArray(restoredScopes) && restoredScopes.includes('workspace');
-}
-
-/** The owner's message for a workspace scope it could not restore, when it reported one. */
-function readFailedWorkspaceMessage(result: Readonly<Record<string, unknown>>): string | null | undefined {
-    const failedScopes = asRecord(result.effects)?.failedScopes;
-    if (!Array.isArray(failedScopes)) return undefined;
-    const workspace = failedScopes.map(asRecord).find((scope) => scope?.scope === 'workspace');
-    if (!workspace) return undefined;
-    return typeof workspace.message === 'string' && workspace.message.trim().length > 0 ? workspace.message : null;
 }
 
 function readCheckpointRollbackFailure(value: unknown): string | null {
@@ -122,16 +109,18 @@ async function rewindThroughSession(
     if (inner.ok !== true) {
         return { kind: 'refused', message: typeof inner.errorMessage === 'string' ? inner.errorMessage : t('errors.unknownError') };
     }
-    const workspaceFailure = readFailedWorkspaceMessage(inner);
+    const parsedEffects = SessionRollbackEffectsSchema.safeParse(inner.effects);
+    const effects = parsedEffects.success ? parsedEffects.data : undefined;
+    const workspaceFailure = effects?.failedScopes?.find(scope => scope.scope === 'workspace');
     // The rewind ran, but its range never reached the transcript: said beside what happened to the files.
     const rangeFailure = SessionRollbackRangePublicationFailureSchema.safeParse(inner.rangePublicationFailure);
-    if (rangeFailure.success) {
-        const rangePublicationFailure = rangeFailure.data;
-        return workspaceFailure === undefined
-            ? { kind: 'partial', rangePublicationFailure, filesRestored: restoredWorkspace(inner) }
-            : { kind: 'partial', message: workspaceFailure, rangePublicationFailure };
+    if (workspaceFailure) {
+        return { kind: 'partial', workspaceFailure, ...(rangeFailure.success ? { rangePublicationFailure: rangeFailure.data } : {}) };
     }
-    return workspaceFailure === undefined ? { kind: 'done' } : { kind: 'partial', message: workspaceFailure };
+    if (rangeFailure.success) {
+        return { kind: 'partial', rangePublicationFailure: rangeFailure.data, filesRestored: effects?.restoredScopes.includes('workspace') ?? false };
+    }
+    return { kind: 'done' };
 }
 
 /**
