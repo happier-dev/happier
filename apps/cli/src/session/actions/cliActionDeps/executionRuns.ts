@@ -337,6 +337,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!target.ok) return executionRunActionFailure(target.errorCode);
     return await describeExecutionRunProtocolV2(callMachineAction, target.machineId, requirement, opts);
   };
+  const admittedRunReader = (opts?: ExecutionRunActionTransportOptions) => {
+    const requesterAccountId = opts?.runtimeAccountContext?.externalActionExecutionAuthorization?.binding.accountId;
+    return requesterAccountId === undefined ? {} : { requesterAccountId };
+  };
   // Once Home sees the Session inactive, the exact Machine can still read the
   // retained Run for the requester admitted by the original Machine Action.
   const observeInactiveAttachedRun = async (
@@ -514,6 +518,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         token: params.token,
         sessionId: transport.sessionId,
         ...executionRunAuthorityCeiling(opts),
+        ...admittedRunReader(opts),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -775,6 +780,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         token: params.token,
         sessionId: transport.sessionId,
         ...executionRunAuthorityCeiling(opts),
+        ...admittedRunReader(opts),
         runId: request.runId,
         timeoutMs: normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds),
         ...(request.condition ? { condition: request.condition } : {}),

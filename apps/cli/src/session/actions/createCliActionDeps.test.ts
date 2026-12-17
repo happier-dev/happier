@@ -6168,6 +6168,47 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     }
   });
 
+  it.each([
+    ['execution.run.get', false], ['execution.run.wait', false], ['execution.run.get', true], ['execution.run.wait', true],
+  ] as const)('returns a finished attached Run from %s only to its requester (Session active: %s)', async (actionId, active) => {
+    resolveSession(active);
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { retainExecutionRunState } = await import('@/daemon/executionRunRegistry');
+    const runId = `run-finished-${actionId}-${active}`;
+    await retainExecutionRunState({
+      runId, callId: 'call', sidechainId: 'side', sessionId: 'session-1', depth: 0, intent: 'agent', backendId: 'codex',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+    }, undefined, { serverId: 'home', accountId: 'run-requester', machineId: 'machine-source', installationId: 'installation-source' });
+    const deps = createCliActionDeps({
+      token: credentials.token, credentials, serverId: 'server-a', serverIdentityId: 'home',
+      serverHttpBaseUrl: 'https://server-a.example.test', sessionId: 'session-current', mode: 'plain', ctx: null,
+      externalActionMachineInstallationId: 'installation-source',
+      machineActionDirectTargetTransport: {
+        machineId: 'machine-source', invoke: async () => { throw new Error('The installed receiver reads its own Run'); },
+      },
+    });
+    callSessionRpc.mockResolvedValue({ ok: false, errorCode: 'execution_run_not_found', error: 'Execution run not found' });
+    const read = async (accountId: string, lookupId: string) => {
+      const target = { kind: 'machine', machineId: 'machine-source' } as const;
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
+        accountId, custodianAccountId: 'account-owner', authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId, requestId: 'run-observation',
+        machineId: 'machine-source', installationId: 'installation-source', target, requestEnvelopeDigest: 'a'.repeat(43),
+      } });
+      const opts = { runtimeAccountContext: { surface: 'cli', authority: 'present_user', actionRequestId: 'run-observation',
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target } } as const;
+      return actionId === 'execution.run.get' ? await deps.executionRunGet?.('session-1', { runId: lookupId }, opts)
+        : await deps.executionRunWait?.('session-1', { runId: lookupId }, opts);
+    };
+
+    const missing = await read('other-requester', 'run-missing');
+    expect(missing).toMatchObject({ ok: false, [active ? 'code' : 'errorCode']: 'execution_run_not_found' });
+    expect(await read('other-requester', runId)).toEqual(missing);
+    expect(await read('run-requester', runId)).toMatchObject({ ok: true,
+      [actionId === 'execution.run.get' ? 'data' : 'result']: { run: { runId, status: 'succeeded' } } });
+  });
+
   it.each(['account-owner', 'foreign-requester'])('uses exact signed historical rewind admission for %s', async accountId => {
     resolveSession(false, {
       runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-1',
