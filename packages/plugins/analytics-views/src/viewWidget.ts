@@ -13,7 +13,7 @@ import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_OP
 import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 import type { AnalyticsViewDetail } from './viewDetail.js';
-import type { readProductAnalyticsChart } from './viewProductAnalytics.js';
+import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { projectDatabaseViewChart } from './viewChart.js';
 
 const columnKey = (index: number) => `c${index}`;
@@ -123,6 +123,15 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         if (value !== null && typeof value === 'object' && 'ok' in value && value.ok === false) {
             const failure = value as DatabaseFailureV1;
             throw new PluginError({ code: failure.code, details: failure });
+        }
+        if (value && typeof value === 'object' && 'unavailable' in value && value.unavailable === collectorViewUnavailable
+            && 'title' in value && typeof value.title === 'string') {
+            const document = definePluginDeclarativeDocumentV1(widgetDocument([
+                { kind: 'text', text: value.title },
+                { kind: 'status', label: 'Unavailable', value: 'The Collector is on another Machine.', tone: 'warning' },
+                ...openView,
+            ]));
+            return resourceContent(document, { sourceKind: 'product-analytics', dimensions: [] });
         }
         if (value && typeof value === 'object' && 'chart' in value && 'title' in value
             && 'source' in value && 'measure' in value && typeof value.title === 'string') {

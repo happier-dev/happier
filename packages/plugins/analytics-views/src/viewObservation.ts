@@ -5,34 +5,31 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { readAnalyticsView } from './viewStorage.js';
 import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewDefinitionV1 } from './viewContract.js';
-import { readHostedProductAnalyticsSource } from './viewProductAnalytics.js';
+import { collectorViewIsRemote, productAnalyticsSource } from './viewProductAnalytics.js';
 
-type ViewSource = { kind: 'database'; ref: SavedDatabaseQueryRefV1 }
-    | { kind: 'hosted'; operand: NonNullable<ReturnType<typeof readHostedProductAnalyticsSource>> };
-
-function readViewSource(view: AnalyticsViewDefinitionV1): ViewSource | undefined {
-    if (isDatabaseQueryAnalyticsViewV1(view)) return { kind: 'database', ref: view.source.savedQuery };
-    const operand = readHostedProductAnalyticsSource(view);
-    return operand && { kind: 'hosted', operand };
-}
+type ViewSource = { kind: 'database'; ref: SavedDatabaseQueryRefV1 } | ReturnType<typeof productAnalyticsSource>;
 
 function observeViewSource(source: ViewSource, queryReadAction: PluginContributionRef,
-    actions: Pick<ActionsService, 'observe'>, invalidate: Parameters<ActionsService['observe']>[2], signal: AbortSignal) {
+    actions: Pick<ActionsService, 'observe'>, invalidate: Parameters<ActionsService['observe']>[2],
+    signal: AbortSignal, machineId?: string) {
     return source.kind === 'database'
         ? actions.observe(queryReadAction, source.ref, invalidate, { signal })
-        : actions.observe(source.operand.action, source.operand.input, invalidate, { signal });
+        : actions.observe(source.action, source.input, invalidate, { signal, ...(machineId ? { machineId } : {}) });
 }
 
 export async function observePinnedAnalyticsViewSource(view: AnalyticsViewDefinitionV1 & { artifactId: string },
     queryReadAction: PluginContributionRef, actions: Pick<ActionsService, 'observe'>,
     invalidate: PluginActionReadInvalidation, signal: AbortSignal): Promise<Disposable> {
-    const source = readViewSource(view);
-    if (source?.kind === 'database') return observeViewSource(source, queryReadAction, actions, invalidate, signal);
+    if (isDatabaseQueryAnalyticsViewV1(view)) {
+        return observeViewSource({ kind: 'database', ref: view.source.savedQuery }, queryReadAction, actions, invalidate, signal);
+    }
+    const source = productAnalyticsSource(view);
     // Product series are revision-pinned. A changed Artifact can also invalidate that pin.
     const artifact = await actions.observe('artifact.get', { artifactId: view.artifactId }, invalidate, { signal });
-    if (!source) return artifact;
+    if (source.kind === 'collector' && view.source.query.operation === 'breakdown') return artifact;
     try {
-        const watch = await observeViewSource(source, queryReadAction, actions, invalidate, signal);
+        const machineId = source.kind === 'collector' ? source.machineId : undefined;
+        const watch = await observeViewSource(source, queryReadAction, actions, invalidate, signal, machineId);
         return { async dispose() { await Promise.all([artifact.dispose(), watch.dispose()]); } };
     } catch (error) {
         try { await artifact.dispose(); } catch { /* Preserve the source's admission failure. */ }
@@ -55,7 +52,13 @@ export async function observeAnalyticsView(
     async function bindSource() {
         const view = await readAnalyticsView(context, artifactId);
         if (!isActive()) return;
-        const value = readViewSource(view);
+        const placement = isDatabaseQueryAnalyticsViewV1(view)
+            ? { kind: 'database' as const, ref: view.source.savedQuery }
+            : productAnalyticsSource(view);
+        // Keep the Artifact watch so a later revision can select a local source.
+        const value = placement.kind !== 'database' && collectorViewIsRemote(placement, context.chosenMachine?.machineId)
+            ? undefined
+            : placement;
         if (pluginJsonValuesEqual(source?.value ?? null, value ?? null)) return;
         const previous = source;
         source = undefined;

@@ -1,5 +1,5 @@
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { databaseActionMetadata, type ActionInputFieldHint, type PluginActionDefinition, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionMetadata, type ActionInputFieldHint, type PluginActionDefinition, type PluginActionInputById, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground } from '../background.js';
@@ -27,11 +27,15 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         return admitSource({ source: { kind: 'environment', serverId, environmentId } }, context, id);
     }
 
-    async function selection(input: Address, context: PluginInvocationContext, id: ReadId) {
+    async function admitProductEvents(input: Address, context: PluginInvocationContext, id: ReadId) {
         const { partition, capabilities, readProductAnalytics } = await admit(input, context, id);
         const product = id === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1 ? await readProductAnalytics?.() : undefined;
         requireProductEvents(product ? { events: product.eventsEnabled } : capabilities);
-        return { partition, product, store: localCaptureBackground.analyticsStore(context) };
+        return { partition, product };
+    }
+
+    async function selection(input: Address, context: PluginInvocationContext, id: ReadId) {
+        return { ...await admitProductEvents(input, context, id), store: localCaptureBackground.analyticsStore(context) };
     }
 
     function action<I extends Address, O>(
@@ -59,6 +63,22 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
     ) {
         return action(databaseActionMetadata[id], schema, fields,
             async (input, context) => run(input, await selection(input, context, id), context));
+    }
+
+    function observedRead<I extends Address, O>(
+        id: typeof database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1 | typeof database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+        schema: AnalyticsActionSchemas<I, O>, fields: typeof inputFields,
+        run: (input: I, selected: Awaited<ReturnType<typeof selection>>, context: PluginInvocationContext) => Promise<O>,
+    ): PluginActionDefinition {
+        return {
+            ...read(id, schema, fields, run),
+            async observeRead(value: JsonValue, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
+                // definePlugin ran the same input admission as for read.
+                const { partition } = await admitProductEvents(value as I, context, id);
+                context.signal.throwIfAborted();
+                return { dispose: localCaptureBackground.subscribe([partition], invalidate, { kinds: ['analytics'] }) };
+            },
+        };
     }
 
     function windowRead<I extends Address & { since: number; until: number }, O>(id: AnalyticsReadActionId, title: string,
@@ -99,10 +119,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                 ({ serverId: _serverId, environmentId: _environmentId, ...window }, { store, partition }, { signal }) =>
                     readAnalyticsOverview(store, { ...window, partition, signal })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)]:
-            read(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1, schemas.trend, [...windowFields, bucketWidth, event, filters],
+            observedRead(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1, schemas.trend, [...windowFields, bucketWidth, event, filters],
                 (input, { store, partition }) => store.queryTrend({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)]:
-            read(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, schemas.breakdown, [...windowFields, ...pageFields, { path: 'dimension', title: 'Dimension', widget: 'json' }, filters],
+            observedRead(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, schemas.breakdown, [...windowFields, ...pageFields, { path: 'dimension', title: 'Dimension', widget: 'json' }, filters],
                 (input, { store, partition }) => store.queryBreakdown({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1, schemas.retention,

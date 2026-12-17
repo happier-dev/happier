@@ -9339,6 +9339,12 @@ view reads the exact saved-query revision's trust status from Database Workbench
 or agent Session. The view and the Board keep the query reference, and the definition owner
 keeps the query and its trust status.
 
+A mounted Product Analytics Trend or Breakdown View on its Collector Machine
+observes commits to the source partition through the existing daemon Action
+watch. On a different Machine the View shows that the Collector is elsewhere.
+A pinned Trend series can observe the Collector through the existing Account
+Action transport with the invoking Account or Session’s admitted access.
+
 `happier.analytics-views/actions/update` is the content owner for view edits. The Action
 returns the Artifact revision and `executableChanged` after the revision-guarded write. Pinning
 a different query revision or changing the ordered parameter values sets that fact.

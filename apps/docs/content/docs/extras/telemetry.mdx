@@ -37,6 +37,10 @@ Machine. You can still read retained observations. The warning clears when
 each affected stream, OTLP or Product Analytics events, stores data again.
 The capture gap remains visible after a restart.
 
+A saved Product Analytics View refreshes after new events reach the collector
+when the View runs on the collector Machine. If the Board runs on another
+Machine, the View explains that the Collector is on another Machine.
+
 ## Investigate a slow or failing request
 
 Open a route under **Endpoints** and select a retained trace. Inspect its spans

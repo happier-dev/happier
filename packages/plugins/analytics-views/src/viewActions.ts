@@ -10,7 +10,7 @@ import {
     defineProtocolUnion,
     projectNativeJsonValueForTransport,
 } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
     AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
@@ -27,7 +27,7 @@ import {
     consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
 
-type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
+type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs' | 'chosenMachine' | 'caller'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
 };
 
@@ -82,7 +82,11 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 const parameters = 'parameters' in input ? input.parameters : undefined;
                 if (!isDatabaseQueryAnalyticsViewV1(view)) {
                     if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
-                    return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context, range));
+                    const { caller } = context;
+                    const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
+                        && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
+                            || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+                    return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context, range, mounted));
                 }
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
                     operation: 'statement.run', mode: 'read',

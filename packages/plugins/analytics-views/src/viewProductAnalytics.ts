@@ -21,21 +21,6 @@ type ProductReadContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'
 };
 const hostedAnalyticsActionId = 'deployments.environments.analytics.query';
 
-function productAnalyticsSource(view: ProductView) {
-    const { query, collectorMachineId } = view.source;
-    if (query.operation !== 'funnel' && collectorMachineId) return { kind: 'collector', machineId: collectorMachineId } as const;
-    const { serverId, environmentId } = query.input;
-    return { kind: 'hosted', serverId, environmentId } as const;
-}
-
-export function readHostedProductAnalyticsSource(view: ProductView) {
-    const source = productAnalyticsSource(view);
-    if (source.kind === 'collector') return undefined;
-    return {
-        action: hostedAnalyticsActionId,
-        input: { serverId: source.serverId, environmentId: source.environmentId },
-    } as const;
-}
 const schemas = TELEMETRY_ANALYTICS_SCHEMAS_V1;
 type TrendResult = ProtocolSchemaOutput<typeof schemas.trend.result>;
 type BreakdownResult = ProtocolSchemaOutput<typeof schemas.breakdown.result>;
@@ -44,11 +29,31 @@ const collectorActions = {
     breakdown: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)!,
 };
 
-export async function readProductAnalyticsChart(view: ProductView, context: ProductReadContext, range?: AnalyticsViewSeriesInputV1['range']) {
-    const { query: savedQuery } = view.source;
-    const placement = productAnalyticsSource(view);
-    const query = withPeriod(savedQuery, range);
+export function productAnalyticsSource(view: ProductView, query = view.source.query) {
+    const { collectorMachineId } = view.source;
+    if (query.operation !== 'funnel' && collectorMachineId) {
+        return { kind: 'collector', machineId: collectorMachineId, action: collectorActions[query.operation], input: query.input } as const;
+    }
+    const { serverId, environmentId } = query.input;
+    return { kind: 'hosted', action: hostedAnalyticsActionId, input: { serverId, environmentId } } as const;
+}
+
+export function collectorViewIsRemote(source: ReturnType<typeof productAnalyticsSource>, viewMachineId: string | undefined) {
+    return source.kind === 'collector' && source.machineId !== viewMachineId;
+}
+
+export const collectorViewUnavailable = 'collector_on_another_machine';
+
+export async function readProductAnalyticsChart(
+    view: ProductView, context: ProductReadContext & Pick<PluginInvocationContext, 'chosenMachine'>,
+    range?: AnalyticsViewSeriesInputV1['range'], mounted = false,
+) {
+    const query = withPeriod(view.source.query, range);
+    const placement = productAnalyticsSource(view, query);
     const source = range ? { ...view.source, query } : view.source;
+    if (mounted && collectorViewIsRemote(placement, context.chosenMachine?.machineId)) {
+        return { title: view.title, source, unavailable: collectorViewUnavailable } as const;
+    }
     if (query.operation === 'funnel') {
         const output = await executeHostedAnalytics(query, context);
         if (isPluginActionApprovalRequestCreated(output)) return output;
@@ -63,7 +68,7 @@ export async function readProductAnalyticsChart(view: ProductView, context: Prod
     const { measure } = view.presentation;
     if (measure === 'conversionFromStart') throw new PluginError({ code: 'analytics_view_invalid' });
     const output = placement.kind === 'collector'
-        ? await context.services.actions.execute(collectorActions[query.operation], query.input, { signal, machineId: placement.machineId })
+        ? await context.services.actions.execute(placement.action, placement.input, { signal, machineId: placement.machineId })
         : await executeHostedAnalytics(query, context);
     if (isPluginActionApprovalRequestCreated(output)) return output;
     // Collector Actions validate the specific operation result. The hosted Action validates a union of results.
@@ -91,12 +96,12 @@ export async function readProductAnalyticsSeries(
     const provenance = { queryRef: viewRef };
     if (range.from >= range.to) return { unavailable: 'range_out_of_bounds', provenance };
     const query = withPeriod(view.source.query, range);
-    const placement = productAnalyticsSource(view);
+    const placement = productAnalyticsSource(view, query);
     const { measure } = view.presentation;
     const observedAtMs = context.invokedAtMs;
     if (query.operation === 'breakdown') return { unavailable: 'period_measure_mapping_required', provenance };
     const output = query.operation === 'trend' && placement.kind === 'collector'
-        ? await context.services.actions.execute(collectorActions.trend, query.input, { signal: context.signal, machineId: placement.machineId })
+        ? await context.services.actions.execute(placement.action, placement.input, { signal: context.signal, machineId: placement.machineId })
         : await executeHostedAnalytics(query, context);
     if (isPluginActionApprovalRequestCreated(output)) {
         throw new PluginError({ code: 'analytics_view_source_approval_required', details: output });
