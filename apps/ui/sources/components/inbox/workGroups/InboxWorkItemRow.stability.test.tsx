@@ -29,6 +29,11 @@ vi.mock('@expo/vector-icons', async () => {
     const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
     return createExpoVectorIconsMock();
 });
+vi.mock('@/sync/sync', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/sync')>();
+    const { createSessionListHydrationSyncBoundary } = await import('@/dev/testkit/mocks/sync');
+    return { ...actual, sync: createSessionListHydrationSyncBoundary() };
+});
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const { tLoose, setPreferredLanguageFromSettings } = await vi.importActual<typeof import('@/text/i18n')>('@/text/i18n');
