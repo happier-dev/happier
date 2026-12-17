@@ -13,6 +13,7 @@ import {
     formatMessageReactionV1,
     type SessionReactionTargetPositionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -247,8 +248,13 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         let raw: unknown = null;
         try { raw = await response.json(); } catch { /* Checked by response status below. */ }
         if (!response.ok) {
-            const code = raw !== null && typeof raw === 'object' && 'error' in raw && typeof (raw as { error: unknown }).error === 'string'
-                ? (raw as { error: string }).error
+            const failure = raw !== null && typeof raw === 'object' ? raw : {};
+            const admission = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
+                'admissionRejectionCode' in failure ? failure.admissionRejectionCode : undefined,
+            );
+            if (admission.success) return { kind: 'failed', errorCode: admission.data };
+            const code = 'error' in failure && typeof failure.error === 'string'
+                ? failure.error
                 : 'outcome_unknown';
             return { kind: 'failed', errorCode: code };
         }

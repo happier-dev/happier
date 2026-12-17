@@ -21,6 +21,7 @@ import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
 import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -57,8 +58,10 @@ function presentReactionFailureNotice(
       message: outcome.message ?? t('session.access.outcomeUnknown'),
     };
   }
+  const admissionLabel = getSessionInputFailureLabelKey({ code });
   const message = outcome.message
-    ?? (code === 'discussion_content_unavailable' || code === 'session_content_unavailable'
+    ?? (admissionLabel ? t(admissionLabel)
+      : code === 'discussion_content_unavailable' || code === 'session_content_unavailable'
       ? t('errors.operationFailed')
       : t('committedMessageActions.reactionFailed'));
   return {

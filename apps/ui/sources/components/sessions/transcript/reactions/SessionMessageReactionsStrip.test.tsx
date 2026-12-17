@@ -222,6 +222,41 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(openScreen.findByTestId('session-message-reactions:msg-1')).toBeNull();
     });
 
+    it('shows the Home admission refusal when a reaction cannot wake the Session', async () => {
+        const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
+        const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://strip-wake-refusal.test',
+            accountId: 'alice', currentAccount: true });
+        const { scope } = await viewerLifetime(serverId);
+        homes.answer(serverId, '/v2/sessions/sess-1', { body: createPlainSessionByIdResponseFixture(
+            createSessionFixture({ id: 'sess-1', encryptionMode: 'plain' }),
+        ) });
+        homes.answer(serverId, REACTIONS_PATH, {
+            status: 403,
+            body: { error: 'forbidden', admissionRejectionCode: 'permission_mode_not_granted' },
+        });
+
+        const screen = await renderScreen(<SessionMessageReactionsStrip
+            sessionId="sess-1"
+            viewerScope={scope}
+            messageId="msg-1"
+            quickReactOpen
+            onCloseQuickReact={() => {}}
+            reactionAnchorRef={React.createRef<View | null>()}
+        />);
+
+        await act(async () => {
+            screen.findByTestId('session-message-quick-react:msg-1:👍')!.props.onPress();
+            await vi.waitFor(() => expect(readPresentationNotices()).toHaveLength(1));
+        });
+
+        expect(homes.requests.filter(request => request.path === REACTIONS_PATH)).toHaveLength(1);
+        expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([]);
+        expect(readPresentationNotices()).toEqual([expect.objectContaining({
+            code: 'permission_mode_not_granted',
+            message: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
+        })]);
+    });
+
     it('selects reaction pills from the transcript Home and viewer', async () => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
         const { reactToSessionMessageOnHome } = await import('@/sync/api/session/sessionMessageReactions');
