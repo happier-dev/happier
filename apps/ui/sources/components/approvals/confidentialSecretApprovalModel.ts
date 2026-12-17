@@ -6,7 +6,10 @@ import { getActionSpec, SecretRequestPublicInputV1Schema } from '@happier-dev/pr
 import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import { ComputerSecretFillRequestV1Schema, SecretFillSettlementV1Schema, type SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 
+import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
+import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
 import { t } from '@/text';
+import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
 type Binding<T> = T extends PrivateSecretContinuationV1
     ? Pick<T, 'actionId' | 'request' | 'requestId'> & Readonly<{ expectedServerIdentityId: string | null }>
@@ -98,6 +101,42 @@ export function readConfidentialFillSettlement(approval: ApprovalRequest): Secre
     return refusal?.success ? refusal.data : null;
 }
 
+/** Why the person can't enter the secret here right now. Each cause is decided by its owner; this only names it. */
+export type ConfidentialEntryBlock =
+    | Readonly<{ cause: 'not_permitted'; reason?: TranscriptPermissionDisabledReason }>
+    | Readonly<{ cause: 'home_signed_out' | 'home_unknown' | 'home_unreachable' | 'machine_missing' | 'machine_offline'
+        | 'not_delivered' | 'session_stopped' | 'not_ready' }>;
+
+/** The same private preparation's failure, in the Account storage owner's typed terms. */
+export function readConfidentialPreparationBlock(error: unknown): ConfidentialEntryBlock {
+    switch (classifyAccountStorageReadFailure(error)) {
+        case 'unauthorized': return { cause: 'home_signed_out' };
+        case 'scope-retired': return { cause: 'home_unknown' };
+        case 'unreachable': return { cause: 'home_unreachable' };
+        default: return { cause: 'not_ready' };
+    }
+}
+
+/** Whether this Home can record the person's answer while entry is blocked. A Machine or Session that is away does not matter. */
+export function confidentialEntryBlockTakesAnswer(block: ConfidentialEntryBlock): boolean {
+    return block.cause !== 'not_permitted' && block.cause !== 'home_signed_out' && block.cause !== 'home_unknown';
+}
+
+export function describeConfidentialEntryBlock(block: ConfidentialEntryBlock, machineName: string | null): string {
+    const machine = machineName ?? t('approvals.confidential.entryBlocked.machineName');
+    switch (block.cause) {
+        case 'not_permitted': return resolvePermissionDisabledMessage(block.reason);
+        case 'home_signed_out': return t('approvals.confidential.entryBlocked.homeSignedOut');
+        case 'home_unknown': return t('approvals.confidential.entryBlocked.homeUnknown');
+        case 'home_unreachable': return t('approvals.confidential.entryBlocked.homeUnreachable');
+        case 'machine_missing': return t('approvals.confidential.entryBlocked.machineMissing');
+        case 'machine_offline': return t('approvals.confidential.entryBlocked.machineOffline', { machine });
+        case 'not_delivered': return t('approvals.confidential.entryBlocked.notDelivered', { machine });
+        case 'session_stopped': return t('approvals.confidential.entryBlocked.sessionStopped');
+        case 'not_ready': return t('approvals.confidential.entryBlocked.notReady');
+    }
+}
+
 export type ConfidentialFillOutcome = Readonly<{ title: string; detail: string | null; warning: boolean }>;
 
 /**
@@ -152,9 +191,6 @@ export function resolveConfidentialInputsOutcome(execution: Readonly<{ ok: boole
         if (source.success && source.data.code === 'authentication_required' && source.data.repair === 'unlock') {
             return { title: t('approvals.confidential.savedUnavailable'), detail: t('approvals.confidential.unlockSaved'), warning: true };
         }
-    }
-    if (commandDelivery && execution.errorCode === 'target_unavailable') {
-        return { title: t('approvals.confidential.unavailable'), detail: null, warning: true };
     }
     if (execution.errorCode === 'approval_canceled') return { title: t('approvals.confidential.canceled'), detail: null, warning: false };
     if (execution.errorCode === 'action_outcome_unknown' || execution.errorCode === 'approval_execution_outcome_unknown') {

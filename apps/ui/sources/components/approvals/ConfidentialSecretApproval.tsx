@@ -11,18 +11,21 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
-import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { Text } from '@/components/ui/text/Text';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
+import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from './ConfidentialEntryNotice';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SecretsList } from '@/components/secrets/SecretsList';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { continueConfidentialActionInputs, continueConfidentialSecretFill, type ConfidentialActionInputsContinuationResult,
     type ConfidentialSecretContinuationResult } from '@/sync/ops/actions/confidentialSecretContinuation';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { t } from '@/text';
-import { resolveConfidentialFillOutcome, resolveConfidentialInputsOutcome, resolveConfidentialSecretSaveName, resolveConfidentialSubmitOutcome,
-    type ConfidentialActionInput, type ConfidentialActionInputsApproval, type ConfidentialSecretApproval as ReviewedFill } from './confidentialSecretApprovalModel';
+import { confidentialEntryBlockTakesAnswer, readConfidentialPreparationBlock, resolveConfidentialFillOutcome, resolveConfidentialInputsOutcome,
+    resolveConfidentialSecretSaveName, resolveConfidentialSubmitOutcome, type ConfidentialEntryBlock, type ConfidentialActionInput, type ConfidentialActionInputsApproval, type ConfidentialSecretApproval as ReviewedFill } from './confidentialSecretApprovalModel';
 
 type Account = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
 type SavedChoice = Extract<PrivateSecretChoiceV1, { kind: 'saved' }>;
@@ -63,6 +66,9 @@ type RememberStatus = ConfidentialSecretContinuationResult['remember'];
 const EMPTY_DRAFT: Draft = { mode: 'once', value: '', saved: null, remember: false, name: '' };
 /** The one credential a native fill asks for. */
 const FILL_INPUT_PATH = 'value';
+const NO_HOMES: readonly string[] = [];
+/** The tray wakes only when the Machine's presence answer flips. */
+const samePresence = (left: MachinePresenceSummary, right: MachinePresenceSummary) => left.presenceOnline === right.presenceOnline;
 
 function isActionInputs(approval: ReviewedApproval): approval is ConfidentialActionInputsApproval {
     return 'kind' in approval && approval.kind === 'action_inputs';
@@ -145,7 +151,9 @@ function readChoice(draft: Draft): PrivateSecretChoiceV1 | null {
  * per input); both go privately to the request's own continuation.
  */
 export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string; approval: ReviewedApproval;
-    serverId: string | null; isOpen: boolean; unavailable: boolean; isDeciding: boolean;
+    serverId: string | null; isOpen: boolean; isDeciding: boolean;
+    /** Why this viewer can't enter it here, as the request's own Home, access and Session already say. */
+    blocked: ConfidentialEntryBlock | null;
     /** The request's durable record already says the entry did not happen (the page's Request section shows it). */
     outcomeRecorded?: boolean;
     onDecision: (decision: 'cancel' | 'reject') => Promise<void>;
@@ -157,12 +165,22 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
     const inputs: readonly ConfidentialActionInput[] = isActionInputs(reviewed) ? reviewed.inputs
         : [{ path: FILL_INPUT_PATH, label: t('secrets.fields.value') }];
     const [prepared, setPrepared] = React.useState<Readonly<{ account: Account; mode: 'plain' | 'e2ee' }> | null>(null);
-    const [unavailable, setUnavailable] = React.useState(false);
+    const [preparationBlock, setPreparationBlock] = React.useState<ConfidentialEntryBlock | null>(null);
+    // Retry runs the same preparation again. What stopped the last one stays on screen until this one answers.
+    const [attempt, setAttempt] = React.useState(0);
+    const [retrying, setRetrying] = React.useState(false);
     const [drafts, setDrafts] = React.useState<Readonly<Record<string, Draft>>>({});
     const [submit, setSubmit] = React.useState(false);
     const [consent, setConsent] = React.useState(false);
-    const [dismissedUnavailable, setDismissedUnavailable] = React.useState(false);
+    const [dismissedCause, setDismissedCause] = React.useState<ConfidentialEntryBlock['cause'] | null>(null);
     const { theme } = useUnistyles();
+    const machineId = isActionInputs(reviewed) ? reviewed.machineId : null;
+    // Only a Machine known to be away blocks entry; an unanswered presence does not.
+    const machineOffline = useMachinePresenceSummary(props.serverId, machineId, undefined, samePresence).presenceOnline === false;
+    const homeIds = React.useMemo(() => props.serverId ? [props.serverId] : NO_HOMES, [props.serverId]);
+    // The Home's own line already says it can't be reached and carries its Retry.
+    const homeUnreachable = useFailureExplainedByUnreachableHome(homeIds);
+    const signIn = useConfidentialHomeSignIn(props.serverId);
     const [busy, setBusy] = React.useState(false);
     const [settlement, setSettlement] = React.useState<Settlement | null>(null);
     const mounted = React.useRef(false);
@@ -178,34 +196,65 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
         let account: Account | null = null;
         let retirement: Readonly<{ dispose(): void }> | undefined;
         void (async () => {
-            if (!props.serverId) throw new Error('home_unavailable');
-            if (isActionInputs(reviewed) && !reviewed.machineId) throw new Error('machine_unavailable');
+            const stop = (block: ConfidentialEntryBlock) => { setPreparationBlock(block); setRetrying(false); };
+            if (!props.serverId) return stop({ cause: 'home_unknown' });
+            // The person asked again: read the Machine's presence again too. A failed read keeps what is known.
+            if (attempt > 0 && machineId) await getSyncSingleton().refreshMachines({ serverId: props.serverId, machineId }).catch(() => undefined);
+            if (cancellation.signal.aborted) return;
             account = await captureLazyActionAccountContext(props.serverId, cancellation.signal);
-            if (reviewed.expectedServerIdentityId && account.serverIdentityId !== reviewed.expectedServerIdentityId) throw new Error('home_changed');
+            if (reviewed.expectedServerIdentityId && account.serverIdentityId !== reviewed.expectedServerIdentityId) {
+                if (!cancellation.signal.aborted) stop({ cause: 'home_unknown' });
+                return;
+            }
             const encryption = await account.resolveAccountEncryption();
             account.assertCurrent();
             if (!mounted.current || cancellation.signal.aborted) return;
             retirement = account.accountLifetime.onRetire(() => {
                 cancellation.abort();
-                if (mounted.current) { clearDraft(); setPrepared(null); setUnavailable(true); }
+                if (mounted.current) { clearDraft(); setPrepared(null); setPreparationBlock({ cause: 'home_unknown' }); }
             });
             setPrepared({ account, mode: encryption.accountMode });
-        })().catch(() => { if (mounted.current && !cancellation.signal.aborted) setUnavailable(true); });
+            setPreparationBlock(null);
+            setRetrying(false);
+            if (attempt > 0) { setSettlement(null); started.current = false; }
+        })().catch(error => {
+            if (!mounted.current || cancellation.signal.aborted) return;
+            setPreparationBlock(readConfidentialPreparationBlock(error));
+            setRetrying(false);
+        });
         return () => {
             mounted.current = false;
             cancellation.abort();
             retirement?.dispose();
             account?.dispose();
         };
-    }, [clearDraft, props.serverId, reviewed]);
+    }, [attempt, clearDraft, machineId, props.serverId, reviewed]);
     React.useEffect(() => { if (!props.isOpen && !started.current) clearDraft(); }, [clearDraft, props.isOpen]);
-    React.useEffect(() => { if (command && props.unavailable) clearDraft(); }, [clearDraft, command, props.unavailable]);
-
-    const cannotReach = props.unavailable || unavailable;
-    React.useEffect(() => {
-        if (!cannotReach) setDismissedUnavailable(false);
-    }, [cannotReach]);
-    const disabled = busy || settlement !== null || props.isDeciding || !props.isOpen || cannotReach;
+    // The send never left this device, so the same request can be answered again. Once a Machine answered, its answer is the outcome.
+    const notSent = Boolean(command) && settlement?.kind === 'inputs' && settlement.result.notSent === true
+        && !settlement.result.execution.ok && settlement.result.execution.errorCode === 'target_unavailable';
+    const notDelivered = notSent && props.isOpen;
+    const sessionStopped = props.blocked?.cause === 'session_stopped';
+    const block: ConfidentialEntryBlock | null = busy || (settlement && !notDelivered) ? null
+        : props.blocked && !sessionStopped ? props.blocked
+        : isActionInputs(reviewed) && !machineId ? { cause: 'machine_missing' }
+        : preparationBlock ?? (machineOffline ? { cause: 'machine_offline' }
+        : notDelivered ? { cause: 'not_delivered' } : props.blocked);
+    const blocked = block !== null;
+    // Nothing a hidden form held is kept.
+    React.useEffect(() => { if (command && blocked) clearDraft(); }, [blocked, clearDraft, command]);
+    React.useEffect(() => { if (!blocked) setDismissedCause(null); }, [blocked]);
+    // Refusing needs only the Home: an absent Machine or Session never leaves the agent's request unanswerable.
+    const canRefuse = props.isOpen && (block ? confidentialEntryBlockTakesAnswer(block) && !homeUnreachable : !(command && settlement));
+    // Retry is offered where preparing again can change the answer.
+    const canRetry = props.isOpen && block !== null && block !== props.blocked && block.cause !== 'machine_missing'
+        && block.cause !== 'home_signed_out' && !homeUnreachable;
+    const retry = () => {
+        setRetrying(true);
+        setPrepared(null);
+        setAttempt(previous => previous + 1);
+    };
+    const disabled = busy || settlement !== null || props.isDeciding || !props.isOpen || blocked;
     // Every requested input has a choice, and every value to remember has a name.
     const ready = (!command || consent) && inputs.every(input => {
         const draft = draftFor(input.path);
@@ -269,7 +318,7 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
         // Not the Action's own verb: beside "Save for next time", a "Save" button would read as saving the secret.
         : t(command ? 'approvals.confidential.sendPrivately' : 'approvals.approve');
     // Said once: when the durable record already names a refused entry, the live answer does not repeat it.
-    const outcome = fillResult ? (props.outcomeRecorded && fillResult.fill.status !== 'filled' ? null : resolveConfidentialFillOutcome(fillResult.fill))
+    const outcome = notDelivered ? null : fillResult ? (props.outcomeRecorded && fillResult.fill.status !== 'filled' ? null : resolveConfidentialFillOutcome(fillResult.fill))
         : inputsResult ? resolveConfidentialInputsOutcome(inputsResult.execution, Boolean(command)) : null;
     const submitOutcome = fillResult && fill ? resolveConfidentialSubmitOutcome(fillResult.fill, fill.request.submit?.label ?? null) : null;
     const rememberFor = (path: string): string | null => fillResult ? rememberMessage(fillResult.remember, false)
@@ -280,16 +329,13 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
         subtitleLines={0} mode="info" showChevron={false} /> : null;
     // A request settled before this view had a part in it keeps only what it was for; its outcome is the
     // Request section's, and a credential form that can no longer be used is not drawn.
-    if (!props.isOpen && settlement === null && !busy && !started.current) {
+    if (!props.isOpen && !busy && ((notSent && !props.tray) || (settlement === null && !started.current))) {
         return targetRow ? <ItemGroup title={t('approvals.confidential.title')}>{targetRow}</ItemGroup> : null;
     }
-    // In the tray the request's facts sit on its title's column, so its lines are words, not inset rows.
-    const unavailableRow = !cannotReach ? null : props.tray
-        ? <View style={styles.trayUnavailable} testID="approvals.secret-unavailable">
-            <Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.foreground} />
-            <Text variant="meta" style={styles.trayUnavailableText}>{t('approvals.confidential.unavailable')}</Text>
-        </View>
-        : <Item title={t('approvals.confidential.unavailable')} mode="info" showChevron={false} />;
+    const notice = block ? <ConfidentialEntryNotice block={block} presentation={props.tray ? 'tray' : 'row'}
+        serverId={props.serverId} machineId={machineId} /> : null;
+    const unavailableRow = notice && props.serverId
+        ? <HomeReachabilityGate variant="line" relevantServerIds={homeIds}>{notice}</HomeReachabilityGate> : notice;
     const outcomeRow = outcome ? <Item title={outcome.title} subtitle={outcome.detail ?? undefined} titleLines={0} subtitleLines={0}
         icon={outcome.warning ? <Icon name="warning" size={ICON_SIZE.md} color={theme.colors.state.warning.foreground} /> : undefined}
         mode="info" showChevron={false} testID="approvals.secret-outcome" /> : null;
@@ -309,20 +355,24 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
         const message = rememberFor(input.path);
         return message ? <Item title={message} mode="info" showChevron={false} testID={`approvals.secret-remembered${suffix(index)}`} /> : null;
     };
-    const decisions = <ApprovalDecisionBar layout={props.tray ? 'inline' : 'stacked'} size={props.tray ? 'small' : undefined} busy={busy || props.isDeciding}
-            approve={command && (settlement || (cannotReach && !busy)) ? undefined : { testID: 'approvals.secret-continue', label: approveTitle, busy,
-                disabled: disabled || !prepared || !ready, onPress: continueFill }}
+    const entryAction = { testID: 'approvals.secret-continue', label: approveTitle, busy,
+        disabled: disabled || !prepared || !ready, onPress: continueFill };
+    const decisions = <ApprovalDecisionBar layout={props.tray ? 'inline' : 'stacked'} size={props.tray ? 'small' : undefined}
+            busy={busy || props.isDeciding || retrying} quiet={blocked}
+            approve={canRetry ? { testID: 'approvals.secret-retry', label: t('common.retry'), busy: retrying, onPress: retry }
+                : block?.cause === 'home_signed_out' ? signIn
+                : command && (settlement || blocked) ? undefined : entryAction}
             // One way out: Deny answers the agent, so it stops waiting for a credential that will not come.
-            reject={props.isOpen && !(command && cannotReach) ? { testID: 'approvals.reject', disabled: props.unavailable || settlement !== null,
+            reject={canRefuse ? { testID: 'approvals.reject', disabled: settlement !== null && !blocked,
                 onPress: async () => { clearDraft(); await props.onDecision('reject'); } } : undefined}
-            dismiss={command && (settlement || (cannotReach && !busy)) && props.tray?.onDismiss
+            dismiss={command && (blocked ? !canRefuse : settlement) && props.tray?.onDismiss
                 ? { testID: 'approvals.secret-dismiss', onPress: () => {
-                    if (cannotReach && !settlement) setDismissedUnavailable(true);
+                    if (block) setDismissedCause(block.cause);
                     props.tray?.onDismiss?.();
                 } } : undefined} />;
     const decisionBar = <ItemGroup surface="none"><SectionContentRow>{decisions}</SectionContentRow></ItemGroup>;
     if (command) {
-        if (dismissedUnavailable && cannotReach && !settlement) return null;
+        if (block && block.cause === dismissedCause) return null;
         const input = inputs[0]!;
         const body = <View style={styles.commandBody}>
             {/* In the tray the purpose is the request's subtitle; the variable its commands read is one quiet fact. */}
@@ -330,7 +380,7 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
                 {joinHappierFacts(t('approvals.confidential.commandVariable'), command.variable)}</Text>
                 : <Item title={command.purpose} subtitle={t('approvals.confidential.commandVariable')} detail={command.variable}
                     titleLines={0} mode="info" showChevron={false} />}
-            {busy || (props.isOpen && !started.current && !cannotReach) ? <>
+            {busy || (props.isOpen && !started.current && !blocked) ? <>
                 {entry(input, 0)}
                 <View style={styles.commandConsent}>
                     <Text variant="meta" style={styles.commandConsequence}>{t('approvals.confidential.commandConsequence')}</Text>
@@ -342,9 +392,7 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
                     </HappierPressable>
                 </View>
             </> : null}
-            {unavailableRow && props.serverId
-                ? <HomeReachabilityGate variant="line" relevantServerIds={[props.serverId]}>{unavailableRow}</HomeReachabilityGate>
-                : unavailableRow}
+            {unavailableRow}
             {outcomeRow}
             {rememberedRow(input, 0)}
         </View>;
@@ -383,7 +431,8 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
 export type ConfidentialSecretTrayPresentation = Readonly<{
     /** `subtitle`: what the request is for, under its name. */
     render: (body: React.ReactNode, footer: React.ReactNode, subtitle?: string) => React.ReactNode;
-    unavailable?: boolean;
+    /** Why this viewer or Session can't take the entry right now. */
+    blocked?: ConfidentialEntryBlock | null;
     onSendStarted?: () => void;
     onSendSettled?: () => void;
     onDismiss?: () => void;
@@ -399,9 +448,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     commandConsequence: { color: theme.colors.text.secondary },
     commandVariable: { color: theme.colors.text.secondary },
-    // Nothing was sent: the one line in the trouble hue's glyph, its words whole at every width.
-    trayUnavailable: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6 },
-    trayUnavailableText: { flexShrink: 1, color: theme.colors.text.primary },
     commandConsentLabel: { color: theme.colors.state.warning.foreground, flexShrink: 1 },
     commandCheckbox: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
 }));

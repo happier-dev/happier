@@ -1818,7 +1818,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     });
 
     const inputRef = React.useRef<MultiTextInputHandle>(null);
-    const restoreConfidentialComposerFocus = React.useCallback(() => inputRef.current?.focus(), []);
     const onConfidentialSend: NonNullable<AgentInputPermissionRequestsProps['onConfidentialSend']> = React.useCallback((request, phase) => {
         setConfidentialTray(current => {
             const requests = new Map(current?.scope === confidentialTrayScope ? current.requests : undefined);
@@ -1826,8 +1825,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             else requests.set(request.artifact.id, { request, sending: phase === 'sending' });
             return requests.size > 0 ? { scope: confidentialTrayScope, requests } : null;
         });
-        if (phase !== 'sending') restoreConfidentialComposerFocus();
-    }, [confidentialTrayScope, restoreConfidentialComposerFocus]);
+        if (phase !== 'sending') inputRef.current?.focus();
+    }, [confidentialTrayScope]);
     const hardwareKeyboard = useHardwareKeyboard();
     const keepFocusAfterSend = useComposerKeepsFocusAfterSend();
     // Every touch composer, a new session's included: its pin also keeps the keyboard for the next draft.
@@ -2965,7 +2964,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             approvalRequests: composerApprovalRequests,
             confidentialSendInProgress,
             onConfidentialSend,
-            onConfidentialDecisionRecorded: restoreConfidentialComposerFocus,
             metadata: props.metadata || null,
             canApprovePermissions,
             disabledReason: props.permissionDisabledReason,
@@ -2991,7 +2989,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         composerPermissionRequests,
         confidentialSendInProgress,
         onConfidentialSend,
-        restoreConfidentialComposerFocus,
         hasComposerAttentionRequests,
         permissionRequestsFades,
         permissionRequestsMaxHeightCeilingPx,

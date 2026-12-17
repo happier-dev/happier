@@ -4,7 +4,8 @@ import { PrivateActionInputContinuationV1Schema } from '@happier-dev/protocol/ap
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -170,6 +171,21 @@ describe('confidential Action input continuation', () => {
         const result = await invoke(continuation(), { remember: [{ path: 'value', name: 'Not saved' }] });
         expect(result.execution).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
         expect(saves).toEqual([]);
+    });
+
+    it('says nothing was sent only when this device stopped before dispatch, never from the code a Machine answered with', async () => {
+        effectResult = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        const answered = await invoke();
+        expect(answered.execution).toEqual(effectResult);
+        expect(answered.notSent).toBeUndefined();
+        expect(deliveries).toHaveLength(1);
+        // The Machine's content locks after the first answer, so the transport refuses before it issues anything.
+        storage.getState().applyMachines([{ ...createAnsweredMachineFixture({ id: 'machine-1', storageMode: 'plain', active: true, activeAt: Date.now() }),
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], true,
+            { sourceServerId: resolveServerProfileScopeIdForIdentifier(connection!.home.id) });
+        const stopped = await invoke();
+        expect(stopped).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' }, notSent: true });
+        expect(deliveries).toHaveLength(1);
     });
 
     it('settles a lost dispatch as unknown without replaying or exposing the exception', async () => {

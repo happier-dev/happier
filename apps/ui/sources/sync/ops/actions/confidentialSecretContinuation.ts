@@ -136,6 +136,8 @@ export async function continueConfidentialSecretFill(input: ConfidentialContinua
 
 export type ConfidentialActionInputsContinuationResult = Readonly<{
   execution: ActionExecuteResult;
+  /** This device stopped before dispatch, so the request is untouched. A Machine's own answer never sets it, whatever its code. */
+  notSent?: true;
   remember: readonly (Readonly<{ path: string }> & RememberResult)[];
 }>;
 
@@ -174,7 +176,7 @@ export async function continueConfidentialActionInputs(input: ConfidentialContin
       }
       await Promise.all(tasks);
     }
-    return { execution, remember };
+    return { execution, ...(dispatched.kind === 'refused' ? { notSent: true as const } : {}), remember };
   } finally {
     for (const entry of continuation?.choices ?? []) if (entry.choice.kind === 'once') entry.choice.value = '';
     for (const entry of input.continuation.choices) if (entry.choice.kind === 'once') entry.choice.value = '';

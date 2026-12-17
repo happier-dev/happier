@@ -70,6 +70,7 @@ import { useApprovalAutomaticChecksPresentation } from '@/components/approvals/u
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { useApprovalReview } from '@/components/approvals/useApprovalReview';
+import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from '@/components/approvals/ConfidentialEntryNotice';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 
 
@@ -102,30 +103,65 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
     }>;
 }>;
 
+/**
+ * Runtime permission prompts need a live process; artifact decisions use the same access grant without that
+ * lifecycle restriction, so a stopped Session never takes the person's answer away.
+ */
+function resolveArtifactDecisionAccess(
+    props: Pick<ApprovalPromptCardProps<ApprovalRequest>, 'canApprove' | 'canApprovePermissions' | 'disabledReason'>,
+    sourceHasActions: boolean,
+    interaction: Readonly<{ canApproveActions?: boolean; canApprovePermissions: boolean }>,
+): Readonly<{ canApprove: boolean; disabledReason: TranscriptPermissionDisabledReason | undefined }> {
+    const presentationAllowsApproval = props.disabledReason === 'inactive'
+        ? props.canApprove !== false
+        : props.canApprovePermissions ?? props.canApprove ?? true;
+    return {
+        canApprove: sourceHasActions && presentationAllowsApproval
+            && (interaction.canApproveActions ?? interaction.canApprovePermissions),
+        disabledReason: props.disabledReason === 'inactive' ? undefined : props.disabledReason,
+    };
+}
+
 function SessionSecretPromptCard(props: ApprovalPromptCardProps<ApprovalRequest> & Readonly<{
     confidentialTray: NonNullable<ApprovalPromptCardProps<ApprovalRequest>['confidentialTray']>;
 }>) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const tray = props.confidentialTray;
+    const serverId = tray.serverId ?? source.serverId ?? null;
+    const signIn = useConfidentialHomeSignIn(serverId);
+    const access = resolveArtifactDecisionAccess(props, source.actions !== null, interaction);
+    const [dismissedReason, setDismissedReason] = React.useState<string | null>(null);
+    const notPermitted = !access.canApprove || access.disabledReason !== undefined;
     // The request names the secret it asks for; like every request waiting on the person, its lock is the tray's one amber.
     const title = props.approval.summary?.trim() || t('approvals.confidential.title');
     const render = (body: React.ReactNode, footer: React.ReactNode, subtitle?: string) => (
         <ApprovalPromptChrome testID="approval-prompt" title={title} subtitle={subtitle} subtitleNumberOfLines={2} icon="lock"
-            tone={props.canApprovePermissions === false ? 'neutral' : 'attention'} chrome="inline" footer={footer}>{body}</ApprovalPromptChrome>
+            tone={notPermitted ? 'neutral' : 'attention'} chrome="inline" footer={footer}>{body}</ApprovalPromptChrome>
     );
     const review = useApprovalReview({
         artifactId: props.artifact.id,
-        serverId: tray.serverId ?? source.serverId ?? undefined,
+        serverId: serverId ?? undefined,
         onDecisionRecorded: tray.onDecisionRecorded,
         confidentialTray: {
             ...tray,
             render,
-            unavailable: source.actions === null || props.canApprovePermissions === false
-                || Boolean(props.disabledReason) || !(interaction.canApproveActions ?? interaction.canApprovePermissions),
+            blocked: notPermitted ? { cause: 'not_permitted', reason: access.disabledReason }
+                : props.disabledReason === 'inactive' ? { cause: 'session_stopped' } : null,
         },
     });
     if (review.kind === 'ready' && review.confidential) return review.confidential;
+    // The Home that holds the request can't show it: the same notice names why, and only a Home that can answer is read again.
+    if (review.kind === 'error' && review.homeUnavailableReason) {
+        const reason = review.homeUnavailableReason;
+        if (reason === dismissedReason) return null;
+        const action = reason === 'signed_out' ? signIn
+            : reason === 'unreachable' && review.retry ? { testID: 'approvals.secret-retry', label: t('common.retry'), onPress: review.retry } : undefined;
+        const onDismiss = tray.onDismiss;
+        const dismiss = onDismiss ? { testID: 'approvals.secret-dismiss', onPress: () => { setDismissedReason(reason); onDismiss(); } } : undefined;
+        return render(<ConfidentialEntryNotice block={{ cause: `home_${reason}` }} presentation="tray" serverId={serverId} machineId={null} />,
+            action || dismiss ? <ApprovalDecisionBar layout="inline" size="small" quiet approve={action} dismiss={dismiss} /> : null);
+    }
     const message = review.kind === 'loading' ? t('approvals.confidential.loading')
         : review.kind === 'ready' ? t('approvals.confidential.unavailable') : review.message;
     const footer = review.kind === 'error' && review.retry
@@ -187,13 +223,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const decisionRecorded = recordedArtifactId === props.artifact.id;
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
-    const approvalDisabledReason = props.disabledReason === 'inactive' ? undefined : props.disabledReason;
-    const presentationAllowsApproval = props.disabledReason === 'inactive'
-        ? props.canApprove !== false
-        : props.canApprovePermissions ?? props.canApprove ?? true;
-    const canApprove = transcriptSource.actions !== null
-        && presentationAllowsApproval
-        && (sourceInteraction.canApproveActions ?? sourceInteraction.canApprovePermissions);
+    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction);
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
@@ -387,15 +417,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const cannotRun = readApprovalCannotRunReason(approveAdmission);
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
-    // Runtime permission prompts need a live process; artifact decisions use the
-    // same access grant without that lifecycle restriction.
-    const approvalDisabledReason = props.disabledReason === 'inactive' ? undefined : props.disabledReason;
-    const presentationAllowsApproval = props.disabledReason === 'inactive'
-        ? props.canApprove !== false
-        : props.canApprovePermissions ?? props.canApprove ?? true;
-    const canApprove = transcriptSource.actions !== null
-        && presentationAllowsApproval
-        && (sourceInteraction.canApproveActions ?? sourceInteraction.canApprovePermissions);
+    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction);
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;

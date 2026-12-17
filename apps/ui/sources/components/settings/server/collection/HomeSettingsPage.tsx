@@ -1,13 +1,13 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { usePathname, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HomeMark } from '@/components/homes/HomeMark';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { homeAdministrationOverviewPath, homeAdministrationRuntimePath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeDisplayAddress, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
-import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
+import { useHomeSignIn } from '@/components/settings/server/navigation/useHomeSignIn';
 import { HomeDeviceApprovalSection } from '@/components/settings/server/sections/HomeDeviceApprovalSection';
 import { resolveCurrentHomeAttention, resolveHomeRowActions, type HomeRowMenuAction } from '@/components/settings/server/sections/homeRowActions';
 import { ServerRetentionSection } from '@/components/settings/server/sections/ServerRetentionSection';
@@ -72,7 +72,6 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
     const { row } = props;
     const { theme } = useUnistyles();
     const router = useRouter();
-    const pathname = usePathname();
     const { controller } = useHomesCollection();
     const profile = row.profile;
     const homes = React.useMemo(() => [profile], [profile]);
@@ -95,9 +94,8 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
         if (result !== true) fireAndForget(result, { tag });
     }, [router]);
-    const signIn = React.useCallback(() => {
-        navigate(buildHomeRecoveryHref({ profileRef: profile.id, returnTo: pathname }), 'HomeSettingsPage.signIn');
-    }, [navigate, pathname, profile.id]);
+    const openSignIn = useHomeSignIn();
+    const signIn = React.useCallback(() => openSignIn(profile.id), [openSignIn, profile.id]);
     const retry = React.useCallback(() => {
         fireAndForget(retrySessionListQueryHome(row.id), { tag: 'HomeSettingsPage.retry' });
     }, [row.id]);

@@ -150,6 +150,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     automaticChecksExecutionAccountName,
     isLoading,
     homeUnavailable,
+    homeUnavailableReason,
     error: loadError,
     errorCode: loadErrorCode,
     refresh: refreshArtifact,
@@ -167,11 +168,16 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     artifactId: string; decision: 'approve' | 'reject' | 'cancel'; delivery?: SessionInputAdmissionResultV1;
   }> | null>(null);
   const recordedDecision = recordedAnswer?.artifactId === props.artifactId ? recordedAnswer.decision : null;
+  const reportedAnswerRef = React.useRef<string | null>(null);
   const setRecordedDecision = React.useCallback((decision: 'approve' | 'reject' | 'cancel', delivery?: SessionInputAdmissionResultV1) => {
     // Preserve the original decision's delivery; a later retry or Artifact refresh
     // describes a different attempt and cannot rewrite this receipt.
     setRecordedAnswer(current => ({ artifactId: props.artifactId, decision,
       delivery: (current?.artifactId === props.artifactId ? current.delivery : undefined) ?? delivery }));
+    // Execution and acceptance both record the same answer; its consumers hear it once.
+    const answer = `${props.artifactId}:${decision}`;
+    if (reportedAnswerRef.current === answer) return;
+    reportedAnswerRef.current = answer;
     props.onDecisionRecorded?.(decision);
   }, [props.artifactId, props.onDecisionRecorded]);
   const decisionInFlightRef = React.useRef(false);
@@ -310,6 +316,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     : approvalServerId;
   const approvalRouteUnavailable = parsed?.request.status === 'open' && (homeUnavailable
     || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request)));
+  const approvalHomeBlock = React.useMemo(() => ({ cause: `home_${homeUnavailableReason ?? 'unknown'}` as const }), [homeUnavailableReason]);
   // The Home is named as the person knows it. Its exact identity stays the fallback: when this
   // device has no profile for it, or the saved route no longer matches the Home that asked.
   const approvalHomeKnown = Boolean(approvalServerId && !approvalRouteUnavailable && getServerProfileById(approvalServerId));
@@ -581,6 +588,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   }
   if (error || !parsed) {
     return { kind: 'error' as const, goBack, message: error || t('approvals.loadError'), diagnosticCode: loadErrorCode,
+      homeUnavailableReason,
       retry: error ? () => { void refreshArtifact(); } : null };
   }
 
@@ -722,7 +730,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           showChevron={false}
         />
       ) : null}
-      {approvalRouteUnavailable ? (
+      {/* A request for a secret names its cause beside its own decision. */}
+      {approvalRouteUnavailable && !confidentialPrompt ? (
         <Item
           testID="approvals.home-unavailable"
           title={t('detailPages.approval.homeUnavailableTitle')}
@@ -903,7 +912,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const confidential = confidentialPrompt ? <ConfidentialSecretApproval key={confidentialReviewKey} artifactId={props.artifactId}
         approval={confidentialPrompt} serverId={approvalServerId} isOpen={parsed.request.status === 'open' && !answeredWhileOpen}
         outcomeRecorded={fillNotEntered}
-        unavailable={approvalRouteUnavailable || Boolean(props.confidentialTray?.unavailable)}
+        blocked={approvalRouteUnavailable ? approvalHomeBlock : props.confidentialTray?.blocked ?? null}
         isDeciding={isDeciding} onDecision={decide} tray={props.confidentialTray} /> : null;
 
   const reasonOrigin = open && 'executionOriginV1' in parsed.request ? parsed.request.executionOriginV1 : undefined;

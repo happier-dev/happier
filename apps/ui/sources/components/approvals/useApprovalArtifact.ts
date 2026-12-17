@@ -396,8 +396,13 @@ export function useApprovalArtifact(input: Readonly<{
             void refresh(artifactOnlyWake ? { reuseLoadedAccessGrants: true } : undefined);
         }, { includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => readNotCurrent.current } });
     }, [artifactId, observing, refresh, resolution, serverId]);
-    const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || askingHomeMissing || !scopeMatches
-        || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'));
+    // Why this Home can't serve the request, decided once: every surface that names or withholds reads it.
+    const homeUnavailableReason = !artifactId ? null
+        : unresolvedServer || askingHomeMissing ? 'unknown' as const
+        : serverId && resolution.kind === 'signed_out' ? 'signed_out' as const
+        : !scopeMatches || (serverId && resolution.kind === 'unknown_home') ? 'unknown' as const
+        : homeUnreachable || (serverId && resolution.kind === 'unavailable') ? 'unreachable' as const : null;
+    const homeUnavailable = homeUnavailableReason !== null;
     const automaticChecksPresentation = useApprovalAutomaticChecksPresentation(
         hasApproval
             ? {
@@ -417,8 +422,9 @@ export function useApprovalArtifact(input: Readonly<{
         ...automaticChecksPresentation,
         isLoading: observing && !homeUnavailable && !artifact && Boolean(artifactId) && (loading || (serverId !== null && resolution.kind === 'resolving')),
         homeUnavailable,
-        error: Boolean(artifactId) && (error || (homeUnreachable && !artifact) || unresolvedServer || askingHomeMissing || !scopeMatches
-            || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving')),
+        homeUnavailableReason,
+        // Only an unreachable Home keeps showing what was already read; every other cause withholds the request.
+        error: Boolean(artifactId) && (error || (homeUnavailable && (homeUnavailableReason !== 'unreachable' || !artifact))),
         errorCode,
         invalidArtifact,
         refresh,

@@ -10575,7 +10575,11 @@ Browser entry in the existing approval detail. Each field accepts a masked Once
 value or **Use a Saved Secret**. **Save for next time** is off initially and is
 offered only for a typed value. Generic input requests use **Approve**;
 **Dismiss** cancels without an answer and **Deny** rejects. Both clear the local
-draft. The continuation reports Action execution and per-field save outcomes
+draft. When entry is blocked, the notice names the cause its owner already
+knows (Machine offline or missing, Session stopped, Home signed out, changed or
+unreachable) and **Retry** runs the same preparation again. **Deny** stays
+whenever the Home that asked is known and can record the answer, because a
+refusal never needs the Machine. The continuation reports Action execution and per-field save outcomes
 separately, and unknown execution is not replayed. Published instructions live
 with [Saved Secrets and profiles](../apps/docs/content/docs/agents/profiles.mdx#credentials-requested-by-actions-development).
 

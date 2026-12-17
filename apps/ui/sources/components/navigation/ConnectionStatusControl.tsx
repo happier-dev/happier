@@ -12,7 +12,7 @@ import { storage, useSocketStatus, useSyncError, useLastSyncAt } from '@/sync/do
 import { useHomeViewSelectionSettingsMutable } from '@/hooks/server/useHomeViewSelectionSettings';
 import { useAuth } from '@/auth/context/AuthContext';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { offerThisComputerConnectionToHome } from '@/components/serverProfiles/offerThisComputerConnectionToHome';
 import { Typography } from '@/constants/Typography';
@@ -79,7 +79,7 @@ import {
     type DoctorSnapshotHomeTransportDiagnostics,
 } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { openAddHome } from '@/components/homes/add/openAddHome';
-import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
+import { useHomeSignIn } from '@/components/settings/server/navigation/useHomeSignIn';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { presentSocketStatus } from '@/sync/api/session/socketStatusPresentation';
 
@@ -464,7 +464,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const router = useRouter();
-    const invokingPath = usePathname();
+    const signInToHome = useHomeSignIn();
     const auth = useAuth();
     const socketStatus = useSocketStatus();
     const syncError = useSyncError();
@@ -750,16 +750,8 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
 
     const handleRestoreAccount = React.useCallback(() => {
         if (!displayServerProfile) return;
-        runPopoverAction('navigates', () => {
-            const result = runGuardedNavigation(() => router.push(buildHomeRecoveryHref({
-                profileRef: displayServerProfile.id,
-                returnTo: invokingPath,
-            })));
-            if (result !== true) {
-                fireAndForget(result, { tag: 'ConnectionStatusControl.nav.restore' });
-            }
-        });
-    }, [displayServerProfile, invokingPath, router, runPopoverAction]);
+        runPopoverAction('navigates', () => signInToHome(displayServerProfile.id));
+    }, [displayServerProfile, runPopoverAction, signInToHome]);
 
     // The shared control covers preparation; the connection owner reports the subsequent probe/transport progress.
     const handleRetry = React.useCallback(() => runPopoverAction('in_place', () => (

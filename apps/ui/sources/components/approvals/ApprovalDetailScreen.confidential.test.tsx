@@ -33,18 +33,21 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { createSessionListRenderableSessionFixture, createTestSessionTranscriptSource, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture, createTestSessionTranscriptSource, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { DestinationInstanceHost, type DestinationNavigation } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storage';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -83,6 +86,10 @@ let writes: string[] = [];
 let uncertain = false;
 let submitUnknown = false;
 let refusal: string | null = null;
+let commandRefusal: string | null = null;
+let home: ArtifactStoreBoundary | null = null;
+let homeWritesUnavailable = false;
+let machineActive: boolean | null = null;
 let rememberSucceeds = false;
 let rememberOutcomeUnknown = false;
 let holdPrivateReply: Promise<void> | null = null;
@@ -92,6 +99,65 @@ let materialReads = 0;
 let legacySettingsUnavailable = false;
 const savedResourceRef = formatSharedSavedSecretRefV1('secret-1');
 let sessionInventory: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>[] = [];
+
+const presentMachine = (active: boolean) => createAnsweredMachineFixture({ storageMode: 'plain', active, activeAt: active ? Date.now() : 1 });
+
+/** An Agent's Session command secret, waiting for its answer. */
+function applyCommandSecretRequest(input: Readonly<{ machineId?: string | null; serverIdentityId?: string }> = {}) {
+    const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
+    const actionId = SECRET_REQUEST_ACTION_ID_V1;
+    const machineId = input.machineId === undefined ? 'machine-1' : input.machineId;
+    const actionArgs = { purpose: 'Read the deployment log', delivery: { kind: 'session_commands', variable: 'DEPLOY_TOKEN' } };
+    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+        actionId, summary: 'Provide the deployment token', actionArgs,
+        preview: { actionId, actionArgs, confidentialInputs: { kind: 'action_inputs', paths: ['value'] } },
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' },
+            serverId, serverIdentityId: input.serverIdentityId ?? 'srv_confidential-home', sessionId: 'session-1', ...(machineId ? { machineId } : {}),
+            target: { kind: 'session', sessionId: 'session-1' }, actionId, requestId: 'approval-command-secret' } });
+    const existing = storage.getState().artifacts['approval-1'];
+    if (!existing?.isDecrypted) throw new Error('Expected the readable approval fixture');
+    const artifact = { ...existing, title: 'Provide the deployment token', header: buildApprovalRequestArtifactHeaderV1(approval),
+        body: JSON.stringify(approval), headerVersion: 2, bodyVersion: 2, updatedAt: 2 };
+    storage.getState().applyArtifacts([artifact]);
+    return { approval, artifact, serverId };
+}
+
+async function renderSecretTray(request: ReturnType<typeof applyCommandSecretRequest>, stopped = false) {
+    const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+    const phases: string[] = [];
+    const source = createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: request.serverId,
+        interaction: { canSendMessages: true, canApprovePermissions: !stopped, canApproveActions: true },
+        actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+        navigate: () => {} });
+    const screen = await renderScreen(<SessionTranscriptSourceProvider source={source}>
+        <AgentInputPermissionRequests sessionId="session-1" serverId={request.serverId} permissionRequests={[]}
+            approvalRequests={[{ artifact: request.artifact, approval: request.approval }]} permissionLocationsById={new Map()} metadata={null}
+            canApprovePermissions={!stopped} disabledReason={stopped ? 'inactive' : undefined} maxHeightPx={480}
+            onConfidentialSend={(_request, phase) => { phases.push(phase); }}
+            onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
+    </SessionTranscriptSourceProvider>);
+    return { screen, phases };
+}
+
+/** Every tree settles here: the request is drawn and done loading. What it offers is then asserted synchronously. */
+/** Presence arrives for the Machine record the Home admitted, the way a heartbeat moves it. */
+async function moveMachinePresence(serverId: string, active: boolean) {
+    await act(async () => {
+        const admitted = resolveServerScopedMachine(storage.getState(), serverId, 'machine-1');
+        expect(admitted).not.toBeNull();
+        publishMachineActivityForTest([admitted!], { active, activeAt: active ? Date.now() : 1 });
+    });
+    await flushHookEffects();
+}
+
+async function settleTray(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await vi.waitFor(() => {
+        expect(screen.findByTestId('approval-prompt')).toBeTruthy();
+        expect(screen.getTextContent()).not.toContain('approvals.confidential.loading');
+    }, { timeout: 5_000 });
+    await flushHookEffects();
+}
 
 async function enterOnceValue(screen: Awaited<ReturnType<typeof renderScreen>>) {
     await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')?.props.editable).toBe(true), { timeout: 5_000 });
@@ -118,6 +184,7 @@ installDisconnectedServerSocketBoundary(socket => {
         await holdPrivateReply;
         // A consuming Action answers with its ordinary, value-free execution result.
         if ('kind' in continuation) {
+            if (commandRefusal) return { ok: true, result: { ok: false, errorCode: commandRefusal, error: commandRefusal } };
             const result = continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
                 ? { kind: 'delivered', locator: '/synthetic/session-secret', variable: 'DEPLOY_TOKEN' }
                 : { ok: true };
@@ -137,12 +204,20 @@ describe('confidential approval human continuation', () => {
         materialReads = 0;
         legacySettingsUnavailable = false;
         sessionInventory = [];
+        home = null; commandRefusal = null; homeWritesUnavailable = false; machineActive = null;
         deliveries = []; writes = []; uncertain = false; submitUnknown = false; refusal = null; rememberSucceeds = false; rememberOutcomeUnknown = false; rememberedResource = null; holdPrivateReply = null;
         connection = await restoreServerAccountForTest({ serverUrl: 'https://confidential-approval.example.test',
             serverIdentityId: 'srv_confidential-home', accountId: 'account-a', request: createSessionReadBatchFetchBoundary(async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/saved-secrets/resources/materials') materialReads += 1;
+                if (homeWritesUnavailable && path === '/v1/artifacts/approval-1' && (init?.method ?? 'GET') !== 'GET') return new Response('{}', { status: 503 });
+                const stored = path.startsWith('/v1/artifacts') ? home?.handle(path, init) : null;
+                if (stored) return await stored;
+                if (machineActive !== null && path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init!.body,
+                    id => id === 'machine-1' ? createPlainMachineRowFixture({ id, accountId: 'account-a', machine: presentMachine(machineActive!) }) : null);
                 if (legacySettingsUnavailable && path === '/v2/account/settings') return new Response('{}', { status: 503 });
+                if (machineActive !== null && path === '/v1/machines/machine-1') return Response.json({
+                    machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a', machine: presentMachine(machineActive) }) });
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                     id => id === 'machine-1' ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
                 if (sessionInventory.length > 0 && (init?.method ?? 'GET') === 'GET' && (path === '/v2/sessions' || path === '/v2/sessions/active')) {
@@ -218,7 +293,7 @@ describe('confidential approval human continuation', () => {
             settingsSecretsKey: keySet?.writeKey ?? null });
         storage.getState().applySettingsLocal({ secrets: local.secrets });
         storage.setState({ settingsVersion: 1 });
-        storage.getState().applyMachines([createMachineFixture({ storageMode: 'plain' })], true, { sourceServerId: serverId });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [presentMachine(true)]);
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
             createdBy: { surface: 'system', sessionId: 'session-1' }, requestedSurface: 'ui',
@@ -386,6 +461,17 @@ describe('confidential approval human continuation', () => {
             expectedServerIdentityId: approval.executionOriginV1.serverIdentityId });
         expect(result.fill).toEqual({ status: 'refused', code: 'approval_changed' });
         expect(deliveries).toEqual([]);
+        await screen.unmount?.();
+        // The composer's private entry reads the same refusal: it names the cause and offers no answer to send anywhere.
+        const { screen: tray } = await renderSecretTray(applyCommandSecretRequest({ serverIdentityId: 'srv_unknown-home' }));
+        await settleTray(tray);
+        expect(tray.getTextContent()).toContain('approvals.confidential.entryBlocked.homeUnknown');
+        expect(tray.findByTestId('approvals.reject')).toBeFalsy();
+        expect(tray.findByTestId('approvals.secret-retry')).toBeFalsy();
+        await tray.pressByTestIdAsync('approvals.secret-dismiss');
+        expect(tray.findByTestId('approvals.secret-unavailable')).toBeFalsy();
+        expect(deliveries).toEqual([]);
+        expect(writes).toEqual([]);
     });
 
     it('opens the confidential choice from the actual Inbox card in its exact Home and delivers only after the choice', async () => {
@@ -1108,5 +1194,159 @@ describe('confidential approval human continuation', () => {
         expect(writes).toEqual([]);
         expect(storage.getState().artifacts['approval-1']?.body).not.toContain('one-time-value');
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+    });
+
+    it.each(['machine offline', 'Session stopped'] as const)('answers the agent with a refusal while its %s', async state => {
+        const request = applyCommandSecretRequest();
+        home = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        home.replaceStoredRow(createPlainArtifactHttpFixture(request.artifact, 'account-a'));
+        const stopped = state === 'Session stopped';
+        if (!stopped) machineActive = false;
+        const { screen } = await renderSecretTray(request, stopped);
+        await settleTray(screen);
+        if (!stopped) await moveMachinePresence(request.serverId, false);
+        expect(screen.getTextContent()).toContain(
+            stopped ? 'approvals.confidential.entryBlocked.sessionStopped' : 'approvals.confidential.entryBlocked.machineOffline');
+        expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+        // Retry could not start a Session; the tray never offers a press that changes nothing.
+        expect(Boolean(screen.findByTestId('approvals.secret-retry'))).toBe(!stopped);
+        expect(screen.findByTestId('approvals.secret-dismiss')).toBeFalsy();
+        await screen.pressByTestIdAsync('approvals.reject');
+        await vi.waitFor(() => expect(JSON.parse(home!.readPlainBody('approval-1')!)).toMatchObject({ status: 'rejected', decision: { kind: 'reject' } }));
+        expect(deliveries).toEqual([]);
+    });
+
+    it('prepares private entry again on Retry and returns the form once the Machine is back', async () => {
+        const request = applyCommandSecretRequest();
+        machineActive = false;
+        const { screen } = await renderSecretTray(request);
+        await settleTray(screen);
+        await moveMachinePresence(request.serverId, false);
+        expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+        // The Home now reads the Machine as back; Retry's fresh preparation is what reads it.
+        machineActive = true;
+        await screen.pressByTestIdAsync('approvals.secret-retry');
+        await enterOnceValue(screen);
+        expect(screen.findByTestId('approvals.secret-unavailable')).toBeFalsy();
+        expect(screen.findByTestId('approvals.secret-continue')).toBeTruthy();
+    });
+
+    it('keeps the request and its answers when the Home cannot record the refusal, and releases the row once it does', async () => {
+        const request = applyCommandSecretRequest();
+        home = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        home.replaceStoredRow(createPlainArtifactHttpFixture(request.artifact, 'account-a'));
+        machineActive = false;
+        const { screen, phases } = await renderSecretTray(request);
+        await settleTray(screen);
+        await moveMachinePresence(request.serverId, false);
+        expect(screen.getTextContent()).toContain('approvals.confidential.entryBlocked.machineOffline');
+        homeWritesUnavailable = true;
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        await screen.pressByTestIdAsync('approvals.reject');
+        // The refused write answers over the network; the person is told it failed.
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled(), { timeout: 5_000 });
+        // Once the failed answer settles, Deny can be pressed again.
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.reject')?.props.disabled).not.toBe(true), { timeout: 5_000 });
+        // The agent is still waiting: the request, Deny and Retry stay, and the row is not released.
+        expect(JSON.parse(home.readPlainBody('approval-1')!)).toMatchObject({ status: 'open' });
+        expect(screen.findByTestId('approvals.secret-retry')).toBeTruthy();
+        expect(phases).toEqual([]);
+        homeWritesUnavailable = false;
+        await screen.pressByTestIdAsync('approvals.reject');
+        await flushHookEffects();
+        expect(JSON.parse(home.readPlainBody('approval-1')!)).toMatchObject({ status: 'rejected' });
+        expect(phases).toEqual(['dismissed']);
+    });
+
+    it('offers Retry and Deny when the Machine is locked before the send leaves, and answers the agent through the Home', async () => {
+        const request = applyCommandSecretRequest();
+        home = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        home.replaceStoredRow(createPlainArtifactHttpFixture(request.artifact, 'account-a'));
+        storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId });
+        const { screen, phases } = await renderSecretTray(request);
+        await enterOnceValue(screen);
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        // Sync refuses this Machine's content after the entry was prepared, so the transport stops before it sends anything.
+        await act(async () => { storage.getState().applyMachines([{ ...presentMachine(true),
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], true, { sourceServerId: request.serverId }); });
+        await screen.pressByTestIdAsync('approvals.secret-continue');
+        await flushHookEffects();
+        expect(deliveries).toEqual([]);
+        expect(screen.getTextContent()).toContain('approvals.confidential.entryBlocked.notDelivered');
+        expect(screen.findByTestId('approvals.secret-retry')).toBeTruthy();
+        expect(screen.findByTestId('approvals.reject')?.props.disabled).not.toBe(true);
+        await screen.pressByTestIdAsync('approvals.reject');
+        await flushHookEffects();
+        expect(JSON.parse(home.readPlainBody('approval-1')!)).toMatchObject({ status: 'rejected' });
+        expect(phases).toEqual(['sending', 'settled', 'dismissed']);
+        expect(home.readPlainBody('approval-1')).not.toContain('one-time-value');
+    });
+
+    it('returns an empty form on Retry after the locked Machine refused before sending, and sends only the new entry', async () => {
+        const request = applyCommandSecretRequest();
+        storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId });
+        const { screen, phases } = await renderSecretTray(request);
+        await enterOnceValue(screen);
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        await act(async () => { storage.getState().applyMachines([{ ...presentMachine(true),
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], true, { sourceServerId: request.serverId }); });
+        await screen.pressByTestIdAsync('approvals.secret-continue');
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain('approvals.confidential.entryBlocked.notDelivered');
+        await act(async () => { storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId }); });
+        await screen.pressByTestIdAsync('approvals.secret-retry');
+        await flushHookEffects();
+        expect(deliveries).toEqual([]);
+        expect(screen.getTextContent()).not.toContain('approvals.confidential.entryBlocked.notDelivered');
+        expect(screen.findByTestId('approvals.secret-value')?.props.editable).toBe(true);
+        expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+        expect(phases).not.toContain('dismissed');
+        await act(async () => { screen.changeTextByTestId('approvals.secret-value', 'second-made-up-value'); });
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        await screen.pressByTestIdAsync('approvals.secret-continue');
+        await flushHookEffects();
+        expect(deliveries).toHaveLength(1);
+    });
+
+    it('never offers the secret or a refusal again once the Machine answered, even with the same code', async () => {
+        const request = applyCommandSecretRequest();
+        // The Machine records its claim before it delivers, so this answer can follow a secret the agent already has.
+        commandRefusal = 'target_unavailable';
+        const { screen } = await renderSecretTray(request);
+        await enterOnceValue(screen);
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        await screen.pressByTestIdAsync('approvals.secret-continue');
+        const expectOutcome = () => {
+            expect(screen.getTextContent()).toContain('approvals.confidential.inputsFailed');
+            expect(screen.getTextContent()).not.toContain('approvals.confidential.entryBlocked');
+            expect(screen.findByTestId('approvals.secret-retry')).toBeFalsy();
+            expect(screen.findByTestId('approvals.reject')).toBeFalsy();
+            expect(screen.findByTestId('approvals.secret-dismiss')).toBeTruthy();
+        };
+        await flushHookEffects();
+        expectOutcome();
+        expect(deliveries).toHaveLength(1);
+        const claimed = ApprovalRequestV2Schema.parse({ ...request.approval, status: 'approved', decision: { kind: 'approve', decidedAtMs: 3, authority: 'present_user' }, updatedAtMs: 3 });
+        await act(async () => { storage.getState().applyArtifacts([{ ...request.artifact, header: buildApprovalRequestArtifactHeaderV1(claimed),
+            body: JSON.stringify(claimed), headerVersion: 3, bodyVersion: 3, updatedAt: 3 }]); });
+        expectOutcome();
+    });
+
+    it('offers sign-in, never a retry that cannot work, when the Home is signed out', async () => {
+        const request = applyCommandSecretRequest();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { screen } = await renderSecretTray(request);
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')).toBeTruthy(), { timeout: 5_000 });
+        await act(async () => { await TokenStorage.removeCredentialsForServerUrl('https://confidential-approval.example.test'); });
+        // Every tree withdraws the form once the Home's sign-in is gone; what it offers instead is asserted synchronously.
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')).toBeFalsy(), { timeout: 5_000 });
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain('approvals.confidential.entryBlocked.homeSignedOut');
+        expect(screen.findByTestId('approvals.secret-sign-in')).toBeTruthy();
+        expect(screen.findByTestId('approvals.secret-retry')).toBeFalsy();
+        expect(screen.findByTestId('approvals.reject')).toBeFalsy();
+        await screen.pressByTestIdAsync('approvals.secret-dismiss');
+        expect(screen.findByTestId('approvals.secret-unavailable')).toBeFalsy();
     });
 });

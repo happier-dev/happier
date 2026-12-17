@@ -12,8 +12,8 @@ import { useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCo
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
-import { useIsFocused, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
+import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useHomeSignIn } from '@/components/settings/server/navigation/useHomeSignIn';
 import { registerDiscussionListScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
@@ -244,13 +244,12 @@ const DISCUSSIONS_PHONE_PAGE = Object.freeze({ backTestID: 'discussions-column:b
  * list-level state with its reason and, where there is one, the next step.
  */
 function DiscussionsListUnavailableState(props: Readonly<{ reason: string; featureOff: boolean; recoveryServerId: string | null }>) {
-    const router = useRouter();
-    const pathname = usePathname();
+    const signIn = useHomeSignIn();
     const { recoveryServerId } = props;
     const action = React.useMemo(() => recoveryServerId === null ? undefined : {
         label: t('connect.restoreAccount'),
-        onPress: () => router.push(buildHomeRecoveryHref({ profileRef: recoveryServerId, returnTo: pathname }) as never),
-    }, [pathname, recoveryServerId, router]);
+        onPress: () => signIn(recoveryServerId),
+    }, [recoveryServerId, signIn]);
     return <SurfaceStateCard
         testID="session-conversations-unavailable"
         kind={props.featureOff ? 'unavailable' : 'error'}

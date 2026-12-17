@@ -133,7 +133,6 @@ type AgentInputPermissionRequestsProps = Readonly<{
     approvalRequests?: readonly OpenApprovalAttentionArtifactForSession[];
     confidentialSendInProgress?: boolean;
     onConfidentialSend?: (request: OpenApprovalAttentionArtifactForSession, phase: 'sending' | 'settled' | 'dismissed') => void;
-    onConfidentialDecisionRecorded?: () => void;
     permissionLocationsById: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
     approvalLocationsByArtifactId?: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
     metadata: Metadata | null;
@@ -376,7 +375,8 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                                 props.onConfidentialSend?.(item.request, 'sending');
                             },
                             onSendSettled: () => props.onConfidentialSend?.(item.request, 'settled'),
-                            onDecisionRecorded: props.onConfidentialDecisionRecorded,
+                            // An accepted answer is this row's receipt, so a row held for a send is released with it.
+                            onDecisionRecorded: () => props.onConfidentialSend?.(item.request, 'dismissed'),
                             onDismiss: props.onConfidentialSend ? () => props.onConfidentialSend?.(item.request, 'dismissed') : undefined,
                         }}
                     />

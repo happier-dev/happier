@@ -82,7 +82,7 @@ Push notifications are the fast re-entry path when you are away from the app; In
 
 ### Send a secret to Session commands
 
-When an agent requests a secret for commands in its Session, open the request in the composer or in **Inbox**. Review the purpose and the variable name. Choose **Type once** or select a **Saved secret**, then confirm that commands in the Session may read the value and choose **Send privately**. You can also decline the request. When typing a new value, **Save for next time** saves it after the private delivery succeeds.
+When an agent requests a secret for commands in its Session, open the request in the composer or in **Inbox**. Review the purpose and the variable name. Choose **Type once** or select a **Saved secret**, then confirm that commands in the Session may read the value and choose **Send privately**. You can also choose **Deny**, which tells the agent it won't get the secret. If secure entry isn't available, the request says why, for example that the Machine is offline. Choose **Retry** once that is fixed, or **Deny** so the agent stops waiting. When typing a new value, **Save for next time** saves it after the private delivery succeeds.
 
 A Workflow can use the **Request a secret** Action for its bound Session. Provide the purpose and variable name in the step. The person answering the approval supplies the value privately. If the Session ends first, the Workflow stops waiting with `target_unavailable` and the request closes.
 
