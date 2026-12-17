@@ -11,7 +11,7 @@ import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-rel
 import { admitReleaseProduct } from './admit-release.mjs';
 import { normalizeRollingBaseVersion, resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel, getPublicReleaseRingEntry } from './lib/public-release-rings.mjs';
-import { getReleaseNode, getReleaseProduct, RELEASE_NODES } from './release-graph.mjs';
+import { getReleaseNode, getReleaseProduct, planGraph, RELEASE_NODES } from './release-graph.mjs';
 import { projectDeliveryGraphInputs, projectDeployNodeRequest } from './release-deploy-node.mjs';
 import { admitNpmGraphResult, projectNpmGraphInputs } from './release-npm-node.mjs';
 import { runRelease } from './release-runner.mjs';
@@ -56,6 +56,9 @@ export function admitNodeDispatch(inputs, env) {
   const node = getReleaseNode(inputs.deploy_targets.slice(modePrefix.length));
   const detail = JSON.parse(inputs.public_sdk_release_approval);
   if (detail.product && detail.product !== node.product) throw new Error('[release] node product does not match');
+  if ((detail.rehearsal || node.rehearsalOnly) && !planGraph({ ...detail, selected: true, product: node.product }).includes(node)) {
+    throw new Error('[release] node is outside the admitted rehearsal graph');
+  }
   if (node.product === 'npm') {
     if (!detail.npm || detail.npm.authorizedSha !== inputs.authorized_promotion_source_sha
         || !shaPattern.test(detail.npm.authorizedSha) || detail.npm.channel !== detail.environment
@@ -277,7 +280,8 @@ export async function executeHostedDelivery(input, env) {
   const delivery = projectDeliveryGraphInputs(input);
   const request = { product: input.product, environment: input.environment, sourceSha: input.sourceSha,
     controlSha: input.controlSha, controlRef: input.controlRef, repository: input.repository,
-    parentRunId: input.parentRunId, resumeRunId: input.resumeRunId, delivery, selected: true, version: 'deploy' };
+    parentRunId: input.parentRunId, resumeRunId: input.resumeRunId, delivery,
+    rehearsal: input.rehearsal, selected: true, version: 'deploy' };
   const read = createGitHubCommand(env);
   const token = createReleaseAppTokenProvider(request.repository, () => env, 'hosted');
   const resolveCommand = async () => createGitHubCommand({ ...env, GH_TOKEN: await token() });
@@ -289,7 +293,7 @@ export async function executeHostedDelivery(input, env) {
       && (run.status !== 'completed' || run.conclusion === 'success'));
     if (prior) previous[node.id] = { run: { ...resumeRun(request.repository, prior), controlSha: prior.head_sha } };
   }
-  await runHostedGraph(request, { env, read, resolveCommand, previous });
+  return runHostedGraph(request, { env, read, resolveCommand, previous });
 }
 
 function fromEnvironment(env) {

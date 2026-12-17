@@ -4,7 +4,7 @@ import test from 'node:test';
 import { parse } from 'yaml';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
-const evaluate = (expression, needs) => Function('needs', 'inputs', 'always', 'cancelled', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(needs, { dry_run: false, resume_run_id: '' }, () => true, () => false);
+const evaluate = (expression, needs) => Function('needs', 'inputs', 'always', 'cancelled', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(needs, { dry_run: false, resume_run_id: '', environment: 'production' }, () => true, () => false);
 
 test('one shared verification preserves each product promotion despite sibling failures', () => {
   for (const [product, publisher] of [['server', 'server_runtime'], ['ui_web', 'ui_web'], ['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['runner', 'runner_binaries']]) {
@@ -75,8 +75,11 @@ test('signed engine acquisition gates only runtime consumers in a mixed release'
 test('web deployment requires its signed candidate while unrelated products may fail', () => {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
   needs.plan.result = 'success';
-    needs.trusted_decisions.result = 'success';
-  needs.plan.outputs = { deploy_ui_web: 'true' };
+  needs.trusted_decisions.result = 'success';
+  needs.plan.outputs = { deploy_ui_web: 'true', deploy_ui_desktop_mode: 'none' };
+  needs.prepare_ui.result = 'skipped';
+  needs.finalize_ui.result = 'skipped';
+  needs.verify_candidates.result = 'success';
   needs.trusted_decisions.outputs.deploy_ui_requested = 'true';
   for (const result of ['false', '']) {
     needs.verify_candidates.outputs.ui_web_verified = result;
@@ -87,6 +90,7 @@ test('web deployment requires its signed candidate while unrelated products may 
   assert.ok(workflow.jobs.deploy_ui.needs.includes('verify_candidates'));
   needs.plan.outputs.deploy_ui_web = 'false';
   needs.verify_candidates.outputs.ui_web_verified = '';
+  needs.verify_candidates.result = 'skipped';
   assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), true, 'native-only promotion needs no web artifact');
 });
 

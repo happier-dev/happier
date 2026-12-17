@@ -25,6 +25,7 @@ function productNodes(product) {
 
 const npm = { id: 'npm:publish', product: 'npm', phase: 'publish', placement: 'npm-oidc', deps: [] };
 const deliveryNodes = [
+  { id: 'docker:build', product: 'docker', phase: 'build', placement: 'hosted', deps: [], delivery: true, rehearsalOnly: true },
   { id: 'docker:publish', product: 'docker', phase: 'publish', placement: 'release-shared', deps: [], delivery: true },
   { id: 'docs:deploy', product: 'docs', phase: 'deploy', placement: 'cloudflare-deploy', deps: [], delivery: true },
   { id: 'website:deploy', product: 'website', phase: 'deploy', placement: 'cloudflare-deploy', deps: [], delivery: true },
@@ -47,11 +48,13 @@ export function planGraph(admitted) {
   if (!admitted.selected) return [];
   const product = admitted.product ?? 'cli';
   const nodes = RELEASE_NODES.filter((node) => node.product === product);
+  if (admitted.rehearsal) return nodes.filter(({ phase }) => phase === 'build');
   if (admitted.phase === 'promote') {
     if (!admitted.verifiedImmutable) throw new Error('[release] promotion requires the verified immutable result');
     return admitted.rollingComplete ? [] : nodes.filter((node) => node.phase === 'promote');
   }
-  return nodes.filter(({ phase }) => {
+  return nodes.filter(({ phase, rehearsalOnly }) => {
+    if (rehearsalOnly) return false;
     if (phase === 'promote' && (admitted.rollingComplete || admitted.phase === 'candidate')) return false;
     if (admitted.verifiedImmutable) return phase === 'promote';
     if (admitted.existingImmutable) return phase === 'verify' || phase === 'promote';

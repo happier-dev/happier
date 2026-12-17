@@ -118,6 +118,7 @@ jobs:
   finalize_darwin:
     name: Sign and notarize HStack (both architectures)
     needs: [build_candidate]
+    if: ${{ !fromJSON(inputs.request).rehearsal }}
     timeout-minutes: 240
     runs-on: macos-15
     environment: release-shared

@@ -4,8 +4,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkNightlyReleasePriority } from './nightly-release-priority.mjs';
+import { RELEASE_PRODUCTS } from './release-graph.mjs';
+import { runRelease } from './release-runner.mjs';
 
 const repository = { owner: 'happier-dev', repo: 'happier' };
+
+test('alpha rehearsal executes the normal unsigned builds without scheduling release effects', async () => {
+  const sourceSha = 'a'.repeat(40);
+  const version = '0.3.0-alpha.218';
+  const dispatched = [];
+  const execute = async (node) => {
+    dispatched.push(node.id);
+    return { sourceSha, version };
+  };
+  for (const product of [...Object.keys(RELEASE_PRODUCTS), 'npm', 'docker', 'homebrew', 'hosted-server', 'hosted-ui', 'website', 'docs']) {
+    await runRelease({ product, selected: true, sourceSha, version, rehearsal: true }, { execute });
+  }
+  assert.deepEqual(dispatched, [...Object.keys(RELEASE_PRODUCTS).map((product) => `${product}:build`), 'docker:build']);
+});
 
 test('alpha yields to an active coordinator and ignores release graph workers', async () => {
   for (const [runs, expected] of [
@@ -37,7 +53,8 @@ test('alpha no-op requires the previous exact run and every peeled rolling tag; 
   const sourceSha = 'a'.repeat(40);
   const prior = { id: 21, head_sha: sourceSha, head_branch: 'v0.3', conclusion: 'success',
     event: 'workflow_dispatch', path: '.github/workflows/nightly-alpha.yml' };
-  const read = async () => JSON.stringify({ workflow_runs: [prior] });
+  const pages = (...runs) => JSON.stringify(runs.map((run) => ({ workflow_runs: [run] })));
+  const read = async () => pages(prior);
   const readTags = async () => new Map([
     ['refs/tags/cli-alpha', 'b'.repeat(40)], ['refs/tags/cli-alpha^{}', sourceSha],
     ...['stack', 'server', 'runner', 'ui-web'].map(product => [`refs/tags/${product}-alpha`, sourceSha]),
@@ -50,6 +67,13 @@ test('alpha no-op requires the previous exact run and every peeled rolling tag; 
   } })).needed, true);
   assert.equal((await checkAlphaPublication({ sourceSha: 'b'.repeat(40), read, readTags })).needed, true);
   assert.equal((await checkAlphaPublication({ sourceSha, resumeRunId: '44', read, readTags })).needed, true);
+  const rehearsal = { ...prior, id: 22, display_title: 'Alpha rehearsal' };
+  assert.deepEqual(await checkAlphaPublication({
+    sourceSha, read: async () => pages(rehearsal, prior), readTags,
+  }), { needed: false, priorRunId: 21 });
+  assert.deepEqual(await checkAlphaPublication({
+    sourceSha, read: async () => pages(rehearsal), readTags,
+  }), { needed: true });
 });
 
 test('alpha status records independent progress when another candidate fails verification', async (t) => {

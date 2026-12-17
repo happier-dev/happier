@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -166,7 +167,11 @@ test('every workflow runner job declares a positive timeout bound', async () => 
     const workflow = YAML.parse(await readFile(join(workflowsDir, file), 'utf8'));
     for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
       if (!job?.['runs-on'] || UNMEASURED_RUNNER_JOBS.has(`${file}/${jobName}`)) continue;
-      if (!Number.isInteger(job['timeout-minutes']) || job['timeout-minutes'] <= 0) unbounded.push(`${file}/${jobName}`);
+      const timeout = job['timeout-minutes'];
+      const limits = file === 'release-source-validation.yml' && jobName === 'ci' && typeof timeout === 'string'
+        ? [false, true].map((nightly) => evaluate(timeout, { nightly }, {}))
+        : [timeout];
+      if (limits.some((limit) => !Number.isInteger(limit) || limit <= 0)) unbounded.push(`${file}/${jobName}`);
     }
   }
   assert.deepEqual(unbounded, []);

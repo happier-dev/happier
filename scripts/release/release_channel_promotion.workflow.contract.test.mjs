@@ -7,7 +7,7 @@ import test from 'node:test';
 import { parse } from 'yaml';
 
 const { jobs } = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
-const evaluate = (expression, needs, environment) => Function('needs', 'inputs', 'always', 'contains', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.*.result', 'Object.values(needs).map(job => job.result)')});`)(needs, { dry_run: false, environment }, () => true, (items, value) => items.includes(value));
+const evaluate = (expression, needs, environment) => Function('needs', 'inputs', 'always', 'cancelled', 'contains', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.*.result', 'Object.values(needs).map(job => job.result)')});`)(needs, { dry_run: false, environment }, () => true, () => false, (items, value) => items.includes(value));
 function ancestors(id, seen = new Set(), visiting = new Set()) {
   assert.ok(jobs[id], `unknown dependency ${id}`);
   assert.ok(!visiting.has(id), `dependency cycle at ${id}`);
@@ -23,7 +23,8 @@ function ancestors(id, seen = new Set(), visiting = new Set()) {
 for (const id of Object.keys(jobs)) ancestors(id);
 
 test('channel branches move only after every selected publication and deployment settles successfully', () => {
-  const effects = Object.keys(jobs).filter((id) => /^(publish_|deploy_)/.test(id) && id !== 'deploy_plan');
+  const effects = Object.keys(jobs).filter((id) => /^(publish_|deploy_)/.test(id)
+    && id !== 'deploy_plan' && id !== 'publish_ui_desktop');
   for (const [id, environment] of [['promote_main', 'production']]) {
     const dependencies = ancestors(id);
     for (const effect of effects) {
@@ -31,6 +32,10 @@ test('channel branches move only after every selected publication and deployment
     }
     assert.ok(!ancestors('plan').has(id), 'candidate publication must precede channel promotion');
     const needs = Object.fromEntries(Object.keys(jobs).map((name) => [name, { result: 'success', outputs: {} }]));
+    needs.verify_candidates.outputs.cli_verified = 'true';
+    assert.equal(evaluate(jobs.publish_ui_desktop.if, needs, 'dev'), true);
+    assert.equal(evaluate(jobs.publish_ui_desktop.if, needs, environment), false);
+    delete needs.publish_ui_desktop;
     assert.equal(evaluate(jobs[id].if, needs, environment), true);
     needs.publish_cli_binaries.result = 'failure';
     needs.release_verify.result = 'skipped';

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 
@@ -169,9 +170,9 @@ test('standalone publisher credential-bearing shells receive untrusted values on
   );
 
   for (const name of [
-    'publish-hstack-binaries.yml',
-    'publish-runner-binaries.yml',
-    'publish-server-runtime.yml',
+    'release.yml',
+    'release-build-stack.yml',
+    'release-build-server.yml',
   ]) {
     const jobs = workflow(name).jobs;
     for (const [jobName, job] of Object.entries(jobs)) {
@@ -198,17 +199,11 @@ test('standalone publisher credential-bearing shells receive untrusted values on
       }
     }
 
-    for (const jobName of ['finalize_publish', 'publish', 'promote_existing']) {
-      const job = jobs[jobName];
-      if (!job) continue;
-      for (const step of job.steps ?? []) {
-        if (!String(step.run ?? '').includes('--release-message')) continue;
-        assert.equal(step.env?.RELEASE_MESSAGE, '${{ inputs.release_message }}');
-        assert.match(String(step.run), /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
-        assert.doesNotMatch(String(step.run), /inputs\.release_message/);
-      }
-    }
   }
+  const publish = workflow('release.yml').jobs.product_node_publish_or_promote.steps.find(step =>
+    step.name === 'Publish or promote the admitted product');
+  assert.equal(publish.env.RELEASE_NODE_REQUEST, '${{ needs.admit_cli_graph_node.outputs.request }}');
+  assert.match(publish.run, /release-node\.mjs$/);
 });
 
 test('the graph locks product writers by repository, product and channel across refs', () => {
@@ -392,18 +387,25 @@ test('actor guard uses the publisher token action pin', () => {
   assert.equal(action.uses, publisher.uses);
 });
 
-test('HStack finalizer installs signing closure and Android CI only restores the native release cache', () => {
-  const finalize = workflow('publish-hstack-binaries.yml').jobs.finalize_publish;
+test('HStack signing uses the isolated dependency closure and Android cache writes require trusted CI', () => {
+  const finalize = workflow('release-build-stack.yml').jobs.finalize_darwin;
   assert.ok(finalize.steps.some(step => step.uses === './.github/actions/install-signing-dependencies'));
   assert.equal(finalize.steps.some(step => step.uses === './.github/actions/install-pnpm-dependencies'), false);
-  assert.match(finalize.steps.find(step => step.name === 'Finalize immutable Release then rolling projection').run, /node --conditions=happier-source --import/);
+  assert.match(finalize.steps.find(step => step.name === 'Sign, notarize, and verify exact HStack archive').run, /node --conditions=happier-source --import/);
   const release = workflow('build-ui-mobile-local.yml').jobs;
   const native = Object.values(release).flatMap(job => job.steps ?? []).find(step => step.id === 'android_native_cache');
   const steps = workflow('tests.yml').jobs['pre-release-mobile-native'].steps;
   const cache = steps.find(step => step.name === 'Restore Android native build inputs');
-  assert.ok(cache);
-  assert.match(cache.uses, /^actions\/cache\/restore@/);
-  assert.deepEqual(cache.with, native.with);
+  assert.equal(cache.uses, native.uses.replace('.mobile-control/', ''));
+  assert.deepEqual(Object.keys(cache.with), ['digest']);
   assert.ok(steps.indexOf(cache) < steps.findIndex(step => step.name === 'Compile Android Debug'));
-  assert.equal(steps.some(step => /cache\/save@/.test(step.uses ?? '') && step.with?.key === native.with.key), false);
+  const save = steps.find(step => step.uses === cache.uses && step.with?.['save-key']);
+  const cached = { android_native_cache: { outputs: { 'save-key': 'android-native-v3-Linux-inputs' } } };
+  const canSave = (event_name, ref) => evaluate(save.if.replaceAll('steps.android_native_cache.outputs.save-key',
+    'steps.android_native_cache.outputs["save-key"]'), {}, {}, { event_name, ref }, cached, {}, { platform: 'android' });
+  assert.equal(canSave('pull_request', 'refs/pull/42/merge'), false);
+  assert.equal(canSave('workflow_dispatch', 'refs/heads/v0.3'), false);
+  assert.equal(canSave('push', 'refs/heads/v0.3'), false);
+  assert.equal(canSave('push', 'refs/heads/dev'), true);
+  assert.equal(canSave('schedule', 'refs/heads/dev'), true);
 });

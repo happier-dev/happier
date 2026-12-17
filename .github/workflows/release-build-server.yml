@@ -222,6 +222,7 @@ jobs:
   finalize_darwin:
     name: Sign and notarize server (both architectures)
     needs: [build_native]
+    if: ${{ !fromJSON(inputs.request).rehearsal }}
     timeout-minutes: 240
     runs-on: macos-15
     environment: release-shared

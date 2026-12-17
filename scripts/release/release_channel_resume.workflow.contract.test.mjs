@@ -179,14 +179,21 @@ test('every channel job reads outputs only from existing directly declared depen
   assert.deepEqual(missing, []);
 });
 
-test('rolling verification receives retained versions solely from the admitted resume owner', () => {
+test('rolling verification uses verified publication versions or the admitted resume version', () => {
   const source = workflow();
+  const state = context(source);
   const verifier = parse(readFileSync(new URL('../../.github/workflows/release-verify.yml', import.meta.url), 'utf8'));
   const identity = verifier.jobs.verify_candidate_identity.steps.find((step) => step.name === 'Verify release candidate identity');
-  for (const product of ['cli', 'stack', 'server', 'runner']) {
+  for (const [product, publisher] of products.filter(([product]) => product !== 'ui_web')) {
     const input = `retained_${product}_version`;
     const rolling = source.jobs.release_verify.steps.find((step) => step.name === 'Verify release candidate identity');
-    assert.equal(rolling.env[`RETAINED_${product.toUpperCase()}_VERSION`], `\${{ needs.plan.outputs.resume_${product}_version }}`);
+    const version = rolling.env[`RETAINED_${product.toUpperCase()}_VERSION`];
+    state.needs.plan.outputs[`resume_${product}_version`] = '0.3.0-dev.6';
+    assert.equal(evaluate(version, state), '0.3.0-dev.6');
+    state.needs[publisher].outputs.version = '0.3.0-dev.7';
+    assert.equal(evaluate(version, state), '0.3.0-dev.7');
+    assert.ok(source.jobs.release_verify.needs.includes('verify_release_candidates'));
+    assert.match(source.jobs.release_verify.if, /needs.verify_release_candidates.result == 'success'/);
     assert.equal(verifier.on.workflow_call.inputs[input]?.default, '');
     assert.equal(identity.env[`RETAINED_${product.toUpperCase()}_VERSION`], `\${{ inputs.${input} }}`);
     assert.ok(identity.run.includes(`--retained-${product}-version`));

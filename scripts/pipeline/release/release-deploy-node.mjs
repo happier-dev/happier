@@ -21,6 +21,11 @@ export function projectDeliveryGraphInputs(request) {
     } };
   }
   if (product === 'docker') {
+    if (request.rehearsal) return { docker: {
+      channel, sourceRef: sourceSha, registries: 'ghcr', hostedServices: 'ui',
+      serverVersion: '', cliVersion: '', pushLatest: false,
+      buildRelay: false, buildDevBox: false, buildSqliteHelper: true, buildVoiceBridge: true,
+    } };
     const publicationRing = channel === 'dev' || channel === 'alpha' ? ring : 'stable';
     return { docker: {
       channel: formatPublicReleaseChannel(publicationRing), sourceRef: resolvePublicReleaseSourceRef(publicationRing),

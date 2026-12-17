@@ -175,6 +175,15 @@ successful exact-SHA run ID to `nightly-alpha.yml` as `ci_run_id`. If
 `v0.3` advances before dispatch, obtain CI for the new SHA. Resume with
 `resume_run_id` and CI for the admitted origin SHA.
 
+The alpha rehearsal uses a fresh `nightly-alpha.yml` dispatch with
+`rehearsal=true` and `workflow_control_sha` set to the reviewed `v0.3` commit.
+It requires the same source admission and exact-SHA CI. The run summary links
+the unsigned CLI, HStack, server, Runner, and web builds and the Docker webapp,
+SQLite helper, and voice bridge build. Release verification and finalization
+are skipped. The Docker relay, dev-box, and Homebrew builders still require
+published artifacts. Collect the job timings and remove the rehearsal's
+artifacts and caches after the run.
+
 The dev and production workflows still call the shared channel planner and
 scheduler. Desktop continues through `build-tauri.yml`, `publish-ui-release.yml`,
 and `publish-github-release.yml`. Operator promotion, protected deployments,

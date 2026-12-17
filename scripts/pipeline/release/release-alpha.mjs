@@ -36,10 +36,12 @@ function rollingTags() {
 export async function checkAlphaPublication({ sourceSha, resumeRunId, read, readTags }) {
   if (resumeRunId) return { needed: true };
   const path = `repos/${repository}/actions/workflows/nightly-alpha.yml/runs`;
-  const { workflow_runs: runs } = JSON.parse(await read(['api', '--method', 'GET', path,
-    '-f', `branch=${sourceRef}`, '-f', `head_sha=${sourceSha}`, '-f', 'status=success', '-f', 'per_page=1']).catch(() => '{"workflow_runs":[]}'));
-  const prior = runs.find((run) => run.head_sha === sourceSha && run.head_branch === sourceRef
-    && run.conclusion === 'success' && run.event === 'workflow_dispatch' && run.path === workflow);
+  const pages = JSON.parse(await read(['api', '--paginate', '--slurp', '--method', 'GET', path,
+    '-f', `branch=${sourceRef}`, '-f', `head_sha=${sourceSha}`, '-f', 'status=success']).catch(() => '[]'));
+  const prior = pages.flatMap(({ workflow_runs }) => workflow_runs)
+    .find((run) => run.head_sha === sourceSha && run.head_branch === sourceRef
+      && run.conclusion === 'success' && run.event === 'workflow_dispatch' && run.path === workflow
+      && run.display_title !== 'Alpha rehearsal');
   if (!prior) return { needed: true };
   const tags = rollingTags();
   const refs = await readTags(tags.flatMap((tag) => [tag, `${tag}^{}`])).catch(() => new Map());
@@ -51,10 +53,12 @@ export async function checkAlphaPublication({ sourceSha, resumeRunId, read, read
 
 async function prepareAlpha(env) {
   if (env.SOURCE_REF !== sourceRef) throw new Error(`[release] alpha source must be ${sourceRef}`);
+  const rehearsal = env.REHEARSAL === 'true';
+  if (rehearsal && env.RESUME_RUN_ID) throw new Error('[release] alpha rehearsal requires a fresh run');
   const sourceSha = env.RESUME_SOURCE_SHA || env.CONTROL_SHA;
   if (!shaPattern.test(sourceSha)) throw new Error('[release] alpha source SHA is invalid');
   const read = createGitHubCommand(env);
-  const decision = await checkAlphaPublication({ sourceSha, resumeRunId: env.RESUME_RUN_ID, read,
+  const decision = rehearsal ? { needed: true } : await checkAlphaPublication({ sourceSha, resumeRunId: env.RESUME_RUN_ID, read,
     readTags: async (refs) => new Map(git(['ls-remote', 'origin', ...refs]).split('\n').filter(Boolean)
       .map((line) => line.split('\t').reverse())) });
   if (!decision.needed) {
@@ -66,7 +70,7 @@ async function prepareAlpha(env) {
   // Read the admitted Git tree, including on resume, without executing its scripts.
   await runServerMigrationConsolidationAdmission(['--candidate-ref', sourceSha, '--summary-file', env.GITHUB_STEP_SUMMARY]);
   if (env.RESUME_VERIFICATION_RISKS) {
-    return { source_sha: sourceSha, release_needed: true,
+    return { source_sha: sourceSha, release_needed: true, rehearsal,
       verification_risks: parseReleaseVerificationRisks(JSON.parse(env.RESUME_VERIFICATION_RISKS)) };
   }
   const webTag = `refs/tags/ui-web-${tagSuffix}`;
@@ -75,15 +79,15 @@ async function prepareAlpha(env) {
     : git(['rev-list', '--max-parents=0', sourceSha]).split('\n').at(-1);
   const risks = classifyReleaseValidationRisks(git(['diff', '--name-only', `${base}..${sourceSha}`]).split('\n'));
   return {
-    source_sha: sourceSha, release_needed: true,
+    source_sha: sourceSha, release_needed: true, rehearsal,
     verification_risks: parseReleaseVerificationRisks(risks),
   };
 }
 
-async function settleAlphaProducts(execute) {
-  const results = await Promise.allSettled(products.map(async (product) => execute(product)));
+async function settleAlphaProducts(execute, selectedProducts = products) {
+  const results = await Promise.allSettled(selectedProducts.map(async (product) => execute(product)));
   return Object.fromEntries(results.map((result, index) => {
-    const product = products[index];
+    const product = selectedProducts[index];
     if (result.status === 'fulfilled') return [product, result.value];
     console.error(`[release] alpha ${product}: ${result.reason.message}`);
     return [product, { result: 'failure' }];
@@ -97,12 +101,29 @@ function requestFromEnvironment(env) {
     ...JSON.parse(env.ALPHA_RELEASE_EVIDENCE),
     sourceSha: env.SOURCE_SHA, plannedSourceSha: env.SOURCE_SHA, sourceContractsResult: env.SOURCE_CONTRACTS_RESULT,
     selected: true, dryRun: false, releaseMessage: 'Automated nightly alpha release.',
+    rehearsal: env.REHEARSAL === 'true',
     environment: channel, repository, controlSha: env.CONTROL_SHA, controlRef: sourceRef,
     parentRunId: env.GITHUB_RUN_ID, resumeRunId: env.RESUME_RUN_ID,
   };
 }
 
 async function runCandidates(request, env) {
+  if (request.rehearsal) {
+    const builds = await settleAlphaProducts(async (product) => {
+      const input = { ...request, product };
+      const results = product === 'docker'
+        ? await executeHostedDelivery(input, env)
+        : await executeHostedProduct({ ...input, phase: 'candidate' }, env);
+      return { result: 'success', run: results[`${product}:build`].run.url };
+    }, [...products, 'docker']);
+    await appendFile(env.GITHUB_STEP_SUMMARY, ['### Alpha rehearsal', '',
+      ...Object.entries(builds).map(([product, build]) => build.run
+        ? `- ${product}: [built](${build.run})` : `- ${product}: ${build.result}`), '',
+    ].join('\n'));
+    const failed = Object.entries(builds).filter(([, build]) => build.result === 'failure').map(([product]) => product);
+    if (failed.length) throw new Error(`[release] alpha rehearsal builds failed: ${failed.join(', ')}`);
+    return {};
+  }
   const resumeVersions = JSON.parse(env.RESUME_VERSIONS || '{}');
   const verifiedVersions = JSON.parse(env.RESUME_VERIFIED_VERSIONS || '{}');
   const candidates = await settleAlphaProducts(async (product) => {

@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { parse } from 'yaml';
 import { evaluate } from '../../release/releaseConditionsTestkit.mjs';
 import { projectReleaseStatus } from './project-release-status.mjs';
+import { projectDeliveryGraphInputs } from './release-deploy-node.mjs';
+import { RELEASE_NODES } from './release-graph.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
 
 const repo = new URL('../../../', import.meta.url);
@@ -76,6 +78,78 @@ test('release node transport refuses another source, missing CI and another acto
   assert.throws(() => admitNodeDispatch(inputs, { ...github, GITHUB_TRIGGERING_ACTOR: 'another-maintainer' }), /release App actor/);
   assert.throws(() => admitNodeDispatch(inputs, { ...github, CONTROL_SHA: 'f'.repeat(40) }), /control or operation identity/);
   assert.throws(() => admitNodeDispatch(projectNodeDispatch({ id: 'cli:promote' }, request), github), /verified immutable result/);
+});
+
+test('a Docker rehearsal called by trusted release control can only reach the no-push build', async () => {
+  const { jobs } = await workflow('publish-docker');
+  const release = (await workflow('release')).jobs;
+  const { projectNodeDispatch, admitNodeDispatch } = await operation;
+  const input = { ...request, product: 'docker', rehearsal: true, version: 'deploy' };
+  const delivery = projectDeliveryGraphInputs(input);
+  const admitted = admitNodeDispatch(projectNodeDispatch({ id: 'docker:build' }, { ...input, delivery }), github);
+  const needs = { admit_cli_graph_node: { result: 'success', outputs: { request: JSON.stringify(admitted) } } };
+  assert.equal(evaluate(release.product_node_prepare.if, {}, needs), false);
+  assert.equal(evaluate(release.release_node_docker.if, {}, needs), true);
+  assert.equal(evaluate(release.release_node_docker.with.build_only, {}, needs), true);
+  assert.equal(evaluate(release.release_node_docker.with.source_ref, {}, needs), sourceSha);
+  assert.equal(evaluate(release.release_node_docker.with.hosted_services, {}, needs), 'ui');
+  assert.equal(evaluate(release.release_node_docker.with.build_relay, {}, needs), false);
+  assert.equal(evaluate(release.release_node_docker.with.build_dev_box, {}, needs), false);
+  assert.equal(evaluate(release.release_node_docker.with.build_sqlite_helper, {}, needs), true);
+  assert.equal(evaluate(release.release_node_docker.with.build_voice_bridge, {}, needs), true);
+  const context = {
+    repository, event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3',
+    actor: github.GITHUB_ACTOR, triggering_actor: github.GITHUB_ACTOR,
+    workflow_ref: github.WORKFLOW_REF,
+  };
+  const guards = {
+    trusted_ref_guard: { result: 'skipped' }, release_actor_guard: { result: 'skipped' },
+  };
+  assert.equal(evaluate(jobs.prepare_candidate.if, { build_only: true }, guards, context), false);
+  assert.equal(evaluate(jobs.prepare_candidate.if, { build_only: false }, guards, context), true);
+  assert.equal(evaluate(jobs.publish.if, { build_only: true }, { prepare_candidate: { result: 'skipped' } }, context), false);
+});
+
+test('alpha rehearsal reaches build nodes without authorizing signing or publication jobs', async () => {
+  const { projectNodeDispatch, admitNodeDispatch } = await operation;
+  for (const node of RELEASE_NODES) {
+    const rehearsal = { ...request, product: node.product, rehearsal: true };
+    if (node.phase !== 'build') {
+      assert.throws(() => admitNodeDispatch(projectNodeDispatch(node, rehearsal), github),
+        /outside the admitted rehearsal graph/, node.id);
+    } else {
+      const buildRequest = node.delivery
+        ? { ...rehearsal, delivery: { docker: { sourceRef: sourceSha } }, version: 'deploy' }
+        : rehearsal;
+      assert.equal(admitNodeDispatch(projectNodeDispatch(node, buildRequest), github).node, node.id);
+      if (node.rehearsalOnly) {
+        assert.throws(() => admitNodeDispatch(projectNodeDispatch(node, { ...buildRequest, rehearsal: false }), github),
+          /outside the admitted rehearsal graph/);
+      }
+    }
+  }
+  const alphaWorkflow = await workflow('nightly-alpha');
+  assert.equal(evaluate(alphaWorkflow['run-name'], { rehearsal: true }, {}), 'Alpha rehearsal');
+  const alpha = alphaWorkflow.jobs;
+  for (const rehearsal of ['true', '', 'false']) {
+    const needs = {
+      resolve_resume: { result: 'success', outputs: { rehearsal } },
+      verify_source_ci: { result: 'success' }, candidates: { result: 'success' },
+    };
+    for (const name of ['verify_candidates', 'finalize']) {
+      assert.equal(evaluate(alpha[name].if, {}, needs), rehearsal === 'false', name);
+    }
+  }
+  const release = (await workflow('release')).jobs;
+  for (const rehearsal of [true, false]) {
+    const needs = { cli_node_prepare: { result: 'success' }, cli_node_build_native: { result: 'success' },
+      admit_cli_graph_node: { result: 'success', outputs: { request: JSON.stringify({ rehearsal, node: 'cli:build' }) } } };
+    assert.equal(evaluate(release.cli_node_attest_native.if, {}, needs), !rehearsal);
+    for (const product of ['stack', 'server']) {
+      const native = (await workflow(`release-build-${product}`)).jobs;
+      assert.equal(evaluate(native.finalize_darwin.if, { request: JSON.stringify({ rehearsal }) }, {}), !rehearsal, product);
+    }
+  }
 });
 
 test('admitted CLI graph results flow to public v1 status and its exact resume reader', async () => {

@@ -1233,7 +1233,7 @@ jobs:
 
 
   cli_node_attest_native:
-    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:build' }}
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:build' && !fromJSON(needs.admit_cli_graph_node.outputs.request).rehearsal }}
     name: Attest CLI candidate leaf (${{ matrix.platform_key }})
     needs: [admit_cli_graph_node, cli_node_prepare, cli_node_build_native]
     runs-on: ubuntu-24.04
@@ -1748,7 +1748,7 @@ jobs:
 
   product_node_prepare:
     needs: [admit_cli_graph_node]
-    if: ${{ needs.admit_cli_graph_node.result == 'success' && endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':build') && fromJSON(needs.admit_cli_graph_node.outputs.request).product != 'cli' }}
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).binaryProduct == true && endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':build') && fromJSON(needs.admit_cli_graph_node.outputs.request).product != 'cli' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1942,13 +1942,14 @@ jobs:
 
   release_node_docker:
     needs: [admit_cli_graph_node]
-    if: ${{ needs.admit_cli_graph_node.result == 'success' && (fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'docker:publish' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-server:image' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-ui:image') }}
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && (fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'docker:build' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'docker:publish' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-server:image' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'hosted-ui:image') }}
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/publish-docker.yml
     secrets: inherit
     with:
+      build_only: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).rehearsal == true }}
       channel: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.channel }}
       source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.sourceRef }}
       promotion_source_ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.promotionSourceRef || '' }}
@@ -1960,6 +1961,7 @@ jobs:
       build_relay: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildRelay }}
       build_dev_box: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildDevBox }}
       build_sqlite_helper: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildSqliteHelper }}
+      build_voice_bridge: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.buildVoiceBridge == true }}
       hosted_services: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).delivery.docker.hostedServices }}
 
   release_node_docker_result:

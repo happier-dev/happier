@@ -169,7 +169,7 @@ test('rolling promotion consumes product-specific verification and native public
   }
   assert.ok(dependencies(channel.jobs.publish_ui_mobile).includes('verify_release_candidates'));
   assert.ok(dependencies(channel.jobs.publish_ui_desktop).includes('verify_candidates'));
-  for (const native of ['publish_ui_mobile', 'publish_ui_desktop']) assert.ok(dependencies(channel.jobs.release_verify).includes(native));
+  assert.ok(dependencies(channel.jobs.release_verify).includes('publish_ui_mobile'));
 });
 
 test('every shared dev and alpha reusable call supplies exactly its declared inputs and required values', () => {

@@ -1,4 +1,5 @@
 name: NIGHTLY — Alpha Releases
+run-name: ${{ inputs.rehearsal && 'Alpha rehearsal' || 'NIGHTLY — Alpha Releases' }}
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +15,16 @@ on:
         type: string
       resume_run_id:
         description: Resume — prior nightly run ID whose verified immutable candidates may be reused
+        required: false
+        default: ""
+        type: string
+      rehearsal:
+        description: Build unsigned alpha candidates without publication
+        required: false
+        default: false
+        type: boolean
+      workflow_control_sha:
+        description: Exact reviewed workflow commit required for a rehearsal
         required: false
         default: ""
         type: string
@@ -40,6 +51,7 @@ jobs:
     outputs:
       source_sha: ${{ steps.prepare.outputs.source_sha }}
       release_needed: ${{ steps.prepare.outputs.release_needed }}
+      rehearsal: ${{ steps.prepare.outputs.rehearsal }}
       verification_risks: ${{ steps.prepare.outputs.verification_risks }}
       verified_versions: ${{ steps.resolve.outputs.verified_versions_json }}
       resume_versions: >-
@@ -66,11 +78,17 @@ jobs:
           CALLER_REPOSITORY: ${{ github.repository }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_SHA: ${{ job.workflow_sha }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+          EXPECTED_CONTROL_SHA: ${{ inputs.workflow_control_sha }}
         run: |
           set -euo pipefail
           test "$CALLER_REPOSITORY" = happier-dev/happier
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           test "$WORKFLOW_REF" = "$WORKFLOW_REPOSITORY/.github/workflows/nightly-alpha.yml@refs/heads/v0.3"
+          if [[ "$REHEARSAL" == "true" ]]; then
+            test "$CONTROL_SHA" = "$EXPECTED_CONTROL_SHA"
+          fi
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -104,6 +122,7 @@ jobs:
           CONTROL_SHA: ${{ job.workflow_sha }}
           SOURCE_REF: ${{ inputs.source_ref }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          REHEARSAL: ${{ inputs.rehearsal }}
           RESUME_SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
           RESUME_VERIFICATION_RISKS: ${{ steps.resolve.outputs.verification_risks_json }}
         run: node scripts/pipeline/release/release-alpha.mjs prepare
@@ -184,6 +203,7 @@ jobs:
           CONTROL_SHA: ${{ job.workflow_sha }}
           SOURCE_SHA: ${{ needs.resolve_resume.outputs.source_sha }}
           SOURCE_CONTRACTS_RESULT: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
+          REHEARSAL: ${{ needs.resolve_resume.outputs.rehearsal }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           RESUME_VERSIONS: ${{ needs.resolve_resume.outputs.resume_versions }}
           RESUME_VERIFIED_VERSIONS: ${{ needs.resolve_resume.outputs.verified_versions }}
@@ -203,6 +223,7 @@ jobs:
   verify_candidates:
     name: Verify the alpha release journeys
     needs: [resolve_resume, verify_source_ci, candidates]
+    if: ${{ needs.resolve_resume.outputs.rehearsal == 'false' }}
     permissions:
       actions: read
       contents: write
@@ -237,7 +258,7 @@ jobs:
   finalize:
     name: Run alpha promotion and delivery nodes
     needs: [resolve_resume, verify_source_ci, mutagen, candidates, verify_candidates]
-    if: ${{ !cancelled() && needs.resolve_resume.result == 'success' && needs.verify_source_ci.result == 'success' && needs.candidates.result == 'success' }}
+    if: ${{ !cancelled() && needs.resolve_resume.outputs.rehearsal == 'false' && needs.resolve_resume.result == 'success' && needs.verify_source_ci.result == 'success' && needs.candidates.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
