@@ -90,6 +90,14 @@ export async function mountDesignPage(context: RenderContext) {
         }, { signal: failureSignal });
     }
 
+    /** The host's reason and next step for a refusal, as the one sentence the editor and the Studio views show. */
+    async function failureWords(error: PluginError, failureSignal: AbortSignal) {
+        const result = await presentFailure(error, failureSignal);
+        if (!result) return undefined;
+        const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
+        return messages.size > 0 ? [...messages].join(' ') : undefined;
+    }
+
     function unavailable(error: unknown, recovery = retryOpen, fallback = 'Design work could not be opened.') {
         if (signal.aborted) return;
         const cause = isPluginError(error) ? error : undefined;
@@ -167,12 +175,7 @@ export async function mountDesignPage(context: RenderContext) {
     const baseEditor = {
         executeAction, watchDiscussion, watchLibrary, watchBackgroundRemoval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         libraryPresentation: { hostApi, surface: context.surface },
-        async presentFailure(error: PluginError, failureSignal: AbortSignal) {
-            const result = await presentFailure(error, failureSignal);
-            if (!result) return undefined;
-            const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
-            return messages.size > 0 ? [...messages].join(' ') : undefined;
-        },
+        presentFailure: failureWords,
         expressionHost, fetchPublicReviewDiscussions,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
@@ -304,7 +307,7 @@ export async function mountDesignPage(context: RenderContext) {
         const page = document.createElement('div');
         page.style.cssText = 'position:fixed;inset:0';
         selected.before(page);
-        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, folderHost: hostApi, view });
+        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, folderHost: hostApi, presentFailure: failureWords, view });
         detachView = () => { unmount(); page.remove(); detachView = undefined; };
         showStatus('');
     }

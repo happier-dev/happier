@@ -898,7 +898,7 @@ describe('hosted Design editor mounted observation', () => {
             { ref: { serverId: 'home', artifactId: 'work' }, format: 'tokens-json', revision }, expect.anything());
     });
 
-    it('imports a Studio file through the Figma Action and gives the new work and diagnostics to the page', async () => {
+    it.each(['imports', 'is refused'] as const)('sends a Studio file through the Figma Action and, when it %s, gives the page the result', async (outcome) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         const lifetime = new AbortController();
@@ -906,9 +906,11 @@ describe('hosted Design editor mounted observation', () => {
         const diagnostics = [{ code: 'unsupported_node', sourceNodeId: 'shape', feature: 'CONNECTOR' }];
         const executeAction = vi.fn(async (id: string) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.importFigma && outcome === 'is refused') throw new PluginError({ code: 'target_unavailable' });
             if (id === DESIGN_ACTION_IDS.importFigma) return { artifactId: 'figma-work', diagnostics };
             throw new Error(id);
         });
+        const onStatus = vi.fn();
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
             await act(async () => detach?.());
@@ -919,7 +921,7 @@ describe('hosted Design editor mounted observation', () => {
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: createPricingWork() },
             figmaImport: { projectKey: 'project', projectSourceId: 'project-source', onImported: onImportedFigma },
-            onStatus: () => {},
+            presentFailure: async () => 'No machine could run this.', onStatus,
         }); });
         const input = host.querySelector<HTMLInputElement>('input[type=file][aria-label="Import Figma"]');
         expect(input).not.toBeNull();
@@ -930,7 +932,10 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.importFigma, {
             source: { kind: 'figma-rest-json', text: '{"document":{}}' }, projectKey: 'project', projectSourceId: 'project-source',
         }, expect.anything());
-        expect(onImportedFigma).toHaveBeenCalledWith('figma-work', diagnostics);
+        if (outcome === 'is refused') {
+            expect(onStatus).toHaveBeenLastCalledWith('No machine could run this.');
+            expect(onImportedFigma).not.toHaveBeenCalled();
+        } else expect(onImportedFigma).toHaveBeenCalledWith('figma-work', diagnostics);
     });
 
     it.each(['locked', 'invalid-edit'] as const)('loads discussion history on demand, preserves proposal refusals (%s), and applies local results without rereading', async refusalKind => {

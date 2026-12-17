@@ -30,7 +30,7 @@ import {
   readDesignSystemDocument,
   type DesignArtifactBinary,
 } from '../designArtifactReads.js';
-import { errorMessage } from '../designMessages.js';
+import { failureText, type PresentDesignFailure } from '../designMessages.js';
 import { DesignStoreUpdate } from '../DesignStoreUpdate.js';
 import type {
   DesignProjectSystemFlow,
@@ -59,6 +59,7 @@ type StudioViewBase = Readonly<{
   signal: AbortSignal;
   appearance: DesignAppearanceSource;
   folderHost?: DesignArtifactFolderHost;
+  presentFailure?: PresentDesignFailure;
   onBack(): void;
 }>;
 
@@ -109,6 +110,7 @@ type SavedSystemActions = Readonly<{
 function SavedSystem({
   executeAction,
   signal,
+  presentFailure,
   appearance,
   binary,
   artifactId,
@@ -149,13 +151,11 @@ function SavedSystem({
         if (!signal.aborted)
           setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner', readOnly: access === 'view', revision, document });
       })
-      .catch((reason) => {
-        if (!signal.aborted)
-          setError(
-            errorMessage(reason, 'The design system could not be opened.'),
-          );
+      .catch(async (reason) => {
+        const text = await failureText(reason, 'The design system could not be opened.', presentFailure, signal);
+        if (!signal.aborted) setError(text);
       });
-  }, [artifactId, binary, executeAction, signal]);
+  }, [artifactId, binary, executeAction, presentFailure, signal]);
   return opened ? (
     <Shell phone={phone}>
       {!signedInLink && !opened.readOnly && opened.document.storeCopy ? <DesignStoreUpdate
@@ -169,6 +169,7 @@ function SavedSystem({
         outcome={opened.outcome}
         executeAction={executeAction}
         signal={signal}
+        presentFailure={presentFailure}
         phone={phone}
         initialMode={mode}
         initialTab={systemTab}
@@ -193,6 +194,7 @@ function SavedSystem({
 function ImportDesign({
   executeAction,
   signal,
+  presentFailure,
   appearance,
   serverId,
   onBack,
@@ -225,8 +227,8 @@ function ImportDesign({
         outcome,
       });
     } catch (reason) {
-      if (!signal.aborted)
-        setError(errorMessage(reason, 'The DESIGN.md could not be imported.'));
+      const text = await failureText(reason, 'The DESIGN.md could not be imported.', presentFailure, signal);
+      if (!signal.aborted) setError(text);
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -238,6 +240,7 @@ function ImportDesign({
           {...imported}
           executeAction={executeAction}
           signal={signal}
+          presentFailure={presentFailure}
           phone={phone}
           initialMode={mode}
           saveLabel="Save design system"
@@ -300,7 +303,7 @@ function ImportDesign({
           Choose Project checkout
         </button>
         {choosingCheckout ? <>
-          <DesignCheckoutPicker executeAction={executeAction} serverId={serverId} signal={signal}
+          <DesignCheckoutPicker executeAction={executeAction} serverId={serverId} signal={signal} presentFailure={presentFailure}
             selected={checkout} disabled={busy} onSelect={setCheckout} />
           <button type="button" className="dce-btn primary" disabled={!checkout || busy} aria-busy={busy}
             onClick={() => {
@@ -321,6 +324,7 @@ function ImportDesign({
 function ImportFigma({
   executeAction,
   signal,
+  presentFailure,
   appearance,
   projectKey,
   projectSourceId,
@@ -345,9 +349,8 @@ function ImportFigma({
       if (signal.aborted) return;
       onImported(imported.artifactId, imported.diagnostics);
     } catch (reason) {
-      if (!signal.aborted) {
-        setError(errorMessage(reason, 'The Figma file could not be imported.'));
-      }
+      const text = await failureText(reason, 'The Figma file could not be imported.', presentFailure, signal);
+      if (!signal.aborted) setError(text);
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -392,6 +395,7 @@ function ImportFigma({
 function ImportAssets({
   executeAction,
   signal,
+  presentFailure,
   appearance,
   binary,
   projectKey,
@@ -439,9 +443,8 @@ function ImportAssets({
       }
       onImported(created.artifactId);
     } catch (reason) {
-      if (!signal.aborted) {
-        setError(errorMessage(reason, 'The assets could not be imported.'));
-      }
+      const text = await failureText(reason, 'The assets could not be imported.', presentFailure, signal);
+      if (!signal.aborted) setError(text);
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -546,6 +549,7 @@ export function mountDesignStudioView(
     signal: AbortSignal;
     appearance: DesignAppearanceSource;
     folderHost?: DesignArtifactFolderHost;
+    presentFailure?: PresentDesignFailure;
     view: DesignStudioView;
   }>,
 ): () => void {

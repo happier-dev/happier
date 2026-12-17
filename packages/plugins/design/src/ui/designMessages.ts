@@ -1,12 +1,23 @@
 import { SessionInputHandoffResultV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
+import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk/errors';
 
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
     return message && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
 }
 
+/** Design's own sentences are plain Errors; a runtime or schema error (TypeError, ZodError) has no words for a person. */
 export function errorMessage(error: unknown, fallback: string) {
-    return (error instanceof Error ? readableDesignMessage(error.message) : undefined) ?? fallback;
+    return (error instanceof Error && (error.name === 'Error' || isPluginError(error)) ? readableDesignMessage(error.message) : undefined) ?? fallback;
+}
+
+/** The host's words for a refused Action. */
+export type PresentDesignFailure = (error: PluginError, signal: AbortSignal) => Promise<string | undefined>;
+
+/** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
+export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined, signal: AbortSignal) {
+    const words = isPluginError(error) ? await presentFailure?.(error, signal).catch(() => undefined) : undefined;
+    return words ?? errorMessage(error, fallback);
 }
 
 /** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */

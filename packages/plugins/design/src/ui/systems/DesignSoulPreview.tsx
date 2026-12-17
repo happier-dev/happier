@@ -12,7 +12,7 @@ import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
 import { SourceMark } from './SourceMark.js';
-import { errorMessage } from '../designMessages.js';
+import { errorMessage, failureText, type PresentDesignFailure } from '../designMessages.js';
 import { readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
 import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
@@ -21,6 +21,7 @@ export type DesignSoulPreviewProps = Readonly<{
     outcome: DesignBlendOutcome;
     executeAction: ExecuteDesignAction;
     signal: AbortSignal;
+    presentFailure?: PresentDesignFailure;
     title: string;
     projectName?: string;
     phone: boolean;
@@ -112,7 +113,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             setOutcome(current => ({ ...current, result: next }));
             setHistory(current => [...current, previous]);
         } catch (error) {
-            setMessage(errorMessage(error, 'That source could not be swapped in.'));
+            setMessage(await failureText(error, 'That source could not be swapped in.', props.presentFailure, props.signal));
         } finally { setBusy(false); }
     };
     const swap = (aspect: DesignAspectV1, evidenceId: string) => {
@@ -130,7 +131,8 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const save = () => {
         setBusy(true);
         setMessage(undefined);
-        void props.onSave?.(outcome).catch(error => setMessage(errorMessage(error, 'The design system could not be saved.'))).finally(() => setBusy(false));
+        void props.onSave?.(outcome).catch(async error =>
+            setMessage(await failureText(error, 'The design system could not be saved.', props.presentFailure, props.signal))).finally(() => setBusy(false));
     };
 
     const badge = (

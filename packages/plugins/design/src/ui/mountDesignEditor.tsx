@@ -1738,7 +1738,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, options);
       await placement.onImported(imported.artifactId, imported.diagnostics);
     } catch (error) {
-      if (!input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The Figma file could not be imported.');
+      await presentActionFailure(error, 'The Figma file could not be imported.');
     }
   }
 

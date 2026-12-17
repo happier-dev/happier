@@ -69,12 +69,14 @@ async function openArtifact(
     options,
   );
   options.signal.throwIfAborted();
-  const artifact = ArtifactDocumentV1Schema.parse(
+  if (isRecord(result) && result.artifact === null)
+    throw new Error('This design could not be found. It may have been deleted, or it is no longer shared with you.');
+  const artifact = ArtifactDocumentV1Schema.safeParse(
     isRecord(result) ? result.artifact : undefined,
   );
-  if (artifact.artifactId !== artifactId)
+  if (!artifact.success || artifact.data.artifactId !== artifactId)
     throw new Error('This Design artifact could not be opened.');
-  return artifact;
+  return artifact.data;
 }
 
 async function readDocumentBytes(

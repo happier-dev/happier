@@ -11,6 +11,7 @@ import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
+import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
@@ -160,30 +161,34 @@ it('opens live Design Work sharing without offering a separate preview publicati
 });
 
 it('keeps the mounted canvas usable when background comments fail, and clears the alert after Retry', async () => {
-    const { root, artifact, context, discussions, retry } = studioFixture(1440);
+    const { root, artifact, context, discussions } = studioFixture(1440);
     let fail = true;
-    const presentActionFailure = vi.fn(async (_failure: unknown) => ({
-        reason: 'Design comments could not be loaded.', nextStep: null, technicalDetails: [],
-    }));
-    await act(() => mountDesignPageFixture({ ...context, hostApi: {
-        version: () => ({ methods: ['presentActionFailure'] }),
-        presentActionFailure,
-        async executeAction(id: string) {
-            if (id === 'artifact.get') return { artifact };
-            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === 'discussion.list' && !fail) return discussions;
-            throw new PluginError({ code: 'internal_error' });
-        },
-    } }));
-    expect(root.querySelector('.dce-studio [aria-label="Design canvas"]')).toBeTruthy();
-    expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'internal_error' }, expect.anything());
-    expect(root.querySelector('[role=alert]')?.textContent).toBe('Design comments could not be loaded.');
-    expect(root.textContent).not.toContain('internal_error');
-    expect(retry.hidden).toBe(false);
+    const executeAction = vi.fn(async (id: string) => {
+        if (id === 'artifact.get') return { artifact };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'discussion.list' && !fail) return discussions;
+        throw new PluginError({ code: 'internal_error' });
+    });
+    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    const canvas = root.querySelector('.dce-studio [aria-label="Design canvas"]');
+    expect(canvas).not.toBeNull();
+    const comments = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(tab => tab.textContent?.trim().startsWith('Comments'));
+    expect(comments).toBeDefined();
+    await act(async () => comments!.click());
+    const retry = root.querySelector<HTMLButtonElement>('button[aria-label="Retry discussions"]');
+    expect(retry).toBeInstanceOf(HTMLButtonElement);
+    const alert = retry!.closest('[role=alert]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).not.toContain('internal_error');
+    expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(1);
     fail = false;
-    await act(async () => retry.click());
-    expect(root.querySelector('[role=alert]')).toBeNull();
-    expect(retry.hidden).toBe(true);
+    await act(async () => retry!.click());
+    expect(root.contains(alert)).toBe(false);
+    expect(root.querySelector('button[aria-label="Retry discussions"]')).toBeNull();
+    expect(root.querySelector('.dce-studio [aria-label="Design canvas"]')).toBe(canvas);
+    expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(2);
+    expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
 });
 
 it('renders pushed daemon operation progress in the mounted Studio and cancels the pending cutout', async () => {
@@ -955,6 +960,63 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
         expect.objectContaining({ discussionId: 'disc-work-b' }),
         expect.anything(),
     );
+});
+
+async function chooseFile(root: HTMLElement, name: string, text: () => Promise<string>) {
+    const input = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File([], name);
+    Object.defineProperty(file, 'text', { value: text });
+    Object.defineProperty(input, 'files', { value: [file] });
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+}
+const pressText = (root: HTMLElement, text: string) =>
+    act(async () => [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!.click());
+
+it.each(['opening a system', 'importing a Figma file', 'finding a checkout', 'saving an imported system'] as const)(
+    'says in the host’s words why %s was refused', async (step) => {
+    const presentActionFailure = vi.fn(async (_failure: unknown) => ({
+        reason: 'No machine could run this.', nextStep: 'Choose an online machine, or add one first.', technicalDetails: [],
+    }));
+    const { root, context } = studioFixture(1440);
+    await act(() => mountDesignPageFixture({
+        ...context,
+        subPath: step === 'opening a system' ? 'system/harbor' : 'import',
+        ...(step === 'importing a Figma file' ? { launchInput: { starter: 'figma' } } : {}),
+        hostApi: {
+            version: () => ({ methods: ['presentActionFailure'] }), presentActionFailure,
+            executeAction: async (id: string, input: unknown) => {
+                if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+                throw new PluginError({ code: 'target_unavailable' });
+            },
+        },
+    }));
+    if (step === 'importing a Figma file') await chooseFile(root, 'design.json', async () => '{"document":{}}');
+    if (step === 'finding a checkout') await pressText(root, 'Choose Project checkout');
+    if (step === 'saving an imported system') {
+        await chooseFile(root, 'DESIGN.md', async () => '# Harbor\n\n## Voice\nCalm.');
+        await pressText(root, 'Save design system');
+    }
+    await vi.waitFor(() => expect(root.querySelector('[role=alert]')?.textContent)
+        .toBe('No machine could run this. Choose an online machine, or add one first.'));
+    expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'target_unavailable' }, expect.anything());
+});
+
+it('never shows schema or runtime text for a deleted system or a file the browser can no longer read', async () => {
+    const deleted = studioFixture(1440);
+    await act(() => mountDesignPageFixture({ ...deleted.context, subPath: 'system/harbor',
+        hostApi: { executeAction: async () => ({ artifact: null }) } }));
+    await vi.waitFor(() => expect(deleted.root.querySelector('[role=alert]')?.textContent)
+        .toBe('This design could not be found. It may have been deleted, or it is no longer shared with you.'));
+    await act(async () => deleted.lifetime.abort());
+    deleted.root.remove();
+
+    const moved = studioFixture(1440);
+    await act(() => mountDesignPageFixture({ ...moved.context, subPath: 'import', launchInput: { starter: 'figma' },
+        hostApi: { executeAction: async () => undefined } }));
+    await chooseFile(moved.root, 'design.json', async () => {
+        throw new DOMException('A requested file or directory could not be found at the time an operation was processed.', 'NotFoundError');
+    });
+    await vi.waitFor(() => expect(moved.root.querySelector('[role=alert]')?.textContent).toBe('The Figma file could not be imported.'));
 });
 
 it('routes figma and assets starters to their respective intake views instead of the DESIGN.md importer', async () => {

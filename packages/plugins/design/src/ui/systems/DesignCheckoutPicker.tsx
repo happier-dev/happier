@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 import type { WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
 
-import { errorMessage } from '../designMessages.js';
+import { failureText, type PresentDesignFailure } from '../designMessages.js';
 import { designProjectLabel, readDesignProjectRows } from '../designProjects.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
@@ -11,11 +11,12 @@ export type DesignCheckout = Readonly<{ projectKey: string; workspace: Workspace
 export type DesignCheckoutChoice = Readonly<{ label: string; checkout: DesignCheckout }>;
 
 /** Machine-addressed checkouts from the Project owner's list. */
-export function DesignCheckoutPicker({ executeAction, serverId, projectKey, signal, selected, disabled, onSelect }: {
+export function DesignCheckoutPicker({ executeAction, serverId, projectKey, signal, presentFailure, selected, disabled, onSelect }: {
     executeAction: ExecuteDesignAction;
     serverId: string;
     projectKey?: string;
     signal: AbortSignal;
+    presentFailure?: PresentDesignFailure;
     selected?: DesignCheckoutChoice;
     disabled?: boolean;
     onSelect(choice: DesignCheckoutChoice): void;
@@ -32,11 +33,12 @@ export function DesignCheckoutPicker({ executeAction, serverId, projectKey, sign
                 checkout: { projectKey: row.project.projectKey, workspace: row.workspaceAddress },
             }]));
             if (page.coverage !== 'complete' || page.truncated) setMessage('Some checkouts could not be listed.');
-        }, error => {
-            if (!lifetime.aborted) setMessage(errorMessage(error, 'The Project checkouts could not be listed.'));
+        }, async error => {
+            const text = await failureText(error, 'The Project checkouts could not be listed.', presentFailure, lifetime);
+            if (!lifetime.aborted) setMessage(text);
         });
         return () => request.abort();
-    }, [executeAction, projectKey, serverId, signal]);
+    }, [executeAction, presentFailure, projectKey, serverId, signal]);
 
     return (
         <div className="dss-opt" role="group" aria-label="Project checkouts">
