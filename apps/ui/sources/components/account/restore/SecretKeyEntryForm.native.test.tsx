@@ -47,3 +47,25 @@ it.each(['ios', 'android'] as const)('keeps %s recovery entry secure with autofi
         await screen.unmount();
     }
 });
+
+it('keeps Sign in disabled until a key is entered, in its own button and in a host footer', async () => {
+    native.platform = 'ios';
+    const published: { disabled?: boolean }[] = [];
+    const own = await renderScreen(<SecretKeyEntryForm submitTitle="Sign in" onSubmit={async () => ({ kind: 'completed' })} />);
+    const hosted = await renderScreen(<SecretKeyEntryForm submitTitle="Sign in" onSubmit={async () => ({ kind: 'completed' })}
+        onPrimaryChange={(primary) => { if (primary) published.push(primary); }} />);
+    try {
+        const submitDisabled = () => own.findAllByTestId('restore-manual-submit').some((node) => node.props.disabled === true);
+        expect(submitDisabled()).toBe(true);
+        expect(published.at(-1)?.disabled).toBe(true);
+        await act(async () => {
+            own.changeTextByTestId('restore-manual-secret-input', 'synthetic-recovery-key');
+            hosted.changeTextByTestId('restore-manual-secret-input', 'synthetic-recovery-key');
+        });
+        expect(submitDisabled()).toBe(false);
+        expect(published.at(-1)?.disabled).toBe(false);
+    } finally {
+        await own.unmount();
+        await hosted.unmount();
+    }
+});

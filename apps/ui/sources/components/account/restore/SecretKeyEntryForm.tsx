@@ -178,9 +178,11 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     const { onPrimaryChange, submitTitle } = props;
     const submitRef = React.useRef(submit);
     submitRef.current = submit;
+    // Sign in waits for a key: with nothing entered it could only say so.
+    const keyEmpty = secretKey.trim().length === 0;
     React.useLayoutEffect(() => {
-        onPrimaryChange?.({ label: submitTitle, loading: submitPending, onPress: () => submitRef.current() });
-    }, [onPrimaryChange, submitPending, submitTitle]);
+        onPrimaryChange?.({ label: submitTitle, loading: submitPending, disabled: keyEmpty, onPress: () => submitRef.current() });
+    }, [keyEmpty, onPrimaryChange, submitPending, submitTitle]);
     React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
 
     const shown = revealed ? secretKey : secretKey.replace(/[^\s-]/gu, MASK);
@@ -255,6 +257,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                         title={props.submitTitle}
                         onPress={submit}
                         loading={submitPending}
+                        disabled={keyEmpty}
                     />
                     {props.secondaryAction ? (
                         <StepQuietAction
