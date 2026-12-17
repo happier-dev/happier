@@ -1249,11 +1249,12 @@ tokens retain their narrower scope.
 
 ### Weekly non-publishing build validation
 
-`release-build-dry-run.yml` runs every Monday at 04:17 UTC and on manual
-dispatch from `v0.3`. It resolves the current `v0.3` SHA once and builds it.
-GitHub runs the schedule only from the repository default branch.
+Dispatch `release-build-dry-run.yml` manually from `v0.3`. The workflow resolves
+the current `v0.3` SHA once and builds it. The `v0.3` definition declares a Monday
+04:17 UTC schedule. GitHub reads schedules from the default branch, and `dev`
+currently registers this workflow for manual dispatch only.
 
-The weekly workflow builds the webapp, SQLite backup helper and voice realtime
+The `v0.3` workflow builds the webapp, SQLite backup helper and voice realtime
 bridge for Linux x64 and ARM64 from the selected source. It calls the Docker
 publisher with `build_only: true` and `--no-push`, keeping build output and
 QEMU and Buildx caches on the runner. Relay and dev-box are outside the weekly
