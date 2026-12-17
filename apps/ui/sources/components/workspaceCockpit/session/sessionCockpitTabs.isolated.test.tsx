@@ -8,6 +8,8 @@ import { storage, usePersistSessionLastMobileSurface } from '@/sync/domains/stat
 import { sessionLastMobileSurfaceState } from '@/sync/domains/state/navigationUiState';
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { buildRealmQualifiedMobileSurfaceStorageKey } from '@/sync/domains/settings/mobileSurfacePersistence';
+import { getActiveServerId, removeServerProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -47,7 +49,12 @@ afterEach(async () => {
 });
 
 it('keeps cockpit hooks, Back and persisted selection inside its standalone tree under an Expo root', async () => {
-    const scope = { serverId: 'isolated-home', accountId: 'isolated-account' };
+    // A Session's last surface is remembered only for the active Home's realm, so the Home is the active one.
+    const restoreLocks = installBrowserStorageLockBoundary();
+    const previousServerId = getActiveServerId();
+    const home = await upsertServerProfile({ serverUrl: 'https://isolated-home.test', name: 'isolated-home' });
+    await setActiveServerId(home.id);
+    const scope = { serverId: home.id, accountId: 'isolated-account' };
     storage.setState({ profileScope: scope });
     replacePersistentUiStateForTest(sessionLastMobileSurfaceState, {});
     const selectionKey = buildRealmQualifiedMobileSurfaceStorageKey('session', scope, 'isolated-session')!;
@@ -89,7 +96,8 @@ it('keeps cockpit hooks, Back and persisted selection inside its standalone tree
         expect(cockpitNavigation?.getState().routes[cockpitNavigation.getState().index]?.name).toBe('chat');
         expect(cockpitStateType).toBe('tab');
         expect(rootInside).toBe(rootOutside);
-        expect(rootInside?.getState().type).toBe('stack');
+        // Expo Router 58 exposes its root route tree without a navigator type.
+        expect(rootInside?.getState()).toMatchObject({ routes: [{ name: 'index' }] });
         expect(cockpitTheme).toBe(rootTheme);
         expect(rootTheme?.colors.background).not.toBe('transparent');
         await act(async () => { setAtmosphereBehind?.('wallpaper'); });
@@ -102,5 +110,10 @@ it('keeps cockpit hooks, Back and persisted selection inside its standalone tree
         expect(cockpitNavigation?.getState().routes[cockpitNavigation.getState().index]?.name).toBe('chat');
         expect(sessionLastMobileSurfaceState.read(selectionKey)).toBe('chat');
         expect(rootInside).toBe(rootOutside);
-    } finally { await screen.unmount(); }
+    } finally {
+        await screen.unmount();
+        await setActiveServerId(previousServerId);
+        await removeServerProfile(home.id);
+        restoreLocks();
+    }
 });
