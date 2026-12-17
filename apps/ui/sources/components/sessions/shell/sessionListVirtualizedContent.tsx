@@ -8,9 +8,6 @@ import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { t, type TranslationKey } from '@/text';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
-import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { SessionsListHeader } from './sessionListChrome';
 import { NewSessionDraftsSection } from './NewSessionDraftsSection';
@@ -321,10 +318,6 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         rowDensity, showDrafts: props.showDrafts,
         viewContext: props.viewContext, first: firstSupportingGroup,
     }), [firstSupportingGroup, props.showDrafts, props.viewContext, rowDensity]);
-    const phoneTabShell = usePhoneTabNavRow() !== null;
-    const presented = useLayoutPresentationActive();
-    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented
-        && props.queryPresentationState?.presentation.kind !== 'initial_loading');
     const isWeb = Platform.OS === 'web';
     // Plays the captured glide once the nodes of the chosen layout are committed and laid out.
     React.useLayoutEffect(() => {

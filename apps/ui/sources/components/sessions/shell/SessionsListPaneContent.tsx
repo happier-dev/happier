@@ -30,7 +30,7 @@ import { resolveSessionsListEmptyStateKind } from './resolveSessionsListEmptySta
 import { SessionListSidebarSkeletonRows } from './SessionListSkeletonRows';
 import { PhoneTabNavRowLine, usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
-import { markLaunchDestinationBodyMounted, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
@@ -160,9 +160,6 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
     gettingStarted: SessionGettingStartedViewModel;
 }>) {
     const { gettingStarted } = props;
-    const phoneTabShell = usePhoneTabNavRow() !== null;
-    const presented = useLayoutPresentationActive();
-    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented);
     const styles = stylesheet;
 
     const inList = props.inList === true;
@@ -179,7 +176,10 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
                     surface={props.fallbackGuidanceVariant === 'sidebar' ? 'sidebar' : 'default'}
                 />
             )
-            : <SessionGettingStartedGuidance variant={props.fallbackGuidanceVariant} />;
+            // Only guidance that cannot tell yet is left: the phone tab waits in its list's own shape.
+            : props.fallbackGuidanceVariant === 'phone'
+                ? <SessionListSidebarSkeletonRows />
+                : <SessionGettingStartedGuidance variant={props.fallbackGuidanceVariant} />;
 
     return (
         <>
@@ -233,14 +233,15 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
     const styles = stylesheet;
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
-    const presentsPhoneSessions = phoneTabShell && presented;
     const loading = props.sessionListPaneState.showLoading || props.waitingForSpaces;
     // Guidance that cannot tell yet may still decide for Home.
     const homeMayStandHere = props.gettingStarted?.kind === 'loading' && props.sessionListPaneState.summary.sessionCount === 0;
-    // This tab stands instead of Home once it says what it holds, or that its Home cannot be reached.
+    // This tab stands instead of Home, and its launch may end, once it says what it holds or that its Home cannot be reached.
     const homeUnavailable = useActiveHomeUnavailable();
-    useArrivalWithoutHome(presentsPhoneSessions && (homeUnavailable
-        || (!loading && !homeMayStandHere && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading')));
+    const tabDecided = phoneTabShell && presented && (homeUnavailable
+        || (!loading && !homeMayStandHere && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading'));
+    useArrivalWithoutHome(tabDecided);
+    useMarkLaunchDestinationBodyMounted(tabDecided);
     const renderEmptyState = (empty: SessionsListPaneEmptyStateProps) => props.gettingStarted
         ? <SessionsListPaneEmptyState {...empty} gettingStarted={props.gettingStarted} />
         : <SessionsListPaneEmptyStateWithGuidance {...empty} />;
@@ -251,7 +252,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
             <>
             <PhoneTabNavRowWithoutList />
             <View style={styles.loadingContainerWrapper}>
-                <HomeReachabilityGate variant="line" onUnavailable={presentsPhoneSessions ? markLaunchDestinationBodyMounted : undefined}>
+                <HomeReachabilityGate variant="line">
                     <SessionListSidebarSkeletonRows />
                 </HomeReachabilityGate>
             </View>
