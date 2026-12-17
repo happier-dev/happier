@@ -86,6 +86,7 @@ describe('UserProfileScreen states', () => {
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Secret launch'));
         expect(screen.getTextContent()).toContain('Public plan');
+        expect(screen.getTextContent()).toContain('@ada');
         await act(async () => {
             storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
             storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'private', ['private']);
@@ -95,6 +96,19 @@ describe('UserProfileScreen states', () => {
         expect(screen.getTextContent()).toContain('Public plan');
         await act(async () => setScreenSharingPrivacyActive(false));
         expect(screen.getTextContent()).toContain('Secret launch');
+    });
+
+    it('renders an unnamed Account without an empty username line', async () => {
+        const screen = await renderScreen(<UserProfileScreen />);
+        try {
+            await flushHookEffects();
+            await act(async () => {
+                profileState.resolveProfile?.({ id: 'user-1', firstName: null, lastName: null, username: '', bio: null,
+                    avatar: null, status: 'none', publicKey: null });
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('accountDisplay.unnamed'));
+            expect(screen.getTextContent()).not.toContain('@');
+        } finally { await screen.unmount(); }
     });
 
     it('keeps the page header while the person loads and when they are not found', async () => {

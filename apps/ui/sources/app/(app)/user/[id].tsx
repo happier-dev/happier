@@ -8,7 +8,7 @@ import { readFriendMutationProfile } from '@/sync/ops/friends';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { UserProfile } from '@/sync/domains/social/friendTypes';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { formatAccountDisplayName, formatAccountHandle } from '@/sync/domains/account/formatAccountDisplayName';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -33,7 +33,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
-const USERNAME_PREFIX = '@';
 
 export default function UserProfileScreen() {
     const { id } = useLocalSearchParams<{ id: string }>();
@@ -193,8 +192,9 @@ export default function UserProfileScreen() {
             && isSessionVisible({ sessionId: session.id, serverId: session.serverId }))
         : [];
 
+    const handle = formatAccountHandle(userProfile);
     const headerFacts: PageHeaderMetaFact[] = [
-        { key: 'username', text: `${USERNAME_PREFIX}${userProfile.username}` },
+        ...(handle === null ? [] : [{ key: 'username', text: handle }]),
         ...(userProfile.status === 'friend'
             ? [{ key: 'friends', text: t('friends.alreadyFriends'), icon: 'check-circle' as const }]
             : []),

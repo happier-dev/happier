@@ -13,6 +13,12 @@ export function formatAccountDisplayName(profile: Readonly<{ name?: string | nul
     return resolveAccountDisplayLabelV1(profile);
 }
 
+/** The handle line in an Account identity, present only for a named handle. */
+export function formatAccountHandle(profile: Readonly<{ username?: string | null }>): string | null {
+    const username = profile.username?.trim();
+    return username ? `@${username}` : null;
+}
+
 /** Characters of the id kept in the hint: enough to tell a Home's unnamed Accounts apart. */
 const ACCOUNT_SHORT_ID_LENGTH = 5;
 
