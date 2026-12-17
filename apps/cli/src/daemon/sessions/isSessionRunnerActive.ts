@@ -60,26 +60,27 @@ async function classifyStoredProcessPresence(params: {
   });
 }
 
-async function classifyLockPresence(params: {
+export async function classifySessionRunnerLockPresence(params: Readonly<{
   sessionId: string;
-  readProcessRunState: ReadProcessRunState;
-  readProcessIdentityByPid: typeof readProcessIdentityByPid;
-  readProcessInstanceFingerprint: SessionRunnerProcessInstanceFingerprintReader;
-  readSessionRunnerLockStatus: (args: { sessionId: string }) => Promise<SessionRunnerLockStatus>;
-}): Promise<SessionRunnerProcessPresence> {
-  const status = await params.readSessionRunnerLockStatus({ sessionId: params.sessionId }).catch(() => null);
+  readProcessRunState?: ReadProcessRunState;
+  readProcessIdentityByPid?: typeof readProcessIdentityByPid;
+  readProcessInstanceFingerprint?: SessionRunnerProcessInstanceFingerprintReader;
+  readSessionRunnerLockStatus?: (args: { sessionId: string }) => Promise<SessionRunnerLockStatus>;
+}>): Promise<SessionRunnerProcessPresence> {
+  const status = await (params.readSessionRunnerLockStatus ?? readSessionRunnerLockStatus)({ sessionId: params.sessionId }).catch(() => null);
   if (!status) return 'unknown';
   if (!status.ok) return status.reason === 'not_found' ? 'absent' : 'unknown';
 
   const pid = status.lock.pid;
   return await classifyStoredProcessPresence({
-    readProcessRunState: params.readProcessRunState,
+    readProcessRunState: params.readProcessRunState ?? readProcessRunStateDefault,
     storedProcessStartTimeMs: status.lock.processStartTimeMs,
     storedProcessInstanceFingerprint: status.lock.processInstanceFingerprint,
     storedProcessCommandHash: status.lock.processCommandHash,
     pid,
-    readProcessIdentityByPid: params.readProcessIdentityByPid,
-    readProcessInstanceFingerprint: params.readProcessInstanceFingerprint,
+    readProcessIdentityByPid: params.readProcessIdentityByPid ?? readProcessIdentityByPid,
+    readProcessInstanceFingerprint: params.readProcessInstanceFingerprint
+      ?? ((pid, expectedFingerprint) => readProcessInstanceFingerprintSync(pid, { expectedFingerprint })),
   });
 }
 
@@ -156,7 +157,7 @@ export async function isSessionRunnerActive(params: Readonly<{
     }) === 'present') return true;
   }
 
-  return await classifyLockPresence({
+  return await classifySessionRunnerLockPresence({
     sessionId,
     readProcessRunState,
     readProcessIdentityByPid: readProcessIdentity,
@@ -229,7 +230,7 @@ export async function probeSessionRunnerPresence(params: SessionRunnerPresencePr
     }
   }
 
-  const lockPresence = await classifyLockPresence({
+  const lockPresence = await classifySessionRunnerLockPresence({
     sessionId,
     readProcessRunState,
     readProcessIdentityByPid: readProcessIdentity,

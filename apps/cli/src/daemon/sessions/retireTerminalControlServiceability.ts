@@ -69,6 +69,8 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
     /** Supplied only by the Stop owner after positive runner or hosted Session retirement. */
     stoppedAt?: number;
     lifecycleStateReason?: SessionLifecycleStateReason;
+    /** Untracked Stop must recheck the runner and local topology on each CAS attempt. */
+    verifyStrandedEvidence?: (metadata: Readonly<Record<string, unknown>>) => Promise<boolean>;
 }> & TerminalControlServiceabilityRetirementTarget): Promise<ExactTerminalControlServiceabilityRetirement> {
     const matchesRetirementTarget = (metadata: Readonly<Record<string, unknown>>) => {
         if (params.expectedPlainRetirement !== undefined) {
@@ -135,6 +137,9 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
             retiredAttachmentId = params.attachmentId;
             projectionAlreadyAbsent = false;
             if (!matchesRetirementTarget(metadata)) return metadata;
+            if (params.verifyStrandedEvidence && !await params.verifyStrandedEvidence(metadata)) {
+                throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
+            }
             if (params.expectedRunner || params.expectedPlainRetirement !== undefined) {
                 const attachment = await readTerminalHostAttachmentState({
                     happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,

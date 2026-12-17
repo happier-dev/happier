@@ -11,6 +11,7 @@ import {
   readTerminalHostAttachmentState,
   removeTerminalAttachmentInfo as removeDefaultTerminalAttachmentInfo,
   removeTerminalHostAttachmentInfo,
+  type BorrowedTerminalHostAttachmentInfo,
   type ExactTerminalHostAttachmentInfo,
   type LegacyTerminalHostAttachmentInfo,
   type TerminalAttachmentInfo,
@@ -38,6 +39,7 @@ import {
   type StopSessionIncompleteReason,
   type StopSessionResult,
 } from './stopSessionContract';
+import type { StrandedBorrowedAttachment } from './recoverStrandedTerminalControlServiceability';
 import type { ExactTerminalControlServiceabilityRetirement, RetainedPlainRunnerRetirement, retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
 import { resolveTrackedSessionTerminalPresentation } from './resolveTrackedSessionTerminalPresentation';
 import { isCurrentTrackedSession, type SessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
@@ -186,6 +188,7 @@ export function createStopSession(params: Readonly<{
     metadataContext?: StopSessionOptions['metadataContext'];
     sessionId: string;
     expectedAttachmentId?: string;
+    borrowedAttachment?: StrandedBorrowedAttachment;
     stoppedAt: number;
     lifecycleStateReason?: SessionLifecycleStateReason;
   }>) => Promise<StopSessionResult | null>;
@@ -617,7 +620,71 @@ export function createStopSession(params: Readonly<{
         : incompleteStopSession('attachment_mismatch');
     };
 
+    const releaseBorrowedAttachment = async (
+      attachmentInfo: BorrowedTerminalHostAttachmentInfo,
+      retireStrandedAttachment?: () => Promise<ExactTerminalControlServiceabilityRetirement>,
+    ): Promise<StopSessionResult> => {
+      const retirementStartedAtMs = Date.now();
+      let superseded = false;
+      const disposition = await executeTerminalHostDisposition({
+        happyHomeDir: configuration.happyHomeDir,
+        sessionId: normalizedSessionId,
+        expectedAttachmentId: attachmentInfo.attachmentId,
+        expectedAttachmentInfo: attachmentInfo,
+        intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' },
+        readAttachmentState: readHostAttachmentState,
+        removeAttachmentInfo: params.removeHostAttachmentInfo ?? removeTerminalHostAttachmentInfo,
+        beforeDescriptorRetirement: retireStrandedAttachment || (params.retireExactTerminalControlServiceability && retiredTerminalMode)
+          ? async ({ attachmentInfo: currentAttachmentInfo }) => {
+              const serviceabilityStartedAtMs = Date.now();
+              if (retireStrandedAttachment) {
+                if (await retireStrandedAttachment() === 'superseded') {
+                  superseded = true;
+                  throw new Error('terminal_control_serviceability_retirement_superseded');
+                }
+              } else if (params.retireExactTerminalControlServiceability && retiredTerminalMode) {
+                await params.retireExactTerminalControlServiceability({
+                  ...(options?.metadataContext ? { metadataContext: options.metadataContext } : {}),
+                  happyHomeDir: configuration.happyHomeDir,
+                  sessionId: normalizedSessionId,
+                  attachmentInfo: currentAttachmentInfo,
+                  terminalMode: retiredTerminalMode,
+                  stoppedAt: Date.now(),
+                  ...(options?.lifecycleStateReason ? { lifecycleStateReason: options.lifecycleStateReason } : {}),
+                });
+              }
+              logger.infoFile('[DAEMON STOP] Borrowed control serviceability retirement completed', {
+                sessionId: normalizedSessionId,
+                elapsedMs: Date.now() - serviceabilityStartedAtMs,
+              });
+            }
+          : undefined,
+      });
+      if (disposition.status !== 'retired') {
+        if (superseded) return incompleteStopSession('attachment_mismatch');
+        return disposition.status === 'parked'
+          ? incompleteStopSession(mapDispositionFailureReason(disposition.reason), undefined, { failureCause: disposition.failureCause })
+          : incompleteStopSession('terminal_attachment_descriptor_retirement_failed', undefined, { failureCause: disposition.failureCause });
+      }
+      await params.onExactTerminalAttachmentRetired?.({
+        happyHomeDir: configuration.happyHomeDir,
+        sessionId: normalizedSessionId,
+        attachmentInfo,
+      }).catch((error) => {
+        logWarning(`[DAEMON RUN] Failed to record terminal host retirement for session ${normalizedSessionId}`, error);
+      });
+      logger.infoFile('[DAEMON STOP] Borrowed attachment retirement completed', {
+        sessionId: normalizedSessionId,
+        elapsedMs: Date.now() - retirementStartedAtMs,
+        totalElapsedMs: Date.now() - stopStartedAtMs,
+      });
+      return { status: 'stopped' };
+    };
+
     if (pidsToStop.length === 0) {
+      if (attachmentInfo?.version === 3 && options?.expectedTrackedRunner) {
+        return incompleteStopSession('tracked_runner_absent');
+      }
       if (legacyRecoveryEvidence) {
         return await retireLegacyAttachmentAfterPositiveDeath(legacyRecoveryEvidence, {
           runnerExitProven: false,
@@ -631,9 +698,12 @@ export function createStopSession(params: Readonly<{
             stoppedAt: Date.now(),
             ...(options?.lifecycleStateReason ? { lifecycleStateReason: options.lifecycleStateReason } : {}),
             ...(options?.metadataContext ? { metadataContext: options.metadataContext } : {}),
-            ...(attachmentInfo?.version === 2
-              ? { expectedAttachmentId: attachmentInfo.attachmentId }
-              : {}),
+            ...(attachmentInfo?.version === 2 ? { expectedAttachmentId: attachmentInfo.attachmentId } : {}),
+            ...(attachmentInfo?.version === 3 ? { borrowedAttachment: {
+              info: attachmentInfo,
+              release: (retire: () => Promise<ExactTerminalControlServiceabilityRetirement>) =>
+                releaseBorrowedAttachment(attachmentInfo, retire),
+            } } : {}),
           });
           if (recovered) {
             if (recovered.status !== 'stopped' || attachmentInfo?.version !== 2) return recovered;
@@ -922,53 +992,7 @@ export function createStopSession(params: Readonly<{
       });
     }
 
-    if (attachmentInfo?.version === 3) {
-      const disposition = await executeTerminalHostDisposition({
-        happyHomeDir: configuration.happyHomeDir,
-        sessionId: normalizedSessionId,
-        expectedAttachmentId: attachmentInfo.attachmentId,
-        expectedAttachmentInfo: attachmentInfo,
-        intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' },
-        readAttachmentState: readHostAttachmentState,
-        removeAttachmentInfo: params.removeHostAttachmentInfo ?? removeTerminalHostAttachmentInfo,
-        beforeDescriptorRetirement: params.retireExactTerminalControlServiceability && retiredTerminalMode
-          ? async ({ attachmentInfo: currentAttachmentInfo }) => {
-              const serviceabilityStartedAtMs = Date.now();
-              await params.retireExactTerminalControlServiceability!({
-                ...(options?.metadataContext ? { metadataContext: options.metadataContext } : {}),
-                happyHomeDir: configuration.happyHomeDir,
-                sessionId: normalizedSessionId,
-                attachmentInfo: currentAttachmentInfo,
-                terminalMode: retiredTerminalMode,
-                stoppedAt: Date.now(),
-                ...(options?.lifecycleStateReason ? { lifecycleStateReason: options.lifecycleStateReason } : {}),
-              });
-              logger.infoFile('[DAEMON STOP] Borrowed control serviceability retirement completed', {
-                sessionId: normalizedSessionId,
-                elapsedMs: Date.now() - serviceabilityStartedAtMs,
-              });
-            }
-          : undefined,
-      });
-      if (disposition.status !== 'retired') {
-        return disposition.status === 'parked'
-          ? incompleteStopSession(mapDispositionFailureReason(disposition.reason), undefined, { failureCause: disposition.failureCause })
-          : incompleteStopSession('terminal_attachment_descriptor_retirement_failed', undefined, { failureCause: disposition.failureCause });
-      }
-      await params.onExactTerminalAttachmentRetired?.({
-        happyHomeDir: configuration.happyHomeDir,
-        sessionId: normalizedSessionId,
-        attachmentInfo,
-      }).catch((error) => {
-        logWarning(`[DAEMON RUN] Failed to record terminal host retirement for session ${normalizedSessionId}`, error);
-      });
-      logger.infoFile('[DAEMON STOP] Borrowed attachment retirement completed', {
-        sessionId: normalizedSessionId,
-        elapsedMs: Date.now() - retirementStartedAtMs,
-        totalElapsedMs: Date.now() - stopStartedAtMs,
-      });
-      return { status: 'stopped' };
-    }
+    if (attachmentInfo?.version === 3) return await releaseBorrowedAttachment(attachmentInfo);
 
     if (attachmentInfo?.version === 2) {
       if (!terminalHostAdapterForDisposition) {

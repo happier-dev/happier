@@ -350,6 +350,106 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     });
   });
 
+  it.each(['matching', 'replacement'] as const)(
+    'handles the %s borrowed descriptor after an observed runner exit', async (descriptor) => {
+    await withConfiguredDaemonTestHome({ prefix: 'stop-borrowed-runner-exited-' }, async ({ homeDir }) => {
+      const sessionId = 'session-1';
+      const attachmentId = 'attachment-1' as TerminalAttachmentId;
+      const identity = { sessionName: 'user-terminal', socketPath: '/private/herdr.test', terminalId: 't1', paneId: 'w1:p2' };
+      const localAttachmentId = descriptor === 'matching' ? attachmentId : 'attachment-replacement' as TerminalAttachmentId;
+      await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId, lifecycle: 'borrowed',
+        handle: { ...identity, attachmentId: localAttachmentId, kind: 'herdr',
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine' } },
+      });
+      const input = params({
+        evaluateLiveness: async () => ({ paneAlive: true, observedAt: 200 }),
+        metadata: {
+          ...createTestMetadata({ machineId: 'machine-current' }), lifecycleState: 'stopped', lifecycleStateSince: 100,
+          terminal: { mode: 'herdr', herdr: identity, controlServiceabilityV1: {
+            v: 1, attachmentId, state: 'unknown', reason: 'attachment_retired', observedAt: 100, retired: true,
+          } },
+        },
+      });
+      const raw = await input.fetchSession();
+      raw.active = false;
+      raw.share = null;
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+        data: String(url).includes('/v2/sessions/') ? { session: raw }
+          : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+      }));
+      const patch = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
+        const request = SessionMetadataTuplePatchV1Schema.parse(body);
+        if (request.mode === 'owner_migration') {
+          raw.metadataLayoutVersion = 1;
+          raw.metadata = request.target.sharedMetadata.ciphertext;
+          raw.metadataVersion += 1;
+          raw.ownerMetadata = request.target.ownerMetadata;
+          raw.agentState = request.target.agentState.ciphertext;
+          raw.agentStateVersion += 1;
+          if (request.target.displayProjectionV1 === null) delete raw.displayProjectionV1;
+          else if (request.target.displayProjectionV1 !== undefined) raw.displayProjectionV1 = request.target.displayProjectionV1;
+        } else if (request.mode === 'owner') {
+          raw.ownerMetadata = request.ownerMetadata;
+          raw.agentState = request.agentState.ciphertext;
+          raw.agentStateVersion += 1;
+        } else throw new Error(`Unexpected retirement patch: ${request.mode}`);
+        return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
+      });
+      // The pane is a live external terminal. Stop releases the local association only.
+      const borrowedPane = { ...adapter(async () => ({ paneAlive: true, observedAt: 200 })), kind: 'herdr' as const };
+      const loadTerminalHostAdapters = async () => ({ herdr: borrowedPane });
+      const stop = createStopSession({ trackedSessionsByKey: new Map(), loadTerminalHostAdapters,
+        recoverStrandedTerminalControlServiceability: recovery => recoverStrandedTerminalControlServiceability({
+          ...input, ...recovery, fetchSession: async () => raw, loadTerminalHostAdapters,
+          retireExactTerminalControlServiceability: retirement => retireExactTerminalControlServiceability({
+            ...input, ...retirement,
+          }),
+        }),
+      });
+      const readLocalAttachment = () => readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId });
+      if (descriptor === 'replacement') {
+        await expect(stop(sessionId)).resolves.toEqual({ status: 'incomplete', reason: 'attachment_mismatch' });
+        await expect(readLocalAttachment()).resolves.toMatchObject({ attachmentId: localAttachmentId });
+        expect(patch).not.toHaveBeenCalled();
+      } else {
+        await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
+        await expect(readLocalAttachment()).resolves.toBeNull();
+      }
+      expect(borrowedPane.dispose).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    [{ paneAlive: true, observedAt: 200 }, 'tracked_runner_absent'],
+    [{ paneAlive: false, probeInconclusive: true, observedAt: 200 }, 'missing_topology_proof'],
+  ] as const)('preserves the owned-host probe on explicit Stop without a descriptor (%j)', async (liveness, reason) => {
+    await withConfiguredDaemonTestHome({ prefix: 'stop-owned-no-descriptor-' }, async () => {
+      const restored = metadata();
+      const terminal = restored.terminal as { controlServiceabilityV1: Record<string, unknown> };
+      terminal.controlServiceabilityV1 = { ...terminal.controlServiceabilityV1,
+        state: 'unknown', reason: 'attachment_retired', retired: true };
+      const input = params({ evaluateLiveness: async () => liveness, metadata: { ...restored,
+        lifecycleState: 'stopped', lifecycleStateSince: 100 } });
+      const raw = await input.fetchSession();
+      raw.active = false;
+      raw.share = null;
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+        data: String(url).includes('/v2/sessions/') ? { session: raw }
+          : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+      }));
+      const stop = createStopSession({ trackedSessionsByKey: new Map(),
+        recoverStrandedTerminalControlServiceability: recovery => recoverStrandedTerminalControlServiceability({
+          ...input, ...recovery, fetchSession: async () => raw,
+          retireExactTerminalControlServiceability: retirement => retireExactTerminalControlServiceability({
+            ...input, ...retirement,
+          }),
+        }),
+      });
+      await expect(stop('session-1')).resolves.toEqual({ status: 'incomplete', reason });
+    });
+  });
+
   it('fails closed for alive, inconclusive, remote, or superseded terminal evidence', async () => {
     await expect(recoverStrandedTerminalControlServiceability(params({
       evaluateLiveness: async () => ({ paneAlive: true, observedAt: 200 }),

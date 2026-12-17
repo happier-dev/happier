@@ -12,8 +12,19 @@ import { incompleteStopSession, type StopSessionResult } from './stopSessionCont
 import { verifySessionMetadataMutationCurrentness, type SessionMetadataMutationCurrentness } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { TerminalControlServiceabilityRetirementTarget } from './retireTerminalControlServiceability';
 import { isUnrecordedPlainRunner, readRetiredPlainRunnerObservation } from './plainRunnerRetirement';
-import { readTerminalHostAttachmentState, terminalMetadataMatchesHostHandle } from '@/terminal/attachment/terminalAttachmentInfo';
+import {
+  readTerminalHostAttachmentState,
+  terminalMetadataMatchesHostHandle,
+  type BorrowedTerminalHostAttachmentInfo,
+} from '@/terminal/attachment/terminalAttachmentInfo';
 import { configuration } from '@/configuration';
+import { inspectProcessGeneration } from '@/daemon/processIdentity';
+import { classifySessionRunnerLockPresence } from './isSessionRunnerActive';
+
+export type StrandedBorrowedAttachment = Readonly<{
+  info: BorrowedTerminalHostAttachmentInfo;
+  release: (retire: () => Promise<'retired' | 'superseded'>) => Promise<StopSessionResult>;
+}>;
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -28,6 +39,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   currentness?: SessionMetadataMutationCurrentness;
   resolveAuthorizationHeaders?: Parameters<typeof fetchSessionByIdCompat>[0]['resolveAuthorizationHeaders'];
   expectedAttachmentId?: string;
+  borrowedAttachment?: StrandedBorrowedAttachment;
   /** Explicit Stop request evidence; observational recovery leaves lifecycle unchanged. */
   stoppedAt?: number;
   lifecycleStateReason?: SessionLifecycleStateReason;
@@ -38,6 +50,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
     sessionId: string;
     stoppedAt?: number;
     lifecycleStateReason?: SessionLifecycleStateReason;
+    verifyStrandedEvidence?: (metadata: Readonly<Record<string, unknown>>) => Promise<boolean>;
   }> & TerminalControlServiceabilityRetirementTarget) => Promise<'retired' | 'superseded'>;
 }>): Promise<StopSessionResult | null> {
   const currentMachineId = params.currentMachineId.trim();
@@ -66,7 +79,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   const parsedTerminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
   // createSessionMetadata omits terminal when no terminal runtime was requested.
   if (metadata.terminal === undefined || (parsedTerminal.success && parsedTerminal.data.mode === 'plain')) {
-    if (params.expectedAttachmentId) return incompleteStopSession('attachment_mismatch');
+    if (params.borrowedAttachment || params.expectedAttachmentId) return incompleteStopSession('attachment_mismatch');
     const pid = metadata.hostPid;
     let target: TerminalControlServiceabilityRetirementTarget;
     if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
@@ -109,7 +122,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   const terminal = parsedTerminal.data;
   const serviceability = terminal.controlServiceabilityV1;
   const attachmentId = readNonEmptyString(serviceability?.attachmentId);
-  const expectedAttachmentId = readNonEmptyString(params.expectedAttachmentId);
+  const expectedAttachmentId = params.borrowedAttachment?.info.attachmentId ?? readNonEmptyString(params.expectedAttachmentId);
   if (
     !serviceability
     || serviceability.v !== 1
@@ -120,6 +133,55 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   ) return null;
   if (expectedAttachmentId && attachmentId !== expectedAttachmentId) {
     return incompleteStopSession('attachment_mismatch');
+  }
+
+  const borrowed = params.borrowedAttachment;
+  if (borrowed) {
+    const readLockPresence = () => classifySessionRunnerLockPresence({ sessionId: params.sessionId });
+    if (!terminalMetadataMatchesHostHandle(terminal, borrowed.info.handle, attachmentId)) {
+      return incompleteStopSession('attachment_mismatch');
+    }
+    const pid = metadata.hostPid;
+    const start = metadata.hostProcessStartTimeMs;
+    if (pid === undefined && start !== undefined) {
+      return incompleteStopSession('missing_topology_proof');
+    }
+    if (pid !== undefined && (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0)) {
+      return incompleteStopSession('missing_topology_proof');
+    }
+    if (start !== undefined && (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0)) {
+      return incompleteStopSession('missing_topology_proof');
+    }
+    const runnerAbsent = async () => pid === undefined || await inspectProcessGeneration({
+      pid, ...(start === undefined ? {} : { processStartTimeMs: start }),
+    }) === 'verified_stopped';
+    if (!await runnerAbsent()) return incompleteStopSession('tracked_runner_absent');
+    // Exit tracking can clear the tuple before releasing an exact borrowed attachment.
+    // An absent lock is still required: Resume can replace a suspended claimant, Stop cannot.
+    const lockPresence = await readLockPresence();
+    if (lockPresence !== 'absent') {
+      return incompleteStopSession(lockPresence === 'unknown' ? 'missing_topology_proof' : 'tracked_runner_absent');
+    }
+    const retireAttachment = () => params.retireExactTerminalControlServiceability({
+      sessionId: params.sessionId,
+      attachmentId,
+      terminalMode: terminal.mode,
+      stoppedAt: params.stoppedAt,
+      lifecycleStateReason: params.lifecycleStateReason,
+      verifyStrandedEvidence: async current => {
+        if (readNonEmptyString(current.machineId) !== currentMachineId
+          || current.hostPid !== metadata.hostPid
+          || current.hostProcessStartTimeMs !== start
+          || !await runnerAbsent()
+          || await readLockPresence() !== 'absent') return false;
+        const local = await readTerminalHostAttachmentState({
+          happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
+        });
+        if (local.status === 'absent') return true;
+        return local.status === 'present' && local.info.version === 3 && local.info.attachmentId === attachmentId;
+      },
+    });
+    return await borrowed.release(retireAttachment);
   }
 
   let handle: TerminalHostHandle | null;

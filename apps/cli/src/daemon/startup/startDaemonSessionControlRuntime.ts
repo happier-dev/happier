@@ -4199,6 +4199,7 @@ export async function startDaemonSessionControlRuntime(
     recoverStrandedTerminalControlServiceability: async ({
       sessionId,
       expectedAttachmentId,
+      borrowedAttachment,
       metadataContext,
       stoppedAt,
       lifecycleStateReason,
@@ -4210,6 +4211,7 @@ export async function startDaemonSessionControlRuntime(
         currentMachineId: params.machineId,
         sessionId,
         expectedAttachmentId,
+        borrowedAttachment,
         stoppedAt,
         lifecycleStateReason,
         loadTerminalHostAdapters: async () =>
