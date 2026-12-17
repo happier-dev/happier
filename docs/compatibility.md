@@ -86,6 +86,12 @@ the access is Restricted, or the requester's Account is post-quantum. Senders us
 that answer and don't derive it from the access class. An Account with
 predecessor encryption on a Full share keeps the earlier sign-in path.
 
+The nested Machine access read projection uses additive-open/drop. Readers
+retain and validate the declared access facts, including `sessionStart`, and
+drop unrecognized fields. Request schemas stay closed. A CLI build from before
+this tolerant reader can reject the class-aware grant-list response and needs
+the updated reader.
+
 An encrypted Account's start without its sign-in carries one packet with
 the Session key and the key that opens the first prompt. The packet is sealed to
 that installation's X-Wing key and bound to the signed start. It replaces the

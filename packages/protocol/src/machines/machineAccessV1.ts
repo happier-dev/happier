@@ -58,7 +58,8 @@ export type MachineAccessRefusalCode = z.infer<typeof MachineAccessRefusalCodeV1
 export type MachineAccessRefusalCodeV1 = MachineAccessRefusalCode;
 
 export const MachineCustodianV1Schema = lazyZodSchema(() => z.strictObject({ accountId: z.string().check(z.minLength(1)), displayName: z.string() }));
-export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.strictObject({
+/** Machine access read projection. Drop unrecognized fields while validating declared facts. */
+export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
   custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),

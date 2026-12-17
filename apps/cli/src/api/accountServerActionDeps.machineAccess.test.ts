@@ -155,6 +155,40 @@ describe('Machine access headless Action transport', () => {
       }
     });
   });
+  it('keeps class-aware guest access readable when Home adds a projection field', async () => {
+    const origin = 'http://access.test';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
+    const custodian = { accountId: 'owner', displayName: 'Owner' };
+    const legacyAccess = { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready' };
+    // Redacted R43 signed Home response, with the original access fields and values.
+    const scopedAccess = { ...legacyAccess, effectiveAccessClass: 'full', sessionStart: 'scoped' };
+    const response = { machineId: 'shared-machine', custodian, canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [] };
+    let includeNewProjection = false;
+    app = fastify();
+    app.get('/v1/machines/shared-machine/access', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      if (Object.keys(request.query as object).length === 0) return { ...response, access: legacyAccess };
+      expect(request.query).toEqual({ includeAccessClass: '1' });
+      return { ...response, access: includeNewProjection ? { ...scopedAccess, futureReadFact: true } : scopedAccess };
+    });
+    await app.ready();
+    restore = installAxiosFastifyAdapter({ app, origin });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token, serverId: 'home', serverHttpBaseUrl: origin }),
+    });
+    const target = { serverId: 'home', machineId: 'shared-machine' };
+    const context = { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'guest' } as const;
+
+    expect(await executor.execute('machines.access.grants.list', target, context))
+      .toEqual({ ok: true, result: { ...response, access: legacyAccess } });
+    const classAwareTarget = { ...target, includeAccessClass: true as const };
+    const expected = { ok: true, result: { ...response, access: scopedAccess } };
+    expect(await executor.execute('machines.access.grants.list', classAwareTarget, context)).toEqual(expected);
+    includeNewProjection = true;
+    expect(await executor.execute('machines.access.grants.list', classAwareTarget, context)).toEqual(expected);
+  });
+
   it.each(['alice', 'bob'])('executes the presence setup dependency for owner/Manage requester %s', async accountId => {
     app = fastify();
     const transitions = { v: 1, revision: 2, offline: null, online: { revision: 2, occurredAt: 1000 } };
