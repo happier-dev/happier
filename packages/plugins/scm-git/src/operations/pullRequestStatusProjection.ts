@@ -10,7 +10,7 @@ import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProvi
 import type { WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/backend';
 
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
-import { checkoutHasOwnGitBranchConfig } from '../checkoutIdentity.js';
+import { readGitWorktreeBranchConfigForOperation } from '../checkoutIdentity.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { parseGitRemoteVerbose } from '../remoteListParser.js';
 import { runScmCommand } from '../runtime.js';
@@ -164,11 +164,12 @@ async function readCheckoutRemotes(cwd: string): Promise<ScmWorkingSnapshot['rep
  * Worktrees share the repository's remotes, except one whose own configuration can name others;
  * otherwise only its branch, upstream and observation key differ.
  */
-export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses = async ({ snapshot, worktrees }) => {
-    const ownConfig = await Promise.all(worktrees.map(({ path }) => checkoutHasOwnGitBranchConfig(path)));
+export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses = async ({ context, snapshot, worktrees }) => {
+    const readBranchConfig = readGitWorktreeBranchConfigForOperation(context);
+    const ownConfig = await Promise.all(worktrees.map(({ path }) => readBranchConfig(path)));
     const sharedPath = worktrees.find((_, index) => !ownConfig[index])?.path;
     // The snapshot's own checkout may be the one with different remotes.
-    const shared = sharedPath && snapshot.repo.rootPath && await checkoutHasOwnGitBranchConfig(snapshot.repo.rootPath)
+    const shared = sharedPath && snapshot.repo.rootPath && await readBranchConfig(snapshot.repo.rootPath)
         ? await readCheckoutRemotes(sharedPath) : snapshot.repo.remotes;
     const remotesByIndex = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY,
         async ({ path }, index) => (ownConfig[index] ? await readCheckoutRemotes(path) : shared));

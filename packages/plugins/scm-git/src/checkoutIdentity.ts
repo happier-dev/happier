@@ -1,5 +1,5 @@
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
-import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { readCurrentBackendRuntimeServices, type BackendRuntimeContext } from '@happier-dev/plugin-sdk/scm/backend';
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
     repositoryJoin as join, repositoryResolve as resolve } from './repositoryPath.js';
@@ -266,16 +266,69 @@ const BRANCH_CONFIG_SECTION = /\[(?:branch|remote|url|include|includeif)[\s\].]/
  * "Configuration file"). Sparse checkouts keep one that holds only `core` settings, and they
  * still read both as the rest of the repository does.
  */
-export async function hasOwnGitBranchConfig(gitDirPath: string): Promise<boolean> {
+async function hasOwnGitBranchConfig(gitDirPath: string): Promise<boolean> {
     try {
         return BRANCH_CONFIG_SECTION.test(await readGitAdminFile(join(gitDirPath, 'config.worktree')));
     } catch { return false; }
 }
 
-/** The same answer for a checkout known only by its path. */
-export async function checkoutHasOwnGitBranchConfig(cwd: string): Promise<boolean> {
-    const paths = await inspectGitCheckoutPathsFromAdminFiles(cwd);
-    return await hasOwnGitBranchConfig(paths?.gitDirPath ?? join(toGitCommandPath(cwd), '.git'));
+/** Git reports declarations even when the representative checkout does not match them. */
+async function hasSharedConditionalConfig(cwd: string, commonDirPath: string): Promise<boolean> {
+    const result = await readGitCommand(cwd, [
+        'config', '--includes', '--show-scope', '--null', '--name-only', '--get-regexp', '^includeif[.].*[.]path$',
+    ]);
+    // Git uses exit 1 when no keys match. A failed observation cannot establish shared config.
+    if (!result.success) return result.exitCode !== 1 || getScmCommandIndeterminateErrorCode(result) !== null;
+    const records = result.stdout.split('\0');
+    return records.some((scope, index) => {
+        if (index % 2 !== 0 || scope === 'worktree') return false;
+        const key = records[index + 1];
+        if (key?.startsWith('includeif.onbranch:')) return true;
+        const pattern = /^includeif\.gitdir(?:\/i)?:(.*)\.path$/su.exec(key ?? '')?.[1];
+        if (pattern === undefined) return false;
+        // A plain folder rule outside a standard admin directory matches all its checkouts or none.
+        // Exact paths and globs can distinguish linked admin directories without spelling "worktrees".
+        return !/(?:^|[/\\])\.git$/iu.test(commonDirPath)
+            || !pattern.endsWith('/')
+            || /(?:^|\/)(?:\.git|worktrees)(?:\/|$)|[?*\[\\]/iu.test(pattern);
+    });
+}
+
+export function createGitWorktreeBranchConfigReader() {
+    const conditionalByRepository = new Map<string, Promise<boolean>>();
+    const ownConfigByCheckout = new Map<string, Promise<boolean>>();
+    return (cwd: string, knownPaths?: GitCheckoutPaths): Promise<boolean> => {
+        const pathKey = toGitCommandPath(cwd);
+        const existing = ownConfigByCheckout.get(pathKey);
+        if (existing) return existing;
+        const read = (async () => {
+            const paths = knownPaths ?? await inspectGitCheckoutPathsFromAdminFiles(cwd);
+            const gitDirPath = paths?.gitDirPath ?? join(pathKey, '.git');
+            const commonDirPath = paths?.commonDirPath ?? gitDirPath;
+            let conditional = conditionalByRepository.get(commonDirPath);
+            if (!conditional) {
+                conditional = hasSharedConditionalConfig(cwd, commonDirPath);
+                conditionalByRepository.set(commonDirPath, conditional);
+            }
+            return await conditional || await hasOwnGitBranchConfig(gitDirPath);
+        })();
+        ownConfigByCheckout.set(pathKey, read);
+        return read;
+    };
+}
+
+type GitWorktreeBranchConfigReader = ReturnType<typeof createGitWorktreeBranchConfigReader>;
+
+// A route gives both enrichment and PR projection the same operation context.
+const branchConfigByOperation = new WeakMap<BackendRuntimeContext, GitWorktreeBranchConfigReader>();
+
+export function readGitWorktreeBranchConfigForOperation(context: BackendRuntimeContext): GitWorktreeBranchConfigReader {
+    let read = branchConfigByOperation.get(context);
+    if (!read) {
+        read = createGitWorktreeBranchConfigReader();
+        branchConfigByOperation.set(context, read);
+    }
+    return read;
 }
 
 async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<GitCheckoutIdentity | null> {

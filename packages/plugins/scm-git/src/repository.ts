@@ -11,7 +11,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from './runtime.js';
 import { buildGitSnapshot } from './statusSnapshot.js';
 import { inspectGitCheckoutIdentity, isGitLinkedWorktreeIdentity, readRegisteredGitCheckoutIdentity, resolveGitMainWorktreePath,
-  type GitCheckoutIdentity } from './checkoutIdentity.js';
+  readGitWorktreeBranchConfigForOperation, type GitCheckoutIdentity } from './checkoutIdentity.js';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { enrichGitWorktreesWithStatus, readWorktreeStatusEnrichmentForPaths } from './worktreeStatusEnricher.js';
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
@@ -503,7 +503,7 @@ export async function getGitWorktreesEnrichment(input: {
     const completeStatuses = readsMainCheckout ? new Map<string, string>() : undefined;
     const integrations: GitBranchIntegrationObservations = new Map();
     const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths, readIdentities, completeStatuses, integrations,
-        listedStatuses });
+        listedStatuses, readBranchConfig: readGitWorktreeBranchConfigForOperation(input.context) });
     await Promise.all(entries.map(async entry => {
         const retention = await readGitRetentionFacts(entry.path, repoRoot, {
             repository: repositoryIdentity,

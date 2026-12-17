@@ -91,6 +91,17 @@ const isFingerprint = ({ args }: ScmCommandInput) => args[0] === 'status' && arg
 describe('Storage worktree read launches', () => {
     it('reads repository facts and each branch patch once, however many worktrees the repository has', async () => {
         const f = await fixture();
+        const globalConfig = join(f.root, '.git', 'global.config');
+        const identityConfig = join(f.root, '.git', 'identity.config');
+        const folder = f.root.replaceAll('\\', '/');
+        git(f.root, 'config', '--file', identityConfig, 'user.email', 'work@example.invalid');
+        git(f.root, 'config', '--file', globalConfig, `includeIf.gitdir:${folder}/.path`, identityConfig);
+        const gitEnv = { GIT_CONFIG_GLOBAL: globalConfig };
+        for (const cwd of [f.root, f.paths[1]!]) {
+            const email = execFileSync('git', ['config', '--global', '--includes', '--get', 'user.email'],
+                { cwd, encoding: 'utf8', env: { ...process.env, ...gitEnv } }).trim();
+            expect(email).toBe('work@example.invalid');
+        }
         // Sessions in two worktrees looked up their pull requests; nobody asked for the others.
         for (const path of [f.paths[1]!, f.paths[2]!]) expect(await f.listPullRequests(path)).toMatchObject({ success: true });
 
@@ -98,9 +109,10 @@ describe('Storage worktree read launches', () => {
         let fingerprints = 0; let fingerprintPeak = 0;
         const runner: ScmCommandRunner = async command => {
             launches.push(command);
-            if (!isFingerprint(command)) return host(command);
+            const configured = { ...command, env: { ...command.env, ...gitEnv } };
+            if (!isFingerprint(command)) return host(configured);
             fingerprintPeak = Math.max(fingerprintPeak, ++fingerprints);
-            try { return await host(command); } finally { fingerprints--; }
+            try { return await host(configured); } finally { fingerprints--; }
         };
         const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [f.root], registry: f.registry }));
         const count = (matches: (args: readonly string[]) => boolean) => launches.filter(({ args }) => matches(args)).length;
@@ -109,6 +121,7 @@ describe('Storage worktree read launches', () => {
         // One repository: one full snapshot, one remote list.
         expect(count(args => args[0] === 'status' && args.includes('--show-stash'))).toBe(1);
         expect(count(args => args[0] === 'remote')).toBe(1);
+        expect(count(args => args[0] === 'config' && args.includes('--show-scope'))).toBe(1);
         // Only a worktree's own index and files need a process of their own: one status, one index read.
         const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root)).map(({ args }) => args[0]);
         expect(new Set(perWorktree)).toEqual(new Set(['status', 'ls-files']));
@@ -151,6 +164,28 @@ describe('Storage worktree read launches', () => {
         // The others have no hosted remote, so they have no pull request.
         expect(f.find(worktrees, f.paths[2]!)?.pullRequestState).toBeNull();
         expect(remoteReads.map(cwd => [f.root, f.paths[1]!].findIndex(path => canonicalAbsolutePathsEqual(path, cwd)))).toEqual([0, 1]);
+    }, 120_000);
+
+    it.each(['onbranch:b1', 'gitdir:**/w1'])('finds the linked worktree pull request with includeIf %s', async condition => {
+        const f = await fixture();
+        git(f.root, 'remote', 'set-url', 'origin', join(f.root, 'elsewhere.git'));
+        const included = join(f.root, '.git', 'hosted-branch.config');
+        git(f.root, 'config', '--file', included, 'remote.forge.url', 'https://github.com/example/fixture.git');
+        git(f.root, 'config', '--file', included, 'remote.forge.fetch', '+refs/heads/*:refs/remotes/forge/*');
+        git(f.root, 'config', '--file', included, 'branch.b1.remote', 'forge');
+        git(f.root, 'config', '--file', included, 'branch.b1.merge', 'refs/heads/b1');
+        git(f.root, 'config', `includeIf.${condition}.path`, included);
+        git(f.root, 'update-ref', 'refs/remotes/forge/b1', 'main^');
+
+        expect(git(f.paths[1]!, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('forge/b1');
+        expect(await f.listPullRequests(f.paths[1]!)).toMatchObject({ success: true });
+
+        const worktrees = await runWithScmCommandRunner(host, () => readStorageWorktrees({ cwds: [f.root], registry: f.registry }));
+        expect(f.find(worktrees, f.paths[1]!)).toMatchObject({
+            pullRequestState: 'open',
+            facts: { upstream: 'forge/b1', ahead: 1 },
+        });
+        expect(f.find(worktrees, f.paths[2]!)?.pullRequestState).toBeNull();
     }, 120_000);
 
     it('does not repeat the repository for Sessions in its other worktrees', async () => {

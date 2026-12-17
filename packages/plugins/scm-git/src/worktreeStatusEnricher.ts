@@ -4,7 +4,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
 import type { ScmWorktree, ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 import { runScmCommand, type ScmExecResult } from './runtime.js';
-import { hasOwnGitBranchConfig, inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
+import { createGitWorktreeBranchConfigReader, inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
 import { countGitStatusChanges, GIT_WORKTREE_OWN_CHANGES_STATUS_ARGS, listUntrackedParentDirectories } from './worktreeChangeCount.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
@@ -50,6 +50,7 @@ export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Read
     completeStatuses?: Map<string, string>;
     /** Receives each completed merge check for the repository's other readers. */
     integrations?: GitBranchIntegrationObservations;
+    readBranchConfig?: ReturnType<typeof createGitWorktreeBranchConfigReader>;
     /** Statuses the host already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by worktree path. */
     listedStatuses?: ReadonlyMap<string, string>;
 }>;
@@ -149,7 +150,9 @@ export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeSt
             repository.push({ facts, identity });
             readsByRepository.set(identity.commonDirPath, repository);
         }
-        await Promise.all([...readsByRepository.values()].map(repository => readBranchFacts(repository, timeoutMs, input.integrations)));
+        const readBranchConfig = input.readBranchConfig ?? createGitWorktreeBranchConfigReader();
+        await Promise.all([...readsByRepository.values()].map(repository =>
+            readBranchFacts(repository, timeoutMs, input.integrations, readBranchConfig)));
     }
     return reads.map(({ facts }) => facts);
 }
@@ -228,13 +231,14 @@ async function readBranchFacts(
     reads: readonly IdentifiedWorktreeRead[],
     timeoutMs: number,
     integrations: GitBranchIntegrationObservations | undefined,
+    readBranchConfig: ReturnType<typeof createGitWorktreeBranchConfigReader>,
 ): Promise<void> {
     const cwd = reads[0]!.facts.path;
     const run = (path: string, args: string[], limit?: number) => runScmCommand({ bin: 'git', cwd: path, args,
         timeoutMs: limit, env: buildScmNonInteractiveEnv() });
     // A checkout with its own branch configuration reads its branch from its own path; the others share
     // one read from a checkout without any.
-    const ownConfig = await Promise.all(reads.map(({ identity }) => hasOwnGitBranchConfig(identity.gitDirPath)));
+    const ownConfig = await Promise.all(reads.map(({ facts, identity }) => readBranchConfig(facts.path, identity)));
     const sharedReads = reads.filter((_, index) => !ownConfig[index]);
     const readUpstreams = (path: string, branchRefs: readonly string[]) => (branchRefs.length === 0 ? null
         : run(path, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...branchRefs]).then(result =>
