@@ -397,17 +397,33 @@ describe('LocalModelsSettingsView', () => {
         expect(catalogReads()).toHaveLength(1);
     });
 
-    it('keeps an away Machine’s last-known rows, withdraws every operation and offers another Machine', async () => {
+    it.each(['finite', 'stream'] as const)('keeps an away Machine’s last-known rows from %s inventory, withdraws every operation and offers another Machine', async (inventory) => {
         const scope = await restore();
         await account.selectMachine(scope.serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })]);
         const observedAt = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(observedAt);
+        let push: ((value: unknown) => Promise<void>) | undefined;
+        if (inventory === 'stream') {
+            const initialRead = respond;
+            respond = async (request, context) => {
+                if (!request.method.endsWith('.models.status') || !context.continueRpc) return initialRead(request, context);
+                push = context.continueRpc;
+                await push({ kind: 'snapshot', models: [status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })] });
+                await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: false, errorCode: 'cancelled' };
+            };
+        }
         const tree = await mount();
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
         const reads = catalogReads().length;
 
         clock.mockReturnValue(observedAt + 5 * 60 * 1000);
+        if (inventory === 'stream') {
+            expect(push).toBeDefined();
+            await act(async () => { await push!({ kind: 'change', models: [status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed', runtimeState: 'ready' })] }); });
+            await settle();
+        }
         // The reachability owner's own record of a request the Machine did not answer.
         await act(async () => recordMachineRequestFailed({ serverId: scope.serverId, accountId: scope.accountId, machineId: 'machine-b' }));
         await settle();

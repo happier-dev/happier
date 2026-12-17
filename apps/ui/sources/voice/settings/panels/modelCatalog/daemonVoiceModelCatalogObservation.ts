@@ -174,7 +174,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
                 return;
             }
             request.received = true;
-            publish({ statuses: update.models, errorCode: null, loading: false, stale: false });
+            publishFullInventory(update.models);
             first.resolve(update.models);
         }).then(statuses => {
             if (!current()) return;
@@ -182,7 +182,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             // Older answering daemons return the regular finite status result.
             finiteInventory = true;
             first.resolve(statuses);
-            publish({ statuses, errorCode: null, loading: false, stale: false });
+            publishFullInventory(statuses);
         }).catch((error: unknown) => {
             if (!current()) return;
             publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error), loading: false });
@@ -261,8 +261,12 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             const queried = new Set(input.packIds?.map(resolveCanonicalModelPackId));
             const retained = input.packIds
                 ? snapshot.statuses.filter(status => !queried.has(resolveCanonicalModelPackId(status.packId))) : [];
-            const observed = input.packIds ? [...new Map([...retained, ...statuses].map(status => [status.packId, status])).values()] : statuses;
-            publish({ statuses: observed, errorCode: null, loading: false, stale: input.packIds ? snapshot.stale : false });
+            if (input.packIds) {
+                const observed = [...new Map([...retained, ...statuses].map(status => [status.packId, status])).values()];
+                publish({ ...snapshot, statuses: observed, errorCode: null, message: undefined, failureCause: undefined, loading: false });
+            } else {
+                publishFullInventory(statuses);
+            }
             return statuses;
         }).catch((error: unknown) => {
             if (sequence === requestSequence && current() && !controller.signal.aborted && !hasLiveInventory()) {
@@ -325,7 +329,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
             pending?.controller.abort();
             pending = null;
             const statuses = mergeModelStatuses(models);
-            publish({ statuses, errorCode: null, loading: false, stale: snapshot.stale });
+            publish({ ...snapshot, statuses, errorCode: null, message: undefined, failureCause: undefined, loading: false });
             return true;
         },
         subscribe: (listener: () => void) => {

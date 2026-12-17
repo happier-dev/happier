@@ -183,6 +183,8 @@ describe('useDaemonVoiceModelCatalogState', () => {
     afterEach(async () => { vi.useRealTimers(); await account.reset(); vi.restoreAllMocks(); });
 
     it('opens the catalog with one batched status read that covers every local model task', async () => {
+        const observedAt = Date.now();
+        vi.spyOn(Date, 'now').mockReturnValue(observedAt);
         const visionPack = listModelPackCatalogEntries('transformers_onnx')[0]!.packId;
         catalogReply([status(STT_PACK), status(visionPack)]);
         const tree = await mount({ refreshKey: 'machine-a' });
@@ -190,6 +192,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(listingRequests()).toHaveLength(1);
         expect(state(tree).catalogState.statuses.map((model: DaemonVoiceInferenceModelStatus) => model.packId))
             .toEqual(expect.arrayContaining([STT_PACK, visionPack]));
+        expect(state(tree).lastObservedAtMs).toBe(observedAt);
     });
 
     it('installs and removes on the shown Machine without moving the Voice execution Machine', async () => {
@@ -828,6 +831,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
     });
 
     it.each(['refresh', 'warm'] as const)('publishes no equal %s observations and retains unaffected rows on change', async (operation) => {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now());
         const models = [status(STT_PACK, { installState: 'installed' }), externalStatus()];
         catalogReply(models);
         const tree = await mount({ refreshKey: 'machine-a' });
@@ -916,6 +920,8 @@ describe('useDaemonVoiceModelCatalogState', () => {
     });
 
     it('shares actual Action inspection and partial pack checks without certifying unqueried models', async () => {
+        const observedAt = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(observedAt);
         catalogReply([status(STT_PACK, { installState: 'installed' }), externalStatus()]);
         const passive = await mount({ enabled: false, refreshKey: 'machine-a' });
         expect(state(passive).count).toBe(0);
@@ -924,18 +930,26 @@ describe('useDaemonVoiceModelCatalogState', () => {
         }, { surface: 'ui', authority: 'present_user', serverId: storage.getState().settingsScope!.serverId });
         expect(inspection).toMatchObject({ ok: true, result: { status: 'completed' } });
         await settle();
-        expect(state(passive)).toMatchObject({ installState: 'installed', externalVisible: true });
+        expect(state(passive)).toMatchObject({ installState: 'installed', externalVisible: true, lastObservedAtMs: observedAt });
         const { captureDaemonVoiceModelCatalogObservation } = await import('./daemonVoiceModelCatalogObservation');
         const { DaemonVoiceInferenceClient } = await import('@/voice/runtime/daemonInference/DaemonVoiceInferenceClient');
         const observation = captureDaemonVoiceModelCatalogObservation('machine-a');
         respond = () => modelStatus([status()]);
+        clock.mockReturnValue(observedAt + 1);
         await act(async () => { await observation.read({ client: new DaemonVoiceInferenceClient(), packIds: [STT_PACK] }); });
-        expect(state(passive)).toMatchObject({ installState: 'not_installed', externalVisible: true });
+        expect(state(passive)).toMatchObject({ installState: 'not_installed', externalVisible: true, lastObservedAtMs: observedAt });
+        expect(observation.getSnapshot().stale).toBe(false);
+        clock.mockReturnValue(observedAt + 2);
+        await act(async () => { observation.observeModels([status(STT_PACK, { installState: 'installed', runtimeState: 'ready' })]); });
+        expect(state(passive)).toMatchObject({ installState: 'installed', externalVisible: true, lastObservedAtMs: observedAt });
+        expect(observation.getSnapshot().stale).toBe(false);
         await act(async () => {
             observation.invalidate();
             await observation.read({ client: new DaemonVoiceInferenceClient(), packIds: [STT_PACK] });
         });
         expect(state(passive)).toMatchObject({ installState: 'not_installed', externalVisible: false, count: 1 });
+        expect(state(passive).lastObservedAtMs).toBeUndefined();
+        expect(observation.getSnapshot().stale).toBe(true);
     });
 
     it('withdraws the current daemon revision observation when Action removal completes after consent', async () => {
