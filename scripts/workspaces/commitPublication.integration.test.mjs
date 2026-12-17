@@ -910,7 +910,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
-  'lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
+  'lazy CLI source', 'plugin reads lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
     const viewerReplay = scenario.endsWith('viewer input');
@@ -924,7 +924,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const alsoImported = scenario === 'also imported tooling source';
     const packaging = scenario === 'packaging-only source' || alsoImported;
     const eagerCommand = scenario === 'eager and lazy CLI source';
-    const lazyCommand = scenario === 'lazy CLI source' || eagerCommand;
+    const lazyCommand = scenario.endsWith('lazy CLI source');
     const importedCliSource = scenario === 'imported CLI source' || packetImportsSource || alsoImported || eagerCommand;
     const retry = suppliedManifest || viewerReplay || appSourceReplay
       || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
@@ -957,7 +957,9 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       [input]: source('before'),
       ...(shared && { 'packages/plugins/design/src/manifest.ts': 'export { title } from "../../../protocol/src/shared.ts";' }),
       [schema]: 'original',
-      [pluginMetadata]: 'export const label = "initial";',
+      [pluginMetadata]: scenario === 'plugin reads lazy CLI source'
+        ? 'import "../../../../apps/cli/src/cli/commandDescriptors.ts"; export const label = "initial";'
+        : 'export const label = "initial";',
       [unrelatedCli]: 'export const unrelated = 0;',
       ...(scenario === 'unselected reader of CLI source' && {
         'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}',

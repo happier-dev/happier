@@ -636,6 +636,15 @@ async function sameSdkFacadeRuntime(git, base, tree, path) {
   }
 }
 
+// Both the generator and plugin metadata can read the command registry.
+// Neither invokes command handlers. Keep eager imports of the same modules.
+function followBundledCommandImport(_path, importer, callback) {
+  if (importer === 'apps/cli/src/cli/commandDescriptors.ts' && callback === 'lazyCommandHandler') return false;
+  if (importer === 'apps/cli/src/cli/firstClassSessionCommands.ts'
+    && (callback === 'delegateToSessionCommand' || callback === 'delegateToCompiledActionCliCommand')) return false;
+  return true;
+}
+
 async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket }) {
   const readView = createRevisionViewReader(repo, { trackedOnly: true });
   const result = new Set();
@@ -669,12 +678,8 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
         // The source writer never requests --package-artifacts.
         if (importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
           && path === 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs') return false;
-        // The registry checks command paths without invoking handlers. Keep
-        // eager imports and the independent plugin walk below.
-        if (importer === 'apps/cli/src/cli/commandDescriptors.ts' && callback === 'lazyCommandHandler') return false;
-        if (importer === 'apps/cli/src/cli/firstClassSessionCommands.ts'
-          && (callback === 'delegateToSessionCommand' || callback === 'delegateToCompiledActionCliCommand')) return false;
-        return !path.startsWith('packages/plugins/') && !isPluginProductOutput(path);
+        return !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
+          && followBundledCommandImport(path, importer, callback);
       },
     }).length) return new Set(bundled.keys());
 
@@ -682,7 +687,9 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     // entrypoints using the evaluated declaration (Agent, UI, daemon, voice).
     const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
       .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path));
-    const affected = rootsDependingOnSources({ roots: candidates, changed: runtimePaths, view, runtimeOnly: true });
+    const affected = rootsDependingOnSources({
+      roots: candidates, changed: runtimePaths, view, runtimeOnly: true, follow: followBundledCommandImport,
+    });
     for (const file of affected) {
       const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
       if (root) result.add(root);
