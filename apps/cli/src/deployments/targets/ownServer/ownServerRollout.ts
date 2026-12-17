@@ -506,11 +506,11 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         return await settle();
     } catch (error) {
         await read();
-        const code = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error ? error.code : undefined);
-        if (!current()) return finishChild({ ok: false, errorCode: code ?? 'deployment_failed', error: code ?? 'deployment_failed' });
+        const errorCode = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error ? error.code : undefined);
+        const code = typeof errorCode === 'string' ? errorCode : 'deployment_failed';
+        if (!current()) return finishChild({ ok: false, errorCode: code, error: code });
         const settled = await write(initial.signal.aborted ? 'cancelled' : code === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
-            { ...receipt.content, failure: projectFailure('activate',
-                initial.signal.aborted ? 'cancelled' : typeof code === 'string' ? code : 'deployment_failed', error) });
+            { ...receipt.content, failure: projectFailure('activate', initial.signal.aborted ? 'cancelled' : code, error) });
         const original = error instanceof Error ? ActionExecuteFailureSchema.safeParse(error.cause) : null;
         return settled.ok && original?.success ? original.data : settled;
     }
