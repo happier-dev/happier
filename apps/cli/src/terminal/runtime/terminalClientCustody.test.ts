@@ -48,9 +48,10 @@ describe('native terminal client retirement custody', () => {
       return true;
     });
 
-    const first = expect(retireTerminalClientProcess(identity)).rejects.toThrow('terminal_native_client_custody_unknown');
-    await vi.advanceTimersByTimeAsync(1_500);
-    await first;
+    await Promise.all([
+      expect(retireTerminalClientProcess(identity)).rejects.toThrow('terminal_native_client_custody_unknown'),
+      vi.advanceTimersByTimeAsync(1_500),
+    ]);
     expect(alive).toBe(true);
 
     exitsOnSignal = true;

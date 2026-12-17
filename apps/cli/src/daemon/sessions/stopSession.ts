@@ -405,7 +405,10 @@ export function createStopSession(params: Readonly<{
           );
     };
 
-    const releaseBorrowedAttachment = async (attachmentInfo: BorrowedTerminalAttachmentInfo): Promise<StopSessionResult> => {
+    const releaseBorrowedAttachment = async (
+      attachmentInfo: BorrowedTerminalAttachmentInfo,
+      options?: { requireMatchingProjection: boolean },
+    ): Promise<StopSessionResult> => {
       const retirementStartedAtMs = Date.now();
       if (params.retireExactTerminalControlServiceability) {
         const retirement = await params.retireExactTerminalControlServiceability({
@@ -416,7 +419,9 @@ export function createStopSession(params: Readonly<{
         if (retirement === null) {
           return incompleteStopSession('terminal_control_serviceability_retirement_failed');
         }
-        if (retirement === 'superseded') return incompleteStopSession('attachment_mismatch');
+        if (options?.requireMatchingProjection && retirement === 'superseded') {
+          return incompleteStopSession('attachment_mismatch');
+        }
       }
       logger.infoFile('[DAEMON STOP] Borrowed control serviceability retirement completed', {
         sessionId: normalizedSessionId,
@@ -459,7 +464,7 @@ export function createStopSession(params: Readonly<{
             ...(attachmentInfo ? { expectedAttachment: attachmentInfo } : {}),
           });
           if (recovered?.status === 'stopped' && attachmentInfo?.version === 3) {
-            return await releaseBorrowedAttachment(attachmentInfo);
+            return await releaseBorrowedAttachment(attachmentInfo, { requireMatchingProjection: true });
           }
           if (recovered?.status === 'stopped' && attachmentInfo?.version === 2) {
             const removed = await (params.removeAttachmentInfo ?? removeTerminalAttachmentInfo)({

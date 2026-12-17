@@ -32,6 +32,9 @@ export async function retireTerminalClientProcess(identity: OwnedTerminalProcess
   if (state === 'dead') return;
   if (state !== 'alive') throw new Error('terminal_native_client_custody_unknown');
   await killProcessTree({ pid: identity.pid });
+  if (await readTerminalClientProcessState(identity) !== 'dead') {
+    throw new Error('terminal_native_client_custody_unknown');
+  }
 }
 
 /** The API foreground snapshot and real OS ancestry must prove the exact native invocation. */

@@ -1928,8 +1928,10 @@ recovery (`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) use
 runner absence when the local borrowed descriptor matches the session's attachment metadata
 or when that metadata records retirement and the local descriptor is absent. If the
 exact borrowed descriptor remains, Stop retries release through the existing
-terminal disposition owner and leaves the user's shell open. A cleanup failure
-keeps the descriptor available for retry and yields an incomplete Stop.
+terminal disposition owner and leaves the user's shell open. Release requires
+confirmed exit of any recorded native client process. A cleanup failure keeps
+the descriptor available for retry and yields an incomplete Stop. Retrying
+keeps the original serviceability retirement observation.
 Runner absence requires a dead `hostPid` and a conclusive absence result from
 `classifySessionRunnerLockPresence`. A resumed runner claims that lock before
 it connects or rewrites `hostPid`, so metadata can still name the departed

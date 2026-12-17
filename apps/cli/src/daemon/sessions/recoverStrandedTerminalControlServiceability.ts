@@ -111,7 +111,9 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
       return incompleteStopSession('missing_topology_proof');
     }
     if (runner === 'absent') return { status: 'stopped' };
-    return expectedAttachment ? incompleteStopSession('tracked_runner_absent') : null;
+    // A prior successful Stop cannot speak for the current lock holder.
+    // The daemon may treat not_found as a retry of that earlier operation.
+    return runner === 'present' ? incompleteStopSession('tracked_runner_absent') : null;
   }
 
   if (!terminal.mode) return null;
