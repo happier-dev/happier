@@ -128,7 +128,6 @@ import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFin
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import type { ApiMachineClient } from '@/api/apiMachine';
 import { createStopSession } from '../sessions/stopSession';
 import { createSessionProcessActionLifecycle } from '../sessions/sessionProcessActionLifecycle';
 import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrain';
@@ -202,10 +201,10 @@ async function createHarness(startupFailure?: Error,
       }
     });
     const host = await startSessionHost({
-      runSessionCommand: async (_argv, launch) => {
+      runSessionCommand: async (argv, launch, bindInstalledAccountContact) => {
         hostedEnvironments.push({ ...sessionProcessEnvironment() });
         hostedLaunches.push(launch);
-        if (runSessionCommand) return await runSessionCommand(_argv, launch);
+        if (runSessionCommand) return await runSessionCommand(argv, launch, bindInstalledAccountContact);
         if (startupFailure) {
           endSessionCommand(reportSessionRunnerFailure(startupFailure));
           return;
@@ -354,14 +353,16 @@ async function deliverHostedCommandSecret(target: ReturnType<typeof admitHostedC
   return delivery.result.locator;
 }
 
+const readInactiveExitMachine: Parameters<typeof createOnChildExited>[0]['getApiMachineForSessions'] = () => ({
+  enqueueDaemonTerminalExactTurnEnd: async () => { throw new Error('Daemon terminal mutation custody is unavailable'); },
+  captureMachineSessionTerminal: async (sessionId) => ({ v: 1, status: 'already_inactive', sessionId }),
+  finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
+});
+
 function observeHostedStartupExit(harness: Awaited<ReturnType<typeof createHarness>>) {
-  const machine = {
-    captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
-    finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
-  } satisfies Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
   return createOnChildExited({
     trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: harness.spawnResourceCleanupByKey,
-    sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine as ApiMachineClient,
+    sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: readInactiveExitMachine,
   });
 }
 
@@ -1067,12 +1068,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const host = harness.hosts[0]!;
     let settleExit!: () => void;
     const settlement = new Promise<void>(resolve => { settleExit = resolve; });
-    const machine = {
-      captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
-      finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
-    } satisfies Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
     const observeExit = createOnChildExited({ trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: new Map(),
-      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine as ApiMachineClient });
+      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: readInactiveExitMachine });
     harness.setExitObserver(async (pid, exit) => {
       await settlement;
       await observeExit(pid, exit);
@@ -1681,11 +1678,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       return { status: 200, data: { success: true, metadataLayoutVersion: 1,
         sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
     });
-    const machine = { captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
-      finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
-    } satisfies Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
     const onExit = createOnChildExited({ trackedSessionsByKey: harness.tracked, spawnResourceCleanupByKey: new Map(),
-      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine as ApiMachineClient });
+      sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: readInactiveExitMachine });
     harness.setExitObserver(onExit);
     const stop = createStopSession({ trackedSessionsByKey: harness.tracked,
       waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
@@ -2017,13 +2011,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }) as TrackedSession);
     for (const session of reattached) restarted.tracked.set(session.trackingKey, session);
 
-    const machine = {
-      enqueueDaemonTerminalExactTurnEnd: async () => { throw new Error('Inactive Session has no current turn to end'); },
-      captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
-      finalizeMachineSessionTerminal: async () => { throw new Error('Inactive Session cannot finalize again'); },
-    } satisfies Pick<ApiMachineClient, 'enqueueDaemonTerminalExactTurnEnd' | 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
     restarted.setExitObserver(createOnChildExited({ trackedSessionsByKey: restarted.tracked,
-      spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine }));
+      spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: readInactiveExitMachine }));
     const stop = createStopSession({ trackedSessionsByKey: restarted.tracked,
       waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
         runners, timeoutMs: 0, pollIntervalMs: 0 }),
