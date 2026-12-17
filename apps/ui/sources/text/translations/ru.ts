@@ -13074,6 +13074,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     runningPrograms: {
       subtitle: 'Запущены в этой сессии',
+      subtitleOnMachine: ({ machine }: { machine: string }) => `Запущены в этой сессии на ${machine}`,
+      offlineTitle: ({ machine }: { machine: string }) => `${machine} не в сети`,
+      offlineLastSeen: ({ age }: { age: string }) => `Последняя активность: ${age} назад. Возможно, программы там ещё работают.`,
+      offlineMayStillRun: 'Возможно, программы там ещё работают.',
       offlineState: 'состояние неизвестно без подключения',
       running: 'работают',
       exited: (_: { count: number }) => 'завершены',
@@ -13089,7 +13093,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       exitedWithCode: ({ code }: { code: number }) => `завершился с кодом ${code}`,
       openPreview: 'Открыть предпросмотр',
       showOutput: 'Показать вывод',
-      footerHint: 'Они продолжают работать после завершения хода.',
+      footerHint: 'Они продолжают работать после завершения хода, пока вы их не остановите.',
       stopAll: 'Остановить все',
       runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
         `${count} запущено · ${ports}`,

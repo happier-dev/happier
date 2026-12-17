@@ -289,6 +289,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 onOpenChange={props.onOpenChange}
                 forceOpenEmpty={open}
                 overflowAnchorRef={props.fromOverflow ? props.overflowAnchorRef : undefined}
+                machineName={machine.name}
                 connectionState={machine.reachability === 'unreachable' ? 'disconnected' : 'connected'}
                 lastSeenAt={machine.lastSeenAt}
                 onOpenPreview={handleOpenPreview}

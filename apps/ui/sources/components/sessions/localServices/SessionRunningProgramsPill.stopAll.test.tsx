@@ -34,8 +34,8 @@ it('marks the active Stop all targets busy and presents only the exact row refus
     await screen.pressByTestIdAsync('session-running-programs-stop-all');
     expect(onStop.mock.calls.map(([program]) => program.id)).toEqual(['target', 'other']);
     expect(screen.findByTestId('session-running-programs-stop-all')?.props.disabled).toBe(true);
-    expect(screen.findByTestId('session-program-stop-target')?.props.disabled).toBe(true);
-    expect(screen.findByTestId('session-program-stop-other')?.props.disabled).toBe(true);
+    expect(screen.findHostByTestId('session-program-stop-target')?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+    expect(screen.findHostByTestId('session-program-stop-other')?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
 
     await act(async () => { results.get('other')!({ status: 'succeeded' }); });
     expect(screen.findByTestId('session-program-stop-other')?.props.disabled).toBe(false);

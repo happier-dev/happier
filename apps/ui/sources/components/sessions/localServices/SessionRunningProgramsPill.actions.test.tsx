@@ -33,7 +33,9 @@ it('keeps Stop pending for the selected program and presents the daemon refusal 
     await screen.pressByTestIdAsync('session-program-stop-target');
 
     expect(onStop).toHaveBeenCalledExactlyOnceWith(programs[0]);
-    expect(screen.findByTestId('session-program-stop-target')?.props.disabled).toBe(true);
+    expect(screen.findHostByTestId('session-program-stop-target')?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+    await screen.pressByTestIdAsync('session-program-stop-target');
+    expect(onStop).toHaveBeenCalledTimes(1);
     expect(screen.findByTestId('session-program-stop-other')?.props.disabled).toBe(false);
 
     await act(async () => { settle(failure); });

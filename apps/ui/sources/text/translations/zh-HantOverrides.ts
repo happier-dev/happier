@@ -10790,6 +10790,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         runningPrograms: {
             subtitle: '由此工作階段啟動',
+            subtitleOnMachine: ({ machine }: { machine: string }) => `由此工作階段在 ${machine} 上啟動`,
+            offlineTitle: ({ machine }: { machine: string }) => `${machine} 已離線`,
+            offlineLastSeen: ({ age }: { age: string }) => `上次在線：${age}前。這些程式可能仍在那裡執行。`,
+            offlineMayStillRun: '這些程式可能仍在那裡執行。',
             offlineState: '離線時狀態未知',
             running: '執行中',
             exited: (_: { count: number }) => '已結束',
@@ -10805,7 +10809,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             exitedWithCode: ({ code }: { code: number }) => `已結束，結束代碼 ${code}`,
             openPreview: '開啟預覽',
             showOutput: '顯示輸出',
-            footerHint: '這些程式會在回合結束後繼續執行。',
+            footerHint: '它們會在回合結束後繼續執行，直到你停止它們。',
             stopAll: '全部停止',
             runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
                 `${count} 個執行中 · ${ports}`,

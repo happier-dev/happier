@@ -207,6 +207,10 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(screen.findByTestId('session-running-programs-disconnected')).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('localServices.runningPrograms.disconnectedLastSeen', { count: 1, age: formatElapsedDuration(240_000) }));
         expect(screen.findByTestId('session-program-stop-worker-occurrence')?.props.disabled).toBe(true);
+        // The list names the offline Machine and keeps Stop all disabled.
+        expect(screen.getTextContent()).toContain(t('localServices.runningPrograms.subtitleOnMachine', { machine: 'devbox' }));
+        expect(screen.getTextContent()).toContain(t('localServices.runningPrograms.offlineTitle', { machine: 'devbox' }));
+        expect(screen.findHostByTestId('session-running-programs-stop-all')?.props.disabled).toBe(true);
     });
 
     it('mounts entryActions.review, omits a missing PID, and hides Restart for healthy programs', async () => {

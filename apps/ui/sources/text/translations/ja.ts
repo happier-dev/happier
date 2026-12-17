@@ -13518,6 +13518,10 @@ localTailscale: {
     },
     runningPrograms: {
       subtitle: 'このセッションで起動',
+      subtitleOnMachine: ({ machine }: { machine: string }) => `このセッションが ${machine} で起動`,
+      offlineTitle: ({ machine }: { machine: string }) => `${machine} はオフラインです`,
+      offlineLastSeen: ({ age }: { age: string }) => `最終確認: ${age}前。現在もそこで実行中の可能性があります。`,
+      offlineMayStillRun: '現在もそこで実行中の可能性があります。',
       offlineState: 'オフラインのため状態不明',
       running: '実行中',
       exited: (_: { count: number }) => '終了',
@@ -13533,7 +13537,7 @@ localTailscale: {
       exitedWithCode: ({ code }: { code: number }) => `終了コード ${code} で終了`,
       openPreview: 'プレビューを開く',
       showOutput: '出力を表示',
-      footerHint: 'これらはターン終了後も実行され続けます。',
+      footerHint: 'ターン終了後も、停止するまで実行され続けます。',
       stopAll: 'すべて停止',
       runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
         `${count}件実行中 · ${ports}`,

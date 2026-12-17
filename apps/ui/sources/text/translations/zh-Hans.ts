@@ -12852,6 +12852,10 @@ export const zhHans: TranslationStructure = {
     },
     runningPrograms: {
       subtitle: '由此会话启动',
+      subtitleOnMachine: ({ machine }: { machine: string }) => `由此会话在 ${machine} 上启动`,
+      offlineTitle: ({ machine }: { machine: string }) => `${machine} 已离线`,
+      offlineLastSeen: ({ age }: { age: string }) => `上次在线：${age}前。这些程序可能仍在那里运行。`,
+      offlineMayStillRun: '这些程序可能仍在那里运行。',
       offlineState: '离线时状态未知',
       running: '运行中',
       exited: (_: { count: number }) => '已退出',
@@ -12867,7 +12871,7 @@ export const zhHans: TranslationStructure = {
       exitedWithCode: ({ code }: { code: number }) => `已退出，退出码 ${code}`,
       openPreview: '打开预览',
       showOutput: '查看输出',
-      footerHint: '这些程序会在当前轮次结束后继续运行。',
+      footerHint: '它们会在轮次结束后继续运行，直到你停止它们。',
       stopAll: '全部停止',
       runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
         `${count} 个正在运行 · ${ports}`,

@@ -14369,6 +14369,10 @@ const enLocalServices = {
   },
   runningPrograms: {
     subtitle: 'Started by this session',
+    subtitleOnMachine: ({ machine }: { machine: string }) => `Started by this session on ${machine}`,
+    offlineTitle: ({ machine }: { machine: string }) => `${machine} is offline`,
+    offlineLastSeen: ({ age }: { age: string }) => `Last seen ${age} ago. These may still be running there.`,
+    offlineMayStillRun: 'These may still be running there.',
     offlineState: 'state unknown while offline',
     running: 'running',
     exited: (_: { count: number }) => 'exited',
@@ -14384,7 +14388,7 @@ const enLocalServices = {
     exitedWithCode: ({ code }: { code: number }) => `exited with code ${code}`,
     openPreview: 'Open preview',
     showOutput: 'Show output',
-    footerHint: 'These keep running after the turn ends.',
+    footerHint: 'They keep running after a turn ends, until you stop them.',
     stopAll: 'Stop all',
     runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
       `${count} running · ${ports}`,
