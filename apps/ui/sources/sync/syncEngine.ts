@@ -16723,7 +16723,6 @@ class Sync {
             storage.getState().applySessions(admitted, source);
             return;
         }
-        const active = storage.getState().getActiveSessions();
         const activeServerId = this.getAppliedTransportTarget()?.serverId ?? '';
         const authorityBeforeBySessionId = new Map<string, string>();
         for (const incoming of sessions) {
@@ -16784,8 +16783,6 @@ class Sync {
                 this.getOrCreateMessagesSync(incoming.id).invalidateCoalesced();
             }
         }
-        const newActive = storage.getState().getActiveSessions();
-        this.applySessionDiff(active, newActive);
     }
 
     public commitAckedOutboundUserMessage(params: AckedOutboundUserMessageCommitInput): void {
@@ -17086,24 +17083,6 @@ class Sync {
         if (!this.pendingSettingsScope) return;
         saveSessionMaterializedMaxSeqById(this.sessionMaterializedMaxSeqById, this.pendingSettingsScope);
     }
-
-    private applySessionDiff = (active: Session[], newActive: Session[]) => {
-        let wasActive = new Set(active.map(s => s.id));
-        let isActive = new Set(newActive.map(s => s.id));
-        for (let s of active) {
-            if (!isActive.has(s.id)) {
-                const address = normalizeSessionAddress(s.serverId, s.id);
-                if (address) voiceHooks.onSessionOffline(address, s.metadata ?? undefined);
-            }
-        }
-        for (let s of newActive) {
-            if (!wasActive.has(s.id)) {
-                const address = normalizeSessionAddress(s.serverId, s.id);
-                if (address) voiceHooks.onSessionOnline(address, s.metadata ?? undefined);
-            }
-        }
-    }
-
 }
 
 // Global singleton instance

@@ -657,7 +657,6 @@ describe('voiceHooks sink routing', () => {
       canStop: true,
     });
 
-    voiceHooks.onSessionOnline({ serverId: TEST_SERVER_ID, sessionId: 's1' }, { summary: { text: 'Session summary' } } as any);
     voiceHooks.onSessionFocus({ serverId: TEST_SERVER_ID, sessionId: 's1' }, { summary: { text: 'Session summary' } } as any);
     voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
       kind: 'agent-text',
@@ -774,8 +773,6 @@ describe('voiceHooks sink routing', () => {
     });
 
     voiceHooks.onSessionFocus(homeB);
-    voiceHooks.onSessionOnline(homeB, metadataB);
-    voiceHooks.onSessionOffline(homeB, metadataB);
     voiceHooks.onMessages(homeB, [{ kind: 'agent-text', id: 'changed', localId: null, text: 'Only Home B changed.', createdAt: 1 }]);
     voiceHooks.onReady(homeB, [{ kind: 'agent-text', id: 'ready', localId: null, text: 'Home B is ready.', createdAt: 2 }]);
 
@@ -791,8 +788,6 @@ describe('voiceHooks sink routing', () => {
     sendTextMessage.mockClear();
     const focusedBeforeAmbiguousEvent = useVoiceTargetStore.getState().lastFocusedSessionAddress;
     Reflect.apply(voiceHooks.onSessionFocus, voiceHooks, ['same']);
-    Reflect.apply(voiceHooks.onSessionOnline, voiceHooks, ['same']);
-    Reflect.apply(voiceHooks.onSessionOffline, voiceHooks, ['same']);
     Reflect.apply(voiceHooks.onMessages, voiceHooks, ['same', [{
       kind: 'agent-text',
       text: 'Ambiguous update must not escape.',

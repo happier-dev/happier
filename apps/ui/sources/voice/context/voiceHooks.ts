@@ -4,8 +4,6 @@ import {
   formatPermissionRequest,
   formatReadyEvent,
   formatSessionFull,
-  formatSessionOffline,
-  formatSessionOnline,
   summarizeMessagesForVoiceHuman,
   summarizeAssistantMessagesForVoiceHuman,
   summarizeAgentRequestForVoiceHuman,
@@ -291,32 +289,6 @@ export const voiceHooks = {
     // context channel is attached does not suppress the next real transition.
     if (!reportContextualUpdate(sink, sessionId, update, 'current_ui')) return;
     automaticUpdateProjector.markDelivered(update);
-  },
-
-  onSessionOnline(addressInput: SessionAddress, metadata?: SessionMetadata) {
-    const address = normalizeLifecycleAddress(addressInput);
-    if (!address) return;
-    if (VOICE_CONFIG.DISABLE_SESSION_STATUS) return;
-    const sink = getVoiceContextSinkForSession(address.sessionId);
-    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
-    if (resolvePolicy(address).level === 'none') return;
-
-    reportSession(sink, address);
-    const contextUpdate = formatSessionOnline(address, metadata, getVoiceContextPrefs(address));
-    reportContextualUpdate(sink, address.sessionId, contextUpdate, 'session_context');
-  },
-
-  onSessionOffline(addressInput: SessionAddress, metadata?: SessionMetadata) {
-    const address = normalizeLifecycleAddress(addressInput);
-    if (!address) return;
-    if (VOICE_CONFIG.DISABLE_SESSION_STATUS) return;
-    const sink = getVoiceContextSinkForSession(address.sessionId);
-    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
-    if (resolvePolicy(address).level === 'none') return;
-
-    reportSession(sink, address);
-    const contextUpdate = formatSessionOffline(address, metadata, getVoiceContextPrefs(address));
-    reportContextualUpdate(sink, address.sessionId, contextUpdate, 'session_context');
   },
 
   onSessionFocus(addressInput: SessionAddress, _metadata?: SessionMetadata) {

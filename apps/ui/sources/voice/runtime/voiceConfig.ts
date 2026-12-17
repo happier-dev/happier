@@ -9,9 +9,6 @@ export const VOICE_CONFIG = {
   /** Disable permission request forwarding */
   DISABLE_PERMISSION_REQUESTS: false,
 
-  /** Disable session online/offline notifications */
-  DISABLE_SESSION_STATUS: true,
-
   /** Disable message forwarding */
   DISABLE_MESSAGES: false,
 

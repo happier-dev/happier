@@ -11,8 +11,6 @@ import {
   formatPermissionRequest,
   formatReadyEvent,
   formatSessionFull,
-  formatSessionOffline,
-  formatSessionOnline,
   summarizeAgentRequestForVoiceHuman,
   summarizeMessagesForVoiceHuman,
   formatUserActionRequest,
@@ -292,24 +290,6 @@ describe('voice context privacy (opt-out defaults)', () => {
     const out = formatSessionFull(createSession(null), messages, prefs({ voiceRecentMessagesCount: 80 }));
     expect(out).toContain('selected message 0');
     expect(out).toContain('selected message 79');
-  });
-
-  it.each([
-    ['online', formatSessionOnline],
-    ['offline', formatSessionOffline],
-  ] as const)('applies real summary and path prefs to the %s session label', (_name, formatter) => {
-    const out = formatter(
-      's_private',
-      {
-        summary: { text: 'PRIVATE STATUS SUMMARY' },
-        path: '/Users/alice/Company/PrivateStatusRepo',
-      },
-      prefs({ voiceShareSessionSummary: false, voiceShareFilePaths: false }),
-    );
-
-    expect(out).not.toContain('PRIVATE STATUS SUMMARY');
-    expect(out).not.toContain('PrivateStatusRepo');
-    expect(out).not.toContain('/Users/alice/Company/PrivateStatusRepo');
   });
 
   it('omits pending permission requests when voiceSharePermissionRequests is false', () => {
