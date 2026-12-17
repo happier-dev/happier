@@ -57,7 +57,7 @@ export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' 
     const signing = deriveEd25519KeyPair(recoverySecret);
     const identity = {
         ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, signing),
-        publicKey: privacyKit.encodeHex(signing.publicKey),
+        publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
     };
     const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });
     const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: id, homeId, recoverySecret, randomBytes });
