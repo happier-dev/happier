@@ -821,6 +821,8 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Fresh invocation's exact Session admission objects; never serialized or shared by cached executors. */
   archiveInvocation?: SessionArchiveInvocation;
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
+  /** Private HTTP Artifact delivery for the mounted Deployment inventory. */
+  deliverDeploymentInventoryArtifacts?: import('@/sync/api/deployments/deploymentActions').DeploymentInventoryArtifactDelivery;
   /** Admitted for one preset Save and consumed by its host-only Action preparation. */
   admittedPresetAuthorCensus?: Parameters<typeof prepareUiManagedProvisionerAdmission>[2];
   /** Private presentation leaf for this invocation; never enters Action custody. */
@@ -1652,7 +1654,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const onPublicLinkIssued = opts?.onPublicLinkIssued
     ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
   const readDeploymentActionDeps = accountContext
-    ? deferActionPort(() => createUiDeploymentActionDeps(accountContext)) : undefined;
+    ? deferActionPort(() => createUiDeploymentActionDeps(accountContext, opts?.deliverDeploymentInventoryArtifacts)) : undefined;
   const readProjectSourceRecipients = deferActionPort(() => {
     const deploymentAction = readDeploymentActionDeps?.()?.deploymentAction;
     return accountContext && deploymentAction ? createUiProjectSourceRecipientDelivery(accountContext, deploymentAction) : undefined;
@@ -6387,6 +6389,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   expectedAccountId?: string;
   /** Exact-read transport for one inventory refresh. Never serialized. */
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
+  /** Private HTTP Artifact delivery for the mounted Deployment inventory. */
+  deliverDeploymentInventoryArtifacts?: import('@/sync/api/deployments/deploymentActions').DeploymentInventoryArtifactDelivery;
   /** Local Session creation copy. The receiving Action's review still owns effects and confirmation. */
   sessionCreationReview?: import('@/sync/domains/state/persistence').NewSessionDraft['creationReview'];
   /** Local read-aloud presentation only; never serialized into Action custody. */
@@ -6408,7 +6412,7 @@ type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare
   prepare: (actionId: ActionId, input: unknown, context?: UiActionExecutorContext,
     options?: import('@happier-dev/protocol/actions/executor/types').ActionPrepareOptions) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
 }>;
-type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'> & Readonly<{
+type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember' | 'deliverDeploymentInventoryArtifacts'> & Readonly<{
   archiveInput?: unknown;
   serverId: string;
   signal?: AbortSignal;
@@ -6808,6 +6812,7 @@ export async function withDefaultActionExecuteContext<TResult>(
       const listContributedActionDefinitions = context.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
       const result = await work(buildDefaultActionExecutor({ ...opts, archiveInvocation,
         managedMachineGetBatchMember: context.managedMachineGetBatchMember,
+        deliverDeploymentInventoryArtifacts: context.deliverDeploymentInventoryArtifacts,
         listedProjectSourceRequirements: executedActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
           ? opts?.listedProjectSourceRequirements : undefined,
         ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
@@ -7154,7 +7159,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       if (!parsed.success) return actionInputValidationFailure(parsed.error);
       input = parsed.data;
     }
-    const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember, ...actionContext } = context ?? {};
+    const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, ...actionContext } = context ?? {};
     const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
     if (custodyFailure) return custodyFailure;
     const api = await apiTokenTransport(context);
@@ -7171,7 +7176,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
     }
     try {
-      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, managedMachineGetBatchMember, archiveInput: input, serverId }, async (executor, account, settings) => {
+      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, archiveInput: input, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);
           if (!prepared.ok) return prepared;

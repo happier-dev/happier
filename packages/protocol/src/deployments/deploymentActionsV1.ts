@@ -911,6 +911,10 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   z.refine(input => input.projection !== 'previewHead' || (input.previewTemplateEnvironmentId !== undefined
     && input.environmentIds === undefined && input.includeDeleted === undefined),
     { message: 'Preview head projection selects one preview template inventory page.' })));
+/** Person-class Home inventory transport. Agent Actions continue to use the metadata contract. */
+export const DeploymentEnvironmentListWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentEnvironmentListInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
+).check(z.refine(input => input.includeArtifacts !== true || input.projection === undefined)));
 export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress,
   teardownRequestKey: z.optional(DeploymentReceiptMetadataV1Schema.shape.requestKey),
@@ -976,6 +980,11 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
       environmentCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     })),
     coverage: z.optional(z.enum(['complete', 'partial'])) }),
+  DeploymentActionFailureV1Schema,
+]));
+/** The opted-in Account inventory returns only the selected page's authorized Artifact bytes. */
+export const DeploymentEnvironmentListWithArtifactsResultV1Schema = lazyZodSchema(() => z.union([
+  z.safeExtend(DeploymentEnvironmentListResultV1Schema.def.options[0], { artifacts: z.array(ArtifactHttpReadV1Schema) }),
   DeploymentActionFailureV1Schema,
 ]));
 export const DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 = 'x-happier-deployment-preview-artifact-read';

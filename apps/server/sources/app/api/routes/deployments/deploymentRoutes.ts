@@ -42,6 +42,7 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedChec
     DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema, SignedPrivateBrokerOperationV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
     DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentEnvironmentListHttpResultV1Schema,
+    DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema,
     selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -61,6 +62,7 @@ import { registerEnvironmentSecretLaunchAdmissionRoute } from './environmentSecr
 import { registerDeploymentDomainRoutes } from './deploymentDomainRoutes';
 import { deploymentNewWorkFeatureGate } from './deploymentFeatureGate';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '../../utils/enableAuthentication';
+import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '../../utils/requirePresentUser';
 import { deploymentLinkValidationFailure } from './deploymentValidation';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
@@ -390,6 +392,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
             includeDeleted: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeTotal: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            includeArtifacts: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             dataTargetLinks: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             environmentIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
                 z.transform(value => typeof value === 'string' ? [value] : value))),
@@ -398,14 +401,20 @@ export function registerDeploymentRoutes(app: Fastify): void {
             previewRepository: z.optional(z.pipe(z.string(), z.transform(value => {
                 try { return JSON.parse(value) as unknown; } catch { return null; }
             }))),
-        }), inputs['deployments.environments.list']), response: responses(DeploymentEnvironmentListHttpResultV1Schema) },
+        }), DeploymentEnvironmentListWithArtifactsInputV1Schema),
+        response: responses(z.union([DeploymentEnvironmentListHttpResultV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema])) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
+        const { includeArtifacts, ...input } = request.query;
+        if (includeArtifacts && (!isPresentUserAuthTokenKind(request.authTokenKind)
+            || request.externalActionExecutionAuthorized)) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         const result = await inReadSnapshot(async tx => {
-            const page = await listDeploymentEnvironmentsInTx(tx, request.userId, request.query,
-                readTeamOperationAuthenticationFromRequest(request));
+            const page = await listDeploymentEnvironmentsInTx(tx, request.userId, input,
+                readTeamOperationAuthenticationFromRequest(request), includeArtifacts);
             const binding = request.externalActionExecutionAuthorizationBinding;
-            if (!page.ok || request.query.projection !== 'previewHead' || binding?.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
+            if (!page.ok || input.projection !== 'previewHead' || binding?.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
                 return page;
             }
             const selected = selectDeploymentEnvironmentListPreviewHeadsV1(page);

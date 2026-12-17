@@ -568,6 +568,14 @@ scans the full query selection through that same header admission and returns
 The total is omitted when projection is incomplete, and is carried by the
 collection controller and `useDeploymentCollection` with the same Account and
 query identity as its rows; consumers do not count loaded pages.
+
+The Account inventory requests its page and the Artifact bodies it displays in
+one Home read. The Artifact owner opens bodies against the same snapshot's
+admitted Environment headers and applies ordinary access to the named
+Receipts and live-address Domains. Link-only rows receive no Environment body.
+E2EE bodies stay encrypted until the Account's existing client opener. The
+metadata Action keeps its header-only contract. The opted-in HTTP request
+requires matching 0.3 development UI and Home source.
 Malformed readable records retain the collection's partial-coverage behavior.
 
 The Account deployment activity projection counts readable, non-deleted Environments

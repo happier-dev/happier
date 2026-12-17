@@ -768,9 +768,9 @@ describe('deployment scoped read transport', () => {
             source: { kind: 'repository', sha: 'b'.repeat(40), subject: 'Repair worker startup' },
         } });
         const reads = homes.requests.slice(before);
-        expect(reads.filter(request => request.path === '/v1/artifacts/read').map(request => request.input)).toEqual([
-            { artifactIds: [detail.environment.contentArtifactId, latest.contentArtifactId, active.deployment.contentArtifactId, domain.contentArtifactId] },
-        ]);
+        const contentReadPaths = reads.map(request => request.path.split('?')[0])
+            .filter(path => path === root || path === '/v1/artifacts/read');
+        expect(contentReadPaths).toEqual([root]);
         expect(reads.filter(request => request.path.startsWith(`${root}/`))).toEqual([]);
 
         // The PR preview shares the detail's ready decision. An address that needs attention
@@ -861,8 +861,10 @@ describe('deployment scoped read transport', () => {
         const exact = await transport.listEnvironments(lifetime.scope, { environmentIds: [detail.environment.id] }, options);
         expect(exact.ok).toBe(true);
         expect(pageItems(exact)[0]).not.toHaveProperty('liveAddress');
-        expect(homes.requests.slice(beforeExact).filter(request => request.path === '/v1/artifacts/read').map(request => request.input))
-            .toEqual([{ artifactIds: [detail.environment.contentArtifactId] }]);
+        const exactReads = homes.requests.slice(beforeExact);
+        expect(exactReads.filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
+        expect(exactReads.filter(request => request.path.startsWith(root)).map(request =>
+            new URL(request.path, 'https://live-address.test').searchParams.get('includeArtifacts'))).toEqual(['true']);
     });
 
     it.each(['plain', 'e2ee'] as const)('opens %s Account Domain labels from the bundled page without detail fanout', async mode => {
@@ -1430,8 +1432,8 @@ describe('deployment scoped read transport', () => {
         const exactHeaderRequests = homes.requests.slice(beforeExactHeaders);
         const exactList = exactHeaderRequests.find(request => request.path.split('?')[0] === root);
         expect(new URLSearchParams(exactList?.path.split('?')[1]).getAll('environmentIds')).toEqual([environmentHeader.id]);
-        expect(exactHeaderRequests.filter(request => request.path === '/v1/artifacts/read').map(request => request.input))
-            .toEqual([{ artifactIds: [environmentHeader.contentArtifactId] }]);
+        expect(new URLSearchParams(exactList?.path.split('?')[1]).get('includeArtifacts')).toBe('true');
+        expect(exactHeaderRequests.filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
         expect(exactHeaderRequests.filter(request => request.path.includes('/deployments/receipts/')
             || request.path === `${root}/${environmentHeader.id}/deployments`)).toEqual([]);
         const unexpectedEnvironment = createDeploymentEnvironmentHeaderV1({ ...environmentHeader,
@@ -1446,12 +1448,8 @@ describe('deployment scoped read transport', () => {
             value: { items: [{ ...receiptHeader, title: 'aaaaaaa', steps: receiptDetail.content.steps },
                 { ...otherReceipt, title: 'aaaaaaa', steps: receiptDetail.content.steps }] } });
         const collectionReads = homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(artifactRequests);
-        expect(collectionReads).toHaveLength(3);
-        expect(collectionReads.map(request => request.input)).toEqual(expect.arrayContaining([
-            { artifactIds: [environmentHeader.contentArtifactId, receiptHeader.contentArtifactId] },
-            { artifactIds: [environmentHeader.contentArtifactId] },
-            { artifactIds: [receiptHeader.contentArtifactId, otherReceipt.contentArtifactId] },
-        ]));
+        expect(collectionReads.map(request => request.input))
+            .toEqual([{ artifactIds: [receiptHeader.contentArtifactId, otherReceipt.contentArtifactId] }]);
         const controller = createDeploymentReadControllerV1({ scope, transport });
         const demand = { mounted: true, visible: true, focused: true };
         const collection = controller.acquireCollection({}, demand);
@@ -1468,8 +1466,7 @@ describe('deployment scoped read transport', () => {
         const beforeUnlinked = homes.requests.length;
         expect(await transport.listEnvironments(scope, {}, options)).toMatchObject({ ok: true,
             value: { items: [{ environment: unlinked, intendedPlatform, runtimeTargetLink: null }] } });
-        expect(homes.requests.slice(beforeUnlinked).filter(request => request.path === '/v1/artifacts/read').map(request => request.input))
-            .toEqual([{ artifactIds: [unlinked.contentArtifactId] }]);
+        expect(homes.requests.slice(beforeUnlinked).filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
         homes.answer(serverId, root, { body: { ok: true, items: [environmentHeader], currentDeployments: [receiptHeader], nextCursor: null } });
         // A saved trigger's Environment is named from the list the person can read, even when its detail is refused
         // to them (a view-only Team member; DESIGN-ACCEPT-7 reach note).
@@ -1543,7 +1540,7 @@ describe('deployment scoped read transport', () => {
             items: [{ environment: environmentHeader, currentDeployment: null }], coverage: 'partial', nextCursor: 'next-environment-page',
         } });
         expect(pageItems(partial)).toHaveLength(1);
-        expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforePartial)).toHaveLength(1);
+        expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforePartial)).toEqual([]);
         const sharedEnvironment = createDeploymentEnvironmentHeaderV1({ ...environmentHeader, id: 'shared-environment' });
         homes.answer(serverId, root, { body: { ok: true, items: [environmentHeader, sharedEnvironment], nextCursor: null } });
         const beforeShared = homes.requests.filter(request => request.path === '/v1/artifacts/read').length;
@@ -1551,8 +1548,7 @@ describe('deployment scoped read transport', () => {
         expect(shared).toMatchObject({ ok: true, value: { items: [
             { environment: environmentHeader }, { environment: sharedEnvironment },
         ] } });
-        expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforeShared).map(request => request.input))
-            .toEqual([{ artifactIds: [environmentHeader.contentArtifactId] }]);
+        expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforeShared)).toEqual([]);
         const historyPath = `${root}/${environmentHeader.id}/deployments`;
         const historyPage = { body: { ok: true,
             items: [badReceipt, receiptHeader, { ...otherReceipt, contentBodyVersion: 2 }], nextCursor: 'next-history-page' } };
@@ -1630,9 +1626,7 @@ describe('deployment scoped read transport', () => {
         } finally { parseCompose.mockRestore(); }
         const membershipRequests = homes.requests.slice(beforeMembership);
         expect(membershipRequests.filter(request => request.path.split('?')[0] === root)).toHaveLength(1);
-        expect(membershipRequests.filter(request => request.path === '/v1/artifacts/read').map(request => request.input))
-            .toEqual([{ artifactIds: [environmentHeader.contentArtifactId,
-                unconfigured.environment.contentArtifactId, notNeeded.environment.contentArtifactId] }]);
+        expect(membershipRequests.filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
         expect(membershipRequests.filter(request => request.path.includes('/backups')
             || request.path.startsWith(`${root}/`))).toEqual([]);
         const beforeMove = homes.requests.length;
@@ -1648,7 +1642,8 @@ describe('deployment scoped read transport', () => {
         const movePaths = homes.requests.slice(beforeMove)
             .map(request => new URL(request.path, 'https://deployments-ui.test'))
             .filter(path => path.pathname.startsWith('/v1/deployments/') || path.pathname.startsWith('/v1/artifacts/'));
-        expect(movePaths.map(path => path.pathname)).toEqual([root, '/v1/artifacts/read']);
+        expect(movePaths.map(path => path.pathname)).toEqual([root]);
+        expect(movePaths[0]?.searchParams.get('includeArtifacts')).toBe('true');
         expect(movePaths[0]?.searchParams.has('includeDatabaseMoveCandidates')).toBe(false);
         for (const candidate of [unconfigured, notNeeded]) {
             homes.answer(serverId, `${root}/${candidate.environment.id}`, { body: { ok: true,
@@ -1659,9 +1654,10 @@ describe('deployment scoped read transport', () => {
                 expect(parseSelectedCompose).not.toHaveBeenCalled();
             } finally { parseSelectedCompose.mockRestore(); }
         }
-        homes.answer(serverId, '/v1/artifacts/read', { status: 503, body: { error: 'artifact_content_unavailable' } });
+        homes.answer(serverId, root, { body: { ok: false, error: 'deployment_content_unavailable' } });
         expect(await transport.listEnvironments(scope, {}, options)).toMatchObject({ ok: false,
-            failure: { code: 'artifact_content_unavailable' } });
+            failure: { code: 'deployment_content_unavailable' } });
+        homes.answer(serverId, '/v1/artifacts/read', { status: 503, body: { error: 'artifact_content_unavailable' } });
         expect(await transport.listHistory(scope, environmentHeader.id, {}, options)).toMatchObject({ ok: false,
             failure: { code: 'artifact_content_unavailable' } });
         expect(await transport.listDomains!(scope, environmentHeader.id, {}, options)).toMatchObject({ ok: false,

@@ -1,8 +1,10 @@
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { AutomationDatabaseSubjectV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { DeploymentTemplateDataV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
 import { DeploymentPendingDeployStoredIntentV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { DeploymentInventoryArtifactDelivery } from '@/sync/api/deployments/deploymentActions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
     databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DatabaseTargetsListResultV1Schema, type DatabaseTargetsListResultV1, type DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
@@ -40,7 +42,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
 import { projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
     deploymentDataTargetOperands, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
-import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1, selectPublicTelemetryCollectorDomainV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -407,9 +409,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     const readEnvironmentPageMetadata = async (scope: DeploymentReadScopeV1,
         query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates' | 'namesOnly'>
             & Readonly<{ dataTargetLinks?: true }>,
-        options: DeploymentReadOptionsV1) => {
-        const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute('deployments.environments.list',
-            { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal }));
+        options: DeploymentReadOptionsV1, deliverDeploymentInventoryArtifacts?: DeploymentInventoryArtifactDelivery) => {
+        const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
+            { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal, deliverDeploymentInventoryArtifacts }));
         if (!parsed.success) return failure('invalid_response');
         const page = parsed.data;
         if (!page.ok) return failure(page.error);
@@ -881,13 +883,13 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     ? databaseTargets.targets[0] : undefined;
                 if (redactedOwnServerNative && selected && !selected.address && descriptor?.target.kind === 'deployment_service'
                     && descriptor.target.targetLinkId === runtimeTargetLink?.id && descriptor.target.serviceId === query.database) {
-                    const engine = descriptor.engine === 'postgresql' ? 'postgres'
-                        : descriptor.engine === 'mysql' || descriptor.engine === 'redis' || descriptor.engine === 'sqlite'
-                            ? descriptor.engine : 'other';
-                    selected = {
-                        ...selected,
-                        address: { kind: 'selfHosted', data: { service: descriptor.target.serviceId, engine } },
-                    };
+                    const data = DeploymentTemplateDataV1Schema.safeParse({
+                        service: descriptor.target.serviceId,
+                        engine: descriptor.engine === 'postgresql' ? 'postgres' : descriptor.engine,
+                    });
+                    if (data.success) {
+                        selected = { ...selected, address: { kind: 'selfHosted', data: data.data } };
+                    }
                 }
                 const workbenchTarget: DeploymentWorkbenchTargetReadV1 | undefined = selection === undefined ? undefined
                     : descriptor ? { ok: true, value: descriptor }
@@ -1037,9 +1039,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 return { ok: true, value: { ...page.value,
                     items: page.value.items.map(({ name: title, ...environment }) => ({ title, environment })) } };
             }
+            let artifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined;
             const metadata = await readEnvironmentPageMetadata(scope,
-                includeDatabaseMoveCandidates ? { ...metadataQuery, dataTargetLinks: true } : metadataQuery, options);
+                includeDatabaseMoveCandidates ? { ...metadataQuery, dataTargetLinks: true } : metadataQuery, options,
+                admitted => { artifacts = admitted; });
             if (!metadata.ok) return metadata;
+            if (!artifacts) return failure('invalid_response');
             const page = metadata.value;
             const environmentsById = new Map(page.items.map(row => [row.id, row]));
             const runtimeByEnvironment = new Map(page.runtimeTargetLinks?.map(link => [link.environmentId, link]));
@@ -1062,12 +1067,19 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const domains = addressMetadata ? (page.liveAddressDomains ?? []).filter(domain => servingEnvironments.has(domain.environmentId)) : [];
             const servingOffset = page.items.length + receipts.length;
             const domainOffset = servingOffset + serving.length;
-            // Existing headers predate configured-backup membership. Open the visible page once,
-            // including current/serving receipts and current Domains without per-row reads.
+            const artifactsById = new Map(artifacts.map(artifact => [artifact.id, artifact]));
             const contents = await readArtifactsByRow([
                 ...page.items.map(row => row.contentRedacted === true ? null : row.contentArtifactId),
                 ...receipts.map(row => row.contentArtifactId), ...serving.map(row => row.contentArtifactId),
-                ...domains.map(row => row.contentArtifactId)], ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
+                ...domains.map(row => row.contentArtifactId)], async ids => {
+                const selected = ids.flatMap(id => {
+                    const artifact = artifactsById.get(id);
+                    return artifact ? [artifact] : [];
+                });
+                const opened = await account.openArtifactContents(selected, { signal: options.signal });
+                const byId = new Map(selected.map((artifact, index) => [artifact.id, normalizeSettledArtifact(opened[index])]));
+                return ids.map(id => byId.get(id));
+            });
             const items: DeploymentEnvironmentCollectionV1['items'][number][] = [];
             let coverage = page.coverage;
             const domainsByEnvironment = new Map<string, { items: Parameters<typeof resolveDeploymentLiveAddress>[1][number][]; complete: boolean }>();

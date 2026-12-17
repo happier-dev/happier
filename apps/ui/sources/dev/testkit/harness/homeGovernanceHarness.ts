@@ -25,7 +25,8 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '../fixtures/projectAccountRows';
-import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from './artifactStoreBoundary';
+import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from './artifactStoreBoundary';
+import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '../fixtures/accountToken';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -888,6 +889,25 @@ async function answerForEndpointBody(
 
     const route = new URL(path, serverUrl).pathname;
     const answer = await selectHomeDomainAnswer(record, path, method, input, url, init);
+    if (answer && record && method === 'GET' && route === '/v1/deployments/environments'
+        && new URL(url).searchParams.get('includeArtifacts') === 'true') {
+        const page = DeploymentEnvironmentListResultV1Schema.safeParse(answer.body);
+        if (page.success && page.data.ok) {
+            const { items, currentDeployments, servingDeployments, liveAddressDomains } = page.data;
+            const exact = new URL(url).searchParams.has('environmentIds');
+            const addresses = new Set((servingDeployments ?? []).map(receipt => receipt.environmentId));
+            const ids = new Set([
+                ...items.filter(row => !row.contentRedacted).map(row => row.contentArtifactId),
+                ...(exact ? [] : [...currentDeployments ?? [], ...servingDeployments ?? [],
+                    ...(liveAddressDomains ?? []).filter(row => addresses.has(row.environmentId))].map(row => row.contentArtifactId)),
+            ]);
+            const artifacts = [...ids].flatMap(id => {
+                const stored = id === null ? null : record.artifacts.read(id);
+                return stored ? [projectArtifactBoundaryReadRow(stored)] : [];
+            });
+            return renderHomeDomainAnswer({ ...answer, body: { ...page.data, artifacts } }, path, method, input, init?.signal);
+        }
+    }
     if (!answer && record && method === 'POST' && route === '/v2/usage/query-batch') {
         const batch = createUsageQueryBatchHttpBoundary(async request => {
             if (request.path === '/v2/usage/query-batch') return undefined;

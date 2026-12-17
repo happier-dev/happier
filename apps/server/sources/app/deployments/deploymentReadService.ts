@@ -53,7 +53,9 @@ import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protoc
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
-import { readArtifactHeadersForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx,
+    type ArtifactListItemForCaller } from '@/app/artifacts/artifactAccessService';
+import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { hasReceiptLinkGrantInTx, readEnvironmentReceiptLinkGranteesInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
@@ -620,7 +622,7 @@ async function readLinkGrantedEnvironmentIdsInTx(
 
 /** Source and exact Machine selectors reach the relational owner before pagination, never private bodies. */
 export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentListInputV1,
-    authentication: DeploymentAuthentication = {},
+    authentication: DeploymentAuthentication = {}, includeArtifacts?: true,
 ) {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.server', causeKind: 'server_mismatch' });
     let cursor: string | undefined;
@@ -661,6 +663,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         ...(input.includeTotal ? { totalCount: 0 } : {}),
         ...(input.environmentIds === undefined ? { servingDeployments: [], liveAddressDomains: [] } : {}),
         ...(input.dataTargetLinks ? { dataTargetLinks: [] } : {}),
+        ...(includeArtifacts ? { artifacts: [] } : {}),
         nextCursor: null,
     });
     const hydratedInclude = {
@@ -688,6 +691,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         || input.previewCompanionOfEnvironmentId !== undefined;
     const linkGrantAdmissions = new Map<string, DeploymentSourceAdmission>();
     const grantedLinkIdsByEnvironment = new Map<string, ReadonlySet<string>>();
+    const admittedEnvironmentArtifacts = new Map<string, ArtifactListItemForCaller>();
     const admissionForRow = (row: Readonly<{ id: string; projectSourceId: string }>) =>
         sources.get(row.projectSourceId) ?? linkGrantAdmissions.get(row.id) ?? null;
     const admitRows = async <T extends Readonly<{ id: string; projectSourceId: string; contentArtifactId: string; previewTargetLinkId?: string | null }>>(candidates: readonly T[], admittedArtifactIds?: ReadonlySet<string>) => {
@@ -757,15 +761,17 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         const headers = artifactIdsToCheck.length > 0
             ? new Map((await readArtifactHeadersForCallerInTx(tx, {
                 actorAccountId, artifactIds: artifactIdsToCheck,
-            })).map(item => [item.artifactId, item.read.ok]))
-            : new Map<string, boolean>();
+            })).map(item => [item.artifactId, item.read]))
+            : undefined;
         return admitted.filter(row => {
             if (!admittedArtifactIds?.has(row.contentArtifactId)) {
                 if (grantedLinkIdsByEnvironment.has(row.id)) {
                     const linkArtifacts = linkArtifactIdsByEnvironment.get(row.id) ?? [];
-                    if (!linkArtifacts.some(artifactId => headers.get(artifactId) === true)) return false;
-                } else if (!headers.get(row.contentArtifactId)) {
-                    return false;
+                    if (!linkArtifacts.some(artifactId => headers?.get(artifactId)?.ok)) return false;
+                } else {
+                    const read = headers?.get(row.contentArtifactId);
+                    if (!read?.ok) return false;
+                    if (includeArtifacts && admittedArtifactIds === undefined) admittedEnvironmentArtifacts.set(row.contentArtifactId, read.artifact);
                 }
             }
             if (!input.previewRepository) return true;
@@ -778,6 +784,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     };
     const readReadableRows = async (where: Prisma.DeploymentEnvironmentWhereInput): Promise<Awaited<ReturnType<typeof readRows>>> => {
         const readable: Awaited<ReturnType<typeof readRows>> = [];
+        admittedEnvironmentArtifacts.clear();
         let scannedThrough: string | undefined;
         while (readable.length <= limit) {
             const candidates = await readRows(scannedThrough ? { AND: [where, { id: { lt: scannedThrough } }] } : where);
@@ -1076,7 +1083,31 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     const nextCursor = hasNext && last
         ? items.at(-1)?.id === last.id ? last.id : sealDeploymentReadCursor(actorAccountId, input, last.id)
         : null;
+    let artifacts: ReturnType<typeof projectArtifactHttpRead>[] | undefined;
+    if (includeArtifacts) {
+        const selectedHeaders = new Map<string, ArtifactListItemForCaller>();
+        for (const item of items) {
+            if (item.contentRedacted) continue;
+            const header = admittedEnvironmentArtifacts.get(item.contentArtifactId);
+            if (header) selectedHeaders.set(item.contentArtifactId, header);
+        }
+        const addresses = new Set(servingDeployments.map(receipt => receipt.environmentId));
+        const otherIds = [...new Set([
+            ...[...currentDeployments, ...servingDeployments]
+                .filter(hasDeploymentReceiptContentV1).map(receipt => receipt.contentArtifactId),
+            ...liveAddressDomains.filter(domain => addresses.has(domain.environmentId)).map(domain => domain.contentArtifactId),
+        ])].filter(id => !selectedHeaders.has(id));
+        const [environmentArtifacts, otherReads] = await Promise.all([
+            readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders),
+            otherIds.length ? readArtifactsForCallerInTx(tx, actorAccountId, otherIds) : undefined,
+        ]);
+        artifacts = environmentArtifacts.map(projectArtifactHttpRead);
+        for (const read of otherReads?.values() ?? []) {
+            if (read.ok) artifacts.push(projectArtifactHttpRead(read.artifact));
+        }
+    }
     return { ok: true as const, items, projectSources: [...projectSources.values()], currentDeployments, runtimeTargetLinks, coverage,
+        ...(artifacts === undefined ? {} : { artifacts }),
         ...(!input.includeTotal || coverage === 'partial' ? {} : { totalCount }),
         ...(input.environmentIds === undefined ? { servingDeployments, liveAddressDomains } : {}),
         ...(input.dataTargetLinks ? { dataTargetLinks } : {}),

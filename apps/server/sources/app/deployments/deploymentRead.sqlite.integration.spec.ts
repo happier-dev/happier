@@ -119,10 +119,12 @@ describe('deployment detail admission cost', () => {
             ({ ...base, id: id(prefix), ...inaccessible })).concat(['w', 'b'].map(prefix =>
                 ({ ...base, id: id(prefix), ...readable }))) });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const read = async (accountId: string, cursor?: string) => {
-                const query = new URLSearchParams({ serverId, projectSourceId: source.source.id, limit: '1', includeTotal: 'true', ...(cursor ? { cursor } : {}) });
+            const read = async (accountId: string, cursor?: string, includeArtifacts = false,
+                credential: 'account' | 'api_token' = 'account') => {
+                const query = new URLSearchParams({ serverId, projectSourceId: source.source.id, limit: '1',
+                    includeTotal: 'true', ...(cursor ? { cursor } : {}), ...(includeArtifacts ? { includeArtifacts: 'true' } : {}) });
                 return app.inject({ method: 'GET', url: `/v1/deployments/environments?${query}`,
-                    headers: { 'x-test-user-id': accountId } });
+                    headers: { 'x-test-user-id': accountId, 'x-test-auth-token-kind': credential } });
             };
             const firstResponse = await read(owner.id);
             expect(firstResponse.statusCode).toBe(200);
@@ -138,6 +140,29 @@ describe('deployment detail admission cost', () => {
             expect(next).toMatchObject({ totalCount: 2 });
             expect(next.nextCursor).toBeNull();
             expect((await read(stranger.id)).statusCode).toBe(404);
+            expect(first).not.toHaveProperty('artifacts');
+            const access: Array<Readonly<{ model?: string; args: unknown }>> = [];
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (action.startsWith('find') || action === 'queryRaw') access.push({ model, args });
+            } });
+            try {
+                const projected = await read(owner.id, undefined, true);
+                expect(projected.statusCode, projected.body).toBe(200);
+                expect(projected.json()).toMatchObject({ items: first.items, totalCount: 2, nextCursor: first.nextCursor,
+                    artifacts: [{ id: readable.contentArtifactId, bodyVersion: 1 }] });
+                expect(projected.json().artifacts).toHaveLength(1);
+                const bodyReads = access.flatMap(({ model, args }) => {
+                    // The observing Prisma adapter deliberately exposes opaque request arguments.
+                    const query = args as Readonly<{ where?: { id?: unknown }; select?: { body?: boolean } }>;
+                    return model === 'Artifact' && query.select?.body === true ? [query.where?.id] : [];
+                });
+                expect(bodyReads).toEqual([{ in: [readable.contentArtifactId] }]);
+                console.info('perf-orchtop-1215-f03 bundled SQLite access', { reads: access.length, bodyReads: bodyReads.length });
+            } finally { stop(); }
+            expect((await read(stranger.id, undefined, true)).statusCode).toBe(404);
+            const scoped = await read(owner.id, undefined, true, 'api_token');
+            expect(scoped.statusCode).toBe(403);
+            expect(scoped.json()).toEqual({ error: 'present_user_required' });
         });
     });
 

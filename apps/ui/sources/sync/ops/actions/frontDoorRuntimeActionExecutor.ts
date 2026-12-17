@@ -30,7 +30,7 @@ export type FrontDoorRuntimeActionExecutor = FrontDoorRuntimeActionExecute & Rea
 export type UiActionOperation = Pick<UiActionExecutorContext,
   'signal' | 'presentUserConfirmation' | 'defaultSessionId' | 'actionRequestId' | 'onTransportIssued' | 'isPluginSettingsIntentCurrent' | 'sessionMessageDisplayText'
   | 'executionRunTargetMachineId' | 'executionRunLaunchOrigin' | 'externalActionTarget' | 'openRoute' | 'voiceSpeechSource' | 'reviewPublicProfilePreparedAction' | 'capturePublicProfilePreview' | 'publicProfilePreviewAdmission'
-  | 'reviewNativeSignInLaunch' | 'rollbackResponseRecovery'> & Readonly<{
+  | 'reviewNativeSignInLaunch' | 'rollbackResponseRecovery' | 'deliverDeploymentInventoryArtifacts'> & Readonly<{
     confirmed?: true;
   }>;
 
@@ -146,6 +146,8 @@ export function createFrontDoorUiActionExecutor(
       ...(options?.actionRequestId ? { actionRequestId: options.actionRequestId } : {}),
       ...(options?.onTransportIssued ? { onTransportIssued: options.onTransportIssued } : {}),
       ...(options?.rollbackResponseRecovery ? { rollbackResponseRecovery: options.rollbackResponseRecovery } : {}),
+      ...(options?.deliverDeploymentInventoryArtifacts
+        ? { deliverDeploymentInventoryArtifacts: options.deliverDeploymentInventoryArtifacts } : {}),
       ...(options?.isPluginSettingsIntentCurrent ? { isPluginSettingsIntentCurrent: options.isPluginSettingsIntentCurrent } : {}),
       ...(options?.executionRunTargetMachineId ? { executionRunTargetMachineId: options.executionRunTargetMachineId } : {}),
       ...(options?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: options.executionRunLaunchOrigin } : {}),

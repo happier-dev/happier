@@ -510,10 +510,32 @@ function projectArtifactBody(header: ArtifactHeaderForCaller,
     row: Readonly<{ body: Uint8Array; bodyVersion: number; dataEncryptionKey: Uint8Array; provenance: Uint8Array | null }>): ArtifactReadResult {
     const metadata = projectArtifactRevisionMetadata(header, row);
     if (!metadata.ok) return metadata;
-    const body = openArtifactStoredContentBytes({ accountId: header.ownerAccountId, artifactId: header.id,
-        mode: header.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, content: row.body, field: "body" });
-    return body ? { ok: true, artifact: { ...metadata.artifact, body } }
-        : { ok: false, error: "artifact_content_unavailable", ownerAccountId: header.ownerAccountId };
+    return projectArtifactBodyFromMetadata(metadata.artifact, row);
+}
+
+function projectArtifactBodyFromMetadata<T extends Omit<ArtifactListItemForCaller, 'publicAudience'>>(
+    metadata: T, row: Readonly<{ body: Uint8Array; dataEncryptionKey: Uint8Array }>,
+): Readonly<{ ok: true; artifact: T & { body: Uint8Array<ArrayBuffer> } }> | ArtifactReadFailure {
+    const body = openArtifactStoredContentBytes({ accountId: metadata.ownerAccountId, artifactId: metadata.id,
+        mode: metadata.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, content: row.body, field: "body" });
+    return body ? { ok: true, artifact: { ...metadata, body } }
+        : { ok: false, error: "artifact_content_unavailable", ownerAccountId: metadata.ownerAccountId };
+}
+
+/** Finish a finite page's openable header admission inside that same read snapshot. */
+export async function readBodiesForAdmittedArtifactHeadersInTx(tx: Tx,
+    headers: ReadonlyMap<string, ArtifactListItemForCaller>,
+): Promise<Array<Extract<ArtifactFullReadResult, { ok: true }>['artifact']>> {
+    const artifacts: Array<Extract<ArtifactFullReadResult, { ok: true }>['artifact']> = [];
+    for (const ids of portableQueryChunks({ values: [...headers.keys()], bindingsPerValue: 1 })) {
+        const bodies = await tx.artifact.findMany({ where: { id: { in: [...ids] } },
+            select: { id: true, body: true, dataEncryptionKey: true } });
+        for (const row of bodies) {
+            const read = projectArtifactBodyFromMetadata(headers.get(row.id)!, row);
+            if (read.ok) artifacts.push(read.artifact);
+        }
+    }
+    return artifacts;
 }
 
 /** Header lists and exact reads share access, mode and the caller's envelope projection. */

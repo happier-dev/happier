@@ -1,8 +1,11 @@
 import { Platform } from 'react-native';
+import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { DeploymentEnvironmentListWithArtifactsInputV1Schema,
+    DeploymentEnvironmentListWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -186,8 +189,11 @@ export function resolveKnownDeploymentDataSizeMachineId(
         : undefined;
 }
 
+export type DeploymentInventoryArtifactDelivery = (artifacts: readonly ArtifactHttpReadV1[]) => void;
+
 /** Account-bound storage and the existing Machine Action transport; no UI native effects. */
-export function createUiDeploymentActionDeps(account: LazyActionAccountContext): Pick<ActionExecutorDeps,
+export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
+    deliverInventoryArtifacts?: DeploymentInventoryArtifactDelivery): Pick<ActionExecutorDeps,
     'deploymentAction' | 'deploymentTargetCheck' | 'deploymentSuggestionTargets' | 'deploymentSuggestionForges' | 'resolveEnvironmentApprovalScope' | 'prepareDeploymentEnvironmentCreate'
     | 'deploymentPrepare' | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation' | 'deploymentMoveToRepository'
     | 'deploymentBrokerCredential' | 'deploymentReadArtifactHeaders'> & Readonly<{
@@ -232,10 +238,13 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input
             && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) ? input : null;
         const hostedCredential = hostedIntent?.hostedCredential;
+        const deliverArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
         const transportInput = { ...input, serverId: account.serverIdentityId ?? account.serverId,
+            ...(deliverArtifacts ? { includeArtifacts: true as const } : {}),
             ...(hostedIntent ? { requestKey: hostedIntent.requestKey ?? context.actionRequestId } : {}) };
         const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-            inputSchema: 'hostedTelemetryFunnel' in input ? DeploymentEnvironmentUpdateStorageInputV1Schema
+            inputSchema: deliverArtifacts ? DeploymentEnvironmentListWithArtifactsInputV1Schema
+                : 'hostedTelemetryFunnel' in input ? DeploymentEnvironmentUpdateStorageInputV1Schema
                 : isDeploymentTargetLinkActionIdV1(actionId) ? DeploymentTargetLinkStorageInputV1Schema
                 : DeploymentActionInputSchemasV1[actionId], input: transportInput });
         let body = actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
@@ -278,13 +287,20 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
             body = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentHostedDeployAdmissionInputV1Schema.parse(storageInput)
                 : DeploymentHostedRollbackAdmissionInputV1Schema.parse(storageInput);
         }
-        const response = await requestHomeDomain<DeploymentActionOutputV1, string>({ scope: account.accountLifetime.scope,
-            path: bound.path, method: bound.method, input: body, schema: DeploymentActionOutputSchemasV1[actionId],
+        const request = { scope: account.accountLifetime.scope, path: bound.path, method: bound.method, input: body,
             ...(hostedIntent ? { errorSchema: ActionExecuteFailureSchema.shape.errorCode } : {}),
-            effect: spec.sideEffectClass === 'read' ? 'read' : 'write', signal: context.signal,
+            effect: spec.sideEffectClass === 'read' ? 'read' as const : 'write' as const, signal: context.signal,
             requestAuthority: { request: account.request,
                 assertCurrent: () => account.assertResultCurrent(spec.sideEffectClass) },
-        });
+        };
+        const response = deliverArtifacts
+            ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentListWithArtifactsResultV1Schema }).then(result => {
+                if (!result.ok || !result.value.ok) return result;
+                const { artifacts, ...page } = result.value;
+                deliverArtifacts(artifacts);
+                return { ...result, value: page };
+            })
+            : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] });
         if (!response.ok) return { ...failure(homeDomainFailureCode(response.failure)),
             ...(response.failure.requestId === undefined ? {} : { requestId: response.failure.requestId }),
             ...(response.failure.failureCause === undefined ? {} : { failureCause: response.failure.failureCause }),
