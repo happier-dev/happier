@@ -11,6 +11,7 @@ import { UiContributedActionExecuteRequestV1Schema, UiContributedActionExecuteRe
 import { createPluginActionInvocation, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -152,9 +153,10 @@ it.each([
     const write = { id: 'write', title: 'Write value', scopes: ['global'], surfaces: ['agent'], execution, dangerLevel: 'safe' };
     const conditionalRead = { ...write, id: 'read-conditionally',
       readOnly: { op: 'eq', path: 'mode', value: 'preview' } } as const;
-    const confirmWrite = { ...write, id: 'confirm-write', dangerLevel: 'writesLocal', confirmation: { title: 'Change value?' } };
-    const conditionalConfirmation = { ...confirmWrite, id: 'confirm-conditionally',
-      confirmationWhen: { op: 'eq', path: 'mode', value: 'preview' } } as const;
+    const confirmWrite = PluginActionContributionV2Schema.parse({ ...write, id: 'confirm-write',
+      dangerLevel: 'writesLocal', confirmation: { title: 'Change value?' } });
+    const conditionalConfirmation = PluginActionContributionV2Schema.parse({ ...confirmWrite, id: 'confirm-conditionally',
+      confirmationWhen: { op: 'eq', path: 'mode', value: 'preview' } });
     const sessionAskWrite = { ...write, id: 'session-ask-write' };
     const machineManifest = createPluginManifestV2Fixture({ id: pluginId,
       contributes: { actions: [read, accountOverride ? { ...write, readOnly: true } : write, conditionalRead, confirmWrite,

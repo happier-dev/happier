@@ -33,6 +33,7 @@ describe('workflow built-in Action approval holds', () => {
     });
     const coordinator = createTestWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(),
+      executeStep: async () => { throw new Error('Authored Code has no Agent step'); },
       resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
         serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',

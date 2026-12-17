@@ -53,7 +53,7 @@ import { CONFIGURED_ACCOUNT, OBSERVED_HEAD, REPOSITORY_KEY, previewStatusTranspo
 import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID } from '../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DeploymentReceiptChangedEventV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -623,12 +623,13 @@ it.each([
             if (!materialized.ok) throw new Error(materialized.error.code);
             const approvedOperation = bindWorkflowApprovedOperationSteps({ operation: storedOperation,
                 steps: [WorkflowApprovedOperationStepV1Schema.parse({ actionId: leaf.actionId, input: operand })],
-                materializedLeaves: materialized.materializedLeaves });
+                materializedLeaves: [...materialized.materializedLeaves] });
             const route = resolveActionApprovalRouting({
-                actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: leaf.actionId,
+                actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: formatQualifiedPluginActionId(action),
                 spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), input: operand, contributedActionWrites: true, defaultConfirmation: true,
                 settings: normalizeActionsSettingsV1(undefined), approvedOperation,
-                context: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'preview-run' },
+                context: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'preview-run',
+                    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: materialized.permissionCeiling } },
                     newSessionApprovalProfileId: 'builtin:external_restricted', authority: 'account_automation' },
             });
             expect(route.required).toBe(false);

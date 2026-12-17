@@ -19,7 +19,8 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { WorkflowSessionAuthoringSelectionSchema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowSessionAuthoringSelectionSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -1297,7 +1298,7 @@ describe('workflow Session step executor', () => {
     if (artifactProfiles) {
       const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
       const { publishApprovalProfileArtifactChange } = await import('@/settings/profiles/hydrateProfileCatalog');
-      const store = createAccountArtifactStore({ credentials, resolveServerFeaturesSnapshot: async () => features,
+      const store = createAccountArtifactStore({ credentials, resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
         getAccountEncryptionMode: async () => 'plain' });
       const choice = await artifactProfiles.executeApprovalProfileArtifactChangeV1(store, { kind: 'create', profile: {
         name: 'Allow Session creation and Review starts', actions: {}, approvalWaivedSurfaces: {
@@ -1434,9 +1435,11 @@ describe('workflow Session step executor', () => {
         const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const { createWorkflowDefinitionActions } = await import('@/session/actions/workflowDefinitions');
         const definitions = createWorkflowDefinitionActions({ artifactStore: createAccountArtifactStore({ credentials,
-          resolveServerFeaturesSnapshot: async () => features, getAccountEncryptionMode: async () => 'plain',
+          resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }), getAccountEncryptionMode: async () => 'plain',
         }) });
-        await definitions.create({ definitionId: replayDefinitionId, definition, metadata: { title: 'Webhook replay' } },
+        await definitions.create(WorkflowDefinitionCreateRequestV1Schema.parse({
+          definitionId: replayDefinitionId, definition, metadata: { title: 'Webhook replay' },
+        }),
           undefined, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
         return definitions;
       })();
@@ -1445,7 +1448,6 @@ describe('workflow Session step executor', () => {
         const { createWorkflowRunActionOwner } = await import('@/session/actions/workflowRunActions');
         const { createWorkflowActionExecutor } = await import('@/session/actions/workflowActionExecutor');
         const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
-        const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
         const { openWorkflowAcceptedSnapshotStoredEnvelopeV1 }
           = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
         const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
@@ -1482,7 +1484,7 @@ describe('workflow Session step executor', () => {
           nativeAccount: { serverId: 'server-1', accountId: 'account-1', isCurrent: async () => true },
           serverIdentityId: 'server-1', hostExecutionTarget: { machineId, installationId: 'installation-1' },
           storage: { execute: async (operation, options) => {
-            if (!('runId' in operation)) throw new Error('Expected addressed Run storage');
+            if (!('runId' in operation) || typeof operation.runId !== 'string') throw new Error('Expected addressed Run storage');
             let stored = stores.get(operation.runId);
             if (!stored) {
               // Review start and new round choose their Run IDs in the actual owners.
@@ -1521,11 +1523,12 @@ describe('workflow Session step executor', () => {
         const signedPerson = (surface: 'ui' | 'cli', rootActionId: typeof actionId | 'review.new_round',
           requestId: string): ActionExecutorContext => ({
           surface, authority: 'present_user', callerPermissionMode: 'default',
-          serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1', runtimeActionMachineId: machineId,
+          serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
           actionRequestId: requestId, actionCaller: { kind: 'host' }, externalActionTarget: target,
           externalActionExecutionAuthorization: { v: 1, token: 'admitted-person-start', binding: {
             serverIdentityId: 'server-1', accountId: 'account-1', custodianAccountId: 'account-1',
-            authentication: { kind: surface === 'cli' ? 'terminal' : 'account', tokenEpoch: 0 }, machineId, installationId: 'installation-1',
+            authentication: surface === 'cli' ? { kind: 'terminal', tokenEpoch: 0 } : { kind: 'account', tokenEpoch: 0 },
+            machineId, installationId: 'installation-1',
             actionId: rootActionId, requestId, requestEnvelopeDigest: 'd'.repeat(43), target,
           }, requesterAccountProjection: { accountId: 'account-1', serverId: 'server-1', accountEncryptionMode: 'plain',
             projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) }),
@@ -1556,7 +1559,7 @@ describe('workflow Session step executor', () => {
           } });
           const context: ActionExecutorContext = person ? signedPerson(caller === 'cli' ? 'cli' : 'ui', actionId, requestId) : {
             surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default',
-            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1', runtimeActionMachineId: machineId,
+            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
             actionRequestId: requestId, externalActionTarget: target,
             actionCaller: agentStartContext.caller, defaultSessionId: 'origin-session', defaultSessionMachineId: machineId,
             agentStartContext, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
@@ -1655,9 +1658,11 @@ describe('workflow Session step executor', () => {
             blocks: [childBlock] };
           // This control exercises the Run owner's accepted profile source. The
           // profile can hold the separate Action asking to start this child.
-          await expect(workflowAction({ actionId, input: { runId: childId, source: { kind: 'inline', definition: childDefinition } },
+          await expect(workflowAction({ actionId, input: WorkflowRunStartRequestV1Schema.parse({
+            runId: childId, source: { kind: 'inline', definition: childDefinition },
+          }),
             context: { ...childContext, externalActionTarget: target, serverId: 'server-1', serverIdentityId: 'server-1',
-              runtimeAccountId: 'account-1', runtimeActionMachineId: machineId, actionRequestId: `start:${childId}` },
+              runtimeAccountId: 'account-1', actionRequestId: `start:${childId}` },
           })).resolves.toMatchObject({ admission: 'created' });
           expect(open(childId, child).materializedLeaves).toContainEqual(expect.objectContaining({ blockId: 'spawn',
             approvalProfileSource: replaySource, selection: expect.objectContaining({ approvalProfileId: 'builtin:external_restricted' }) }));
@@ -1706,7 +1711,7 @@ describe('workflow Session step executor', () => {
           // The outside Workflow chose this profile when setting up its trigger.
           const context: ActionExecutorContext = { ...await action.buildContext({ ...original, runId,
             workspace: original.workspaceTarget.project }), externalActionTarget: target,
-            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1', runtimeActionMachineId: machineId };
+            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1' };
           const child = await replayExecutor.execute('review.start', {
             target: { kind: 'detached' }, cwd: '/repo', scope: 'repository',
             instructions: 'Review without modifying files.', reviewers: [
