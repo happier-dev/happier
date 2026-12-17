@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
-export const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$/iu;
+export const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$|^packages\/plugins\/[^/]+\/vitest(?:\.[\w-]+)?\.config\.ts$/iu;
 export const SDK_ROOT = 'packages/plugin-sdk';
 export const ACTION_TYPE_MAP_ENTRY = `${SDK_ROOT}/scripts/generateActionTypeMap.mjs`;
 export const ACTION_TYPE_MAP_REPAIR = 'pnpm --filter @happier-dev/plugin-sdk generate:action-type-map';

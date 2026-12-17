@@ -837,12 +837,19 @@ test('only a single bundled plugin source change can share quick preparation cap
   const { repo, git, base } = fixture(t, {
     [manifest]: '{"name":"@happier-dev/plugins-design"}',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    'packages/protocol/scripts/generate-exports.mjs': 'export {};',
     'packages/plugins/draft/package.json': JSON.stringify({
       name: '@happier-dev/plugins-draft', happier: { pluginScaffold: { shipping: 'reservation_only' } },
     }),
   });
   const tree = git('rev-parse', base + '^{tree}');
   const scope = paths => publicationRenderScope({ repo, base, tree, paths });
+  const harness = 'packages/plugins/design/vitest.config.ts';
+  assert.equal(await scope([harness]), 'none');
+  assert.equal(await scope([harness, 'packages/plugins/design/vitest.rnw.config.ts']), 'none');
+  assert.equal(await scope([harness, manifest]), 'full');
+  assert.equal(await scope([harness, 'apps/cli/assets/bundled-plugin-manifests/design.json']), 'full');
+  assert.equal(await scope(['packages/plugins/design/src/vitest.config.ts']), 'scoped');
   assert.equal(await scope([source, source.replace('.ts', '.test.ts')]), 'scoped');
   assert.equal(await scope([source, manifest]), 'full');
   assert.equal(await scope([source, source.replace('design', 'other')]), 'full');
