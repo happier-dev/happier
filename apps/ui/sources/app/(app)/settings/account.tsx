@@ -67,7 +67,11 @@ export const WorkspaceRouteBody = React.memo(() => {
     const [accountDeletionPending, setAccountDeletionPending] = useState(false);
     const [analyticsOptOut, setAnalyticsOptOut] = useSettingMutable('analyticsOptOut');
     const [crashReportsOptOut, setCrashReportsOptOut] = useSettingMutable('crashReportsOptOut');
-    const profile = useProfile();
+    const profile = useProfile(
+        ({ id, name, username, avatar, linkedProviders, linkedIdentityManagementV1 }) =>
+            ({ id, name, username, avatar, linkedProviders, linkedIdentityManagementV1 }),
+        ['id', 'name', 'username', 'avatar', 'linkedProviders', 'linkedIdentityManagementV1'],
+    );
     const friendsIdentityReadiness = useFriendsIdentityReadiness();
     const friendsEnabled = useFriendsEnabled();
     const applyProfile = useStorage((state) => state.applyProfile);

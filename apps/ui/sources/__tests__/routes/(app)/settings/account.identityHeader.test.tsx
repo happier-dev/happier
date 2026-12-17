@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
 // viewport to window against, so the list renders every row, header and footer (as voice-history's route test does).
@@ -48,11 +49,7 @@ let restoreExecutor: (() => void) | undefined;
 
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 
-vi.mock('expo-clipboard', () => ({
-    setStringAsync: async (value: string) => { boundary.clipboard.push(value); },
-}));
-
-async function renderAccount() {
+async function renderAccount(onRender?: React.ProfilerOnRenderCallback) {
     await account?.dispose();
     restoreExecutor?.();
     account = await createSecretSettingsTestHarness({ mode: boundary.encryptionMode });
@@ -77,7 +74,10 @@ async function renderAccount() {
     const credentials = boundary.encryptionMode === 'plain'
         ? { ...account.credentials, secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }
         : account.credentials;
-    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AccountScreen /></InjectedAuthProvider>);
+    const route = <InjectedAuthProvider credentials={credentials}><AccountScreen /></InjectedAuthProvider>;
+    const screen = await renderScreen(onRender
+        ? <React.Profiler id="account-settings" onRender={onRender}>{route}</React.Profiler>
+        : route);
     await vi.waitFor(() => expect(boundary.securityRequests).toContain('/v1/account/security'));
     return screen;
 }
@@ -115,6 +115,19 @@ describe('Settings → Account identity header', () => {
         restoreExecutor = undefined;
     });
 
+    it('ignores profile fields outside this rendered Settings surface', async () => {
+        boundary.profile = { ...profileDefaults, id: 'prof_1', name: 'Lee', username: 'lee' };
+        let commits = 0;
+        const screen = await renderAccount(() => { commits += 1; });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('lee@example.test'));
+        const { storage } = await import('@/sync/domains/state/storage');
+        const initialCommits = commits;
+        await React.act(async () => storage.getState().applyProfile({ ...storage.getState().profile, firstName: 'Unrendered' }));
+        expect(commits - initialCommits).toBe(0);
+        await React.act(async () => storage.getState().applyProfile({ ...storage.getState().profile, name: 'Updated display name' }));
+        expect(identityHeader(screen).title).toBe('Updated display name');
+    });
+
     it('names the person through the canonical display name when there is no first name', async () => {
         boundary.profile = { ...profileDefaults, id: 'prof_1', name: null, username: 'lee' };
         boundary.encryptionMode = 'plain';
@@ -146,6 +159,7 @@ describe('Settings → Account identity header', () => {
     });
 
     it('shows the Account ID this device is signed in with and copies it', async () => {
+        installBrowserClipboardBoundary(async value => { boundary.clipboard.push(value); });
         boundary.profile = { ...profileDefaults, id: 'prof_1', name: 'Lee' };
         boundary.encryptionMode = 'plain';
         boundary.clipboard = [];

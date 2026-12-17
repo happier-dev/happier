@@ -45,7 +45,7 @@ function describeEmailPassword(security: AccountSecurityProjectionState): string
 export const AccountSignInSecuritySection = React.memo(function AccountSignInSecuritySection(props: Readonly<{
     homeName: string;
     security: AccountSecurityProjectionState;
-    profile: Profile;
+    profile: Pick<Profile, 'linkedProviders' | 'linkedIdentityManagementV1'>;
     credentials: AuthCredentials | null;
     applyProfile: (profile: Profile) => void;
 }>) {

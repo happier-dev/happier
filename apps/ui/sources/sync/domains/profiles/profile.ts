@@ -68,14 +68,14 @@ function normalizeLinkedProviders(profile: Pick<Profile, 'linkedProviders'>): re
     return Array.isArray(profile.linkedProviders) ? profile.linkedProviders : [];
 }
 
-function getPrimaryLinkedProvider(profile: Profile) {
+function getPrimaryLinkedProvider(profile: Pick<Profile, 'linkedProviders'>) {
     for (const provider of normalizeLinkedProviders(profile)) {
         if (provider.displayName || provider.login || provider.avatarUrl) return provider;
     }
     return normalizeLinkedProviders(profile)[0] ?? null;
 }
 
-export function getAvatarUrl(profile: Profile): string | null {
+export function getAvatarUrl(profile: Pick<Profile, 'avatar' | 'linkedProviders'>): string | null {
     if (profile.avatar?.url) {
         return profile.avatar.url;
     }
@@ -87,7 +87,7 @@ export function getBio(_profile: Profile): string | null {
     return null;
 }
 
-export function getLinkedProvider(profile: Profile, providerId: string) {
+export function getLinkedProvider(profile: Pick<Profile, 'linkedProviders'>, providerId: string) {
     const normalized = providerId.toString().trim().toLowerCase();
     return normalizeLinkedProviders(profile).find((p) => p.id.toString().trim().toLowerCase() === normalized) ?? null;
 }

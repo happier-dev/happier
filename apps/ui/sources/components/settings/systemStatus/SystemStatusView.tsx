@@ -111,7 +111,8 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
     [homeTransportDiagnosticsRevision],
   );
 
-  const profile = useProfile();
+  const profile = useProfile(({ id, username, connectedServices }) => ({ id, username, connectedServices }),
+    ['id', 'username', 'connectedServices']);
   const isDataReady = useIsDataReady();
   const voiceStatus = useVoiceSessionSnapshot().status;
   const socket = useSocketStatus();

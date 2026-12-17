@@ -39,7 +39,7 @@ import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featur
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 
 type ProviderIdentityItemsProps = Readonly<{
-    profile: Profile;
+    profile: Pick<Profile, 'linkedProviders' | 'linkedIdentityManagementV1'>;
     credentials: AuthCredentials | null;
     applyProfile: (profile: Profile) => void;
     returnTo: string;
@@ -176,7 +176,7 @@ function ProviderIdentityItem(props: Readonly<{
     releasedControls: boolean;
     /** Undefined means the released feature-capability fallback owns availability. */
     connectAvailable?: boolean | null;
-    profile: Profile;
+    profile: Pick<Profile, 'linkedProviders' | 'linkedIdentityManagementV1'>;
     credentials: AuthCredentials | null;
     applyProfile: (profile: Profile) => void;
     returnTo: string;
