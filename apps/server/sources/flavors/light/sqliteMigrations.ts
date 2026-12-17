@@ -1,4 +1,3 @@
-import { deployServerMigrations } from "@/migrations/deployServerMigrations";
 import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -440,6 +439,7 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
         assertForwardRecoveryCapableUpdater(params.env);
       }
     }
+    const { deployServerMigrations } = await import("@/migrations/deployServerMigrations");
     const results = await deployServerMigrations({
       migrationsDir,
       provider: "sqlite",
