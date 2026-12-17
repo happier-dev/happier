@@ -11211,6 +11211,14 @@ From then on the launch is an attach to that exact Session:
   `replace_with_runtime_identity`;
 - the daemon-held create-or-rejoin outcome is carried on the tracked Session.
 
+For a fresh Session on the Account's own Machine, the daemon writes Starting and
+its timestamp in the owner metadata at birth. A definite refusal or an observed
+runner exit settles that same Starting attempt through the owner metadata tuple.
+The daemon retains the exact creation tag locally so a restart can settle a birth
+that never acquired a runner marker. It retains the attempt while runner ownership
+is unresolved. A foreign encrypted birth preserves the requester's sealed owner
+envelope and has no daemon-written Starting state.
+
 A runner that holds the owner key writes its own start (running state, process
 identity and any replaced placement) while attaching. An encrypted Account's
 daemon-launched runner holds only the Session key, so it doesn't attempt that

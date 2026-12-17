@@ -17,6 +17,7 @@ import { configuration } from '@/configuration';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { applySessionRunnerStart } from '@/agent/runtime/identity/metadata/runnerStart';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { buildExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
 
@@ -425,6 +426,56 @@ describe('commitDaemonLaunchSession', () => {
     });
     expect(network.fetchSessionByIdCompat).not.toHaveBeenCalled();
     expect(readCurrentness.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain('/v1/account/encryption/currentness');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('offers owner-visible Starting in a %s daemon birth and clears it on the runner start merge', async mode => {
+    const sessionId = 'lifecycle-birth';
+    const machineId = 'launching-machine';
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const birthCredentials = mode === 'plain' ? credentials
+      : { ...credentials, encryption: { type: 'legacy' as const, secret: encryptionKey } };
+    const getOrCreateSession = vi.fn(async (request: { metadata: Record<string, unknown> }) => {
+      const fields = buildSessionMetadataEnvelopeCreateFields({
+        credentials: birthCredentials, accountEncryptionMode: mode,
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        ...(mode === 'plain' ? { storedContentMode: 'plain' as const }
+          : { storedContentMode: 'e2ee' as const, encryptionKey, encryptionVariant: 'legacy' as const }),
+        metadata: request.metadata, agentState: { controlledByUser: false },
+      });
+      return {
+        id: sessionId,
+        sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+        launchWitness: {
+          accountEncryptionMode: mode,
+          rawSession: createSessionRecordFixture({
+            id: sessionId, share: null, encryptionMode: mode, metadataLayoutVersion: fields.metadataLayoutVersion,
+            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+          }),
+        },
+      };
+    });
+
+    const beforeCommit = Date.now();
+    const birth = await commitDaemonLaunchSession({
+      api: { getOrCreateSession } as never, credentials: birthCredentials, directory: '/repo', accountSettings: {},
+      options: { directory: '/repo', machineId },
+    });
+    if (!birth.ok || !birth.session.attachPayload.snapshot?.ownerMetadata) {
+      throw new Error('Expected the committed Session owner metadata');
+    }
+    const { metadata, ownerMetadata } = birth.session.attachPayload.snapshot;
+    const readyAt = Date.now() + 1;
+    const running = applySessionRunnerStart(createTestMetadata(metadata), {
+      machineId, hostPid: 4321, hostProcessStartTimeMs: readyAt, startedAtMs: readyAt,
+      attachMetadataIdentityPolicy: null, reportedMetadata: undefined,
+    });
+
+    expect(running).toMatchObject({ lifecycleState: 'running', lifecycleStateSince: readyAt, hostPid: 4321 });
+    expect(ownerMetadata.runtime).toMatchObject({
+      lifecycleState: 'starting', lifecycleStateSince: expect.any(Number),
+    });
+    expect(ownerMetadata.runtime?.lifecycleStateSince).toBeGreaterThanOrEqual(beforeCommit);
+    expect(ownerMetadata.runtime?.lifecycleStateSince).toBeLessThan(readyAt);
   });
 
   it('persists the selected permission intent in the initial Session row', async () => {

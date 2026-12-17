@@ -7029,21 +7029,23 @@ export async function startDaemonSessionControlRuntime(
         const releaseUnadoptedContext = async () => {
           await releaseSessionAccountContext(context);
         };
-        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'> | undefined;
+        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | undefined;
         let releaseUnlaunchedBirth: (() => Promise<void>) | undefined;
         let attachFile: Awaited<ReturnType<typeof createSessionAttachFile>> | undefined;
         let sessionCreation: Readonly<{ sessionId: string; attachFilePath: string }> | undefined;
         let releasePreparation: (() => void | Promise<void>) | undefined;
         let runnerClaimStarted = false;
         let cleanupPromise: Promise<void> | undefined;
-        const cleanup = () => cleanupPromise ??= (async () => {
+        const cleanup = (outcome?: Readonly<{ processExited: true }>) => cleanupPromise ??= (async () => {
           const birth = committedBirth;
           const cleanupResults = await Promise.allSettled([
             Promise.resolve().then(() => attachFile?.cleanup()),
             Promise.resolve().then(() => releasePreparation?.()),
+            runnerClaimStarted && outcome?.processExited && birth ? birth.starting?.settle(birth.sessionId) : undefined,
             !runnerClaimStarted && birth?.created
               ? withSessionAccountHome(context, async () => {
                 try {
+                  await birth.starting?.settle(birth.sessionId);
                   await releaseUnlaunchedBirth?.();
                 } finally {
                   await archiveSessionOnceInactive({
@@ -7385,6 +7387,7 @@ export async function startDaemonSessionControlRuntime(
               signal: birthSignal,
               accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
               onCommitted: birth => { committedBirth = birth; },
+              startingMachineId: requester && !requester.bootstrap.allowNativeAccountCredentials ? null : params.machineId,
               agentModeId,
               agentModeUpdatedAt,
               options: {
@@ -7426,8 +7429,13 @@ export async function startDaemonSessionControlRuntime(
               ...prepared.prepared,
               ...(sessionCreation ? { sessionCreation } : {}),
               claim: async (claim: Parameters<typeof prepared.prepared.claim>[0]) => {
-                runnerClaimStarted = true;
-                return await prepared.prepared.claim(claim);
+                try {
+                  const result = await prepared.prepared.claim(claim);
+                  runnerClaimStarted = result.ok;
+                  return result;
+                } finally {
+                  if (runnerClaimStarted) committedBirth?.starting?.releasePreparation();
+                }
               },
               cleanup,
             },

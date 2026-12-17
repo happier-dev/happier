@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+
+import { applySessionLifecycle } from '@/agent/runtime/identity/metadata/sessionLifecycle';
+import { beginDaemonSessionStarting, type DaemonSessionStarting } from './daemonSessionStarting';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 
@@ -45,6 +48,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   sessionId: string;
   /** True only when the Home reported this call created the row; a launch refused before start archives only such a row. */
   created: boolean;
+  starting?: DaemonSessionStarting;
   sessionCreationOutcome?: SessionCreationOutcome;
   machineAccessBindingCommittedFor?: string;
   openedBirthMetadata?: OpenedBirthOwnerMetadata;
@@ -70,7 +74,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   directory: string;
   signal?: AbortSignal;
   /** Record durable birth identity synchronously. A returned promise keeps post-commit preparation ordered before attach. */
-  onCommitted?: (session: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'>) => void | Promise<void>;
+  onCommitted?: (session: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'>) => void | Promise<void>;
+  /** The installed Machine for an own-Account birth. A foreign launch has no local owner lifecycle. */
+  startingMachineId?: string | null;
   agentModeId?: string;
   agentModeUpdatedAt?: number;
   accountSettings?: Readonly<Record<string, unknown>>;
@@ -168,6 +174,19 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (projectResult.status === 'rejected') throw projectResult.reason;
   const accountSettings = accountSettingsResult.value;
   const project = projectResult.value;
+  const startingMachineId = input.startingMachineId === undefined
+    ? options.machineId ?? input.localBirthMachineId
+    : input.startingMachineId;
+  const startingAt = Date.now();
+  const birthMetadata = buildCommittedLaunchMetadata({
+    options: { ...options, ...(startingMachineId ? { machineId: startingMachineId } : {}) }, directory: input.directory,
+    agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
+    materializationIdentity: mintedIdentity,
+    ...(accountSettings ? { accountSettings } : {}),
+  });
+  const starting = startingMachineId === null ? undefined : await beginDaemonSessionStarting({
+    credentials: input.credentials, tag, machineId: startingMachineId, startingAt,
+  });
   let created: Awaited<ReturnType<ApiClient['getOrCreateSession']>>;
   try {
     created = await input.api.getOrCreateSession({
@@ -179,16 +198,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
       ...(project ? { initialProjectKey: project.projectKey } : {}),
       metadata: {
-        ...buildCommittedLaunchMetadata({
-          options,
-          directory: input.directory,
-          ...(input.agentModeId ? { agentModeId: input.agentModeId } : {}),
-          ...(typeof input.agentModeUpdatedAt === 'number'
-            ? { agentModeUpdatedAt: input.agentModeUpdatedAt }
-            : {}),
-          materializationIdentity: mintedIdentity,
-          ...(accountSettings ? { accountSettings } : {}),
-        }),
+        ...(starting ? applySessionLifecycle(birthMetadata, 'starting', startingAt) : birthMetadata),
         ...(project && project.projectKey !== null ? { workspaceId: project.workspaceId, projectId: project.projectKey } : {}),
       },
       state: { controlledByUser: false },
@@ -205,11 +215,14 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         : {}),
     });
   } catch (error) {
+    starting?.releasePreparation();
     const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
+    if (errorDetail) await starting?.discard().catch(() => undefined);
     if (errorDetail) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail) };
     throw error;
   }
   if (!created) {
+    starting?.releasePreparation();
     return {
       ok: false,
       result: {
@@ -224,7 +237,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const sessionId = created.id;
   const creationOutcome = created.sessionCreationOutcome;
   const createdHere = creationOutcome?.disposition === 'created';
-  await input.onCommitted?.({ sessionId, created: createdHere });
+  if (creationOutcome?.disposition === 'rejoined') await starting?.discard().catch(() => undefined);
+  const committedStarting = createdHere ? starting : undefined;
+  if (!committedStarting || !input.onCommitted) starting?.releasePreparation();
+  await input.onCommitted?.({ sessionId, created: createdHere, starting: committedStarting });
 
   const witness = createdHere ? created.launchWitness : undefined;
   const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'
@@ -313,6 +329,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(releaseNativeBindingOnLaunchFailure ? { releaseNativeBindingOnLaunchFailure } : {}),
       sessionId,
       created: createdHere,
+      ...(committedStarting ? { starting: committedStarting } : {}),
       ...(createdHere && project && project.projectKey !== null ? { launchPlacement: project } : {}),
       ...(createdHere && created.machineAccessBindingCommittedFor
         ? { machineAccessBindingCommittedFor: created.machineAccessBindingCommittedFor } : {}),

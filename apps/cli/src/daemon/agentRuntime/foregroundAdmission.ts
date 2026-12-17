@@ -33,7 +33,7 @@ import type { ConnectedServiceRuntimeTargetInput } from '@/daemon/connectedServi
 import type { ConnectedServiceMaterializedStateObservationBinding } from '../connectedServices/materialization/materializer';
 import { nativeRealtimeInputAdmissionV1Equal, type NativeRealtimeInputAdmissionV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 
-type Cleanup = () => void | Promise<void>;
+type Cleanup = (outcome?: Readonly<{ processExited: true }>) => void | Promise<void>;
 
 export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   /** Host-only custody transferred to the existing tracked Session on promotion. */
@@ -224,7 +224,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     }
   };
 
-  const releaseAdmission = async (admission: Admission): Promise<void> => {
+  const releaseAdmission = async (admission: Admission, outcome?: Parameters<Cleanup>[0]): Promise<void> => {
     if (admission.releasePromise) {
       await admission.releasePromise;
       return;
@@ -249,7 +249,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     const claimPromise = admission.claimPromise;
     admission.releasePromise = (async () => {
       await claimPromise?.catch(() => undefined);
-      await admission.cleanup();
+      await admission.cleanup(outcome);
     })();
     await admission.releasePromise;
   };
@@ -268,7 +268,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       // attempt for that Session is the moment it matters, so release it here.
       const heldAttemptId = attemptIdBySessionId.get(request.sessionId);
       const held = heldAttemptId ? byAttemptId.get(heldAttemptId) : undefined;
-      if (held && !isForegroundOwnerAlive(held)) await releaseAdmission(held);
+      if (held && !isForegroundOwnerAlive(held)) await releaseAdmission(held, { processExited: true });
       callerSignal?.throwIfAborted();
       if (
         reservedAttemptIds.has(request.attemptId)
@@ -759,7 +759,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     async releaseExitedForegroundOwners(): Promise<void> {
       const released = await Promise.allSettled([...byAttemptId.values()]
         .filter(admission => !isForegroundOwnerAlive(admission))
-        .map(admission => releaseAdmission(admission)));
+        .map(admission => releaseAdmission(admission, { processExited: true })));
       const failed = released.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
       if (failed) throw new Error('foreground_admission_release_failed', { cause: failed.reason });
     },
@@ -770,7 +770,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       await Promise.allSettled(
         [
           ...pending.map((admission) => admission.settled),
-          ...[...byAttemptId.values()].map(releaseAdmission),
+          ...[...byAttemptId.values()].map(admission => releaseAdmission(admission)),
         ],
       );
     },

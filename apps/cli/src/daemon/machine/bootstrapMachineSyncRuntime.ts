@@ -84,6 +84,7 @@ import { findRequesterSessionCredentialBinding, type RequesterSessionRuntimeCont
 import { activateInactiveUsageLimitResume } from '@/daemon/sessions/activateInactiveUsageLimitResume';
 import { publishOrphanedStartupSessionEnds } from '@/daemon/sessions/publishOrphanedStartupSessionEnds';
 import { readOrphanedDeadPlainRunnerMarkers, type OrphanedDeadDaemonSession } from '@/daemon/sessions/reattachFromMarkers';
+import { reconcileDaemonSessionStarting } from '../spawn/daemonSessionStarting';
 import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/retireOrphanedTerminalControlServiceability';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
@@ -666,6 +667,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   isSessionAlreadyRunning: (sessionId: string) => Promise<boolean>;
   /** Orphan settlement leaves a Session the respawn owner holds to it. */
   isSessionRespawnPending?: (sessionId: string) => boolean;
+  readStartingTrackedSessions?: Parameters<typeof reconcileDaemonSessionStarting>[0]['readTrackedSessions'];
   loadLocalSessionMetadataForHandoff: (sessionId: string) => Promise<SessionHandoffLocalMetadataSource | null>;
   beforeShutdown: () => Promise<void>;
   requestShutdown: (source: DaemonShutdownSource, errorMessage?: string) => void;
@@ -2634,6 +2636,15 @@ export async function bootstrapMachineSyncRuntime(
           const discovered = await readOrphanedDeadPlainRunnerMarkers();
           const knownPids = new Set(pendingOrphanedSessions.map(marker => marker.pid));
           pendingOrphanedSessions = [...pendingOrphanedSessions, ...discovered.filter(marker => !knownPids.has(marker.pid))];
+        }
+        if (params.credentials) {
+          await reconcileDaemonSessionStarting({
+            credentials: params.credentials, machineId: params.machineId,
+            isShuttingDown: params.isPublicationQuiescing ?? params.isShuttingDown,
+            isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+            isSessionRespawnPending: params.isSessionRespawnPending,
+            readTrackedSessions: params.readStartingTrackedSessions,
+          }).catch(() => logger.warn('[DAEMON RUN] Could not read retained Starting lifecycle evidence'));
         }
         if (pendingOrphanedSessions.length > 0) {
           pendingOrphanedSessions = await publishOrphanedStartupSessionEnds({

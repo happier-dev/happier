@@ -218,6 +218,7 @@ export function createDaemonMachineBootstrapRuntime(
     prestartSessionHost?: BootstrapRuntime['prestartSessionHost'];
     isSessionAlreadyRunning: BootstrapRuntime['isSessionAlreadyRunning'];
     isSessionRespawnPending?: BootstrapRuntime['isSessionRespawnPending'];
+    readStartingTrackedSessions?: BootstrapRuntime['readStartingTrackedSessions'];
     loadLocalSessionMetadataForHandoff: BootstrapRuntime['loadLocalSessionMetadataForHandoff'];
     resolveHostedSessionWorkingDirectory?: (sessionId: string) => Promise<string | null>;
     beforeShutdown: BootstrapRuntime['beforeShutdown'];
@@ -1015,6 +1016,7 @@ export function createDaemonMachineBootstrapRuntime(
     prestartSessionHost: params.prestartSessionHost,
     isSessionAlreadyRunning: params.isSessionAlreadyRunning,
     ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
+    readStartingTrackedSessions: params.readStartingTrackedSessions,
     loadLocalSessionMetadataForHandoff: params.loadLocalSessionMetadataForHandoff,
     beforeShutdown: async () => {
       workflowRecoveryCancellation.abort();

@@ -2,16 +2,23 @@ import fastify from 'fastify';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
+import { StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionLookupByTagsRequestV2Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { commitDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListQueryResponseFixture,
-  createSessionNotificationContextFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+  createPlainSessionFixture, createSessionNotificationContextFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 import { startAutomationWorker } from '../automation/automationWorker';
+import { acquireSessionRunnerLock } from '../sessionRunnerLock';
 import { createDaemonTransferRuntimeState, createDaemonTransferRuntimeStatePublisher } from '../transferRuntimeState';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
@@ -295,6 +302,127 @@ describe('Pending recovery after Machine endpoint publication', () => {
         await connecting;
         if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
         restoreHttp(); await app.close();
+      }
+    });
+  });
+
+  it.each(['orphan', 'live-runner', 'newer-running', 'newer-starting', 'respawn-pending'] as const)(
+    'reconciles Starting after restart before a runner marker exists ($0)', async restartState => {
+    const machineId = 'starting-machine';
+    await withConfiguredDaemonTestHome({ prefix: 'pre-runner-restart-', machineId }, async ({ homeDir }) => {
+      const sessionId = 'c111111111111111111111111';
+      const credentials = { token: 'e30.eyJzdWIiOiJvd25lciJ9.signature', encryption: null } as const;
+      const birthEvidenceAt = Date.now();
+      let persisted: ReturnType<typeof createSessionRecordFixture> | undefined;
+      let birthTag: string | undefined;
+      const readPersisted = () => {
+        if (!persisted) throw new Error('Expected the Home to have committed the Session');
+        return persisted;
+      };
+      const api = { getOrCreateSession: async request => {
+        birthTag = request.tag;
+        const fields = buildSessionMetadataEnvelopeCreateFields({
+          credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+          writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+          // Represent a committed Starting row on the pre-fix producer so that
+          // only missing restart settlement can fail this test.
+          metadata: { lifecycleState: 'starting', lifecycleStateSince: birthEvidenceAt, ...request.metadata },
+          agentState: { controlledByUser: false },
+        });
+        persisted = createSessionRecordFixture({ id: sessionId, tag: request.tag, share: null, encryptionMode: 'plain',
+          metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+          ownerMetadata: fields.ownerMetadata, agentState: fields.agentState });
+        return { ...createPlainSessionFixture({ id: sessionId }),
+          sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+          launchWitness: { accountEncryptionMode: 'plain', rawSession: V2SessionByIdResponseSchema.parse({ session: persisted }).session } };
+      } } satisfies Parameters<typeof commitDaemonLaunchSession>[0]['api'];
+      const birth = await commitDaemonLaunchSession({ api, credentials, directory: homeDir, localBirthMachineId: machineId,
+        accountSettings: {}, options: { directory: homeDir, machineId } });
+      expect(birth).toMatchObject({ ok: true, session: { sessionId, created: true } });
+
+      const rawBirth = readPersisted();
+      const bornOwner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(rawBirth.ownerMetadata);
+      if (bornOwner.t !== 'plain') throw new Error('Expected the born Plain Session');
+      const startingAt = bornOwner.v.runtime?.lifecycleStateSince ?? birthEvidenceAt;
+      const newerState = restartState === 'newer-running' ? 'running'
+        : restartState === 'newer-starting' ? 'starting' : undefined;
+      if (newerState) {
+        persisted = { ...rawBirth, ownerMetadata: { ...bornOwner, v: { ...bornOwner.v,
+          runtime: { ...bornOwner.v.runtime, lifecycleState: newerState, lifecycleStateSince: startingAt + 1 },
+        } } };
+      }
+      const app = fastify();
+      const sessionPath = `/v2/sessions/${sessionId}`;
+      app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+      app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+      app.get('/v2/sessions', async () => createCompactSessionListQueryResponseFixture({
+        sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+      }));
+      app.post('/v2/sessions/lookup-by-tags', async request => {
+        const { tags } = SessionLookupByTagsRequestV2Schema.parse(request.body);
+        return { sessions: birthTag && tags.includes(birthTag) ? [readPersisted()] : [] };
+      });
+      app.get(sessionPath, async () => ({ session: readPersisted() }));
+      app.patch(sessionPath, async request => {
+        const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
+        if (patch.mode !== 'owner') throw new Error('Expected the same owner metadata tuple used by the runner');
+        const row = readPersisted();
+        expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+        expect(patch.agentState.expectedVersion).toBe(row.agentStateVersion);
+        persisted = { ...row, ownerMetadata: patch.ownerMetadata, metadata: patch.sharedMetadata.ciphertext,
+          metadataVersion: row.metadataVersion + 1, agentState: patch.agentState.ciphertext, agentStateVersion: patch.agentState.expectedVersion + 1 };
+        return SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: persisted.metadataVersion }, agentState: { version: persisted.agentStateVersion } });
+      });
+      await app.ready();
+      const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
+      let onConnect: (() => void | Promise<void>) | undefined;
+      type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+      const transport = { ...createApiMachineTransportFixture(),
+        connect: (options: { onConnect?: typeof onConnect }) => { onConnect = options.onConnect; },
+        setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
+        updateDaemonState: async () => 'published' as const,
+        updateMachineMetadata: async () => 'published' as const,
+        getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+      };
+      let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
+      const liveLock = restartState === 'live-runner' ? await acquireSessionRunnerLock({ sessionId, happyHomeDir: homeDir }) : undefined;
+      try {
+        if (liveLock && !liveLock.ok) throw new Error('Expected to acquire the live runner lock');
+        runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', credentials, machineId,
+          machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+          preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
+          filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
+          createConnectedApiMachine: () => transport as unknown as MachineClient,
+          attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+          startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+          orphanedDeadDaemonSessions: [],
+          spawnSessionForInternalResume: async () => { throw new Error('Reconciliation must not launch a new runner'); },
+          spawnSession: async () => { throw new Error('Reconciliation must not start a Session'); },
+          stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+          isSessionRespawnPending: () => restartState === 'respawn-pending',
+          loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+          directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+          connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+          daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
+        });
+        if (!onConnect) throw new Error('Missing daemon connected startup edge');
+        await onConnect();
+        const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(readPersisted().ownerMetadata);
+        if (owner.t !== 'plain') throw new Error('Expected the Plain Account owner metadata');
+        if (restartState === 'orphan') {
+          expect(owner.v.runtime?.lifecycleState).toBe('stopped');
+          expect(owner.v.runtime?.lifecycleStateSince).toBeGreaterThanOrEqual(startingAt);
+        } else {
+          expect(owner.v.runtime).toMatchObject(newerState
+            ? { lifecycleState: newerState, lifecycleStateSince: startingAt + 1 }
+            : { lifecycleState: 'starting', lifecycleStateSince: startingAt });
+        }
+      } finally {
+        if (liveLock?.ok) await liveLock.release();
+        if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
+        restoreHttp();
+        await app.close();
       }
     });
   });

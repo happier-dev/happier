@@ -1,3 +1,4 @@
+import { applySessionLifecycle } from './identity/metadata/sessionLifecycle';
 import type { Metadata, PermissionMode } from '@/api/types';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { computeMonotonicUpdatedAt } from '@happier-dev/agents/session/timestamps/monotonic';
@@ -398,7 +399,7 @@ export function mergeSessionMetadataForStartup(opts: {
     mode?: StartupMergeMode;
 }): Metadata {
     const mode: StartupMergeMode = opts.mode ?? 'start';
-    let merged: { -readonly [K in keyof Metadata]: Metadata[K] } = {
+    let merged: { -readonly [K in keyof Metadata]: Metadata[K] } = applySessionLifecycle({
         ...opts.current,
         ...opts.next,
         // A runtime choice accepted by this Session is not a fresh process
@@ -407,10 +408,7 @@ export function mergeSessionMetadataForStartup(opts: {
         ...(opts.current.runtimeDescriptorV1 !== undefined
             ? { runtimeDescriptorV1: opts.current.runtimeDescriptorV1 }
             : {}),
-        lifecycleStateReason: undefined,
-        lifecycleState: 'running',
-        lifecycleStateSince: opts.nowMs,
-    };
+    }, 'running', opts.nowMs);
     // Plain-runner absence belongs to the stopped process. A newly admitted
     // runner must not inherit it and appear permanently absent after disconnect.
     if (opts.next.terminal === undefined && typeof opts.next.hostPid === 'number'

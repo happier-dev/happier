@@ -759,7 +759,7 @@ export async function executeSpawnSessionRequest(
                 return launchRetirementOutcome;
             };
 
-        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'> | null = null;
+        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | null = null;
         const executeLaunch = async (): Promise<SpawnSessionResult> => {
         try {
             const cleanupSpawnResources = async () => {
@@ -1335,6 +1335,8 @@ export async function executeSpawnSessionRequest(
                     } : {}),
                     api: params.api,
                     credentials: params.credentials,
+                    startingMachineId: requesterRuntime && !requesterRuntime.bootstrap.allowNativeAccountCredentials
+                        ? null : params.machineId ?? optionsWithProviderIsolation.machineId,
                     onRestrictedBirthReadiness: params.onRestrictedBirthReadiness,
                     options: optionsWithProviderIsolation,
                     directory,
@@ -2133,6 +2135,10 @@ export async function executeSpawnSessionRequest(
                         trackedSession.admittedProviderBindingMetadata = admittedBinding;
                     }
                     if (committedLaunchSession?.created) {
+                        const { starting, sessionId: startedSessionId } = committedLaunchSession;
+                        if (starting) {
+                            trackedSession.settleDaemonSessionStarting = () => starting.settle(startedSessionId);
+                        }
                         if (committedLaunchSession.launchPlacement) trackedSession.launchPlacement = committedLaunchSession.launchPlacement;
                         trackedSession.committedLaunchOwnerRead = readCommittedLaunchOwnerProof(
                             committedLaunchSession.attachPayload.snapshot?.committedLaunchTuple,
@@ -2476,9 +2482,10 @@ export async function executeSpawnSessionRequest(
             // Only this creator's fresh, unlaunched row belongs to this settlement.
             // Host-seeded births settle at their creator; resumed/running Sessions
             // keep their existing runner lifecycle.
-            const committed = committedBirth as Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'> | null;
+            const committed = committedBirth as Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | null;
             if (!committed || result.type !== 'error') return result;
             if (committed.created && !childLaunchSubmitted && !retainResourcesForUntrackedHostedChild) {
+                await committed.starting?.settle(committed.sessionId);
                 await settleCommittedSessionLaunchFailure({ token: params.credentials.token,
                     sessionId: committed.sessionId, failure: result }).catch(() => {
                     logger.warn('[DAEMON RUN] Could not record the committed Session launch failure', { sessionId: committed.sessionId });
@@ -2493,7 +2500,10 @@ export async function executeSpawnSessionRequest(
                 }
             }
             return { ...result, sessionId: committed.sessionId };
-        } finally { stopObservingCancellation?.(); }
+        } finally {
+            (committedBirth as Pick<CommittedDaemonLaunchSession, 'starting'> | null)?.starting?.releasePreparation();
+            stopObservingCancellation?.();
+        }
     } catch (error) {
         logger.warn('[DAEMON RUN] Failed before spawn session work started', {
             hasExistingSessionId: typeof options.existingSessionId === 'string' && options.existingSessionId.trim().length > 0,

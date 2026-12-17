@@ -1641,6 +1641,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const env = createEnvKeyScope(Object.keys(sourceEnv));
     const sessionId = 'crefusedsource000000000001';
     let row: V2SessionByIdResponse['session'] | undefined;
+    let committedStartingAt: number | undefined;
     const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
@@ -1666,6 +1667,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
       if (path === '/v1/sessions') {
         row = createFixturePlainSession(body, sessionId);
+        const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
+        if (owner.t !== 'plain') throw new Error('Expected the Plain Account birth');
+        // Seed the already committed Starting shape so this test isolates
+        // settlement even on the pre-fix birth writer.
+        committedStartingAt = created ? owner.v.runtime?.lifecycleStateSince ?? 45 : 45;
+        row = { ...row, ownerMetadata: { ...owner, v: {
+          ...owner.v, runtime: { ...owner.v.runtime, lifecycleState: 'starting', lifecycleStateSince: committedStartingAt },
+        } } };
         return fixturePlainSessionBirthResponse(row, config, created);
       }
       if (path === `/v1/sessions/${sessionId}/turns/mutations`) {
@@ -1680,6 +1689,19 @@ describe('Custom ACP fresh daemon launch composition', () => {
         return homeResponse({ success: true, archivedAt: row.archivedAt });
       }
       throw new Error(`Unexpected refused-spawn Home POST ${path}`);
+    });
+    const metadataWrites = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+      if (!row || new URL(String(url)).pathname !== `/v2/sessions/${sessionId}`) throw new Error('Unexpected Home PATCH');
+      const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+      if (patch.mode !== 'owner') throw new Error('Expected the Session owner metadata tuple');
+      expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+      expect(patch.agentState.expectedVersion).toBe(row.agentStateVersion);
+      row = V2SessionByIdResponseSchema.parse({ session: { ...row, metadataLayoutVersion: patch.metadataLayoutVersion,
+        metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
+        ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
+        agentStateVersion: row.agentStateVersion + 1 } }).session;
+      return homeResponse(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } }));
     });
     try {
       env.patch(sourceEnv);
@@ -1709,9 +1731,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(row?.archivedAt).toBe(created && !uncertain ? 123 : null);
       expect(input.trackedSessionsByKey.size).toBe(0);
       expect(input.spawnWebhookTimeoutByKey.size).toBe(0);
+      const persisted = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row?.ownerMetadata);
+      if (persisted.t !== 'plain') throw new Error('Expected persisted Plain Account owner metadata');
+      expect(persisted.v.runtime).toMatchObject(created && !uncertain
+        ? { lifecycleState: 'stopped', lifecycleStateSince: expect.any(Number) }
+        : { lifecycleState: 'starting', lifecycleStateSince: committedStartingAt });
+      if (created && !uncertain) expect(persisted.v.runtime?.lifecycleStateSince).toBeGreaterThanOrEqual(committedStartingAt!);
     } finally {
       storage.uncertainTmuxCommands = null;
-      env.restore(); reads.mockRestore(); writes.mockRestore();
+      env.restore(); reads.mockRestore(); writes.mockRestore(); metadataWrites.mockRestore();
       vi.stubGlobal('fetch', originalFetch);
       storage.io.mockReset();
       if (originalSocket) storage.io.mockImplementation(originalSocket);
@@ -3053,7 +3081,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it.each([
-    { definitionId: 'alpha', failure: null },
+    { definitionId: 'alpha', failure: null, earlyExit: false },
     { definitionId: 'beta', failure: null },
     { definitionId: 'claude-action', failure: null },
     { definitionId: 'claude-ui', failure: null },
@@ -3065,8 +3093,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { definitionId: 'alpha', failure: 'registry_miss' },
     { definitionId: 'alpha', failure: 'custody_mismatch' },
     { definitionId: 'alpha', failure: 'authority_refusal' },
-  ] as const)('carries qualified $definitionId runner preparation through the real daemon route ($failure, $ordinaryPlacement; secret precedence: $secretPrecedence)', async scenario => {
+    { definitionId: 'alpha', failure: null, earlyExit: true },
+  ] as const)('carries qualified $definitionId runner preparation through the real daemon route ($failure, $ordinaryPlacement; secret precedence: $secretPrecedence; early exit: $earlyExit)', async scenario => {
     const { definitionId, failure } = scenario;
+    const lifecycleCase = 'earlyExit' in scenario;
+    const earlyExit = lifecycleCase && scenario.earlyExit;
     const ordinaryPlacement = 'ordinaryPlacement' in scenario ? scenario.ordinaryPlacement : undefined;
     const secretPrecedence = 'secretPrecedence' in scenario ? scenario.secretPrecedence : undefined;
     const secretSources = ['project', 'profile', 'invocation'] as const;
@@ -3131,6 +3162,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     storage.runnerLaunches = [];
     let sessionId = 'cdf41qualified000000000001';
     let sessionRow: V2SessionByIdResponse['session'] = createSessionNotificationContextFixture(sessionId);
+    let earlyExitStartingAt: number | undefined;
+    let bornStartingAt: number | undefined;
+    let acceptedRunningAt: number | undefined;
     const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
     const installation = await readOrCreateInstallationIdentity();
     const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
@@ -3356,6 +3390,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (parsedUrl.pathname === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
         if (parsedUrl.pathname === '/v1/sessions') {
           sessionRow = createFixturePlainSession(body, sessionId, sessionRow);
+          if (lifecycleCase && !earlyExit) {
+            const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(sessionRow.ownerMetadata);
+            if (owner.t === 'plain' && owner.v.runtime?.lifecycleState === 'starting') {
+              bornStartingAt = owner.v.runtime.lifecycleStateSince;
+            }
+          }
+          if (earlyExit) {
+            const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(sessionRow.ownerMetadata);
+            if (owner.t !== 'plain') throw new Error('Expected the born Plain Session');
+            // Isolate exit settlement from the new Starting birth writer.
+            earlyExitStartingAt = owner.v.runtime?.lifecycleStateSince ?? 45;
+            sessionRow = { ...sessionRow, ownerMetadata: { ...owner, v: {
+              ...owner.v, runtime: { ...owner.v.runtime, lifecycleState: 'starting', lifecycleStateSince: earlyExitStartingAt },
+            } } };
+          }
           return fixturePlainSessionBirthResponse(sessionRow, config);
         }
         if (parsedUrl.pathname === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
@@ -3384,6 +3433,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (new URL(String(url)).pathname !== `/v2/sessions/${sessionId}`) throw new Error('Unexpected Home PATCH');
         const patch = SessionMetadataTuplePatchV1Schema.parse(body);
         if (patch.mode !== 'owner') throw new Error('Expected the ordinary owner metadata tuple');
+        if (lifecycleCase && !earlyExit) {
+          const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(patch.ownerMetadata);
+          if (owner.t === 'plain' && owner.v.runtime?.lifecycleState === 'running') {
+            acceptedRunningAt ??= owner.v.runtime.lifecycleStateSince;
+          }
+        }
         sessionRow = V2SessionByIdResponseSchema.parse({ session: { ...sessionRow, metadataLayoutVersion: patch.metadataLayoutVersion,
           metadata: patch.sharedMetadata.ciphertext, metadataVersion: patch.sharedMetadata.expectedVersion + 1,
           ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
@@ -3486,6 +3541,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
               if (tracked.acceptedSpawnMarkerGate && !await tracked.acceptedSpawnMarkerGate) {
                 throw new Error('Real spawn marker was not accepted');
               }
+              if (earlyExit) return;
               for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
               const command = args[0];
               if (!command) throw new Error('Real spawn produced no Agent command');
@@ -3539,7 +3595,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
               runnerFailure = error;
             } finally {
               storage.runnerExited = true;
-              if (child) { child.exitCode = 0; child.emit('exit', 0, null); }
+              if (child) {
+                const code = earlyExit ? 17 : 0;
+                child.exitCode = code;
+                child.emit('exit', code, null);
+              }
             }
           });
           return child;
@@ -3553,7 +3613,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (builtInClaude) expect(bootstrap.descriptor.agentId).toBe('claude');
           else expect(bootstrap.launch?.runtimeDescriptorV1.agent.definitionId).toBe(definitionId);
           return true;
-        }), api: spawnApi };
+        }), api: spawnApi, ...(lifecycleCase ? { machineId: 'df38-machine' } : {}) };
         // Fresh daemon startup is correlated by the request's existing nonce;
         // the real marker owner requires it when adopting a PID placeholder.
         spawnInput.options.spawnNonce = `df41-${definitionId}-launch`;
@@ -3583,7 +3643,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             processEnv: daemonEnvironment, resolveCanonicalTrackedSessionId: trackingKey => trackedSessions.get(trackingKey)?.happySessionId ?? '' });
           return result;
         };
-        if (failure) await spawnSession(spawnInput.options);
+        if (failure || earlyExit) await spawnSession(spawnInput.options);
         else {
           const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'df38-home', spawnSession });
           const deps = createCliActionDeps({ token: storage.credentials.token, credentials: storage.credentials,
@@ -3607,6 +3667,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
         }
         await runnerCompletion;
         storage.runnerSpawn = null;
+        if (earlyExit) {
+          expect(runnerFailure).toBeUndefined();
+          expect(result).toMatchObject({ type: 'error', errorDetail: { code: 'CHILD_EXITED_BEFORE_WEBHOOK' } });
+          expect(exitSettlements).not.toHaveLength(0);
+          await Promise.all(exitSettlements);
+          const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(sessionRow.ownerMetadata);
+          if (owner.t !== 'plain') throw new Error('Expected the persisted Plain Session');
+          expect(owner.v.runtime?.lifecycleState).toBe('stopped');
+          expect(owner.v.runtime?.lifecycleStateSince).toBeGreaterThanOrEqual(earlyExitStartingAt!);
+          return;
+        }
         if (ordinaryPlacement) expect(daemonServiceObservations).toContainEqual({
           operation: 'plugin_exec.resolved_agent_launch.authorize_v1', status: 200, ok: true,
         });
@@ -3646,6 +3717,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
           expect.objectContaining({ ok: true, result: expect.objectContaining({ kind: 'plugin_services.result_v1' }) }),
         ]));
         expect(result).toMatchObject({ type: 'success', sessionId });
+        if (lifecycleCase) {
+          expect(bornStartingAt, 'The daemon should commit Starting before a runner attaches').toEqual(expect.any(Number));
+          expect(acceptedRunningAt, 'The accepted runner should replace the persisted Starting state').toBeGreaterThanOrEqual(bornStartingAt!);
+        }
         expect(storage.sourceChecks).toEqual([]);
         // ACP itself transports a native model id, not host Agent identity.
         // The real selected definition's environment qualifies the physical

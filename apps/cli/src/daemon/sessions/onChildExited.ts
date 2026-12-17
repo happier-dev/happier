@@ -340,6 +340,14 @@ export function createOnChildExited(params: Readonly<{
       }
       const liveReplacement = findLiveReplacementForSameSession(trackedSessionsByKey, pid, tracked);
       const shouldReportSessionEnd = liveReplacement === null;
+      if (tracked.settleDaemonSessionStarting) {
+        if (liveReplacement) {
+          liveReplacement.settleDaemonSessionStarting ??= tracked.settleDaemonSessionStarting;
+        } else {
+          await tracked.settleDaemonSessionStarting();
+          if (!isCurrentPidOwner()) return;
+        }
+      }
       const isUnexpectedBase =
         exit.reason === 'process-exited-before-webhook' ||
         exit.reason === 'process-error-before-webhook' ||
