@@ -5,6 +5,7 @@ import '@/sync/ops/actions/defaultActionExecutor';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { computeReviewContentArtifactTagV1, ReviewGetRequestV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -104,7 +105,7 @@ describe('demanded Review detail through the real Action and Account transport',
             const response = detail('retained', needsDecision);
             const query = new URL(request.url).searchParams;
             const contentArtifact = query.get('includeContentArtifact') === 'true'
-                ? projectArtifactBoundaryReadRow(stored)
+                ? ArtifactHttpReadV1Schema.parse(projectArtifactBoundaryReadRow(stored))
                 : undefined;
             const unchanged = homeVersion === 'current' && contentArtifact !== undefined
                 && query.get('knownContentArtifactTag') === computeReviewContentArtifactTagV1(contentArtifact);
