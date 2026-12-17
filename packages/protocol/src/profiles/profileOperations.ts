@@ -234,7 +234,8 @@ export async function saveExistingUnrenamedProfileV1(input: ProfileSaveInputV1, 
 
 /** UI and automation mutate the same opened entity inventory; persistence stays transport-owned. */
 export function createProfileOperations(ports: ProfileOperationsPorts) {
-  const invalid = (reason: Extract<ProfileOperationResult, { status: 'invalid' }>['reason'], id?: string): ProfileOperationResult =>
+  type InvalidResult = Extract<ProfileOperationResult, { status: 'invalid' }>;
+  const invalid = (reason: InvalidResult['reason'], id?: string): InvalidResult =>
     ({ status: 'invalid', reason, ...(id ? { id } : {}) });
   const rowInventory = () => {
     const catalog = ports.readCatalog();
