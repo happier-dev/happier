@@ -370,7 +370,9 @@ describe('Provider default preference Action at its Account Settings boundary', 
     vi.spyOn(axios, 'get').mockImplementation(async input => {
       expect(new URL(String(input)).origin).toBe(serverUrl);
       const path = new URL(String(input)).pathname;
-      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return {
+        status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }),
+      };
       if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: { untouched: true } }, version: 7 } };
       if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
       throw new Error(`Unexpected preference read: ${path}`);

@@ -464,7 +464,9 @@ describe('runtime Provider connection composition', () => {
     expect(rowReads()).toBe(0);
     mockProviderCatalogReadHttp(catalog);
     await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
-    await expect(describe()).resolves.toMatchObject({ status: 'success', connections: [] });
+    await expect(describe()).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_connection_not_found', connectionId: connection.id },
+    });
     expect(rowReads()).toBe(1);
   });
 
