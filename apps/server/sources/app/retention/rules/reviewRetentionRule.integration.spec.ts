@@ -2,19 +2,25 @@ import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema,
-    ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+    openReviewArtifactV1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, ReviewGetHttpResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readHomeConfigEnv, setHomeSettings } from '@/app/home/settings/homeSettings';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { runRetentionDryRun } from '@/app/retention/runtime/runRetentionDryRun';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
 import { createRetentionRuleRegistry } from '@/app/retention/runtime/retentionRuleRegistry';
+import { registerReviewReadRoutes } from '@/app/reviews/readRoutes';
 import { db } from '@/storage/db';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const now = new Date('2026-11-17T12:00:00Z');
 const old = new Date('2026-01-01T00:00:00Z');
@@ -52,7 +58,7 @@ async function seedReview(accountId: string, finishedAt: Date | null, runId?: st
 describe('Review retention through the shared sweep and Artifact deletion', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-review-retention-', initEncrypt: true });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-review-retention-', initAuth: true, initEncrypt: true });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => {
@@ -116,7 +122,7 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
             .map(row => row.accountId).sort()).toEqual([owner.id, viewer.id].sort());
     });
 
-    it('keeps Review history after Run expiry until the Home owner chooses its retention boundary', async () => {
+    it('cold-opens retained Review history after Run expiry until the Home owner chooses its retention boundary', async () => {
         const owner = await db.account.create({ data: {
             encryptionMode: 'plain', automationRunRetention: 'thirtyDays', homeRole: 'owner', status: 'active',
         } });
@@ -150,6 +156,29 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
         expect(await db.artifact.findUnique({ where: { id: review.id } })).toEqual(review);
         expect(await db.reviewMetadata.findUnique({ where: { artifactId: review.id } })).not.toBeNull();
 
+        const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+        const read = {
+            method: 'POST' as const,
+            url: `${homeDomainActionPathForMethod('review.get', 'POST')}?${REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1}=true`,
+            headers: { authorization: `Bearer ${token}` },
+            payload: { reviewId: review.id },
+        };
+        await withAuthenticatedTestApp(registerReviewReadRoutes, async app => {
+            const response = await app.inject(read);
+            expect(response.statusCode).toBe(200);
+            const { contentArtifact } = ReviewGetHttpResponseV1Schema.parse(response.json());
+            if (!contentArtifact) throw new Error('Review get omitted its retained body');
+            expect(contentArtifact.encryptionMode).toBe('plain');
+            const artifact = openReviewArtifactV1({
+                artifactId: contentArtifact.id,
+                header: ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(contentArtifact.header)),
+                body: ArtifactBodyEnvelopeV1Schema.parse(decodePlainArtifactStoredContent(contentArtifact.body)).body,
+            });
+            expect(artifact).toMatchObject({ reviewId: review.id, title: 'Retained Review', rounds: [{
+                ordinal: 1, state: 'completed', runs: [{ kind: 'workflow', runId: run.id }],
+            }] });
+        }, { authentication: 'real' });
+
         const selected = await setHomeSettings({
             actorAccountId: owner.id,
             write: { expectedRevision: 0, values: {
@@ -170,6 +199,11 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
         expect(swept.byRule.reviews).toBe(1);
         expect(await db.artifact.findUnique({ where: { id: review.id } })).toBeNull();
         expect(await db.reviewMetadata.findUnique({ where: { artifactId: review.id } })).toBeNull();
+        await withAuthenticatedTestApp(registerReviewReadRoutes, async app => {
+            const response = await app.inject(read);
+            expect(response.statusCode).toBe(404);
+            expect(response.json()).toEqual({ error: 'review_not_found' });
+        }, { authentication: 'real' });
     });
 
     it('preserves a Review whose new round starts after candidate selection and before retirement', async () => {
