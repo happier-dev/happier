@@ -16,7 +16,7 @@ import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionI
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 
 export type ApprovalExecutor =
   | Readonly<{ kind: 'app'; placement: ActionExecutionPlacement }>
@@ -115,6 +115,14 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
       || isManagedRetainedControlInvocation(actionId, input.data)
       || isMachinePresetFiniteOperationActionIdV1(actionId))
     && origin.target?.kind === 'machine') return { kind: 'daemon', machineId: origin.target.machineId };
+  const signedOrigin = origin.externalActionExecutionAuthorization?.binding;
+  if (actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && origin.caller.kind === 'session'
+    && signedOrigin && 'authentication' in signedOrigin && signedOrigin.sessionActionOrigin
+    && signedOrigin.actionId === actionId) {
+    // The approval returns to the daemon admitted to execute this Run Now.
+    // The Session source stays separate for custody and result delivery.
+    return { kind: 'daemon', machineId: signedOrigin.machineId };
+  }
   if (placement === 'account' && origin.target?.kind === 'machine') {
     // Trigger admission opens the exact contributed declaration on the
     // reviewed Machine, including the private subject-kind contract.

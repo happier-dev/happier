@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { projectApprovalRequestForPublicRead } from '../actions/actionApprovalPresentation.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, resolveApprovalRequestAppExecutionPlacement } from './approvalRequestV1.js';
@@ -414,6 +415,34 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse({ ...targeted,
       actionArgs: { ...input, patch: { deployerMode: 'managers' } },
     }))).toEqual({ kind: 'app', placement: 'account' });
+  });
+
+  it('replays a signed Agent Run Now on the original executor, apart from the requesting Session host', () => {
+    const actionId = WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID;
+    const input = { automationId: 'automation', idempotencyKey: 'occurrence' };
+    const request = requestFor(actionId, input, 'agent');
+    const caller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
+    const target = { kind: 'machine' as const, machineId: 'original-executor' };
+    const origin = {
+      ...request.executionOriginV1, caller, target, machineId: target.machineId,
+      serverIdentityId: 'stable-home', requesterSessionMachineId: 'session-host', callerPermissionMode: null,
+      sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn', via: 'action' },
+    };
+    const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: {
+      ...origin, externalActionInputSignature: 'a'.repeat(86),
+      externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
+        accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'stable-home', machineId: target.machineId, custodianAccountId: 'account',
+        installationId: 'executor-installation', actionId, requestId: 'request',
+        requestEnvelopeDigest: 'a'.repeat(43), target,
+        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'request' },
+        sessionActionSource: { machineId: 'session-host', installationId: 'source-installation' },
+      } },
+    } });
+    const unsigned = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: origin });
+    expect(resolveApprovalExecutor(unsigned)).toEqual({ kind: 'app', placement: 'account' });
+    expect(resolveApprovalExecutor(requestFor(actionId, input, 'ui'))).toEqual({ kind: 'app', placement: 'account' });
+    expect(resolveApprovalExecutor(signed)).toEqual({ kind: 'daemon', machineId: target.machineId });
   });
 
   it('retains signed API-token Account replay on its originating host after public projection', () => {
