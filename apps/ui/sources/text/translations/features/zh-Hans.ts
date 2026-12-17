@@ -20357,6 +20357,7 @@ const voiceReadinessTranslations = { 'zh-Hans': defineVoiceReadinessTranslation(
     settings_missing_required_setting: ({ service }) => `完成 ${service} 的设置即可开始。`,
     provider_mode_unknown: '请为此提供商选择受支持的模式。',
     server_feature_disabled: '服务器已禁用此语音提供商。',
+    hosted_voice_unconfigured: "此服务器尚未配置 Happier Voice。",
     server_feature_installing: '服务器正在准备语音支持。',
     server_feature_incompatible: '服务器与此语音提供商不兼容。',
     server_feature_unknown: '无法检查服务器是否支持此语音提供商。',

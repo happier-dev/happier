@@ -20417,6 +20417,7 @@ const voiceReadinessTranslations = { ja: defineVoiceReadinessTranslation({
     settings_missing_required_setting: ({ service }) => `${service}の設定を完了して開始してください。`,
     provider_mode_unknown: 'このプロバイダーが対応しているモードを選択してください。',
     server_feature_disabled: 'サーバーでこの音声プロバイダーが無効になっています。',
+    hosted_voice_unconfigured: "このサーバーでは Happier Voice が設定されていません。",
     server_feature_installing: 'サーバーで音声機能のサポートを準備しています。',
     server_feature_incompatible: 'サーバーはこの音声プロバイダーに対応していません。',
     server_feature_unknown: 'サーバーがこの音声プロバイダーに対応しているか確認できませんでした。',

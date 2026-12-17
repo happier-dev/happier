@@ -20520,6 +20520,7 @@ const voiceReadinessTranslations = { ru: defineVoiceReadinessTranslation({
     settings_missing_required_setting: ({ service }) => `Завершите настройку ${service}, чтобы начать.`,
     provider_mode_unknown: 'Выберите поддерживаемый режим для этого провайдера.',
     server_feature_disabled: 'Сервер отключил этого голосового провайдера.',
+    hosted_voice_unconfigured: "Happier Voice не настроен на этом сервере.",
     server_feature_installing: 'Сервер подготавливает поддержку голосового режима.',
     server_feature_incompatible: 'Сервер несовместим с этим голосовым провайдером.',
     server_feature_unknown: 'Не удалось проверить поддержку этого голосового провайдера сервером.',

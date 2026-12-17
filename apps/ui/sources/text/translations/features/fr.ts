@@ -20557,6 +20557,7 @@ const voiceReadinessTranslations = { fr: defineVoiceReadinessTranslation({
     settings_missing_required_setting: ({ service }) => `Termine la configuration de ${service} pour commencer.`,
     provider_mode_unknown: 'Choisis un mode pris en charge pour ce provider.',
     server_feature_disabled: 'Ce provider Voice est désactivé par le serveur.',
+    hosted_voice_unconfigured: "Happier Voice n’est pas configuré sur ce serveur.",
     server_feature_installing: 'La prise en charge de Voice est en cours de préparation par le serveur.',
     server_feature_incompatible: 'Le serveur est incompatible avec ce provider Voice.',
     server_feature_unknown: 'La prise en charge de ce provider Voice par le serveur n’a pas pu être vérifiée.',

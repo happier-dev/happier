@@ -20151,6 +20151,7 @@ const voiceReadinessTranslations = { de: defineVoiceReadinessTranslation({
     settings_missing_required_setting: ({ service }) => `Richte ${service} fertig ein, um zu starten.`,
     provider_mode_unknown: 'Wähl einen unterstützten Modus für diesen Provider.',
     server_feature_disabled: 'Dieser Voice-Provider ist vom Server deaktiviert.',
+    hosted_voice_unconfigured: "Happier Voice ist auf diesem Server nicht konfiguriert.",
     server_feature_installing: 'Der Server bereitet die Voice-Unterstützung gerade vor.',
     server_feature_incompatible: 'Der Server ist mit diesem Voice-Provider nicht kompatibel.',
     server_feature_unknown: 'Die Server-Unterstützung für diesen Voice-Provider ließ sich nicht prüfen.',

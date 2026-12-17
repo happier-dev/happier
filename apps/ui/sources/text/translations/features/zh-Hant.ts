@@ -20377,6 +20377,7 @@ const voiceReadinessTranslations = { 'zh-Hant': defineVoiceReadinessTranslation(
     settings_missing_required_setting: ({ service }) => `完成 ${service} 的設定即可開始。`,
     provider_mode_unknown: '請為此提供者選擇支援的模式。',
     server_feature_disabled: '伺服器已停用此語音提供者。',
+    hosted_voice_unconfigured: "此伺服器尚未設定 Happier Voice。",
     server_feature_installing: '伺服器正在準備語音支援。',
     server_feature_incompatible: '伺服器與此語音提供者不相容。',
     server_feature_unknown: '無法檢查伺服器是否支援此語音提供者。',
