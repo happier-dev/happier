@@ -10,6 +10,7 @@ import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { READ_ONLY_APPROVAL_PROFILE_ID, resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { GITHUB_CI_ACTION_IDS_V1 } from '../../../../../../packages/plugins/scm-github/src/actions/actionIds';
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import { buildActionSettingsContributedActions, buildActionSettingsEntries } from './buildActionSettingsEntries';
 
@@ -48,10 +49,8 @@ describe('buildActionSettingsEntries', () => {
     it('preserves declared confirmation defaults from daemon projection through settings, including explicit Ask', async () => {
         const { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
         const { getActionTargetApprovalPolicy } = await import('./actionSettingsTargetApproval');
-        const declaration = githubManifest.contributes.actions?.find(action => action.confirmationWhen
-            && typeof action.confirmationWhen === 'object'
-            && 'presentUserUi' in action.confirmationWhen && action.confirmationWhen.presentUserUi === false);
-        if (!declaration) throw new Error('Missing GitHub present-user Action');
+        const declaration = githubManifest.contributes.actions?.find(action => action.id === GITHUB_CI_ACTION_IDS_V1.cancelRun);
+        if (!declaration) throw new Error('Missing GitHub run cancellation Action');
         const { hostAccess, connectedAccountPurposeBindings, inputSchema, resultSchema, ...projectedDeclaration } = declaration;
         const pluginId = githubManifest.id;
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
@@ -121,8 +120,8 @@ describe('buildActionSettingsEntries', () => {
         });
         // Custody (`approval.result`) is not confirmation. Commit 02102e614e1 and
         // docs/actions.md separate own-UI automation approval from native confirmation.
-        // Discard's HEAD/mixed native review remains covered by actionApprovalPolicy.test.ts;
-        // Settings reports the automation default, which stays Ask for Agent/MCP.
+        // The Settings summary includes Discard's default native review. The automation
+        // policy query still reports Direct for the person's own UI.
         const defaults = [
             ['workspace.tabs.open', false, false],
             ['file.view.get', false, false],
@@ -133,7 +132,7 @@ describe('buildActionSettingsEntries', () => {
             ['daemon.filesystem.writeFile', false, true],
             ['daemon.filesystem.rename', false, true],
             ['daemon.filesystem.readFile', false, false],
-            ['scm.change.discard', false, true],
+            ['scm.change.discard', false, true, true],
             ['scm.diffSummary.reviewed.mark', false, false],
             ['scm.diffSummary.reviewed.unmark', false, false],
             ['scm.file.read', false, false],
@@ -157,7 +156,7 @@ describe('buildActionSettingsEntries', () => {
             ['workspace.files.replace', false, true],
             ['scm.blame.get', false, false],
         ] as const;
-        for (const [id, uiApproval, automationApproval] of defaults) {
+        for (const [id, uiApproval, automationApproval, uiReview = uiApproval] of defaults) {
             const entry = entries.find((candidate) => candidate.actionId === id);
             expect.soft(entry?.kind, id).toBe('host');
             if (!entry) continue;
@@ -175,7 +174,7 @@ describe('buildActionSettingsEntries', () => {
                 }), `${id}/${surface}`).toBe(surface === 'ui' ? uiApproval : automationApproval);
             }
             expect.soft(resolveActionSettingsEntryStatusSummary({ settings, actionId, targets: audienceTargets }).audiences, id).toEqual([
-                { audience: 'human', allowedCount: uiApproval ? 0 : 1, askFirstCount: uiApproval ? 1 : 0, offCount: 0 },
+                { audience: 'human', allowedCount: uiReview ? 0 : 1, askFirstCount: uiReview ? 1 : 0, offCount: 0 },
                 { audience: 'agent', allowedCount: automationApproval ? 0 : 1, askFirstCount: automationApproval ? 1 : 0, offCount: 0 },
                 { audience: 'integration', allowedCount: automationApproval ? 0 : 1, askFirstCount: automationApproval ? 1 : 0, offCount: 0 },
             ]);
@@ -188,10 +187,10 @@ describe('buildActionSettingsEntries', () => {
         const { resolveActionSettingsEntryStatusSummary } = await import('./resolveActionSettingsEntryStatusSummary');
         const { applyActionSettingsTargetControlState, resolveActionSettingsTargetControlState } = await import('./actionSettingsTargets');
         const pluginId = githubManifest.id;
-        for (const localId of [
-            'github/pull-request/merge',
-            'github/pull-request/close',
-            'github/pull-request/mark-ready',
+        for (const [localId, uiReview] of [
+            ['github/pull-request/merge', true],
+            ['github/pull-request/close', false],
+            ['github/pull-request/mark-ready', true],
         ] as const) {
             const declaration = githubManifest.contributes.actions?.find((action) => action.id === localId);
             if (!declaration) throw new Error(`GitHub Action ${localId} is not declared`);
@@ -217,17 +216,17 @@ describe('buildActionSettingsEntries', () => {
             const entry = entries.find((candidate) => candidate.actionId === actionId);
             if (!entry) throw new Error('GitHub Action was not projected');
             expect(resolveActionSettingsEntryStatusSummary({ settings, actionId, targets: entry.targets })).toEqual({
-                allowedCount: 1, askFirstCount: 5, offCount: 1, unavailableCount: 0,
+                allowedCount: uiReview ? 1 : 2, askFirstCount: uiReview ? 5 : 4, offCount: 1, unavailableCount: 0,
                 danger: dangerLevel === 'destructive' ? 'destructive' : 'external',
                 audiences: [
-                    { audience: 'human', allowedCount: 0, askFirstCount: 1, offCount: 0 },
+                    { audience: 'human', allowedCount: uiReview ? 0 : 1, askFirstCount: uiReview ? 1 : 0, offCount: 0 },
                     { audience: 'agent', allowedCount: 0, askFirstCount: 1, offCount: 0 },
                     { audience: 'integration', allowedCount: 1, askFirstCount: 3, offCount: 1 },
                 ],
             });
             for (const target of entry.targets) {
                 const input = { actionId, targetId: target.id, target: target.definition };
-                const required = target.id !== 'plugin';
+                const required = target.id === 'contextual_ui' ? uiReview : target.id !== 'plugin';
                 const foreign = target.id === 'foreign_session_html';
                 expect(resolveActionSettingsTargetControlState({ ...input, settings })).toMatchObject({
                     kind: 'approval', value: foreign ? 'off' : 'default', approvalRequiredByPolicy: required,
