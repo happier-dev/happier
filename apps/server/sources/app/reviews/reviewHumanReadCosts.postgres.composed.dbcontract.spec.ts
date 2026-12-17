@@ -95,14 +95,34 @@ it('batches human reviewer admission and writes while reusing mutation round fac
                 { principal: { kind: 'group' as const, ...team }, required: false },
             ])];
         const queries: { model?: string; action: string }[] = [];
-        const mutate = async (tail: string, payload: unknown) => {
+        const costs: Array<{ operation: string; artifactAdmissionReads: number; audienceReads: number; audienceRows: number; statements: number }> = [];
+        const mutate = async (label: string, tail: 'reviewers' | 'verdicts', payload: unknown) => {
             statements.length = 0;
             queries.length = 0;
             const metadataReads: string[] = [];
-            const restore = observePrismaRequests(db, { before: query => {
-                queries.push({ model: query.model, action: query.action });
-                if (query.model === 'ReviewMetadata') metadataReads.push(query.action);
-            } });
+            let artifactAdmissionReads = 0;
+            let audienceReads = 0;
+            let audienceRows = 0;
+            const restore = observePrismaRequests(db, {
+                before: query => {
+                    queries.push({ model: query.model, action: query.action });
+                    if (query.model === 'ReviewMetadata') metadataReads.push(query.action);
+                },
+                after: ({ model, action, args: rawArgs }, result) => {
+                    if (model !== 'Artifact' || action !== 'findMany') return;
+                    const args = rawArgs as Prisma.ArtifactFindManyArgs;
+                    const id = args.where?.id;
+                    if (!id || typeof id === 'string' || !Array.isArray(id.in) || !id.in.includes(reviewId)) return;
+                    const grants = args.select?.grants;
+                    if (!grants || typeof grants !== 'object') return;
+                    if (grants.where) {
+                        artifactAdmissionReads++;
+                    } else {
+                        audienceReads++;
+                        audienceRows += Array.isArray(result) ? result.length : 0;
+                    }
+                },
+            });
             try {
                 const response = await fetch(`${origin}/v1/reviews/${reviewId}/${tail}`, { method: 'POST',
                     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
@@ -111,10 +131,17 @@ it('batches human reviewer admission and writes while reusing mutation round fac
                 const result = ReviewHumanStateV1Schema.parse(body);
                 // Admission reads existence + currentRoundOrdinal once; mutations reuse that admitted round.
                 expect(metadataReads).toHaveLength(1);
+                const reads = { artifactAdmissionReads, audienceReads, audienceRows };
+                expect.soft(reads, label).toEqual({ artifactAdmissionReads: 1, audienceReads: 1, audienceRows: 1 });
+                costs.push({ operation: label, ...reads, statements: statements.length });
                 return result;
             } finally { restore(); }
         };
-        const admitted = await mutate('reviewers', { roundOrdinal: 1, reviewers });
+        const readCursor = async () => (await db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: owner.id, kind: 'artifact', entityId: reviewId } },
+            select: { cursor: true },
+        })).cursor;
+        const admitted = await mutate('request reviewers', 'reviewers', { roundOrdinal: 1, reviewers });
         expect(admitted.requests).toHaveLength(1 + size * 2);
         const sqlFor = (verb: string, table: string) => statements.filter(query => new RegExp(`^\\s*(?:${verb}).*["\\x60]${table}["\\x60]`, 's').test(query));
         expect(queries.filter(query => query.model === 'TeamMembership' && query.action === 'findMany')).toHaveLength(1);
@@ -125,15 +152,35 @@ it('batches human reviewer admission and writes while reusing mutation round fac
         for (const row of stored) expect(row.eligibleAccounts.map(account => account.accountId)).toEqual([
             row.principalKey.startsWith('account:') ? owner.id : eligible.id,
         ]);
-        const changed = await mutate('reviewers', { roundOrdinal: 1,
-            reviewers: reviewers.map(reviewer => ({ ...reviewer, required: !reviewer.required })) });
+        const changedReviewers = reviewers.map(reviewer => ({ ...reviewer, required: !reviewer.required }));
+        const cursorBeforeRosterChange = await readCursor();
+        const changed = await mutate('change reviewer roster', 'reviewers', { roundOrdinal: 1, reviewers: changedReviewers });
         expect(changed.requests.every(row => row.required === !admitted.requests.find(previous => previous.id === row.id)!.required)).toBe(true);
         expect(sqlFor('UPDATE', 'ReviewRequestedReviewer')).toHaveLength(2);
-        const verdict = await mutate('verdicts', { roundOrdinal: 1, verdict: 'approve' });
-        expect(verdict.verdicts).toMatchObject([{ accountId: owner.id, revision: 1, verdict: 'approve' }]);
-        expect((await mutate('verdicts', { roundOrdinal: 1, verdict: 'approve' })).verdicts).toEqual(verdict.verdicts);
+        const cursorAfterRosterChange = await readCursor();
+        expect(cursorAfterRosterChange).toBeGreaterThan(cursorBeforeRosterChange);
+        expect((await mutate('retry identical roster', 'reviewers', { roundOrdinal: 1, reviewers: changedReviewers })).requests).toEqual(changed.requests);
+        expect(sqlFor('INSERT|UPDATE', 'ReviewRequestedReviewer')).toHaveLength(0);
+        expect(await readCursor()).toBe(cursorAfterRosterChange);
+
+        const content = { t: 'plain', v: ReviewVerdictContentV1Schema.parse({
+            reviewId, roundOrdinal: 1, accountId: owner.id, revision: 1, body: 'The current Review is ready.',
+        }) };
+        const verdict = await mutate('submit verdict', 'verdicts', { roundOrdinal: 1, verdict: 'approve', content });
+        expect(verdict.requests).toEqual(changed.requests);
+        expect(verdict.requests.every(row => row.needsAccess === (row.principal.kind !== 'account'))).toBe(true);
+        expect(verdict.verdicts).toMatchObject([{ accountId: owner.id, revision: 1, verdict: 'approve', content }]);
+        const cursorAfterVerdict = await readCursor();
+        expect(cursorAfterVerdict).toBeGreaterThan(cursorAfterRosterChange);
+        expect((await mutate('retry identical verdict', 'verdicts', { roundOrdinal: 1, verdict: 'approve' })).verdicts).toEqual(verdict.verdicts);
         expect(sqlFor('INSERT|UPDATE', 'ReviewVerdict')).toHaveLength(0);
-        console.info(`[review-human-mutation] reviewers=${reviewers.length} membershipReads=2 admissionInserts=2 requiredUpdates=2 metadataReads=1`);
+        expect(await readCursor()).toBe(cursorAfterVerdict);
+
+        const emptied = await mutate('remove last requested reviewers', 'reviewers', { roundOrdinal: 1, reviewers: [] });
+        expect(emptied.requests).toEqual([]);
+        expect(emptied.verdicts).toEqual(verdict.verdicts);
+        expect(await readCursor()).toBeGreaterThan(cursorAfterVerdict);
+        console.info('[review-human-pg-audience-cost]', JSON.stringify({ reviewers: reviewers.length, requests: costs }));
     }
 });
 

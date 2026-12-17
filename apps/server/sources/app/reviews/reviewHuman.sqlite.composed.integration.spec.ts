@@ -16,6 +16,8 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -417,14 +419,30 @@ describe('Review requested-person HTTP flow', () => {
             const post = (accountId: string, tail: string, payload: unknown, extra: Record<string, string> = {}) => app.inject({
                 method: 'POST', url: `/v1/reviews/${reviewId}/${tail}`, headers: { ...headers(accountId), ...extra }, payload });
             const changes = () => db.accountChange.findMany({ where: { kind: 'artifact', entityId: reviewId }, orderBy: { accountId: 'asc' } });
+            const measureAudience = async <T>(effect: () => Promise<T>) => {
+                let audienceReads = 0;
+                let artifactRows = 0;
+                const stop = observePrismaRequests(db, { after: ({ model, action, args }, result) => {
+                    if (model !== 'Artifact' || action !== 'findMany' || !args || typeof args !== 'object') return;
+                    const select: unknown = Reflect.get(args, 'select');
+                    if (!select || typeof select !== 'object') return;
+                    const grants: unknown = Reflect.get(select, 'grants');
+                    if (!grants || typeof grants !== 'object' || Reflect.has(grants, 'where')) return;
+                    audienceReads++;
+                    artifactRows += Array.isArray(result) ? result.length : 0;
+                } });
+                const measured = await captureSqlTelemetry(effect).finally(stop);
+                return { response: measured.result, cost: { audienceReads, artifactRows, statements: measured.summary?.sqlCount } };
+            };
             const beforeRequest = await changes();
             // These Accounts have no friendship with the editor. A request does not create a new share.
-            const requested = await post(editor.id, 'reviewers', reviewers);
+            const { response: requested, cost: reviewerWrite } = await measureAudience(() => post(editor.id, 'reviewers', reviewers));
             expect(requested.statusCode).toBe(200);
             const requestedChanges = await changes();
             expect(requestedChanges).not.toEqual(beforeRequest);
             expect(requestedChanges.map(row => row.accountId).sort()).toEqual([owner.id, person.id, editor.id].sort());
-            const identicalRequest = await post(editor.id, 'reviewers', { ...reviewers, reviewers: [...reviewers.reviewers].reverse() });
+            const { response: identicalRequest, cost: reviewerReplay } = await measureAudience(() =>
+                post(editor.id, 'reviewers', { ...reviewers, reviewers: [...reviewers.reviewers].reverse() }));
             expect(identicalRequest.json().requests).toEqual(requested.json().requests);
             expect(await changes()).toEqual(requestedChanges);
             expect(requested.json().requests).toEqual([
@@ -449,7 +467,9 @@ describe('Review requested-person HTTP flow', () => {
             expect((await post(owner.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' })).json())
                 .toMatchObject({ error: 'review_reviewer_not_requested' });
             expect((await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve', accountId: outsider.id })).statusCode).toBe(400);
-            const submitted = await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' });
+            const { response: submitted, cost: verdictWrite } = await measureAudience(() => post(person.id, 'verdicts', {
+                roundOrdinal: 1, verdict: 'approve',
+            }));
             expect(submitted.statusCode).toBe(200);
             expect(submitted.json().requests).toEqual(requested.json().requests);
             expect(submitted.json()).toMatchObject({ verdicts: [{ accountId: person.id, roundOrdinal: 1, verdict: 'approve', revision: 1 }],
@@ -457,9 +477,17 @@ describe('Review requested-person HTTP flow', () => {
             expect((await listFor(person.id)).json().items[0].needsYou).toMatchObject({ needsYou: false, requestedVerdict: false });
             const submittedChanges = await changes();
             expect(submittedChanges).not.toEqual(requestedChanges);
-            const replay = await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' });
+            const { response: replay, cost: verdictReplay } = await measureAudience(() => post(person.id, 'verdicts', {
+                roundOrdinal: 1, verdict: 'approve',
+            }));
             expect(replay.json().verdicts[0].revision).toBe(1);
             expect(await changes()).toEqual(submittedChanges);
+            expect(submittedChanges.map(row => row.accountId).sort()).toEqual([owner.id, person.id, editor.id].sort());
+            console.info('[review-human-audience-cost]', JSON.stringify({ reviewerWrite, reviewerReplay, verdictWrite, verdictReplay }));
+            expect(reviewerReplay.audienceReads).toBeGreaterThan(0);
+            expect(verdictReplay.audienceReads).toBeGreaterThan(0);
+            expect(reviewerWrite.audienceReads, 'publishing a reviewer change shares the response audience read').toBe(reviewerReplay.audienceReads);
+            expect(verdictWrite.audienceReads, 'publishing a verdict shares the response audience read').toBe(verdictReplay.audienceReads);
             expect((await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve', expectedRevision: 1,
                 content: { t: 'encrypted', c: 'ciphertext-for-a-plain-review' } })).json())
                 .toMatchObject({ error: 'review_verdict_encryption_mode_mismatch' });

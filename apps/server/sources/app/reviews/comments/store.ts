@@ -784,11 +784,12 @@ async function recordAppearanceInTx(tx: Tx, appearance: ReviewCommentAppearanceV
 export async function publishReviewChangeInTx(tx: Tx, input: Readonly<{
     reviewId: string;
     commentChanges?: ReviewCommentChangesHintV1['changes'];
-}>): Promise<void> {
+}>): Promise<readonly string[]> {
     const accountIds = await resolveArtifactAudienceInTx(tx, input.reviewId);
     await markAccountsChanged(tx, { accountIds, kind: 'artifact', entityId: input.reviewId,
         hint: { artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
             ...(input.commentChanges ? { reviewComments: { v: 1, changes: input.commentChanges } } : {}) } });
+    return accountIds;
 }
 
 type ReviewCommentChangeComment = Pick<ReviewCommentStructuralV1, 'id' | 'reviewId' | 'serverRevision' | 'state' | 'reviewTriageStatus'>;

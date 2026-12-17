@@ -15,7 +15,7 @@ import { readAdmittedReviewCountsInTx } from './reviewListService';
 import type { Tx } from '@/storage/inTx';
 import type { ReviewReviewersSetInputV1, ReviewVerdictSubmitInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
+import { resolveArtifactAudienceInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { publishReviewChangeInTx } from './comments/store';
 import { prismaRuntime } from '@/storage/prisma';
@@ -339,7 +339,9 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
     }
     const inserted = added.length ? await admitReviewRequestedReviewersInTx(tx, { reviewId: input.access.reviewId,
         roundOrdinal: input.request.roundOrdinal, reviewers: added }) : [];
-    if (removed.length || added.length || changed.length) await publishReviewChangeInTx(tx, { reviewId: input.access.reviewId });
+    const publishedAudience = removed.length || added.length || changed.length
+        ? await publishReviewChangeInTx(tx, { reviewId: input.access.reviewId })
+        : undefined;
     const removedIds = new Set(removed.map(row => row.id));
     const nextRequestRows = [
         ...previous.filter(row => !removedIds.has(row.id)).map(row => ({
@@ -351,15 +353,15 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
         })),
         ...inserted,
     ];
-    const audiences = nextRequestRows.length === 0
-        ? new Map<string, readonly string[]>()
-        : await resolveArtifactAudiencesInTx(tx, [input.access.reviewId]);
+    const audience = nextRequestRows.length === 0
+        ? []
+        : publishedAudience ?? await resolveArtifactAudienceInTx(tx, input.access.reviewId);
     const rows = projectHumanRows({
         actorAccountId: input.actorAccountId,
         access: input.access,
         currentRoundOrdinal: current.currentRoundOrdinal,
         pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0,
-        audience: new Set(audiences.get(input.access.reviewId) ?? []),
+        audience: new Set(audience),
         requestRows: nextRequestRows,
         verdictRows,
     });
@@ -409,6 +411,7 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
         }
     }
     let nextVerdictRows = verdictRows;
+    let publishedAudience: readonly string[] | undefined;
     // An identical prose-free retry preserves the existing prose and its revision binding.
     // A different verdict without prose replaces it; old ciphertext cannot bind to the new revision.
     if (!(previous?.verdict === input.request.verdict && content === undefined)) {
@@ -418,19 +421,19 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
             update: { verdict: input.request.verdict, content: content ?? prismaRuntime.DbNull, revision: revision + 1 },
             select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
         });
-        await publishReviewChangeInTx(tx, { reviewId: input.request.reviewId });
+        publishedAudience = await publishReviewChangeInTx(tx, { reviewId: input.request.reviewId });
         const replaced = verdictRows.filter(row => !(row.roundOrdinal === saved.roundOrdinal && row.accountId === saved.accountId));
         replaced.push(saved);
         replaced.sort((left, right) => left.roundOrdinal - right.roundOrdinal || left.accountId.localeCompare(right.accountId));
         nextVerdictRows = replaced;
     }
-    const audiences = await resolveArtifactAudiencesInTx(tx, [input.access.reviewId]);
+    const audience = publishedAudience ?? await resolveArtifactAudienceInTx(tx, input.request.reviewId);
     const rows = projectHumanRows({
         actorAccountId: input.actorAccountId,
         access: input.access,
         currentRoundOrdinal: metadata.currentRoundOrdinal,
         pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0,
-        audience: new Set(audiences.get(input.access.reviewId) ?? []),
+        audience: new Set(audience),
         requestRows,
         verdictRows: nextVerdictRows,
     });
