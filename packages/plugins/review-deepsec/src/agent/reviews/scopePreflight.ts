@@ -1,3 +1,4 @@
+import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { ReviewScmScopeV1 } from '@happier-dev/plugin-sdk/reviews';
 import { isPluginActionApprovalRequestCreated, type ActionsService,
   type ActionApprovalRequestCreatedResult, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
@@ -40,7 +41,8 @@ export async function preflightDeepSecReviewScope(params: Readonly<{
       // Facts omit working-copy status. Committed captures need the full tracked-change inventory.
       ...(workingTree ? { detail: 'facts' } : {}),
     }, { signal: params.signal });
-  } catch {
+  } catch (error) {
+    if (isPluginError(error)) throw error;
     throw unavailable();
   } finally {
     params.signal.throwIfAborted();

@@ -187,8 +187,9 @@ async function resolveSelectedScopePaths(params: Readonly<{
       }, { signal: params.signal });
       if (params.signal.aborted) throw params.signal.reason;
       if (stat.kind !== 'file') return selectedScopeUnavailable(selectedPath);
-    } catch {
+    } catch (error) {
       if (params.signal.aborted) throw params.signal.reason;
+      if (isPluginError(error)) throw error;
       // The host's scoped filesystem service resolves real paths before its
       // containment check, so this also refuses symlink escapes without a
       // plugin-owned filesystem policy.

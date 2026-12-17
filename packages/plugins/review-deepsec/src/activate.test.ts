@@ -12,9 +12,7 @@ import type {
   PluginExecSpawnRequest,
   PluginProcessResult,
   ResolvedSystemTool as PluginResolvedSystemTool } from '@happier-dev/plugin-sdk/exec';
-import type {
-  PluginServices,
-} from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ReviewFindingsV2Schema, ReviewScmScopeV1Schema } from '@happier-dev/plugin-sdk/reviews';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -325,6 +323,46 @@ describe('activate', () => {
       const events = await watchToTerminal(opened);
       expect(events.at(-1)?.kind).toBe('run-complete');
       expect(fixture.run.mock.calls.map(([request]) => request.args?.[0])).toEqual(['scan', 'process', 'export']);
+    } finally { await opened.dispose(); }
+  });
+
+  it.each(['scm', 'filesystem', 'untyped SCM'] as const)('retains the host %s refusal through native review preflight', async boundary => {
+    const failure = boundary === 'filesystem' ? new PluginError({
+      code: 'plugin_fs_permission_denied',
+      message: 'Filesystem operation failed',
+      retryable: false,
+    }) : new PluginError({
+      code: 'permission_denied',
+      message: 'The selected Role does not permit this read.',
+      details: { requestId: 'deepsec-preflight-request' },
+    });
+    const refuse = async (): Promise<never> => {
+      if (boundary === 'untyped SCM') throw new Error('Unclassified host checkout failure');
+      throw failure;
+    };
+    const fixture = createRuntimeContext(boundary === 'filesystem' ? { stat: refuse } : { scmSnapshot: refuse });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const scope = createSupportedScmReviewScope();
+    const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: {
+      ...scope,
+      ...(boundary === 'filesystem' ? {} : { comparison: {
+        id: 'captured-current',
+        source: { kind: 'workingTree', area: 'both' },
+        endpoints: { before: liveHead, after: 'captured-worktree' },
+      } }),
+    } }), fixture.context);
+    if (!opened) throw new Error('Expected DeepSec execution');
+    try {
+      const events = await watchToTerminal(opened);
+      const diagnostic = boundary === 'untyped SCM' ? {
+        code: 'deepsec_execution_failed',
+        message: 'DeepSec cannot read live SCM checkout facts for this captured comparison.',
+      } : {
+        code: failure.code, message: failure.message,
+        ...(failure.details === undefined ? {} : { details: failure.details }),
+      };
+      expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic });
+      expect(fixture.run).not.toHaveBeenCalled();
     } finally { await opened.dispose(); }
   });
 
