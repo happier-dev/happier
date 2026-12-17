@@ -318,18 +318,19 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             }
 
             expect(byName.has("action_execute")).toBe(true);
-            for (const actionId of [
-                COMMUNITY_INDEX_ACTION_IDS_V1.following,
-                COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead,
-                COMMUNITY_INDEX_ACTION_IDS_V1.use,
-                COMMUNITY_INDEX_ACTION_IDS_V1.like,
-                COMMUNITY_INDEX_ACTION_IDS_V1.follow,
-            ]) {
+            for (const [actionId, toolName] of [
+                [COMMUNITY_INDEX_ACTION_IDS_V1.following, "community_following_list"],
+                [COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, "store_listing_engagement_read"],
+                [COMMUNITY_INDEX_ACTION_IDS_V1.use, "store_use"],
+                [COMMUNITY_INDEX_ACTION_IDS_V1.like, "store_listing_like"],
+                [COMMUNITY_INDEX_ACTION_IDS_V1.follow, "store_creator_follow"],
+            ] as const) {
                 const spec = getActionSpec(actionId);
                 expect(isHomeDomainActionIdV1(actionId), actionId).toBe(true);
                 expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
                 expect(spec.surfaces.mcp, actionId).toBe(true);
-                expect(byName.has(spec.bindings?.mcpToolName ?? ""), actionId).toBe(true);
+                expect(spec.bindings?.mcpToolName, actionId).toBe(toolName);
+                expect(byName.has(toolName), `${toolName} in tools/list`).toBe(true);
             }
 
             const report = getActionSpec(COMMUNITY_INDEX_ACTION_IDS_V1.report);
