@@ -109,6 +109,11 @@ function sendAuthenticationFailure(reply: FastifyReply, error: string) {
     return reply.code(401).serializer(JSON.stringify).send({ error });
 }
 
+function sendAuthenticationForbidden(reply: FastifyReply, refusal: Readonly<Record<string, unknown>>) {
+    // Authentication owns this refusal too. A route's 403 schema describes only its own operation's refusals.
+    return reply.code(403).serializer(JSON.stringify).send(refusal);
+}
+
 function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: FastifyReply,
     authorizationRefusal?: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) {
     const configuredError = request.routeOptions?.config?.connectionAuthFailureError;
@@ -179,7 +184,7 @@ export function enableAuthentication(app: Fastify) {
             if (verification.status !== "verified" || !verification.principal.apiTokenPrincipal) return;
             stampApiTokenPrincipal(request, verification.principal.apiTokenPrincipal);
             if (await isApiTokenRequestOriginDenied(request)) {
-                await reply.code(403).send({ error: "credential_origin_denied" });
+                await sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
         })().then(() => done(), (err) => done(err as Error));
     });
@@ -235,7 +240,7 @@ export function enableAuthentication(app: Fastify) {
                     ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest
                     : request.routeOptions?.config?.restrictedAuthFailureError
                         ?? PRESENT_USER_REQUIRED_ERROR;
-                return reply.code(403).send({ error });
+                return sendAuthenticationForbidden(reply, { error });
             }
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;
@@ -305,7 +310,7 @@ export function enableAuthentication(app: Fastify) {
                     return reply.code(statusCode).serializer(JSON.stringify).send(payload);
                 }
                 return requesterVerification?.status === 'verified' || authorizationFailure?.errorCode === 'credential_scope_denied'
-                    ? reply.code(403).serializer(JSON.stringify).send({ error: 'credential_scope_denied', ...(authorizationRefusal ? { authorizationRefusal } : {}),
+                    ? sendAuthenticationForbidden(reply, { error: 'credential_scope_denied', ...(authorizationRefusal ? { authorizationRefusal } : {}),
                         ...(authorizationFailure?.details === undefined ? {} : { details: authorizationFailure.details }),
                         ...(authorizationFailure?.failureCause === undefined ? {} : { failureCause: authorizationFailure.failureCause }) })
                     : sendInvalidConnectionCredentialFailure(request, reply, authorizationRefusal, authorizationFailure);
@@ -384,7 +389,7 @@ export function enableAuthentication(app: Fastify) {
             const restrictedAdmission = await admitRestrictedMachineActionRoute(
                 installedPrincipal, verified, request, restrictedMachineSessionRoute,
             );
-            if (restrictedAdmission === false) return reply.code(403).send({ error: "credential_scope_denied" });
+            if (restrictedAdmission === false) return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
             if (restrictedAdmission !== true) request.restrictedMachineSessionAdmission = restrictedAdmission;
             // A sessionless broker open carries its exact verifier-owned admission.
             if (routeSessionIds === null && !verified.actionBrokerAdmission && !verified.quotaBrokerAdmission) {
@@ -394,11 +399,11 @@ export function enableAuthentication(app: Fastify) {
                 return refuseExecution();
             }
             if (verified.machineNpmProfileAdmission?.kind === 'denied') {
-                return reply.code(403).send({ ok: false, nativePurpose: 'machine_npm_profile_acquisition',
+                return sendAuthenticationForbidden(reply, { ok: false, nativePurpose: 'machine_npm_profile_acquisition',
                     code: verified.machineNpmProfileAdmission.code, requiredRole: 'manage' });
             }
             if (!isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
-                return reply.code(403).send({ error: 'credential_scope_denied' });
+                return sendAuthenticationForbidden(reply, { error: 'credential_scope_denied' });
             }
             if ('authentication' in verified.principal) {
                 request.userId = verified.principal.accountId;
@@ -413,7 +418,7 @@ export function enableAuthentication(app: Fastify) {
             request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority,
                 installedPrincipal ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
             if (await isApiTokenRequestOriginDenied(request)) {
-                return reply.code(403).send({ error: "credential_origin_denied" });
+                return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
             request.externalActionExecutionAuthorized = true;
             request.externalActionCurrentnessResponse = verified.currentnessResponse;
@@ -458,7 +463,7 @@ export function enableAuthentication(app: Fastify) {
             request.externalActionExecutionMachineId = verified.binding.machineId;
             request.externalActionExecutionCustodianAccountId = verified.binding.custodianAccountId;
             if (isRestrictedAuthTokenDeniedForRoute(request)) {
-                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+                return sendAuthenticationForbidden(reply, { error: PRESENT_USER_REQUIRED_ERROR });
             }
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;
@@ -509,7 +514,7 @@ export function enableAuthentication(app: Fastify) {
             }
             const fallback = eligibility.statusCode === 503 ? "upstream_error" : "not-eligible";
             if (eligibility.statusCode === 403 && eligibility.error === "provider-required") {
-                return reply.code(403).send({ error: "provider-required", provider: eligibility.provider });
+                return sendAuthenticationForbidden(reply, { error: "provider-required", provider: eligibility.provider });
             }
             if (eligibility.statusCode === 403 && eligibility.error === "account-disabled") {
                 return sendInvalidConnectionCredentialFailure(request, reply);
@@ -544,7 +549,7 @@ export function enableAuthentication(app: Fastify) {
         if (apiTokenPrincipal) {
             stampApiTokenPrincipal(request, apiTokenPrincipal);
             if (await isApiTokenRequestOriginDenied(request)) {
-                return reply.code(403).send({ error: "credential_origin_denied" });
+                return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
         } else if (principal.sessionRuntimePrincipal) {
             stampSessionRuntimePrincipal(
@@ -572,7 +577,7 @@ export function enableAuthentication(app: Fastify) {
                 : request.routeOptions?.config?.restrictedAuthFailureError
                     ?? PRESENT_USER_REQUIRED_ERROR;
             // Like the scope refusal above, this answer is the credential's, not the route's, so no route response schema applies.
-            return reply.code(403).serializer(JSON.stringify).send(error === "team_forbidden" && isLegacyHomeCredentialDeniedForRoute(request)
+            return sendAuthenticationForbidden(reply, error === "team_forbidden" && isLegacyHomeCredentialDeniedForRoute(request)
                 ? { error, details: TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 }
                 : { error });
         }
@@ -582,7 +587,7 @@ export function enableAuthentication(app: Fastify) {
             if (sessionAction && binding?.scope === "session") {
                 const sessionIds = readRestrictedCredentialRouteSessionIds(request, binding);
                 if (sessionIds === null) {
-                    return reply.code(403).send({ error: "credential_scope_denied" });
+                    return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
                 }
                 for (const sessionId of sessionIds) {
                     const grantInput = { principal: apiTokenPrincipal, sessionId, actionId: sessionAction };
@@ -595,7 +600,7 @@ export function enableAuthentication(app: Fastify) {
                                 accountId: apiTokenPrincipal.accountId, sessionId,
                             }),
                         })) {
-                        return reply.code(403).send({ error: "credential_scope_denied" });
+                        return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
                     }
                 }
             }

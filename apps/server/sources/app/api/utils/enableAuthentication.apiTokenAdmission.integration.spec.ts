@@ -15,6 +15,9 @@ import { enableAuthentication } from "./enableAuthentication";
 import type { Fastify as AppFastify } from "../types";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { executeAdmittedHomeDomainAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { registerHomeRetentionRoutes } from "@/app/api/routes/home/homeRetentionRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/sessions/organization/batch";
 
@@ -194,6 +197,31 @@ describe("enableAuthentication API-token admission (integration)", () => {
             await app.close();
         }
     });
+    it("keeps its typed refusal on a route whose 403 schema describes only its own errors", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const [signedToken, pat] = await Promise.all([
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "PAT refusal") }),
+        ]);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerHomeRetentionRoutes(app);
+        app.post("/action", { config: { allowApiToken: true }, preHandler: app.authenticate }, async request =>
+            executeAdmittedHomeDomainAction(app, request, "home.retention.dryRun", {}));
+        await app.ready();
+        const post = (url: string, token: string) => app.inject({ method: "POST", url, payload: {}, headers: { authorization: `Bearer ${token}` } });
+        const dryRun = homeDomainActionPathForMethod("home.retention.dryRun", "POST");
+        try {
+            const direct = await post(dryRun, pat.token);
+            expect([direct.statusCode, direct.json()]).toEqual([403, { error: "present_user_required" }]);
+            expect((await post("/action", pat.token)).json()).toMatchObject({ ok: false, errorCode: "present_user_required" });
+            // The route's own refusal still goes through its declared schema.
+            const ordinary = await post(dryRun, signedToken);
+            expect([ordinary.statusCode, ordinary.json()]).toEqual([403, { error: "home_governance_forbidden" }]);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("admits a batch organization request only when the PAT grants the op's Action on every listed Session", async () => {
         const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
         const [a, b] = await Promise.all([0, 1].map(() => db.session.create({
