@@ -736,9 +736,12 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('discloses a sub-preset policy cap without rounding the requested lifetime', async () => {
+    it.each([
+        { ttlMs: 90_125, duration: '90.125 seconds' },
+        { ttlMs: 90 * 60_000, duration: '90 minutes' },
+        { ttlMs: 36 * 60 * 60_000, duration: '36 hours' },
+    ])('discloses the exact policy cap $ttlMs in the default lifetime', async ({ ttlMs, duration }) => {
         const create = vi.fn(async () => undefined);
-        const ttlMs = 90_125;
         const shortPolicyState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
             ...snapshot,
             policy: { ...snapshot.policy, maxTtlMs: ttlMs },
@@ -755,8 +758,8 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         );
 
         await pressTestInstanceAsync(findCreatePressable(result), 'create a link with the admitted lifetime');
-        expect(lastExposureSheetProps().ttlChoices).toEqual([{ ttlMs, label: t('localServices.publicPreview.whileItRuns'),
-            detail: t('localServices.publicPreview.whileItRunsDetail', { duration: '90.125 seconds' }) }]);
+        expect(lastExposureSheetProps().ttlChoices[0]).toEqual({ ttlMs, label: t('localServices.publicPreview.whileItRuns'),
+            detail: t('localServices.publicPreview.whileItRunsDetail', { duration }) });
         expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs });
         await result.unmount();
     });

@@ -313,9 +313,9 @@ function ttlChoiceLabel(ttlMs: number): string {
     if (ttlMs % MINUTE_MS !== 0) {
         return formatWithCachedNumberFormatter(ttlMs / SECOND_MS, getPreferredLanguage(), EXACT_TTL_SECONDS_FORMAT);
     }
-    if (ttlMs >= DAY_MS) return t('localServices.publicPreview.ttlOptionDays', { count: Math.round(ttlMs / DAY_MS) });
-    if (ttlMs >= HOUR_MS) return t('localServices.publicPreview.ttlOptionHours', { count: Math.round(ttlMs / HOUR_MS) });
-    return t('localServices.publicPreview.ttlOptionMinutes', { count: Math.round(ttlMs / MINUTE_MS) });
+    if (ttlMs % DAY_MS === 0) return t('localServices.publicPreview.ttlOptionDays', { count: ttlMs / DAY_MS });
+    if (ttlMs % HOUR_MS === 0) return t('localServices.publicPreview.ttlOptionHours', { count: ttlMs / HOUR_MS });
+    return t('localServices.publicPreview.ttlOptionMinutes', { count: ttlMs / MINUTE_MS });
 }
 
 /**
