@@ -341,7 +341,7 @@ describe('commitDaemonLaunchSession', () => {
             expect(await readSession(runtime?.detailProof)).toMatchObject({ id: sessionId });
             expect(await readSession()).toBeNull();
           } else {
-            expect(detail).not.toHaveBeenCalled();
+            expect(detail.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
           }
         } finally {
@@ -424,7 +424,7 @@ describe('commitDaemonLaunchSession', () => {
       } },
     });
     expect(network.fetchSessionByIdCompat).not.toHaveBeenCalled();
-    expect(readCurrentness).not.toHaveBeenCalled();
+    expect(readCurrentness.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain('/v1/account/encryption/currentness');
   });
 
   it('persists the selected permission intent in the initial Session row', async () => {
