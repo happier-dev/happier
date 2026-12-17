@@ -2652,7 +2652,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             delivery: params.sessionCapabilities.delivery.filter(mode => mode !== 'steer'),
         }),
     });
-    const readInteraction = () => sourceSession?.inFlightSteerSupported === false
+    const readInteraction = (): typeof declaredInteraction => sourceSession?.inFlightSteerSupported === false
         ? interactionWithoutSteer
         : declaredInteraction;
 
