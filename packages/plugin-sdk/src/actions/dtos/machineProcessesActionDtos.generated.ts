@@ -11,6 +11,11 @@ export type MachineProcessesActionInputById = {
         sessionId?: string | undefined;
         query?: string | undefined;
         serverId?: string | undefined;
+    } | {
+        view: 'session-summary';
+        sessionId: string;
+        machineId: string;
+        serverId?: string | undefined;
     };
     readonly "machines.processes.get": ActionDtoShape_ced131b6be64dc77;
     readonly "machines.processes.check": ActionDtoShape_504687822527775e;
@@ -30,6 +35,40 @@ export type MachineProcessesActionInputById = {
 };
 export type MachineProcessesActionResultById = {
     readonly "machines.processes.list": {
+        kind: 'session-summary';
+        sessionId: string;
+        result: {
+            state: 'empty';
+        } | {
+            state: 'live';
+            observedAtMs: number;
+            total: {
+                state: 'measured';
+                processCount: number;
+                cpuPercent: {
+                    state: 'known';
+                    value: number;
+                    warmingCount: number;
+                    missingCount: number;
+                } | {
+                    state: 'unknown';
+                    reason: 'missing_coverage' | 'warming';
+                };
+                memoryBytes: {
+                    state: 'known';
+                    value: number;
+                    missingCount: number;
+                } | {
+                    state: 'unknown';
+                    reason: 'missing_coverage';
+                };
+            };
+        } | {
+            state: 'unavailable';
+            reason: 'helper_failing' | 'helper_missing' | 'monitoring_off' | 'read_failed' | 'reader_failed' | 'self_absent' | 'unsupported_platform';
+            canChangeMonitoring?: boolean | undefined;
+        };
+    } | {
         v: 1;
         machineId: string;
         capturedAtMs: number;
