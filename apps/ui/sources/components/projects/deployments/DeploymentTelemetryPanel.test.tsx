@@ -1973,6 +1973,14 @@ describe('Environment Telemetry capability views', () => {
       expect(readPrices).toHaveBeenCalledTimes(2);
       expect(calls.filter(read => read.actionId.endsWith('/capture/costs/read'))).toHaveLength(1);
     } finally { await screen.unmount(); }
+
+    const reopened = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true, lifetime: viewer, initialTelemetryTab: 'llmCalls' }, transport));
+    try {
+      await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain('$0.0326'));
+      const prices = 'project-deployments.telemetry.llm.costFacts.prices';
+      expect(reopened.findByTestId(`${prices}.open`)).not.toBeNull();
+    } finally { await reopened.unmount(); }
   });
 
   it('shows the active pricing refusal and retries only pricing when the collector reports a different model set', async () => {

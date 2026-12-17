@@ -216,6 +216,7 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
   const readState = readUsageQueryBodyReadState(query, model);
   useReportUsageBodySettled(readState.settled, readState.facts);
   const Body = USAGE_QUERY_BODIES[props.id];
+  const inlineModelPrices = props.facts !== undefined;
   const style = props.input.style, colourBy = props.input.colourBy, day = props.input.day;
   // Keyed on the three scalars so an unrelated input change keeps the body's props stable.
   const ownInputs = React.useMemo(() => readUsagePresentationInputs({ ...(style !== undefined ? { style } : {}), ...(colourBy !== undefined ? { colourBy } : {}), ...(day !== undefined ? { day } : {}) }), [style, colourBy, day]);
@@ -232,7 +233,8 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
     presentation={ownInputs}
     coveragePresentation={props.coveragePresentation}
     suppliedBreakdown={props.suppliedBreakdown}
-  /> : null, [Body, props.id, model.refresh, slice, props.serverId, props.testID, props.coveragePresentation, props.suppliedBreakdown, ownInputs]);
+    inlineModelPrices={inlineModelPrices}
+  /> : null, [Body, props.id, model.refresh, slice, props.serverId, props.testID, props.coveragePresentation, props.suppliedBreakdown, inlineModelPrices, ownInputs]);
   if (!query)
     return (
       <SurfaceStateCard

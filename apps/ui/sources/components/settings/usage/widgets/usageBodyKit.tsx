@@ -119,6 +119,7 @@ export type UsageBodyProps = Readonly<{
   presentation?: UsageWidgetPresentationInputs;
   coveragePresentation?: 'summary' | 'elsewhere';
   suppliedBreakdown?: UsageSuppliedBreakdown;
+  inlineModelPrices?: boolean;
 }>;
 
 export type UsageWidgetPresentationInputs = Readonly<{ style?: string; colourBy?: string; day?: string }>;

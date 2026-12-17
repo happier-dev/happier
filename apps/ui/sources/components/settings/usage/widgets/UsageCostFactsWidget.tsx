@@ -147,10 +147,10 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
         && !fact.sources.includes(vendorApiEquivalentUsageCostSource))} notes={notes}
       testID={`${props.testID}.total.basis`} />;
   })() : null;
-  // The prices behind API-equivalent money live with the money they make (U10); unpriced models
-  // are exactly the case where there are no money facts yet.
-  // With a lead, its chip says the prices' date and what they left out, and the ⋯ menu opens the editor: no line repeats it.
-  const prices = basisChip ? null : <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
+  // Query-backed widgets offer the editor in their frame menu. Supplied facts offer it beside the basis.
+  const prices = !basisChip || props.inlineModelPrices
+    ? <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} basis={basisChip} />
+    : null;
   // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
   // "At least" already qualifies a lower bound; how the parts were added up stays in the chip's and header's Details (M2).
   const leadCaption = joinUsageCaption(bound === 'partial' && !basisChip ? usagePartialHistoryLabel() : null, tokenFloor) || undefined;
@@ -160,7 +160,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
   const leadFigure = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
-    valueFormatter={formatLead} basis={basisChip} /> : null;
+    valueFormatter={formatLead} basis={props.inlineModelPrices ? null : basisChip} /> : null;
   // When the page names the basis, the lead amount still discloses the tokens behind its fact.
   const leadDatum = leadFact && basisOnPage ? readCostFactBasis(leadFact, appCalls, null) : null;
   const lead = leadDatum ? <ChartDatum testID={`${props.testID}.total-datum`} datum={{
