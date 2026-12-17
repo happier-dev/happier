@@ -1294,11 +1294,16 @@ function selectWebsiteSliceContent(git, base, tree, paths) {
   };
 }
 
-function selectStandaloneProductProjections(git, base, tree, paths) {
+function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths) {
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));
-  const selected = standaloneProductProjections.filter(({ entry, inputs, outputs }) =>
-    sources.some(path => [entry, ...inputs, ...outputs].some(input => path === input || path.startsWith(input + '/')))
-      && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0);
+  const selected = standaloneProductProjections.filter(({ entry, inputs, outputs }) => {
+    const triggers = [entry, ...inputs, ...outputs];
+    const matches = path => triggers.some(input => path === input || path.startsWith(input + '/'));
+    // On retry the previous render's recorded inputs were already checked.
+    // A parent can select a new writer only if this packet also selects it.
+    return sources.some(matches) && (!inlinePaths || inlinePaths.some(path => !TEST_OR_DOC.test(path) && matches(path)))
+      && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0;
+  });
   const sliceContent = selectWebsiteSliceContent(git, base, tree, paths);
   if (sliceContent) selected.push(sliceContent);
   return selected;
@@ -1340,7 +1345,7 @@ function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(r
   if (inlinePaths && selected.translations && paths.every(isPluginSource)) {
     selected.translations = runtimeGeneratedSelection(repo, git, base, tree, inlinePaths, true).translations;
   }
-  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, base, tree, paths), paths);
+  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, base, tree, paths, inlinePaths), paths);
 }
 
 export function runtimeGeneratedInputsChanged(options) {

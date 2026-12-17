@@ -1292,6 +1292,8 @@ test('verified graph inputs skip repeat probes across unrelated commits and inva
 
 test('SDK Action publication skips specification tests and prepares policy for a standalone writer', async t => {
   const entry = 'packages/sdk/scripts/generateActions.ts';
+  const settings = 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts';
+  const translation = 'apps/ui/sources/text/translations/features/de.ts';
   const output = 'packages/sdk/src/actions/generated.ts';
   const spec = 'packages/protocol/src/actions/specs/deployments.test.ts';
   const writer = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
@@ -1306,6 +1308,8 @@ test('SDK Action publication skips specification tests and prepares policy for a
     '.github/feature-policy/preview.json': '{"buildPolicy":{"allow":["candidate.feature"]}}',
     '.github/feature-policy/production.json': '{"buildPolicy":{"allow":["candidate.feature"]}}',
     [spec]: 'export {};',
+    [settings]: 'throw Error("unrelated Settings writer");',
+    [translation]: 'export {};',
     [entry]: `
       import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
       const root = process.cwd();
@@ -1323,6 +1327,15 @@ test('SDK Action publication skips specification tests and prepares policy for a
   } };
   assert.equal(runtimeGeneratedInputsChanged({ ...options, paths: [spec] }), false);
   const result = await renderRuntimeGeneratedOutputs({ ...options, paths: [entry, spec] });
+  const retry = { ...options, inputs: result.inputs, inlinePaths: [entry, spec] };
+  assert.equal(runtimeGeneratedInputsChanged({ ...options, paths: [translation] }), true,
+    'a new translation packet needs its Settings projection');
+  assert.equal(runtimeGeneratedInputsChanged({ ...retry, paths: [translation] }), false,
+    'a parent translation change must not repeat the SDK Action render');
+  assert.equal(runtimeGeneratedInputsChanged({ ...retry, paths: [translation, writer] }), true,
+    'a simultaneous change to the feature policy writer invalidates the render');
+  assert.equal(runtimeGeneratedInputsChanged({ ...retry, paths: [translation], inlinePaths: [entry, translation] }), true,
+    'a packet gaining a Settings input must run its new writer');
   assert.equal(result.files[0]?.[0], output);
   assert.match(result.files[0][1], /candidate\.feature/u);
   const mounted = JSON.parse(fs.readFileSync(observed, 'utf8'));
