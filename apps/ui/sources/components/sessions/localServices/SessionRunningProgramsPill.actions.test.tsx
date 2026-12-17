@@ -43,4 +43,13 @@ it('keeps Stop pending for the selected program and presents the daemon refusal 
     expect(screen.findByTestId('session-program-action-failure-other')).toBeNull();
     expect(screen.getTextContent()).toContain(t('localServices.actions.failure.unavailable'));
     expect(screen.findByTestId('session-program-stop-target')?.props.disabled).toBe(false);
+    expect(screen.findByTestId('session-program-action-failure-target.action')).not.toBeNull();
+
+    await screen.update(<SessionRunningProgramsPill programs={[{ ...programs[0], canStop: false }]} open onStop={onStop} />);
+
+    expect(screen.findByTestId('session-program-action-failure-target')).not.toBeNull();
+    expect.soft(screen.findByTestId('session-program-action-failure-target.action')).toBeNull();
+    expect.soft(screen.findByTestId('session-program-stop-target')).toBeNull();
+    expect.soft(screen.findByTestId('session-running-programs-stop-all')).toBeNull();
+    expect(onStop).toHaveBeenCalledTimes(1);
 });

@@ -15,6 +15,7 @@ import {
     type SessionRunningProgramItem,
     type SessionRunningProgramStatus,
 } from './SessionRunningProgramsPill';
+import { resolveLocalServiceEntryActions } from './localServiceEntryActions';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
@@ -174,7 +175,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         ? (feeds.inventoryState.recordedProgramFailures ?? []).filter(failure => failure.sessionId === sessionId)
             .map(failure => [`terminal:${failure.terminalId}`, failure] as const)
         : []), [feeds.inventoryState.recordedProgramFailures, open, sessionId]);
-    const { programs, backgroundProgramsByRowId } = React.useMemo(() => {
+    const { programs: visiblePrograms, backgroundProgramsByRowId } = React.useMemo(() => {
         const backgroundByRowId = matchBackgroundProgramsToInventoryRows(effectiveBackgroundPrograms, rows);
         const programs: SessionRunningProgramItem[] = [];
         const matched = new Map<string, { row: ServiceRow; item: SessionRunningProgramItem }>();
@@ -246,17 +247,32 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         }
     }, [openServiceInBrowser]);
 
-    const handleStop = React.useCallback((program: SessionRunningProgramItem) => {
-        const row = rowsById.get(program.id);
-        if (row?.target.source === 'managed_service') {
-            return entryActions.handlers.onStopManagedService?.(row.target);
-        }
-        const bg = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
-        const inventoryId = bg?.id ?? (row?.target.source === 'inventory_entry' && row.target.actions.includes('terminate_detected')
-            ? inventoryIdFromTarget(row.target) : null);
-        if (!inventoryId) return;
-        return entryActions.handlers.onTerminateDetectedService?.({ kind: 'background_program', id: inventoryId, sessionId });
-    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, rowsById, sessionId]);
+    const { programs, stopActions } = React.useMemo(() => {
+        const { onStopManagedService, onTerminateDetectedService } = entryActions.handlers;
+        const stopActions = new Map<string, () => void | Promise<unknown>>();
+        const programs = visiblePrograms.map((program) => {
+            const row = rowsById.get(program.id);
+            const offered = row ? resolveLocalServiceEntryActions(row, entryActions.handlers) : null;
+            if (row?.target.source === 'managed_service') {
+                const target = row.target;
+                if (offered?.stopManaged && onStopManagedService) {
+                    stopActions.set(program.id, () => onStopManagedService(target));
+                }
+            } else {
+                const background = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
+                const inventoryId = background?.id ?? (row && offered?.terminateDetected
+                    ? inventoryIdFromTarget(row.target) : null);
+                if (inventoryId && onTerminateDetectedService) {
+                    stopActions.set(program.id, () => onTerminateDetectedService({ kind: 'background_program', id: inventoryId, sessionId }));
+                }
+            }
+            return { ...program, canStop: stopActions.has(program.id) };
+        });
+        return { programs, stopActions };
+    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, rowsById, sessionId, visiblePrograms]);
+
+    const handleStop = React.useCallback((program: SessionRunningProgramItem) =>
+        stopActions.get(program.id)?.(), [stopActions]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
         const failure = recordedFailuresById.get(program.id);

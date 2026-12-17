@@ -37,6 +37,7 @@ export type SessionRunningProgramItem = Readonly<{
     uptimeMs?: number;
     status: SessionRunningProgramStatus;
     canRestart?: boolean;
+    canStop?: boolean;
     exitCode?: number | null;
     /** Listening TCP ports bound to this occurrence. */
     ports?: readonly number[];
@@ -324,7 +325,10 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
     }
     const stopPending = props.stopOutcome === 'pending';
     const stopFailure = stopPending ? null : props.stopOutcome;
-    const failure = stopFailure ?? runner.failure;
+    const failure = stopFailure ? {
+        ...stopFailure,
+        retry: stopFailure.retry && props.onStop ? () => { void props.onStop?.(program); } : null,
+    } : runner.failure;
     const actionsDisabled = props.disconnected || isStopping || stopPending || runner.pendingId !== null;
 
     return (
@@ -468,8 +472,8 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             updateStop(program.id);
         }
     };
-    const runningPrograms = props.programs.filter(program => program.status === 'running');
-    const stopAllDisabled = props.disconnected || runningPrograms.some(program => stops.get(program.id) === 'pending');
+    const stoppablePrograms = props.programs.filter(program => program.status === 'running' && program.canStop !== false);
+    const stopAllDisabled = props.disconnected || stoppablePrograms.some(program => stops.get(program.id) === 'pending');
 
     const subtitle = props.machineName
         ? t('localServices.runningPrograms.subtitleOnMachine', { machine: props.machineName })
@@ -516,13 +520,13 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
     const footer = (
         <View style={styles.footer}>
             <Text style={styles.footerHint}>{t('localServices.runningPrograms.footerHint')}</Text>
-            {runningPrograms.length > 0 && props.onStop ? (
+            {stoppablePrograms.length > 0 && props.onStop ? (
                 <Pressable
                     accessibilityRole="button"
                     disabled={stopAllDisabled}
                     testID="session-running-programs-stop-all"
                     onPress={() => {
-                        for (const program of runningPrograms) void stop(program);
+                        for (const program of stoppablePrograms) void stop(program);
                     }}
                     style={({ pressed }) => [
                         styles.stopAllButton,
@@ -543,7 +547,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             <View testID="session-running-programs-popover" style={styles.list}>
                 {props.programs.map((program, index) => (
                     <SessionRunningProgramRow key={program.id} program={program} index={index} disconnected={props.disconnected}
-                        onOpenPreview={props.onOpenPreview} onStop={props.onStop ? stop : undefined} onRestart={props.onRestart}
+                        onOpenPreview={props.onOpenPreview} onStop={props.onStop && program.canStop !== false ? stop : undefined} onRestart={props.onRestart}
                         stopOutcome={stops.get(program.id)} dismissStopFailure={() => updateStop(program.id)}
                         onShowOutput={props.onShowOutput} />
                 ))}

@@ -165,7 +165,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-vite', source: 'inventory_entry', pid: 4101 },
+                target: { id: 'svc-vite', source: 'inventory_entry', actions: ['open'], pid: 4101 },
                 internal: false,
             },
         ]);
@@ -296,7 +296,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(onRestartManagedServiceMock).not.toHaveBeenCalled();
     });
 
-    it('invokes stop handlers in parallel when Stop all is pressed', async () => {
+    it('stops only offered programs in parallel when Stop all is pressed', async () => {
         sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
         buildRowsMock.mockReturnValue([
             {
@@ -334,6 +334,16 @@ describe('SessionHeaderRunningProgramsPill', () => {
                     sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-detected-1' } },
                 internal: false,
             },
+            {
+                id: 'svc-observed',
+                scope: 'thisSession',
+                title: 'observed-http',
+                status: 'running',
+                primaryAction: null,
+                target: { id: 'svc-observed', source: 'inventory_entry', actions: ['open'],
+                    sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-observed' } },
+                internal: false,
+            },
         ]);
 
         let resolveManaged!: () => void;
@@ -361,6 +371,12 @@ describe('SessionHeaderRunningProgramsPill', () => {
             await screen.pressByTestIdAsync('session-running-programs-stop-all');
         });
 
+        expect(screen.findByTestId('session-program-row-svc-observed')).not.toBeNull();
+        expect.soft(screen.findByTestId('session-program-stop-svc-observed')).toBeNull();
+        expect.soft(screen.findByTestId('session-program-action-failure-svc-observed')).toBeNull();
+        expect(screen.findByTestId('session-program-stop-svc-managed-1')).not.toBeNull();
+        expect(screen.findByTestId('session-program-stop-svc-detected-1')).not.toBeNull();
+
         // Both handlers must have been triggered concurrently without waiting for the first to settle.
         expect(onStopManagedServiceMock).toHaveBeenCalledTimes(1);
         expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({
@@ -376,9 +392,9 @@ describe('SessionHeaderRunningProgramsPill', () => {
     it('opens the listening program before scheme detection and stops the exact Session program', async () => {
         const inventoryId = 'listener-1';
         const backgroundId = 'bg:sess-1:term-1:7711';
-        const target = { id: `inventory:${inventoryId}`, source: 'inventory_entry',
+        const target = { id: `inventory:${inventoryId}`, source: 'inventory_entry', actions: ['open'],
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } };
-        const secondaryTarget = { id: 'inventory:listener-2', source: 'inventory_entry',
+        const secondaryTarget = { id: 'inventory:listener-2', source: 'inventory_entry', actions: ['open'],
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-2' } };
         buildRowsMock.mockReturnValue([{
             id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: null,
