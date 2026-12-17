@@ -88,7 +88,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
   const emit = () => { for (const listener of listeners) { try { listener(); } catch (error) { input.onError(error); } } };
   /** The episode owns failed identities for every execution and requester preview. */
   const planMemory = (facts: GuardFacts, policy: MachineGuardPolicyV1['memoryGuard'], at: number) =>
-    planGuard({ ...facts, policy, now: at, failedTargets: episode?.failed });
+    planGuard({ ...facts, policy, now: at, failedTargets: episode?.failed, episodeEntries: episode?.entries });
   const readPressure = (policy: MachineGuardPolicyV1['memoryGuard']) => {
     const sample = input.vitals.latest();
     const minute = Math.floor(now() / 60_000) * 60_000;
@@ -151,7 +151,6 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     emit();
   };
   const sessionId = (candidate: GuardCandidate | IdleSessionCandidate) => candidate.target.kind === 'session' ? candidate.target.tracked.happySessionId : undefined;
-  const anchorFor = (candidate: GuardCandidate) => Math.max(candidate.settledAt, keepRunningAnchors.get(sessionId(candidate) ?? '') ?? 0);
   const warningForSession = (id: string) => warning && sessionId(warning.candidate) === id ? warning : undefined;
   const clearWarning = async () => {
     const current = warning;
@@ -394,7 +393,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
               } else {
                 let mayStop = candidate.kind !== 'session';
                 if (candidate.kind === 'session') {
-                  const anchor = anchorFor(candidate);
+                  const anchor = candidate.settledAt;
                   const policyIdentity = JSON.stringify({ memoryGuard: memoryPolicy, warningLead: policy.idleSessions.warnBeforeMs });
                   if (warning && (guardTargetRef(warning.candidate) !== guardTargetRef(candidate) || warning.anchor !== anchor
                     || warning.policy !== policyIdentity)) await clearWarning();
@@ -499,8 +498,9 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
       const current = warningForSession(id);
       if (!current) return 'not_pending';
       keepRunningAnchors.set(id, now());
-      await clearWarning();
+      // Record the episode decision before clearing wakes the planner.
       await record(entryFor(current.candidate, 'kept_running', 'done'));
+      await clearWarning();
       return 'kept';
     },
   };

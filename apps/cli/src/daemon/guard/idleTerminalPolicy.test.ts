@@ -12,6 +12,22 @@ const epoch = Date.UTC(2026, 9, 11);
 const fixture = () => createIdleTerminalPolicyFixture(releases);
 
 describe('Idle terminal policy at the actual PTY owner', () => {
+  it('gives a late-discovered foreground command its full warning lead from publication', async () => {
+    const f = await fixture(); f.enable(); f.foreground(102);
+    await f.terminals.ensure({ terminalKey: 'late-command', cwd: '/project', custody });
+    f.now(180_000);
+    const warning = await f.readPlan();
+    // The returned actuator may run later than its planning read.
+    f.now(190_000); await warning.run?.();
+    expect(f.terminals.list()[0]).toMatchObject({ terminalGuardStateV1: { stopAt: epoch + 220_000 } });
+    expect(f.deliveries[0]?.[2]).toMatchObject({ stopAt: epoch + 220_000 });
+    expect((await f.readPlan()).nextAt).toBe(epoch + 220_000);
+    f.now(219_999); expect((await f.readPlan()).run).toBeUndefined();
+    expect(f.processes[0]?.kills).toBe(0);
+    f.now(220_000); await (await f.readPlan()).run?.();
+    expect(f.terminals.list()).toEqual([]);
+    expect(f.processes[0]?.kills).toBe(1);
+  });
   it('reports no close when its final native admission loses foreground evidence', async () => {
     const f = await fixture(); f.enable();
     await f.terminals.ensure({ terminalKey: 'changed-final-target', cwd: '/project', custody });

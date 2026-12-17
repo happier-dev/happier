@@ -814,6 +814,25 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(fixture.stoppedIds).toEqual(['s']);
     } finally { await fixture.close(); }
   });
+  it('keeps a Session out of the memory ladder for this episode and admits it in the next', async () => {
+    const fixture = await setup('session');
+    try {
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      expect(fixture.runtime.readSessionWarning('s')).toBeDefined();
+      expect(await fixture.runtime.keepRunning('s')).toBe('kept');
+      await fixture.drain();
+      for (let minute = 0; minute < 6; minute++) { await vi.advanceTimersByTimeAsync(60000); await fixture.drain(); }
+      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
+      expect(fixture.notices.filter(state => state.kind === 'stopping')).toHaveLength(1);
+      expect(fixture.stops).toBe(0);
+      expect(fixture.runtime.readPreview()?.excluded).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'kept_running' })]));
+      fixture.setLevel('calm'); fixture.setAvailable(900);
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      fixture.setLevel('critical'); fixture.setAvailable(100);
+      await vi.advanceTimersByTimeAsync(120000); await fixture.drain();
+      expect(fixture.runtime.readSessionWarning('s')).toBeDefined();
+    } finally { await fixture.close(); }
+  });
   it('publishes the Session warning, honors Keep running, and re-admits activity after an awaited stop marker', async () => {
     const fixture = await setup('session');
     try {
@@ -822,6 +841,11 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(await fixture.runtime.keepRunning('s')).toBe('kept'); await fixture.drain();
       expect(fixture.runtime.readKeepRunningAnchor('s')).toBe(60000);
       expect(fixture.notices).toContainEqual({ kind: 'clear' });
+      // GRD-13/23: Keep running lasts for the pressure episode.
+      fixture.setLevel('calm'); fixture.setAvailable(900);
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      fixture.setLevel('critical'); fixture.setAvailable(100);
+      await vi.advanceTimersByTimeAsync(120000); await fixture.drain();
       fixture.onNotice(async state => { if (state.kind === 'stopped') fixture.setWorking(true); });
       for (let minute = 0; minute < 5; minute++) { await vi.advanceTimersByTimeAsync(60000); await fixture.drain(); }
       expect(fixture.notices).toContainEqual(expect.objectContaining({ kind: 'stopped' }));

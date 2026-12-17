@@ -27,7 +27,6 @@ export function createDaemonKeepAwake(input: Readonly<{
     const updateWorkDemand = async (decision: ActivityDecisionV1 | undefined) => {
         // An unbound or incomplete inventory cannot prove that the Machine is idle.
         const next = decision?.kind !== 'idle';
-        if (next === workDemand) return;
         workDemand = next;
         await holder.update(next ? 'on' : 'off');
     };
@@ -48,7 +47,12 @@ export function createDaemonKeepAwake(input: Readonly<{
     const refresh = async () => {
         if (stopped) return;
         const next = mode();
-        if (next === activeMode) return;
+        if (next === activeMode) {
+            if (next === 'while_working') await observeActivity();
+            else if (next === 'on_power') await updateOnPower();
+            else await holder.update(next);
+            return;
+        }
         activeMode = next;
         if (next !== 'on_power') { releasePower?.(); releasePower = undefined; }
         if (next === 'while_working') {

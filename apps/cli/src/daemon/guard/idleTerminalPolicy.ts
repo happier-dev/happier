@@ -124,9 +124,10 @@ export function planIdleTerminals(input: Readonly<{
     if (terminal.stopPending || terminal.stopUnconfirmed || root?.state === 'stopping') reasons.push('stop_pending');
     if (commandRunning && terminal.guardWarningFailedPolicy?.afterMs === input.policy.afterMs
       && terminal.guardWarningFailedPolicy.warnBeforeMs === input.policy.warnBeforeMs) reasons.push('warning_unavailable');
-    const stopAt = terminal.lastActivityAtMs + input.policy.afterMs;
-    const warning = terminal.terminalGuardStateV1?.stopAt === stopAt ? terminal.terminalGuardStateV1 : undefined;
-    const warnAt = stopAt - input.policy.warnBeforeMs;
+    const warning = terminal.terminalGuardStateV1;
+    const idleDeadline = terminal.lastActivityAtMs + input.policy.afterMs;
+    const stopAt = warning?.stopAt ?? idleDeadline;
+    const warnAt = idleDeadline - input.policy.warnBeforeMs;
     let nextAt: number | undefined;
     let due: TerminalPlan['due'];
     if (input.policy.enabled && reasons.length === 0) {
@@ -219,7 +220,7 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
         if (!current?.due || request.signal.aborted) return;
         if (current.due === 'warning') {
           const policy = input.readPolicy().idleTerminals;
-          const stopAt = current.terminal.lastActivityAtMs + policy.afterMs;
+          const stopAt = Math.max(current.terminal.lastActivityAtMs + policy.afterMs, now() + policy.warnBeforeMs);
           if (!terminals.setGuardState({ terminalId: current.terminal.terminalId, expectedLastActivityAtMs: current.terminal.lastActivityAtMs,
             state: { v: 1, kind: 'stopping', rule: 'idle_terminals', stopAt } })) return;
           try { await input.notifyWarning({ terminal: current.terminal, stopAt, idleMs: current.preview.idleMs, signal: request.signal }); }

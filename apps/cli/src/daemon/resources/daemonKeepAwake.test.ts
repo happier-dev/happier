@@ -100,6 +100,45 @@ it('retries denied keep-awake only on policy or AC changes even with monitoring 
     } finally { await binding.stop(); power.close(); await vitals.stop(); policy.stop(); vi.useRealTimers(); await fixture.cleanup(); await rm(directory, { recursive: true, force: true }); }
 });
 
+it.each(['on', 'on_power', 'while_working'] as const)('reacquires an exited %s inhibitor on the next same-mode policy edge', async keepAwake => {
+    const children: EventEmitter[] = [];
+    const holder = createKeepAwake({ platform: 'win32', resolveExecutable: () => '/helper', spawn: () => {
+        const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null,
+            stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        children.push(child);
+        child.stdin.on('finish', () => { child.emit('exit', 0, null); child.emit('close', 0, null); });
+        queueMicrotask(() => child.stdout.write('{"holding":true,"v":1}\n'));
+        return child as unknown as ChildProcess;
+    } });
+    let metadata: Record<string, unknown> = {};
+    let version = 1;
+    const policy = createMachineResourcesPolicyRuntime({ port: {
+        read: async () => ({ status: 'ready', metadata, metadataVersion: version }),
+        compareAndSwap: async input => { metadata = input.metadata; return { status: 'applied', metadata, metadataVersion: ++version }; },
+    } });
+    await policy.reload();
+    const set = async (patch: Record<string, unknown>) => {
+        const snapshot = policy.read();
+        if (snapshot.status !== 'ready') throw new Error('Expected ready policy');
+        expect(await policy.set({ expectedRevision: snapshot.revision, patch })).toMatchObject({ status: 'applied' });
+    };
+    if (keepAwake !== 'on') await set({ guard: { keepAwake } });
+    const binding = createDaemonKeepAwake({ policy, holder, power: {
+        readOnAC: () => true, refreshPower: async () => {}, subscribePower: () => () => {},
+    } });
+    try {
+        await binding.start();
+        await vi.waitFor(() => expect(binding.read().holding).toBe(true));
+        children[0].emit('exit', 5, null); children[0].emit('close', 5, null);
+        expect(binding.read().holding).toBe(false);
+        await set({ guard: { idleTerminals: { enabled: true } } });
+        await vi.waitFor(() => expect(binding.read().holding).toBe(true));
+        expect(children).toHaveLength(2);
+        await binding.start();
+        expect(children).toHaveLength(2);
+    } finally { await binding.stop(); policy.stop(); }
+});
+
 it('holds for unknown coverage and makes one inhibitor cycle across overlapping work, without idle reads', async () => {
     let starts = 0;
     let stops = 0;

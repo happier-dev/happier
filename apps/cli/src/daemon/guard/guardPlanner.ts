@@ -36,7 +36,7 @@ export type GuardSessionHostCandidate = Readonly<{
 }>;
 export type GuardExclusionReason = SessionEligibilityReason['kind'] | 'identity_changed' | 'ownership_unknown'
   | 'not_happier' | 'footprint_unknown' | 'browser_in_use' | 'connections_unknown' | 'visitors'
-  | 'unsupported_target' | 'stop_failed';
+  | 'unsupported_target' | 'stop_failed' | 'kept_running';
 export type GuardLadderPreview = Readonly<{
   steps: readonly Readonly<{ rung: GuardRung; enabled: boolean; status: 'next' | 'skip' | 'off';
     freesAboutBytes: number; candidates: readonly GuardCandidate[] }>[];
@@ -207,7 +207,7 @@ export function projectGuardLadderV1(ladder: GuardLadderPreview): MachineGuardLa
 
 /** One ladder supplies both the read preview and the next execution decision. */
 export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPolicyV1['memoryGuard']; now: number;
-  failedTargets?: ReadonlySet<string> }>):
+  failedTargets?: ReadonlySet<string>; episodeEntries?: readonly MachineGuardActivityEntryV1[] }>):
   Readonly<{ candidate?: GuardCandidate; next?: GuardCandidate | GuardSessionHostCandidate; ladder: GuardLadderPreview }> {
   const candidates: GuardCandidate[] = [];
   const excluded: Array<GuardLadderPreview['excluded'][number]> = [];
@@ -222,7 +222,9 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
     const root = target.root;
     const owned = custody.read(target);
     const footprintBytes = owned.footprintBytes;
-    let reason = input.failedTargets?.has(guardTargetRef(target)) ? 'stop_failed' as const : owned.reason;
+    let reason: GuardExclusionReason | undefined = target.kind === 'session' && input.episodeEntries?.some(entry =>
+      entry.kind === 'kept_running' && entry.subject?.kind === 'session' && entry.subject.sessionId === target.tracked.happySessionId)
+      ? 'kept_running' : input.failedTargets?.has(guardTargetRef(target)) ? 'stop_failed' : owned.reason;
     if (!reason && footprintBytes === null) reason = 'footprint_unknown';
     if (!reason && target.kind !== 'session' && (!root.stop || !target.wayBack?.some(action =>
       action.label === (target.kind === 'browser' ? 'reopen' : 'start_again')))) reason = 'unsupported_target';
