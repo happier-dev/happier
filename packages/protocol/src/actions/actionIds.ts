@@ -70,6 +70,7 @@ export const BILLING_RESTORE_ACTION_ID_V1 = 'billing.restore' as const;
 export const BILLING_REFRESH_ACTION_ID_V1 = 'billing.refresh' as const;
 export const SUPPORTER_CODE_APPLY_ACTION_ID_V1 = 'supporter.code.apply' as const;
 export const SUPPORTER_GITHUB_LINK_ACTION_ID_V1 = 'supporter.github.link' as const;
+export const SUPPORTER_ASK_CLOSE_ACTION_ID_V1 = 'supporter.ask.close' as const;
 export const SUPPORTER_RING_SET_ACTION_ID_V1 = 'supporter.ring.set' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
@@ -680,7 +681,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'supporter.credits.list',
     SUPPORTER_RING_SET_ACTION_ID_V1,
     SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
-    'supporter.ask.close',
+    SUPPORTER_ASK_CLOSE_ACTION_ID_V1,
     GITHUB_STAR_STATUS_ACTION_ID_V1,
     GITHUB_STAR_ACTION_ID_V1,
     APP_ICON_LIST_ACTION_ID_V1,

@@ -26,6 +26,13 @@ export function isSupporterPurchaseKind(kind: SupporterKindV1 | null): boolean {
   return kind === 'supporter_once' || kind === 'supporter_monthly';
 }
 
+export const SUPPORTER_ASKS_PATH_V1 = '/v1/account/asks';
+export const SUPPORTER_ASK_CLOSE_PATH_V1 = `${SUPPORTER_ASKS_PATH_V1}/close`;
+export const SupporterAskKindV1Schema = lazyZodSchema(() => z.enum(['star', 'supporter_prompt']));
+export const SupporterAskDueV1Schema = lazyZodSchema(() => z.object({ due: z.nullable(SupporterAskKindV1Schema) }));
+export const SupporterAskCloseInputV1Schema = lazyZodSchema(() => z.strictObject({ ask: SupporterAskKindV1Schema }));
+export const SupporterAskCloseResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+
 export const SUPPORTER_RING_PATH_V1 = '/v1/account/supporter/ring';
 export const SupporterRingSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   visible: z.boolean(),

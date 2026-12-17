@@ -1,4 +1,8 @@
 import { z } from "zod/mini";
+import {
+    SUPPORTER_ASKS_PATH_V1, SUPPORTER_ASK_CLOSE_PATH_V1, SupporterAskCloseInputV1Schema,
+    SupporterAskCloseResultV1Schema, SupporterAskDueV1Schema, SupporterAskKindV1Schema,
+} from '@happier-dev/protocol/plans/supporterV1';
 
 import type { Fastify } from "@/app/api/types";
 import { createServerFeatureGatedRouteApp, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
@@ -11,10 +15,9 @@ import { inTx, type Tx } from "@/storage/inTx";
 
 // Server-readable eligibility metadata under the Account KV reserved namespace.
 const ACCOUNT_SUPPORTER_ASKS_KV_KEY = "@happier/account/supporter/asks/v1";
-const askSchema = z.enum(["star", "supporter_prompt"]);
-type Ask = z.infer<typeof askSchema>;
-const closedSchema = z.array(askSchema);
-const closeBodySchema = z.object({ ask: askSchema });
+type Ask = z.infer<typeof SupporterAskKindV1Schema>;
+const closedSchema = z.array(SupporterAskKindV1Schema);
+const closeBodySchema = z.object(SupporterAskCloseInputV1Schema.shape);
 const supporterPromptMinimumAgeMs = 10 * 86_400_000;
 const requiredCompletedTurns = 5;
 
@@ -83,16 +86,16 @@ async function closeAsk(accountId: string, ask: Ask): Promise<void> {
 /** Both operations follow the authenticated Account's Home Supporter feature. */
 export function registerStarAskRoutes(app: Fastify, env: NodeJS.ProcessEnv = process.env): void {
     const gated = createServerFeatureGatedRouteApp(app, "supporter", env);
-    gated.get("/v1/account/asks", {
+    gated.get(SUPPORTER_ASKS_PATH_V1, {
         preHandler: app.authenticate,
-        schema: { response: { 200: z.object({ due: z.nullable(askSchema) }) } },
+        schema: { response: { 200: SupporterAskDueV1Schema } },
     }, async (request, reply) => {
         const due = await readDueAsk(request.userId, new Date(), () => readHomeEffectiveEnv({ env, request }));
         return reply.send({ due });
     });
-    gated.post("/v1/account/asks/close", {
+    gated.post(SUPPORTER_ASK_CLOSE_PATH_V1, {
         preHandler: app.authenticate,
-        schema: { body: closeBodySchema, response: { 200: z.object({ ok: z.literal(true) }) } },
+        schema: { body: closeBodySchema, response: { 200: SupporterAskCloseResultV1Schema } },
     }, async (request, reply) => {
         await closeAsk(request.userId, (request.body as z.infer<typeof closeBodySchema>).ask);
         return reply.send({ ok: true });

@@ -6,7 +6,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
-import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanCancel, postBillingPlanChange, postBillingRefresh, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanCancel, postBillingPlanChange, postBillingRefresh, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
@@ -287,10 +287,6 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             if (!await readFocusedPlan()) return refusal('plans_unavailable');
             return await claimGithubSponsorship(account.accountId, input.publishGitHubLogin) ? opened : refusal('github_link_unavailable');
         },
-        'supporter.ask.close': ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
-            await postSupporterAskClose(input.ask, signal, account.request);
-            return { ok: true };
-        }),
         [SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1]: async ({ input }) => {
             account.assertCurrent();
             writeLeavingFootDismissal(account.serverId, 'through' in input

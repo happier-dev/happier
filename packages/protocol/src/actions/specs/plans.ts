@@ -41,13 +41,14 @@ import {
 } from '../../machines/managed/repairBrokerV1.js';
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
-import { SUPPORTER_RING_PATH_V1, SupporterCodeV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
+import { SUPPORTER_ASK_CLOSE_PATH_V1, SUPPORTER_RING_PATH_V1, SupporterAskCloseInputV1Schema, SupporterAskCloseResultV1Schema,
+  SupporterCodeV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema } from '../../retention/sessionLeavingV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamBillingCheckoutOpenedV1Schema } from '../../teams/teamSeatsV1.js';
-import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
+import { SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import { hostedVoiceBalanceSchema } from '../../voice/hostedVoice.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -74,7 +75,6 @@ const SupporterProfileUpdateInputSchema = z.strictObject({
   publicLink: z.optional(z.nullable(z.url().check(z.startsWith('https://')))),
   label: z.optional(z.boolean()),
 });
-const SupporterAskCloseInputSchema = z.strictObject({ ask: z.enum(['star', 'supporter_prompt']) });
 const AppIconSetInputSchema = z.strictObject({ iconId: trimmed });
 export const AppIconListOutputSchema = z.object({
   supported: z.boolean(),
@@ -649,19 +649,20 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
   {
-    id: 'supporter.ask.close',
+    id: SUPPORTER_ASK_CLOSE_ACTION_ID_V1,
     title: 'Close supporter ask',
     description: 'Close the star ask or the supporter prompt for this account for good.',
     safety: 'safe',
     sideEffectClass: 'write',
     approval: { result: 'none' },
     placements: [],
-    executionPlacement: 'client',
+    executionPlacement: 'account',
     requiredAuthority: 'account_automation',
     surfaces: { ...UI_SURFACES, agent: true },
     bindings: { mcpToolName: 'supporter_ask_close' },
-    outputSchema: AcknowledgedSchema,
-    inputSchema: SupporterAskCloseInputSchema,
+    serverTransport: { method: 'POST', path: SUPPORTER_ASK_CLOSE_PATH_V1 },
+    outputSchema: SupporterAskCloseResultV1Schema,
+    inputSchema: SupporterAskCloseInputV1Schema,
     inputHints: {
       title: 'Close supporter ask',
       fields: [

@@ -23,6 +23,8 @@ import {
 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { TEAM_BILLING_CHECKOUT_PATH, TEAM_BILLING_PORTAL_PATH, TeamBillingCheckoutV1Schema } from '@happier-dev/protocol/teams';
 import {
+    SUPPORTER_ASKS_PATH_V1,
+    SupporterAskDueV1Schema,
     AccountSupporterResponseV1Schema,
     SupporterLookupResponseV1Schema,
     type AccountSupporterPutRequestV1,
@@ -190,19 +192,9 @@ export function postTeamBillingPortal(teamId: string, signal: AbortSignal | unde
 }
 
 export async function fetchSupporterAsk(signal: AbortSignal, request: ServerFetch = serverFetch) {
-    const path = '/v1/account/asks';
-    const response = await request(path, { method: 'GET', signal });
-    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-    return z.object({ due: z.nullable(z.enum(['star', 'supporter_prompt'])) }).parse(await response.json()).due;
-}
-
-export async function postSupporterAskClose(ask: 'star' | 'supporter_prompt', signal?: AbortSignal, request: ServerFetch = serverFetch): Promise<void> {
-    const path = '/v1/account/asks/close';
-    const response = await request(path, {
-        signal,
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ask }),
-    });
-    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    const response = await request(SUPPORTER_ASKS_PATH_V1, { method: 'GET', signal });
+    if (!response.ok) throw new PlanSurfaceRequestError(SUPPORTER_ASKS_PATH_V1, response.status, await readErrorCode(response));
+    return SupporterAskDueV1Schema.parse(await response.json()).due;
 }
 
 /** The session's own supporter record, including its code. Never an Action: the code is a bearer. */
