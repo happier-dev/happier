@@ -1,4 +1,4 @@
-import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type DefinedPlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
     admitDurablePushPluginEventObservationForSourcesV1,
@@ -22,6 +22,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { projectLoadedPluginRegistry } from '@/plugins/projection/registry/loadedProjection';
+import type { ResolvedContributionInputs } from '@/plugins/projection/registry/types';
 import { projectPluginContributionRegistry } from '@/plugins/projection/registry/normalize/registry';
 import {
     buildMcpEventContributionLocalId,
@@ -54,6 +55,11 @@ export function readDeclaringMachineMcpEventSources(snapshot: ActiveAccountSetti
     });
 }
 
+export type DeclaredMachineMcpEvents = Readonly<{
+    contributes: ResolvedContributionInputs;
+    module: Readonly<{ manifest: LoadedPlugin['manifest']; activate: DefinedPlugin['activate'] }>;
+}>;
+
 /** A daemon-owned first-party Action graph built from this Machine's completed probe. */
 export function declareMachineMcpEvents(input: Readonly<{
     sources: ReturnType<typeof readDeclaringMachineMcpEventSources>;
@@ -65,7 +71,7 @@ export function declareMachineMcpEvents(input: Readonly<{
         signal: AbortSignal,
         reportBaseline: (signal: AbortSignal) => Promise<void>,
     ): Promise<PluginEventAutomationHistoryGapResetActionResultV1>;
-}>) {
+}>): DeclaredMachineMcpEvents | null {
     const declarations = input.sources.flatMap(server => server.descriptors.flatMap(descriptor => {
         const localId = buildMcpEventContributionLocalId(server.id, descriptor.name);
         const setupId = `${localId}/setup`;
