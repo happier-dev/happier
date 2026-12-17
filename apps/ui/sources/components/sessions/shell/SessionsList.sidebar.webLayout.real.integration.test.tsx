@@ -40,7 +40,7 @@ const { SessionsListViewWithFilterController } = await import('./SessionsList');
 const { useSessionListViewFilterController } = await import('./search/useSessionListViewFilterController');
 const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('./surface/sessionListSurfaceOwnership');
 const { ColumnDestinationRows } = await import('@/components/appShell/destinations/ColumnDestinationRows');
-const { CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
+const { CollectionList, CollectionListGroupLabel, CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
 const { HomeBotFacesRowView } = await import('@/components/hub/HomeBotFaces');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -214,6 +214,41 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
             if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
             else Reflect.deleteProperty(HTMLElement.prototype, key);
         }
+    }
+});
+
+it('gives the sidebar Bot cells one section gap to the kinds band and first heading line', async () => {
+    installWebLayoutBridge();
+    const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(
+            <div style={{ display: 'flex', width: 368, height: viewport.height, flexDirection: 'column' }}>
+                <CollectionShellColumnScope>
+                    <CollectionList title="My work" conditions={
+                        <div data-testid="kinds-band">
+                            <SegmentedTabBar tabs={[{ id: 'all', label: 'All' }, { id: 'sessions', label: 'Sessions' }]}
+                                activeTabId="all" onSelectTab={ignore} presentation="plain" overflow="scroll" />
+                        </div>
+                    } scrollContent={<>
+                        <HomeBotFacesRowView presentation="column" bots={[]} visible names={[]}
+                            onOpenBot={ignore} onOpenRoster={ignore} />
+                        <CollectionListGroupLabel title="First work group" first />
+                    </>} />
+                </CollectionShellColumnScope>
+            </div>,
+        ));
+        const layout = await measureWebLayout(container, { viewport, settle: act, texts: ['First work group'] });
+        const cell = layout.rect('home-bot-faces.all');
+        const [heading] = layout.textRects('First work group');
+        expect.soft(cell.top - layout.rect('kinds-band').bottom).toBeCloseTo(12, 0);
+        expect(cell.height).toBe(32);
+        expect(heading!.top - cell.bottom).toBeCloseTo(12, 0);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
     }
 });
 

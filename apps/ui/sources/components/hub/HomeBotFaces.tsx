@@ -10,6 +10,8 @@ import {
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
+  HAPPIER_COLLECTION_LIST_TEXT,
+  HAPPIER_PAGE_METRICS,
   HappierPressable,
   happierDiscretePressStyle,
   happierPressTransitionStyle,
@@ -405,20 +407,23 @@ const styles = StyleSheet.create((theme) => ({
   wrappedRail: {
     flexWrap: 'wrap',
   },
-  // Faces alone, the row ends a section's distance above the first group label (owner, 2026-12-01): its chips' bottom
-  // edge stands the section gap over that label, which itself sits its first-label offset low.
   facesScroller: {
     marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset,
     flexGrow: 0,
-    marginBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop - theme.space.s4 - HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop,
   },
-  // Faces alone: the first face on the column's text edge (its chip's inset before it), the row one rail step tall
-  // with the faces centred in it.
+  // Collection supplies the header gap above and the first label's lead-in below the strip.
+  // The Row supplies the rest of the section gap on each side of its fixed-height cells.
   facesRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingLeft: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset - COLUMN_ROW_FACE_INSET_PX,
-    paddingVertical: theme.space.s4,
+    paddingTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx - HAPPIER_COLLECTION_LIST_METRICS.headerGap,
+    paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx - (
+      HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop
+      + HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight
+      - HAPPIER_COLLECTION_LIST_TEXT.groupTitle.lineHeight
+      - HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingBottom
+    ),
   },
   faceCell: {
     alignItems: 'center',
