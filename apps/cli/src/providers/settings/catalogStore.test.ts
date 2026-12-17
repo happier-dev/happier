@@ -621,8 +621,11 @@ it.each([false, true])('requires a live requester before history cleanup within 
   const { bootstrap } = retained.fixture;
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let writes = 0;
+  let settingsReadsAfterWrite = 0;
+  let committedSettings = false;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
+    if (path === '/v2/account/settings' && committedSettings) settingsReadsAfterWrite++;
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
       version: 6, contentKind: 'plain', byteLength: 100, createdAt: '2026-01-01T00:00:00.000Z' }] } };
     if (path === '/v2/account/settings/history/6') {
@@ -635,14 +638,24 @@ it.each([false, true])('requires a live requester before history cleanup within 
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v2/account/settings') return retained.replace(body);
+    if (path === '/v2/account/settings') {
+      const response = await retained.replace(body);
+      committedSettings = true;
+      return response;
+    }
     expect(path).toBe('/v2/account/settings/history/6/mutate');
     writes++;
     return { status: 200, data: { status: 'applied' } };
   });
   const store = createCliProviderConnectionsStoreForOperation({ operationContext: bootstrap.savedSecretOperationContext });
   if (revoked) await expect(store.readCatalog()).rejects.toMatchObject({ code: 'scope-retired' });
-  else expect(await store.readCatalog()).toMatchObject({ status: 'ready', cleanup: { status: 'complete' } });
+  else {
+    expect(await store.readCatalog()).toMatchObject({ status: 'ready', cleanup: { status: 'complete' } });
+    expect(bootstrap.savedSecretOperationContext.readSnapshot()).toMatchObject({ settingsVersion: 8 });
+    expect(bootstrap.savedSecretOperationContext.readSnapshot()?.rawSettings).not.toHaveProperty('providerSettingsV1');
+  }
+  expect(committedSettings).toBe(true);
+  expect(settingsReadsAfterWrite).toBe(0);
   expect(writes).toBe(revoked ? 0 : 1);
 });
 

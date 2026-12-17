@@ -1,5 +1,4 @@
 import axios from '@/api/client/credentialAxios';
-import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { $ZodError } from 'zod/v4/core';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -196,11 +195,11 @@ function createCapturedStore(input: Readonly<{
     }
     if (!response.success) return response.error === 'version-mismatch' ? { status: 'conflict' as const, currentSettingsVersion: response.currentVersion }
       : { status: 'rejected' as const };
-    const observed = await readSourceSnapshot();
+    await verifyCurrent();
     const previous = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-    if (!previous || observed.version !== response.version || !isDeepStrictEqual(observed.raw, value.raw)) return { status: 'rejected' as const };
-    const next = { ...previous, source: 'network' as const, settings: accountSettingsParse(observed.raw), rawSettings: observed.raw,
-      settingsVersion: observed.version };
+    if (!previous) return { status: 'rejected' as const };
+    const next = { ...previous, source: 'network' as const, settings: accountSettingsParse(value.raw), rawSettings: value.raw,
+      settingsVersion: response.version };
     if (input.operationContext) {
       if (!await input.operationContext.replaceAccountSettings(next)) return { status: 'rejected' as const };
     } else commitActiveAccountSettingsSnapshot(next);
@@ -234,8 +233,8 @@ function createCapturedStore(input: Readonly<{
         rawSettings: snapshot?.rawSettings, cleanupPending: sourceCleanupPending,
       }),
       readSourceSnapshot: async purpose => {
-        // The row and retained source share one read admission. Activation,
-        // personal promotion and post-write verification still admit fresh authority.
+        // The row and retained source share one read admission. Activation
+        // and personal promotion still admit fresh authority.
         let source = await readSourceSnapshot(context);
         // Only actual personal bindings in this inactive source require S2 promotion.
         if (purpose === 'initialization') {
