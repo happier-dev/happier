@@ -30,6 +30,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 
 import { TeamSection } from '../TeamSection';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamMemberMeterUse, teamUsageMemberMetrics } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
@@ -46,12 +47,14 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const locale = getPreferredLanguage();
-  const usage = useTeamPlanRead(context, readTeamUsage);
+  const { destinations, plansState } = useTeamOverviewDestinations(context.address.serverId, context.team.capabilities);
+  const usageAvailable = destinations.includes('usage');
+  const usage = useTeamPlanRead(context, readTeamUsage, usageAvailable);
   const roster = useTeamMembersRoster({
     scope: context.scope,
     address: context.address,
     filter: 'all',
-    enabled: context.team.capabilities.viewRoster,
+    enabled: usageAvailable && context.team.capabilities.viewRoster,
   });
   const quota = usage.value?.quota ?? null;
   // Labels and subs come from the catalog, so only the figures wait (lab `ts2Usage-L`).
@@ -60,6 +63,17 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
     [quota, locale],
   );
 
+  if (!usageAvailable && plansState && plansState !== 'unknown') {
+    return (
+      <SurfaceStateCard
+        testID="team-usage-unavailable"
+        kind="unavailable"
+        title={plansState === 'enabled'
+          ? t('errors.permissionDenied')
+          : t('homeGovernance.billing.sheets.refused.plansUnavailable')}
+      />
+    );
+  }
   if (!usage.value && usage.failure) {
     return (
       <SurfaceStateCard

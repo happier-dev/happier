@@ -76,9 +76,9 @@ function seats(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function home(capabilities: Parameters<typeof teamCapabilitiesFixture>[0], paidPlansEnabled = true) {
+async function home(capabilities: Parameters<typeof teamCapabilitiesFixture>[0], paidPlansEnabled = true, plansEnabled = true) {
   const serverId = await harness.addHome({
-    name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled: true, paidPlansEnabled,
+    name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled, paidPlansEnabled,
   });
   await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture(capabilities) }) });
@@ -456,6 +456,20 @@ describe('Team seat review sheet', () => {
 });
 
 describe('Team › Usage', () => {
+  it.each([
+    { plans: false, admin: true, message: 'homeGovernance.billing.sheets.refused.plansUnavailable' },
+    { plans: true, admin: false, message: 'errors.permissionDenied' },
+  ])('opens a direct Usage link without reading the hidden destination (Plans $plans, admin $admin)', async ({ plans, admin, message }) => {
+    const serverId = await home({ viewRoster: true, manageMembers: admin }, plans, plans);
+    harness.answer(serverId, USAGE_PATH, { status: 404, body: { error: 'team_not_found' } });
+    const screen = await renderScreen(<TeamUsageScreen serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-unavailable'));
+    expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
+    expect(harness.requestsFor(ROSTER_PATH)).toHaveLength(0);
+    expect(screen.getTextContent()).toContain(message);
+    await screen.unmount();
+  });
+
   it('shows a Team admin the pooled use and one row per member, with guests on their own plan', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true });
     harness.answer(serverId, USAGE_PATH, { body: {

@@ -1,5 +1,21 @@
 import type { TeamCapabilitiesV1 } from '@happier-dev/protocol/teams';
 
+import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
+
+const TEAM_OVERVIEW_PLAN_FEATURES = ['plans', 'plans.paid'] as const;
+
+export function useTeamOverviewDestinations(serverId: string, capabilities: TeamCapabilitiesV1) {
+    const features = useFeatureDecisions(TEAM_OVERVIEW_PLAN_FEATURES, { scopeKind: 'spawn', serverId });
+    const plansState = features.plans?.state;
+    return {
+        plansState,
+        destinations: resolveTeamOverviewDestinationIds(capabilities, {
+            plans: plansState === 'enabled',
+            paidPlans: features['plans.paid']?.state === 'enabled',
+        }),
+    };
+}
+
 export type TeamOverviewDestinationId =
     | 'members'
     | 'seats'
