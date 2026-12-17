@@ -1237,14 +1237,43 @@ describe('happier providers command domain', () => {
     expect(h.deps.mutateModelSettings).not.toHaveBeenCalled();
   });
 
-  it('refuses remote machine selectors before local provider services or DNS can run', async () => {
-    const h = harness();
-    await executeProvidersCommand(['add', contributionKey], h.deps);
-    await expect(executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-z'], h.deps))
-      .rejects.toMatchObject({
-        code: 'provider_not_enabled_on_machine',
-        details: { requestedMachineId: 'machine-z', currentMachineId: 'machine-a' },
-      });
+  it('shows and enables a connection on another selected Machine through canonical Actions', async () => {
+    // The CLI runs on its own daemon Machine; the selected Machine is reached only through the Action executor.
+    const local = harness({ loadSnapshot: async () => ({ accountSettings: {}, machineId: 'machine-local', registry: { providersByContributionKey: new Map() } }) });
+    const remote = harness();
+    await executeProvidersCommand(['add', contributionKey, '--name', 'Remote connection'], remote.deps);
+    const rpc = createProviderConnectionRpcAdapter(remote.connectionService);
+    const describedMachineIds: string[] = [];
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+      'providers.connections.enabled.set': ['cli'],
+    } });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => actionsSettings,
+      providerActionExecute: createProviderActionExecuteV1({
+        assertCurrent() {},
+        setDefault: async () => { throw new Error('Unexpected default mutation'); },
+        account: accountActionHost(remote.persistence),
+        rpc: async ({ machineId, method, request }) => {
+          if (method !== 'daemon.providers.connections.describe') throw new Error('Unexpected machine operation');
+          describedMachineIds.push(machineId);
+          return rpc.describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input));
+        },
+      }),
+    });
+    const deps = routeProviderCliActions(local.deps,
+      (id, input) => executor.execute(id, input, { surface: 'cli', actionsSettings }));
+
+    await expect(executeProvidersCommand(['show', 'pc_1', '--machine', 'machine-a'], deps)).resolves.toMatchObject({
+      data: { connectionId: 'pc_1', name: 'Remote connection' },
+    });
+    await expect(executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], deps)).resolves.toMatchObject({
+      data: { connectionId: 'pc_1', machineId: 'machine-a', scope: 'account' },
+    });
+    expect(describedMachineIds.length).toBeGreaterThan(0);
+    expect(new Set(describedMachineIds)).toEqual(new Set(['machine-a']));
+    expect(settings(remote.getRaw()).accountGrants.map(grant => grant.connectionId)).toEqual(['pc_1']);
+    expect(settings(local.getRaw()).connections).toEqual([]);
   });
 
   it('keeps explicit guidance for the retired agent-setup subcommands', async () => {

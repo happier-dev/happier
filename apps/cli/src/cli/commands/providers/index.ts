@@ -110,14 +110,8 @@ async function resolveTarget(args: readonly string[], deps: ProviderCliDependenc
   const snapshot = await deps.loadSnapshot();
   const identity = positionalArgs(args)[0];
   const selectedMachineId = readFlag(args, '--machine');
+  // A selected Machine is reached through the canonical Action executor, which owns its access decision.
   const machineId = selectedMachineId ?? snapshot.machineId;
-  if (machineId !== snapshot.machineId) {
-    throw new ProviderCliError(
-      'provider_not_enabled_on_machine',
-      `This CLI can manage providers only on its current daemon machine (${snapshot.machineId}); use the UI or run the command on ${machineId}`,
-      { requestedMachineId: machineId, currentMachineId: snapshot.machineId },
-    );
-  }
   const described = await deps.connections.describe(selectedMachineId || machineFacts ? { machineId } : {});
   if (described.status === 'error') throwServiceError(described);
   const connection = resolveConnectionIdentity(requireValue(identity, 'connection id'), described.connections);
