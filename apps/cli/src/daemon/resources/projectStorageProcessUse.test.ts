@@ -61,7 +61,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         await execute('git', ['init', '--bare', '-b', 'main', remote]);
         await execute('git', ['-C', repo, 'remote', 'add', 'origin', remote]);
         await execute('git', ['-C', repo, 'push', '-u', 'origin', 'main']);
-        await execute('git', ['-C', held, 'push', '-u', 'origin', 'unused']);
+        // Leave the already-merged child branch without a tracking upstream.
         await execute('git', ['-C', repo, 'remote', 'set-head', 'origin', '-a']);
         await mkdir(unregistered);
         const registration = createGitScmBackendRuntimeRegistration();
@@ -73,6 +73,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let rootPid: number | undefined;
         let enumerations = 0;
         const censusPids = new Set([process.pid]);
+        const foreignPid = 2_000_000_000;
         let latestWorktrees: readonly StorageWorktree[] = [];
         const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', listRoots: snapshot => {
             const row = snapshot.rows.find(row => row.pid === (rootPid ?? ambient.pid));
@@ -82,12 +83,17 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             // Observe only this fixture's real processes at the OS boundary.
             // Unrelated shared-host processes may have unreadable custody fields.
             censusDependencies: process.platform === 'linux' ? { linuxBoundary: {
-                readFile: readLinuxProcFile, readlink,
+                readFile: async (path, encoding) => {
+                    if (path === `/proc/${foreignPid}/stat`) return `${foreignPid} (foreign) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 4096 1`;
+                    if (path === `/proc/${foreignPid}/status`) return `Uid:\t${process.getuid?.() === 0 ? 1001 : 0}\n`;
+                    if (path === `/proc/${foreignPid}/cgroup`) throw Object.assign(new Error('foreign cgroup denied'), { code: 'EACCES' });
+                    return readLinuxProcFile(path, encoding);
+                }, readlink,
                 readdir: async path => {
                     const entries = await readdir(path);
                     if (path !== '/proc') return entries;
                     enumerations++;
-                    return entries.filter(entry => censusPids.has(Number(entry)));
+                    return [...entries.filter(entry => censusPids.has(Number(entry))), String(foreignPid)];
                 },
             } } : { execFile: (file, args, options) => execFileWithDeadline(file,
                 args[0] === 'process-census' ? [...args, `--pids=${[...censusPids].join(',')}`] : args, options) },
@@ -113,6 +119,11 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         try {
             const ambientOwnership = await ownership.readOwners({ freshness: 'fresh' });
             expect(ambientOwnership.status === 'ok' && ambientOwnership.rows.find(row => row.pid === ambient.pid)?.level).toBe('proven');
+            if (process.platform === 'linux') {
+                expect(ambientOwnership.status === 'ok' && ambientOwnership.snapshot.partial)
+                    .toContainEqual({ pid: foreignPid, missing: ['cgroup'] });
+                expect(ambientOwnership.status === 'ok' && ambientOwnership.rows.find(row => row.pid === foreignPid)?.level).toBe('not_happier');
+            }
             expect(projectStorageProcessUse(ambientOwnership).reliable).toBe(true);
             const ordinaryItem = (await service.categoryList('caches')).items.find(item => item.path === ordinary)!;
             // Ordinary folders inside a live cwd remain in use; only a known
@@ -123,6 +134,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const item = worktrees.find(item => item.path === held)!;
             expect(item.verdict, JSON.stringify({ reason: item.reason,
                 worktree: latestWorktrees.find(worktree => worktree.path === held) })).toBe('safe');
+            expect(latestWorktrees.find(worktree => worktree.path === held)).toMatchObject({
+                facts: { upstream: null, mergedIntoDefault: true }, pullRequestState: null,
+            });
             // Parent cwd exemptions apply to the SCM-proven child, including
             // terminal and Session workspaces, never its ordinary sibling.
             ambientOwner = { kind: 'terminal', terminalId: 'plain-terminal' };
@@ -196,5 +210,33 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             await once(ambient, 'exit');
             service.dispose(); resourceSummary.stop(); await sampler.stop();
         }
+    });
+});
+
+// Constructed census observations exercise the real ownership resolver; no internal owner is mocked.
+describe('Storage process census scope', () => {
+    it('keeps same-principal, unidentified, omitted and relevant container observations fail closed', async () => {
+        const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [] });
+        const self = { pid: process.pid, ppid: null, start: { startTimeMs: 1 },
+            principal: { kind: 'uid' as const, value: '1000' }, name: 'daemon', memory: null, cpuTimeUs: null };
+        const target = { ...self, pid: process.pid + 1, name: 'target' };
+        for (const principal of [self.principal, null]) {
+            const owners = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+                rows: [self, { ...target, principal }], partial: [{ pid: target.pid, missing: ['environ', 'cwd'] }] });
+            expect(projectStorageProcessUse(owners).reliable).toBe(false);
+        }
+        const omitted = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self], partial: [{ pid: target.pid, missing: ['start'] }] });
+        expect(projectStorageProcessUse(omitted).reliable).toBe(false);
+        const container = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [{
+            owner: { kind: 'container', serverId: 'server', machineId: 'machine', serviceId: 'service', containerId: 'container' },
+            pid: target.pid, start: target.start, live: true, ownerCreatedAtMs: 0,
+            containment: { kind: 'linux_container', prefix: '/container' },
+        }] });
+        const relevant = await container.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, { ...target, principal: { kind: 'uid', value: '2000' }, cgroup: '/container' }],
+            partial: [{ pid: target.pid, missing: ['cwd'] }] });
+        expect(relevant.status === 'ok' && relevant.rows.find(row => row.pid === target.pid)?.level).toBe('proven');
+        expect(projectStorageProcessUse(relevant).reliable).toBe(false);
     });
 });

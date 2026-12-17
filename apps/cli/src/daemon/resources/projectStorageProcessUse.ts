@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import type { StoragePathUse } from '@/storage/categories/types';
 
@@ -17,6 +18,13 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
     const cwdPaths: string[] = [];
     const sessions: { path: string; sessionId: string; tree?: boolean }[] = [];
     const byPid = new Map(owners.snapshot.rows.map(row => [row.pid, row]));
+    const daemonPrincipal = byPid.get(process.pid)?.principal ?? null;
+    // Foreign, unrelated processes have no cwd/argv census contract. Their
+    // inaccessible cgroup or metrics do not make our path-use evidence unknown.
+    // Missing identities/rows and relevant native container owners still fail closed.
+    const unrelatedPids = new Set(owners.rows.filter(owner => owner.level === 'not_happier' && owner.owner === null
+        && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'other')
+        .map(owner => owner.pid));
     const liveSessions = new Set(owners.roots.flatMap(root => root.live && root.owner.kind === 'session' ? [root.owner.sessionId] : []));
     for (const owner of owners.rows) {
         const row = byPid.get(owner.pid);
@@ -36,5 +44,5 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
             if (row?.cwd) sessions.push({ path: row.cwd, sessionId: ownerSessionId, tree: false });
         }
     }
-    return { reliable: !owners.snapshot.partial?.length && !owners.rows.some(owner => owner.level === 'unknown'), paths, cwdPaths, sessions };
+    return { reliable: !owners.snapshot.partial?.some(entry => !unrelatedPids.has(entry.pid)) && !owners.rows.some(owner => owner.level === 'unknown'), paths, cwdPaths, sessions };
 }
