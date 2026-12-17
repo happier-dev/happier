@@ -91,6 +91,7 @@ function createContext(
     mcp: { resolveForSession: vi.fn(async () => []) },
     sessions: {
       current: {
+        subagents: { observe: vi.fn(async (request) => request) },
         permissions: {
           requestDecision: vi.fn(async () => ({ status: 'cancelled' as const })),
         },
@@ -625,21 +626,169 @@ describe('OpenCode native interactions', () => {
     expect(client.questionReject).not.toHaveBeenCalled();
   });
 
-  it('suppresses a late host answer after the provider turn is cancelled', async () => {
+  it('distinguishes an unavailable Question presenter from an explicit dismissal', async () => {
     const client = createClient();
-    let resolveQuestion!: (value: {
-      requestId: string;
-      kind: 'questions';
-      status: 'answered';
-      answers: Record<string, { kind: 'text'; value: string }>;
-    }) => void;
-    const askQuestions = vi.fn(() => new Promise((resolve) => {
+    const askQuestions: OpenCodeRuntimeContext['ui']['askQuestions'] = vi.fn(async () => ({
+      requestId: 'host-question',
+      kind: 'questions' as const,
+      status: 'unavailable' as const,
+    }));
+    const runtime = await createRuntime({ client, askQuestions });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const stop = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      runtime.beginTurnLifecycle('question-turn');
+      // Reconstruct the native request from the Plain replay's persisted two-choice tool part.
+      await runtime.handleProviderEvent({
+        type: 'question.asked',
+        properties: {
+          id: 'que_f2',
+          sessionID: 'provider-session-1',
+          questions: [{ header: 'Label', question: 'Choose a label', options: [
+            { label: 'Amber' }, { label: 'Azure' },
+          ] }],
+        },
+      });
+
+      expect(client.questionReject).not.toHaveBeenCalled();
+      expect(client.questionReply).not.toHaveBeenCalled();
+      expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'provider-session-1' });
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'turn-failed', turnId: 'question-turn', issue: expect.objectContaining({ code: 'opencode_question_unavailable' }),
+      }));
+    } finally {
+      stop();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('sends a native rejection when the person dismisses the Question', async () => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, askQuestions: async () => ({
+      requestId: 'host-question', kind: 'questions', status: 'userCancelled',
+    }) });
+    try {
+      runtime.beginTurnLifecycle('dismissed-question-turn');
+      await runtime.handleProviderEvent({ type: 'question.asked', properties: {
+        id: 'dismissed-question', sessionID: 'provider-session-1',
+        questions: [{ header: 'Label', question: 'Choose a label', options: [{ label: 'Amber' }, { label: 'Azure' }] }],
+      } });
+      expect(client.questionReject).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'provider-session-1', requestId: 'dismissed-question',
+      });
+      expect(client.sessionAbort).not.toHaveBeenCalled();
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('settles an unavailable root Question recovered from inventory outside a Happier turn', async () => {
+    const client = createClient();
+    const askQuestions: OpenCodeRuntimeContext['ui']['askQuestions'] = vi.fn(async () => ({
+      requestId: 'host-question', kind: 'questions' as const, status: 'unavailable' as const,
+    }));
+    const runtime = await createRuntime({ client, askQuestions });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const stop = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      vi.mocked(client.questionList).mockResolvedValueOnce([{
+        id: 'recovered-question', sessionID: 'provider-session-1',
+        questions: [{ header: 'Label', question: 'Choose a label', options: [{ label: 'Amber' }, { label: 'Azure' }] }],
+      }]);
+      await runtime.handleProviderEvent({ type: 'server.connected', properties: {} });
+
+      expect(askQuestions).toHaveBeenCalledTimes(1);
+      expect(client.sessionAbort).toHaveBeenCalledExactlyOnceWith({ sessionId: 'provider-session-1' });
+      expect(client.questionReject).not.toHaveBeenCalled();
+      expect(events.some(event => event.kind === 'turn-failed')).toBe(false);
+    } finally {
+      stop();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('settles an unavailable child Question on the child without failing the parent turn', async () => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, askQuestions: async () => ({
+      requestId: 'host-question', kind: 'questions', status: 'unavailable',
+    }) });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const stop = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      runtime.beginTurnLifecycle('parent-turn');
+      await runtime.handleProviderEvent({ type: 'session.created', properties: {
+        info: { id: 'native-child', parentID: 'provider-session-1' },
+      } });
+      await runtime.handleProviderEvent({ type: 'question.asked', properties: {
+        id: 'child-question', sessionID: 'native-child',
+        questions: [{ header: 'Label', question: 'Choose a label', options: [{ label: 'Amber' }, { label: 'Azure' }] }],
+      } });
+
+      expect(client.sessionAbort).toHaveBeenCalledExactlyOnceWith({ sessionId: 'native-child' });
+      expect(client.questionReject).not.toHaveBeenCalled();
+      expect(events.some(event => event.kind === 'turn-failed')).toBe(false);
+    } finally {
+      stop();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it.each(['delta-first', 'snapshot-first'] as const)('publishes the text of one finished native part once (%s)', async (order) => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, askQuestions: vi.fn() });
+    const native = createOpenCodeSessionRuntime({
+      operations: runtime,
+      request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
+      disposeOperations: () => runtime.resetOrDisposeRuntime(),
+      runtimeCapabilities: {
+        sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' },
+      },
+    });
+    const deltas: string[] = [];
+    const watcher = native.watch(event => {
+      if (event.kind === 'message-delta' && event.channel === 'assistant') deltas.push(event.text);
+    });
+    try {
+      runtime.beginTurnLifecycle('text-turn');
+      const sessionId = 'provider-session-1';
+      const messageId = 'msg_27dee0112001cAF4Y1sGcpnvbD';
+      const partId = 'prt_27dee0569001p1nNopgAPAd0xe';
+      const text = 'PC1214-F2-PLAIN-REPLY1';
+      await runtime.handleProviderEvent({ type: 'message.updated', properties: {
+        info: { id: messageId, sessionID: sessionId, role: 'assistant' },
+      } });
+      // The persisted text part supplies the final content. Exercise both frame orders
+      // because the original SSE arrival order was unavailable.
+      const snapshot = { type: 'message.part.updated', properties: { part: {
+        id: partId, messageID: messageId, sessionID: sessionId, type: 'text', text,
+        time: { start: 100, end: 200 },
+      } } };
+      const delta = { type: 'message.part.delta', properties: {
+        partID: partId, messageID: messageId, sessionID: sessionId, field: 'text', delta: text.slice(0, 7),
+      } };
+      await runtime.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
+        ...snapshot.properties.part, text: '', time: { start: 100 },
+      } } });
+      for (const event of order === 'delta-first' ? [delta, snapshot] : [snapshot, delta]) {
+        await runtime.handleProviderEvent(event);
+      }
+
+      expect(deltas.join('')).toBe(text);
+      expect(deltas).toEqual(order === 'delta-first' ? [text.slice(0, 7), text.slice(7)] : [text]);
+    } finally {
+      watcher.dispose();
+      await native.dispose();
+    }
+  });
+
+  it.each(['answered', 'unavailable'] as const)('discards a late Question result after turn cancellation (%s)', async (status) => {
+    const client = createClient();
+    let resolveQuestion!: (value: Awaited<ReturnType<OpenCodeRuntimeContext['ui']['askQuestions']>>) => void;
+    const askQuestions: OpenCodeRuntimeContext['ui']['askQuestions'] = vi.fn(() => new Promise((resolve) => {
       resolveQuestion = resolve;
     }));
-    const runtime = await createRuntime({
-      client,
-      askQuestions: askQuestions as OpenCodeRuntimeContext['ui']['askQuestions'],
-    });
+    const runtime = await createRuntime({ client, askQuestions });
     runtime.beginTurnLifecycle('test-turn');
     const providerQuestion = runtime.handleProviderEvent({
       type: 'question.asked',
@@ -652,18 +801,16 @@ describe('OpenCode native interactions', () => {
     await Promise.resolve();
 
     await runtime.cancelTurn();
-    resolveQuestion({
-      requestId: 'questions-late',
-      kind: 'questions',
-      status: 'answered',
-      answers: {
-        'question-late:0': { kind: 'text', value: 'late' },
-      },
-    });
+    const question = { requestId: 'questions-late', kind: 'questions' as const };
+    resolveQuestion(status === 'answered'
+      ? { ...question, status, answers: { 'question-late:0': { kind: 'text', value: 'late' } } }
+      : { ...question, status });
     await providerQuestion;
 
     expect(client.questionReply).not.toHaveBeenCalled();
     expect(client.questionReject).not.toHaveBeenCalled();
+    expect(client.sessionAbort).toHaveBeenCalledExactlyOnceWith({ sessionId: 'provider-session-1' });
+    await runtime.resetOrDisposeRuntime();
   });
 
   it('preserves the active turn and publishes no cancellation when provider abort fails', async () => {

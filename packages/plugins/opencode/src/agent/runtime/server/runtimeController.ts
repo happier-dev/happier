@@ -213,7 +213,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let pendingPromptAcceptance: PendingPromptAcceptance | null = null;
   const liveMessageProjectionById = new Map<string, 'assistant' | 'suppressed'>();
   const livePartTypes = new Map<string, string>();
-  const livePartTexts = new Map<string, string>();
+  const livePartTexts = new Map<string, { text: string; finished: boolean }>();
   let nextAssistantHistoryRefreshAtMs = 0;
   let serverConnectedDeferred = createDeferred<void>();
   let serverConnected = false;
@@ -1450,8 +1450,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           (question): question is Readonly<Record<string, unknown>> => question !== null,
         )
       : [];
-    if (questions.length === 0) {
+    const questionTrace = { ...projectOpenCodeRuntimeScope(params.scope), providerSessionId, requestId };
+    params.ctx.logger.debug('[OpenCodeServer] native Question', { ...questionTrace, action: 'asked', questionCount: questions.length });
+    const replyToQuestion = async (answers: string[][]): Promise<void> => {
+      params.ctx.logger.debug('[OpenCodeServer] native Question', { ...questionTrace, action: 'reply' });
+      await client.questionReply({ sessionId: providerSessionId, requestId, answers });
+    };
+    const rejectQuestion = async (reason: 'invalid' | 'userCancelled'): Promise<void> => {
+      params.ctx.logger.debug('[OpenCodeServer] native Question', { ...questionTrace, action: 'reject', reason });
       await client.questionReject({ sessionId: providerSessionId, requestId });
+    };
+    if (questions.length === 0) {
+      await rejectQuestion('invalid');
       return;
     }
     const internalTitleQuestions = questions.every((question) => {
@@ -1469,11 +1479,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         && normalizeString(options[0]?.label).toLowerCase() === 'ok';
     });
     if (internalTitleQuestions) {
-      await client.questionReply({
-        sessionId: providerSessionId,
-        requestId,
-        answers: questions.map(() => ['OK']),
-      });
+      await replyToQuestion(questions.map(() => ['OK']));
       return;
     }
 
@@ -1513,13 +1519,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       hostQuestions.some((question) => !question.prompt)
       || hostQuestions.length === 0
     ) {
-      await client.questionReject({ sessionId: providerSessionId, requestId });
+      await rejectQuestion('invalid');
       return;
     }
 
     const childAttention = providerNativeChildSessions.get(providerSessionId)?.attentionAbortController;
     if (!childAttention) pendingQuestionRequestKeys.add(requestKey);
     const questionProviderSessionId = state.providerSessionId;
+    const questionTurnId = state.activeTurnId;
     const questionIsStillCurrent = (): boolean => (
       (childAttention
         ? !childAttention.signal.aborted
@@ -1529,15 +1536,46 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       && state.providerSessionId === questionProviderSessionId
       && !params.ctx.abort.signal.aborted
     );
+    const failQuestionInteraction = async (reason: string): Promise<void> => {
+      params.ctx.logger.debug('[OpenCodeServer] native Question', { ...questionTrace, action: 'failed', reason });
+      if (!questionIsStillCurrent()) return;
+      // Rejection is a person's answer. If the presenter cannot settle the request,
+      // stop the owning native work instead and retain a distinct Happier failure.
+      const turnId = !childAttention && ownsActiveHostTurn(questionTurnId)
+        ? claimOpenCodeActiveTurnForTerminalEvent(state)
+        : null;
+      const abort = client.sessionAbort({ sessionId: providerSessionId }).catch(() => {
+        params.ctx.logger.debug('[OpenCodeServer] native Question abort failed', questionTrace);
+      });
+      if (!turnId) {
+        await abort;
+        return;
+      }
+      const emittedAtMs = Date.now();
+      const unresolvedInputIds = pendingPromptAcceptance?.turnId === turnId ? pendingPromptAcceptance.inputIds : undefined;
+      foregroundToolTracker.reset();
+      resetCurrentTurnObservations();
+      await publishOpenCodeTurnFailed({
+        publishRuntimeEvent, scope: params.scope, turnId, emittedAtMs, unresolvedInputIds,
+        issue: buildOpenCodeRuntimeIssue({ code: 'opencode_question_unavailable', source: 'agent_session_error',
+          message: 'OpenCode could not complete its question through Happier.', occurredAt: emittedAtMs }),
+      });
+      await abort;
+    };
     try {
       const result = await params.ctx.ui.askQuestions({
         kind: 'questions',
         title: 'OpenCode question',
         questions: hostQuestions as [typeof hostQuestions[number], ...typeof hostQuestions[number][]],
-      }, childAttention ? { lifetime: 'occurrence', signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : undefined);
+      }, childAttention ? { lifetime: 'occurrence', signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : undefined)
+        .catch(() => undefined);
       if (!questionIsStillCurrent()) return;
-      if (result.status !== 'answered') {
-        await client.questionReject({ sessionId: providerSessionId, requestId });
+      if (result?.status === 'userCancelled') {
+        await rejectQuestion(result.status).catch(() => failQuestionInteraction('native_reject_failed'));
+        return;
+      }
+      if (result?.status !== 'answered') {
+        await failQuestionInteraction(result?.status ?? 'presentation_failed');
         return;
       }
       const answers = hostQuestions.map((hostQuestion, questionIndex) => {
@@ -1562,22 +1600,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (answer.kind === 'singleChoice') return [renderChoice(answer.answer)].filter(Boolean);
         return answer.answers.map(renderChoice).filter(Boolean);
       });
-      await client.questionReply({ sessionId: providerSessionId, requestId, answers });
-    } catch (error) {
-      params.ctx.logger.debug('[OpenCodeServer] question handling failed closed', {
-        requestId,
-        error,
-      });
-      if (!questionIsStillCurrent()) return;
-      await client.questionReject({
-        sessionId: providerSessionId,
-        requestId,
-      }).catch((replyError: unknown) => {
-        params.ctx.logger.debug('[OpenCodeServer] question rejection failed', {
-          requestId,
-          error: replyError,
-        });
-      });
+      await replyToQuestion(answers).catch(() => failQuestionInteraction('native_reply_failed'));
     } finally {
       pendingQuestionRequestKeys.delete(requestKey);
     }
@@ -2069,13 +2092,16 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (partId && textProjection.kind === 'ignored_internal') livePartTypes.set(partId, 'suppressed');
       if (partId && liveMessageProjectionById.get(messageId) === 'assistant' && state.turnInFlight
         && (textProjection.kind === 'transcript_text' || textProjection.kind === 'reasoning_text')) {
-        const previous = livePartTexts.get(partId) ?? '';
-        if (textProjection.text.startsWith(previous)) {
-          publishLiveText(messageId, textProjection.partType, textProjection.text.slice(previous.length));
+        const previous = livePartTexts.get(partId);
+        const previousText = previous?.text ?? '';
+        const finished = previous?.finished === true || typeof asRecord(rawPart?.time)?.end === 'number';
+        if (textProjection.text.startsWith(previousText)) {
+          publishLiveText(messageId, partId, textProjection.partType, textProjection.text.slice(previousText.length),
+            type, textProjection.text.length, finished);
         } else {
           params.ctx.logger.warn('opencode_live_text_snapshot_replaced', { messageId, partId });
         }
-        livePartTexts.set(partId, textProjection.text);
+        livePartTexts.set(partId, { text: textProjection.text, finished });
       }
       observeCurrentTurnMessageId(readNonBlankOpaqueIdentifier(rawPart?.messageID) ?? '');
       const part = readOpenCodeToolPart(rawPart);
@@ -2173,11 +2199,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         liveMessageProjectionById.set(messageId, 'assistant');
       }
       if (!messageId || liveMessageProjectionById.get(messageId) !== 'assistant' || (partType !== 'text' && partType !== 'reasoning')) return;
+      const text = typeof properties.delta === 'string' ? properties.delta : '';
+      const previous = livePartTexts.get(partId);
+      if (previous?.finished) {
+        // The native final snapshot has already published the full part. A
+        // trailing delta for this part has no new text to publish.
+        publishLiveText(messageId, partId, partType, '', type, text.length, true);
+        return;
+      }
       beginProviderTurnIfNeeded();
       observeCurrentTurnMessageId(messageId);
-      const text = typeof properties.delta === 'string' ? properties.delta : '';
-      if (partId) livePartTexts.set(partId, (livePartTexts.get(partId) ?? '') + text);
-      publishLiveText(messageId, partType, text);
+      if (partId) livePartTexts.set(partId, { text: (previous?.text ?? '') + text, finished: false });
+      publishLiveText(messageId, partId, partType, text, type, text.length, false);
       return;
     }
   };
@@ -2371,11 +2404,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       turnId: state.activeTurnId, startedBy: 'provider' });
   };
 
-  const publishLiveText = (messageId: string, partType: string, text: string): void => {
-    if (!text || !state.activeTurnId || !state.providerSessionId) return;
+  const publishLiveText = (messageId: string, partId: string, partType: string, text: string,
+    frame: string, frameLength: number, finished: boolean): void => {
+    if (!state.activeTurnId || !state.providerSessionId) return;
+    const publicationId = partType === 'text' ? buildOpenCodeRuntimeTranscriptLocalId(state.providerSessionId, messageId) : undefined;
+    params.ctx.logger.debug('[OpenCodeServer] native text frame', { ...projectOpenCodeRuntimeScope(params.scope),
+      providerSessionId: state.providerSessionId, turnId: state.activeTurnId, messageId, partId, partType, frame,
+      frameLength, publishedLength: text.length, finished, ...(publicationId ? { publicationId } : {}),
+    });
+    if (!text) return;
     publishRuntimeEvent({ kind: 'message-delta', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now(),
       turnId: state.activeTurnId, channel: partType === 'reasoning' ? 'reasoning' : 'assistant', text,
-      ...(partType === 'text' ? { messageId: buildOpenCodeRuntimeTranscriptLocalId(state.providerSessionId, messageId) } : {}),
+      ...(publicationId ? { messageId: publicationId } : {}),
     });
   };
 
