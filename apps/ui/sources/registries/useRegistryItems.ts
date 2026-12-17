@@ -96,7 +96,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
         return refreshed;
     }, revision, enabled, { scope, resolving: selection.resolving, sourceIds: input.sourceIds,
         failures: value => pagesFor(value) ?? EMPTY_PAGES,
-        async resumeContinuations(sourceIds) {
+        async resumeContinuations(sourceIds): Promise<readonly string[]> {
             const continuations = sourceIds.filter(id => pages.some(page =>
                 page.sourceId === id && page.status.state === 'needs_machine' && page.nextCursor !== null));
             if (continuations.length > 0) await loadContinuation(continuations, 'recover');
@@ -136,7 +136,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
             }));
             if (currentFirstPage.current !== first || !read.execution.isCurrent()) return;
             const bySource = new Map(following.flat().map(page => [page.sourceId, page]));
-            setMore(held => ({ first, pages: (held?.first === first ? held.pages : pages).map(page => {
+            setMore(held => ({ first, pages: (held && held.first === first ? held.pages : pages).map(page => {
                 const next = bySource.get(page.sourceId);
                 if (!next) return page;
                 // The failing response has no next cursor. Keep the requested

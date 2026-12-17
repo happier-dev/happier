@@ -470,12 +470,15 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
 export function createUiRegistryActionExecuteV1(account: LazyActionAccountContext,
     port: PromptLibraryStackActionPortV1): NonNullable<ActionExecutorDeps['registryActionExecute']> {
     return async ({ actionId, input, context }) => {
-        const admitted = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        const list = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1
+            ? REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_LIST_ACTION_ID_V1].parse(input) : undefined;
+        const item = actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1
+            ? REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(input) : undefined;
+        const admitted = list ?? item ?? REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
         const memo = memoFor(account), key = registryReadKey(actionId, admitted);
         const itemRefresh = memo.refreshReads.delete(key);
-        const listRefresh = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && 'refresh' in admitted && admitted.refresh === true;
-        const retrySourceIds = listRefresh && 'sourceIds' in admitted ? admitted.sourceIds
-            : itemRefresh && actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1 && 'sourceId' in admitted ? [admitted.sourceId] : undefined;
+        const listRefresh = list?.refresh === true;
+        const retrySourceIds = listRefresh ? list.sourceIds : itemRefresh && item ? [item.sourceId] : undefined;
         return (await composeUiRegistryHostV1(account, port, context, {
             explicitRefresh: itemRefresh || actionId === 'registries.updates.check' || listRefresh,
             retrySourceIds,
