@@ -253,7 +253,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [actions, data?.offers?.plans, firstName, planId, projectedPlan]);
 
     /** Resolves to what went wrong, for the sheet that asked; null while the checkout is still open or once it is done. */
-    const checkAgain = React.useCallback(async (): Promise<string | null> => {
+    const checkCheckout = React.useCallback(async (refreshPlan: boolean): Promise<string | null> => {
         if (pendingCheckout && !pendingCheckout.scope.isCurrent()) {
             clearPendingCheckout();
             return null;
@@ -261,7 +261,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setChecking(true);
         setInlineError(null);
         try {
-            const result = await checkCheckoutReceipt(actions, pendingCheckout, () => currentCheckout.current === pendingCheckout);
+            const result = await checkCheckoutReceipt(actions, pendingCheckout, () => currentCheckout.current === pendingCheckout, refreshPlan);
             if (result.status === 'failed') {
                 setInlineError(result.message);
                 return result.message;
@@ -278,6 +278,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             setChecking(false);
         }
     }, [actions, clearPendingCheckout, firstName, pendingCheckout]);
+    const checkAgain = React.useCallback(() => checkCheckout(true), [checkCheckout]);
     // The sheet keeps the props it opened with, so it reaches the page's latest checkout through stable callbacks.
     const checkAgainFromSheet = useEventCallback(checkAgain);
     const sheetCheckout = React.useMemo(() => ({ checkAgain: checkAgainFromSheet, cancel: clearPendingCheckout }), [checkAgainFromSheet, clearPendingCheckout]);
@@ -356,21 +357,23 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
         && (planAtOpen?.id !== projectedPlan.id || planAtOpen.via !== projectedPlan.via || planAtOpen.source !== projectedPlan.source
             || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
-    const awaitingBrowser = pendingPlan !== null || (pendingCheckout === null && githubClaimPending);
+    const awaitingGitHub = pendingCheckout === null && githubClaimPending;
     const leftForBrowser = React.useRef(false);
     const checkedPlanPublication = React.useRef<typeof pendingCheckout>(null);
     useHostActivelyFocusedEffect((hostFocused) => {
         if (!hostFocused) {
-            leftForBrowser.current = true;
+            if (awaitingGitHub) leftForBrowser.current = true;
             return;
         }
-        if (!awaitingBrowser || checking || !focused) return;
-        const checkPublishedPlan = matchingPlanPublished && checkedPlanPublication.current !== pendingCheckout;
-        if (!leftForBrowser.current && !checkPublishedPlan) return;
-        leftForBrowser.current = false;
-        if (checkPublishedPlan) checkedPlanPublication.current = pendingCheckout;
-        void checkAgain();
-    }, [awaitingBrowser, checkAgain, checking, focused, matchingPlanPublished, pendingCheckout]);
+        if (checking || !focused) return;
+        if (matchingPlanPublished && checkedPlanPublication.current !== pendingCheckout) {
+            checkedPlanPublication.current = pendingCheckout;
+            void checkCheckout(false);
+        } else if (awaitingGitHub && leftForBrowser.current) {
+            leftForBrowser.current = false;
+            void checkAgain();
+        }
+    }, [awaitingGitHub, checkAgain, checkCheckout, checking, focused, matchingPlanPublished, pendingCheckout]);
 
     // GitHub's way back lands on this page; once the plan is known, finish the claim with this Account's proof and check once.
     const checkedGitHubReturn = React.useRef(false);

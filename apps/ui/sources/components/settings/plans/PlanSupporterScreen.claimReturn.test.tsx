@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderScreen } from '@/dev/testkit';
@@ -10,6 +11,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import type { ConfirmModalToggle, ConfirmModalToggleDecision, IModal } from '@/modal';
@@ -139,6 +141,8 @@ describe('PlanSupporterScreen after GitHub', () => {
       accountEncryptionMode: 'plain',
       currentAccount: true,
       active: true,
+      plansEnabled: true,
+      paidPlansEnabled: true,
     });
     binding = await activateStorageAccountScope({
       serverId,
@@ -160,6 +164,38 @@ describe('PlanSupporterScreen after GitHub', () => {
   });
 
   const refreshes = () => homes.requestsFor('/v1/billing/refresh').length;
+
+  it('leaves a pending checkout alone when the browser regains focus', async () => {
+    await homes.setActionPolicy(serverId, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, 'ui', 'allowed');
+    const checkoutId = 'c027f0a0-3cea-4206-a91b-77585a6ea2c8';
+    plan = {
+      ...freePlan,
+      offers: {
+        ...freePlan.offers!,
+        plans: [{ id: 'plus', name: 'Plus', limits, prices: [{ interval: 'month', amountMinor: 699, currency: 'usd' }] }],
+      },
+    };
+    homes.answer(serverId, 'POST /v1/billing/checkout', { body: { checkoutId, url: 'https://buy.example.test/plus' } });
+    homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true, checkoutReceipt: { status: 'pending' } } });
+    const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+      const button = screen.root.findAll(node => node.props.testID === 'plan-ladder-cta-plus' && typeof node.props.onPress === 'function')[0];
+      expect(button).toBeDefined();
+      await act(async () => button.props.onPress());
+      await waitForHomeGovernance(() => expect(screen.findByTestId('plan-checkout-pending')).toBeTruthy());
+      const readsBeforeFocus = homes.requestsFor('/v1/account/plan').length;
+      expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/plus');
+      await setAppState('background');
+      await setAppState('active');
+      await flush();
+      expect(refreshes()).toBe(0);
+      expect(homes.requestsFor('/v1/account/plan')).toHaveLength(readsBeforeFocus);
+      expect(screen.findByTestId('plan-checkout-pending')).toBeTruthy();
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it.each([false, true])('returns from a GitHub claim and sends publication consent only when checked=%s', async (checked) => {
     confirmGitHub.mockResolvedValue({ confirmed: true, checked });

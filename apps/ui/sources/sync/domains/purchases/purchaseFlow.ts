@@ -437,9 +437,8 @@ function supporterCodeStatusOf(facts: NonNullable<Awaited<ReturnType<typeof post
 }
 
 /**
- * Check again: the read-your-own-write after a checkout. For account billing it asks the provider through the
- * server; elsewhere no server talks to Cloud, so the app asks Cloud about its code and stores the
- * answer on its own server. Either way the page then re-reads the plan once.
+ * An exact checkout asks the Home for that receipt. The page can use its published Plan or reload
+ * it on explicit retry. Without a checkout ID, settle the Account or detached code and reread Plan.
  */
 export async function checkPurchaseAgain(shouldContinue = captureActiveServerAccountScopeCurrentness().isCurrent, transport?: PurchaseTransport, checkoutId?: string) {
     return settlePurchaseReference({
@@ -467,7 +466,7 @@ async function settlePurchaseReference({ billingReference, appUserId, shouldCont
         const supporterCodeStatus = code ? await settleSupporterCodeFromCloud(shouldContinue, code, transport) : undefined;
         return supporterCodeStatus ? { supporterCodeStatus } : {};
     } finally {
-        if (shouldContinue()) await refreshAccountPlan();
+        if (checkoutId === undefined && shouldContinue()) await refreshAccountPlan();
     }
 }
 

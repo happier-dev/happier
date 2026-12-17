@@ -1133,7 +1133,7 @@ describe('PlanSupporterScreen', () => {
     async function bindPlanCheckout(read: () => AccountPlanResponseV1, changeRequests: unknown[] = [], receipt?: {
         checkoutId: string;
         refresh: (input: unknown) => object;
-    }, checkoutRequests: unknown[] = []) {
+    }, checkoutRequests: unknown[] = [], onPlanRead?: () => void) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -1146,6 +1146,7 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => {
+            onPlanRead?.();
             const data = read();
             return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };
         } });
@@ -1339,6 +1340,7 @@ describe('PlanSupporterScreen', () => {
         let current = idle;
         let settled = false;
         const receiptRequests: unknown[] = [];
+        let planReads = 0;
         const checkoutId = '095cccb6-cd9e-4e56-92b5-31a8832ef7b7';
         const cleanup = await bindPlanCheckout(() => current, [], {
             checkoutId,
@@ -1346,7 +1348,7 @@ describe('PlanSupporterScreen', () => {
                 receiptRequests.push(input);
                 return { ok: true, checkoutReceipt: { status: settled ? 'settled' : 'pending' } };
             },
-        });
+        }, [], () => { planReads += 1; });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
             try {
@@ -1382,11 +1384,13 @@ describe('PlanSupporterScreen', () => {
                 expect(receiptRequests).toEqual([]);
 
                 settled = settlesOnPush;
+                const readsBeforePublication = planReads;
                 current = { ...current, plan: paid };
                 await act(async () => invalidateAccountPlan());
                 await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan).toMatchObject(paid));
                 await flush();
                 expect(receiptRequests).toEqual([{ checkoutId }]);
+                expect(planReads - readsBeforePublication).toBe(1);
                 if (!settlesOnPush) expect(thankYous()).toEqual([]);
                 await act(async () => invalidateAccountPlan());
                 await flush();
@@ -1394,8 +1398,10 @@ describe('PlanSupporterScreen', () => {
                 if (!settlesOnPush) {
                     settled = true;
                     const checkAgain = screen.root.find(node => node.props.testID === 'plan-check-again' && typeof node.props.action === 'function');
+                    const readsBeforeRetry = planReads;
                     await act(async () => checkAgain.props.action());
                     expect(receiptRequests).toEqual([{ checkoutId }, { checkoutId }]);
+                    expect(planReads - readsBeforeRetry).toBe(1);
                 }
                 await vi.waitFor(() => expect(thankYous()).toEqual([expect.objectContaining({ editionLabel: 'Plus' })]));
                 expect(screen.findByTestId('plan-check-again')).toBeFalsy();

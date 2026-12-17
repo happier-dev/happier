@@ -1,5 +1,6 @@
 import { BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
+import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
@@ -15,6 +16,7 @@ export async function checkCheckoutReceipt(
     actions: ReturnType<typeof createDefaultActionExecutor>,
     checkout: PendingCheckout | null,
     stillPending: () => boolean,
+    refreshPlan = true,
 ): Promise<CheckoutCheck> {
     try {
         const scope = checkout?.scope.scope;
@@ -23,6 +25,10 @@ export async function checkCheckoutReceipt(
             surface: 'ui', serverId: scope?.serverId, expectedAccountId: scope?.accountId,
         });
         if (checkout && (!stillPending() || !checkout.scope.isCurrent())) return { status: 'stale' };
+        if (checkout && checkoutId && refreshPlan) {
+            await refreshAccountPlan();
+            if (!stillPending() || !checkout.scope.isCurrent()) return { status: 'stale' };
+        }
         if (result.ok) {
             const receipt = result.result.checkoutReceipt;
             if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
