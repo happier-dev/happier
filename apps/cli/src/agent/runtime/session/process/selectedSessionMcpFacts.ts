@@ -35,6 +35,8 @@ export const SelectedMcpFactsSchema = z.strictObject({
   kind: z.literal('selected_mcp'),
   mcpServers: z.record(nonEmptyString, ManagedMcpRelaySchema),
   mcpServerIdentities: z.record(nonEmptyString, ManagedMcpIdentitySchema),
+  /** Present when Code Mode was enabled at selection. Maps deferred relay names to display names. */
+  onDemandServers: z.optional(z.record(nonEmptyString, nonEmptyString)),
   mcpToolApprovalSettings: McpToolApprovalSettingsSchema,
   mcpToolPolicy: z.optional(asHostProtocolZod(McpToolLaunchPoliciesV1Schema)),
   mcpServersStrictMode: z.boolean(),

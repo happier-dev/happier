@@ -272,6 +272,8 @@ type RunnerMcpServersResult<Bridge extends { stop: () => void | Promise<void> }>
   /** Same-UID launch reference only; isolated launches publish through their frame. */
   agentEnvironment?: Readonly<Record<string, string>>;
   mcpServers: Record<string, McpServerConfig>;
+  /** The daemon publishes this disposition with its private relays. */
+  admittedOnDemandServers?: Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>['onDemandServers'];
   /** Published only by the existing Agent-launch frame owner. */
   selectedMaterials?: readonly AgentLaunchSelectedMaterial[];
   prepareTransport?: PrepareMcpStdioTransport;
@@ -395,25 +397,28 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   const scopedSession: HappyMcpSessionClient = run
     ? createRunScopedMcpSessionView(params.session, run)
     : params.session;
-  const featureSnapshot = scopedSession.getServerFeaturesSnapshot?.();
-  const codeModeEnabled = featureSnapshot?.status === 'ready'
-    && readServerEnabledBit(featureSnapshot.features, 'sessions.codeMode') === true;
+  const featureSnapshot = admittedManagedMcp ? undefined : scopedSession.getServerFeaturesSnapshot?.();
+  const codeModeEnabled = admittedManagedMcp
+    ? admittedManagedMcp.onDemandServers !== undefined
+    : featureSnapshot?.status === 'ready' && readServerEnabledBit(featureSnapshot.features, 'sessions.codeMode') === true;
   const hasNoTools = () => String(scopedSession.getPermissionMode?.()) === 'no_tools';
   const readConfinement = () => params.unlistedTools === 'deny'
     || (scopedSession.getMetadataSnapshot?.() ?? params.sessionMetadata)?.unlistedTools === 'deny'
     || hasNoTools();
-  const hasSessionToolsBridge = !params.authorizePreparedRelay
+  const preparesAdmittedRelays = params.authorizePreparedRelay !== undefined;
+  const hasSessionToolsBridge = !preparesAdmittedRelays
     && (params.includeHappierMcpServer !== false || params.localTransport !== undefined);
+  const hasCodeModeDelivery = hasSessionToolsBridge
+    && isSessionHappierToolsEnabled(params.sessionMetadata ?? scopedSession.getMetadataSnapshot?.());
   const disabledCodeMode = { bootstrap: false, scriptRunner: false };
   const resolveCodeMode = (hasDeferredServers: boolean) => {
-    if (!codeModeEnabled || !hasSessionToolsBridge || (!hasDeferredServers && params.scriptRunnerEnabled !== true)
-      || readConfinement() || !isSessionHappierToolsEnabled(params.sessionMetadata ?? scopedSession.getMetadataSnapshot?.())) {
+    if (!codeModeEnabled || !hasCodeModeDelivery
+      || (!hasDeferredServers && params.scriptRunnerEnabled !== true) || readConfinement()) {
       return disabledCodeMode;
     }
     const scriptRunner = supportsSessionMcpLocalTransport();
     return { bootstrap: hasDeferredServers || scriptRunner, scriptRunner };
   };
-  let codeMode = resolveCodeMode(false);
   const nativeMcpEligible = params.agentAcceptsUserMcp ?? params.agentId == null;
   const selectForSessionTools = codeModeEnabled || params.localTransport !== undefined;
   const accountScopeKey = accountCredentials ? operationContext
@@ -614,20 +619,35 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   recordStartupPhase('account_currentness');
   const emptyMcpServers: Record<string, McpServerConfig> = {};
   const customServers = new Map<string, SessionCustomMcpServer>();
-  const onDemandNames = new Set<string>();
-  if (codeModeEnabled && mcpSettings && resolvedSelection) {
+  const onDemandServers = new Map(Object.entries(admittedManagedMcp?.onDemandServers ?? {}));
+  if (!admittedManagedMcp && codeModeEnabled && mcpSettings && resolvedSelection) {
     for (const [name, server] of Object.entries(resolvedSelection.selectedServersByName)) {
       const policy = mcpSettings.pluginServers?.[server.serverId]?.tools ?? server.config.tools;
-      if (server.enabled && resolveMcpToolLoadingV1(policy) === 'on_demand') onDemandNames.add(name);
+      if (server.enabled && resolveMcpToolLoadingV1(policy) === 'on_demand') {
+        onDemandServers.set(name, resolvedSelection.itemsByName[name]?.name ?? name);
+      }
     }
-    codeMode = resolveCodeMode(onDemandNames.size > 0);
   }
+  let codeMode = resolveCodeMode(onDemandServers.size > 0);
+  const updateCodeMode = () => {
+    const deferredServers = readConfinement() ? [] : [...onDemandServers]
+      .filter(([name]) => customServers.has(name))
+      .map(([, displayName]) => displayName)
+      .sort((a, b) => a.localeCompare(b));
+    const mode = resolveCodeMode(deferredServers.length > 0);
+    codeMode = mode.bootstrap && deferredServers.length > 0 ? { ...mode, onDemandServers: deferredServers } : mode;
+  };
+  // Preserve native delivery when the runner cannot expose Code Mode.
+  // The daemon still keeps a private relay for the admitted runner to use.
+  const keepRelaysDeferred = hasCodeModeDelivery || readConfinement();
+  const shouldRegisterManagedRelay = (name: string) =>
+    preparesAdmittedRelays || !keepRelaysDeferred || !onDemandServers.has(name);
   let customIdentities: Readonly<Record<string, McpServerIdentity>> = {};
   let selectedMaterials: readonly AgentLaunchSelectedMaterial[] = [];
   const managedNativeMcp = nativeMcpEligible && !params.resolvedMcpServers && (admittedManagedMcp
-    ? Object.keys(admittedManagedMcp.mcpServers).length > 0
+    ? Object.keys(admittedManagedMcp.mcpServers).some(shouldRegisterManagedRelay)
     : Object.entries(resolvedSelection?.selectedServersByName ?? {})
-      .some(([name, server]) => server.enabled && !onDemandNames.has(name)));
+      .some(([name, server]) => server.enabled && shouldRegisterManagedRelay(name)));
   const hasSessionMcpEndpoint = hasSessionToolsBridge || managedNativeMcp;
   const appsEnabled = !run && hasSessionMcpEndpoint && resolvedSelection !== null && !params.resolvedMcpServers;
   const pool = createSessionCustomMcpClientPool({
@@ -692,7 +712,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       };
       const binding = customIdentities[input.source]?.usage;
       if (!witness || !binding) return approval;
-      const deferred = onDemandNames.has(input.source);
+      const deferred = onDemandServers.has(input.source);
       return { ...approval, recordUsage(startMs, observedAtMs) {
         observedAtMs = Math.max(startMs, observedAtMs);
         const evidenceId = randomUUID();
@@ -821,8 +841,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     if (!managedNativeMcp) return {};
     const register = builtIn.happierMcpServer.registerManagedRelay;
     if (!register) throw new Error('Managed native MCP requires the Session MCP relay');
-    const eagerNames = [...customServers.keys()].filter(name => !onDemandNames.has(name));
-    const registrations = await Promise.all(eagerNames.map(async name => [name, await register(name, customBridge)] as const));
+    const names = [...customServers.keys()].filter(shouldRegisterManagedRelay);
+    const registrations = await Promise.all(names.map(async name => [name, await register(name, customBridge)] as const));
     return Object.fromEntries(registrations.map(([name, registration]) =>
       [name, withNativeContext(resolveHappierMcpServerConfig(registration, params.managedHappierBinaryPath))]));
   };
@@ -846,6 +866,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       const identity = customIdentities[source];
       if (identity) customServers.set(source, { id: identity.serverId, source, connection: { kind: 'stdio', config } });
     }
+    updateCodeMode();
     try {
       const configs = await registerManagedNativeConfigs();
       const mcpServers = mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra: configs });
@@ -923,7 +944,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     await Promise.all(retiring);
   };
   let materialized: Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>;
-  const lazyOnDemandNames = !mcpSettings.strictMode && onDemandNames.size > 0 ? onDemandNames : undefined;
+  const lazyOnDemandNames = !mcpSettings.strictMode && onDemandServers.size > 0
+    ? new Set(onDemandServers.keys()) : undefined;
   const openLazyRequestAuth = lazyOnDemandNames
     ? async (input: Readonly<{ serverId: string; serverName: string; resolvedUrl: string; signal: AbortSignal }>) => {
       input.signal.throwIfAborted();
@@ -1050,12 +1072,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   }
   selectedMaterials = materialized.selectedMaterials ?? [];
   if (!resolvedExtras) setCustomServers(materialized.sessionConnections ?? {});
-  const deferredServers = readConfinement() ? [] : [...onDemandNames]
-    .filter(name => customServers.has(name))
-    .map(name => resolvedSelection.itemsByName[name]?.name ?? name)
-    .sort((a, b) => a.localeCompare(b));
-  codeMode = { ...resolveCodeMode(deferredServers.length > 0),
-    ...(deferredServers.length > 0 ? { onDemandServers: deferredServers } : {}) };
+  updateCodeMode();
   const serversById = params.resolvedMcpServers ? null : new Map(mcpSettings.servers.map(server => [server.id, server] as const));
   const bindingsById = params.resolvedMcpServers ? null : new Map(mcpSettings.bindings.map(binding => [binding.id, binding] as const));
   customIdentities = Object.fromEntries(params.resolvedMcpServers ? [] : [...customServers.keys()].flatMap(name => {
@@ -1077,6 +1094,9 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       await retireRequestAuth();
       throw error;
   });
+  const admittedOnDemandServers = preparesAdmittedRelays && codeModeEnabled
+    ? Object.fromEntries([...onDemandServers].filter(([name]) => Object.hasOwn(managedNativeConfigs, name)))
+    : undefined;
   const extra = params.resolvedMcpServers ?? managedNativeConfigs;
   const merged = mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra });
   const warningsByName = new Map(materialized.warnings
@@ -1136,6 +1156,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     get agentEnvironment() { return readAgentEnvironment(); },
     codeMode,
     mcpServers: merged,
+    ...(admittedOnDemandServers ? { admittedOnDemandServers } : {}),
     ...(materialized.selectedMaterials ? { selectedMaterials: materialized.selectedMaterials } : {}),
     ...(params.admittedStdio ? { prepareTransport: ((config, signal) => params.admittedStdio!.prepareTransport({
       config, selectedMaterials: materialized.selectedMaterials ?? [], signal,

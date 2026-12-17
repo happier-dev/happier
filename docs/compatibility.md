@@ -2362,6 +2362,18 @@ together; older strict development readers reject the field. The scoped
 `apps/cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol.ts`
 seam. This changes no persisted format or released SDK contract.
 
+The private `selected_mcp` facts carry an optional `onDemandServers` map from
+relay wire name to display name. The daemon includes the map when it enabled
+Code Mode at selection. An empty map records that no servers are deferred.
+The daemon keeps the private relays available. The runner consumes the admitted
+loading selection and exposes deferred servers through Code Mode when its
+delivery supports it. A runner without Code Mode delivery keeps native
+registrations subject to the Session's tool confinement. An omitted map
+preserves the earlier eager relay behavior.
+Load matching daemon and runner code for this unreleased 0.3 change because
+older strict development readers reject the field. The inspected 0.2 source
+has no selected MCP facts seam. The change is confined to the private CLI wire.
+
 Runner launch-readiness responses accept optional `failureCause` using the same
 Action carrier: the strict HTTP 200 root response and existing HTTP 403/503 error
 payload retain it through the terminal launch error. HTTP statuses and the

@@ -29,6 +29,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   directory: string;
   agentId: string;
   lifetime: AbortSignal;
+  readServerFeaturesSnapshot(): Promise<ReturnType<NonNullable<McpPreparationInput['session']['getServerFeaturesSnapshot']>>>;
   isPlacementIsolated: boolean;
   isRuntimeCurrent(signal?: AbortSignal): Promise<boolean>;
   authorizeTurn(witness: AgentRuntimeDaemonServiceTurnWitnessInputV1, signal: AbortSignal): Promise<boolean>;
@@ -63,9 +64,11 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   };
   const environment = await selectRequesterMcpEnvironment({ machineEnvironment: sessionProcessEnvironment(),
     requester: { accountId: bootstrap.attribution.accountId, machineAdmission: operationContext.machineAdmission } });
+  const serverFeaturesSnapshot = await input.readServerFeaturesSnapshot();
   const result = await resolveRunnerMcpServers({
     session: {
       sessionId, getServerBinding: () => serverBinding, getRuntimeLifetimeSignal: () => lifetime,
+      getServerFeaturesSnapshot: () => serverFeaturesSnapshot,
       getMcpRequestAuthPort: () => input.requestAuth,
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} }),
       enqueueSessionEventCommitted: async () => ({ persisted: false, delivered: false }),
@@ -119,6 +122,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     const identities = result.mcpServerIdentities ?? {};
     publishedFacts = SelectedMcpFactsSchema.parse({ kind: 'selected_mcp', mcpServers: result.mcpServers,
       mcpServerIdentities: identities, mcpToolPolicy: result.mcpToolPolicy,
+      ...(result.admittedOnDemandServers ? { onDemandServers: result.admittedOnDemandServers } : {}),
       mcpToolApprovalSettings: projectMcpToolApprovalSettings(operationContext.readSnapshot()?.mcpServerCatalog ?? null, identities),
       mcpServersStrictMode: result.mcpServersStrictMode ?? snapshot.settings.mcpServersStrictMode === true });
     return { facts: publishedFacts, dispose };

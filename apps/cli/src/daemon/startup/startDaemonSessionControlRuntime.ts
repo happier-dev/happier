@@ -13896,6 +13896,9 @@ export async function startDaemonSessionControlRuntime(
                   sessionId, bootstrap, signal, isCurrent, machineId: params.machineId, directory: context.invocationContext.cwd,
                   agentId: context.retainedAgent.agentId, registry: registry.registry,
                   lifetime: resourceSignal,
+                  readServerFeaturesSnapshot: () => readServerFeaturesSnapshotForRead({
+                    serverUrl: serverHttpBaseUrl, signal, readOwner: params.resolveServerFeaturesSnapshot,
+                  }),
                   isPlacementIsolated: params.agentIsolation?.read()?.enabled === true,
                   isRuntimeCurrent: async currentSignal => isRuntimeCurrent() && await bootstrap.isCurrent(currentSignal),
                   authorizeTurn: async (witness, currentSignal) => isRuntimeCurrent()
