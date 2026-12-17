@@ -12,6 +12,7 @@ import { createSessionFixture, renderHook, renderScreen, standardCleanup } from 
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { storage } from '@/sync/domains/state/storage';
+import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { useWidgetBindingValueLabels } from '../surface/useWidgetBindingValueLabels';
 import { useWidgetGroupInputsEditor } from './useWidgetGroupInputsEditor';
 import { WidgetSetupPopover } from '../add/WidgetSetupPopover';
@@ -96,6 +97,42 @@ it('keeps the page source for a field that follows the page instead of the group
     );
     expect(screen.getTextContent()).toContain('This page');
     expect(screen.findByTestId('card.source')?.props.accessibilityLabel ?? '').not.toContain('widgetFrame.followingGroupValue');
+});
+
+it('keeps the Home group header clear when its widgets use their own values', async () => {
+    const group = {
+        kind: 'group', id: 'group', width: 'full', frameStyle: 'plain', dividers: 'hairline',
+        children: [{ kind: 'widget', instance: { v: 1, id: 'child', definition, bindings: { period: last90 } } }],
+        context: { period: { kind: 'value', value: { relative: '30days' } } },
+    } as const;
+    const home = { serverId: 'home', accountId: 'actor', owner: { kind: 'home' } } as const;
+    const header = await renderHook(() => {
+        const { readings } = useWidgetGroupInputsEditor({ group, candidates: [candidate], title: 'Group',
+            scope: home, context: {}, setInputs: async () => ({ ok: true }), testID: 'group' });
+        return useWidgetGroupHeaderReading(true, group.context, readings);
+    });
+    expect(header.getCurrent()?.source).toBeUndefined();
+});
+
+it('demands content only for the saved Board Session followed by a widget', async () => {
+    const field = { path: 'session', title: 'Session', widget: 'json', inputType: { hostType: 'session' } } as const;
+    const descriptor: WidgetCandidate = { ...candidate, inputs: { fields: [field] } };
+    const boardSession = { serverId: 'home', sessionId: 'board-editor-session' };
+    const ownSession = { serverId: 'home', sessionId: 'independent-widget-session' };
+    const board = { serverId: 'home', accountId: 'actor', owner: { kind: 'workBoard', boardId: 'board' } } as const;
+    const ownBinding = { kind: 'value', value: ownSession } as const;
+    const mount = (binding: WidgetInputBindingsV1[string]) => renderHook(() => useWidgetGroupInputsEditor({
+        group: { kind: 'group', id: 'board', width: 'full', frameStyle: 'plain', dividers: 'hairline',
+            children: [{ kind: 'widget', instance: { v: 1, id: 'child', definition, bindings: { session: binding } } }],
+            context: { session: { kind: 'value', value: boardSession } } },
+        candidates: [descriptor], title: 'Board', scope: board, context: {}, setInputs: async () => ({ ok: true }), testID: 'board',
+    }));
+    const independent = await mount(ownBinding);
+    expect(isSessionListRowVisible(boardSession.sessionId, boardSession.serverId, 'session')).toBe(false);
+    await independent.unmount();
+    const following = await mount(follow('session'));
+    expect(isSessionListRowVisible(boardSession.sessionId, boardSession.serverId, 'session')).toBe(true);
+    await following.unmount();
 });
 
 it('shows no group badge for a field the child pins', async () => {

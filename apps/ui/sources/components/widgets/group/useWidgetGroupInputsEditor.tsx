@@ -25,7 +25,7 @@ import {
 } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useWidgetBindingValueLabels } from '@/components/widgets/surface/useWidgetBindingValueLabels';
-import { readWidgetBindingFieldTitle, summarizeWidgetBindingReadings } from '@/components/widgets/surface/widgetBindingValueLabel';
+import { describeWidgetBindingPinValue, readWidgetBindingFieldTitle, summarizeWidgetBindingReadings } from '@/components/widgets/surface/widgetBindingValueLabel';
 import { t } from '@/text';
 
 import {
@@ -163,7 +163,7 @@ export function useWidgetGroupInputsEditor(
     return [instance.id, descriptor ? readWidgetGroupInputFollowers(instance, descriptor) : NO_FIELDS] as const;
   })), [group.children, input.candidates]);
   const fields = React.useMemo(() => [...byChild.values()].flat(), [byChild]);
-  const labels = useWidgetBindingValueLabels(group.context ?? NO_BINDINGS, null, fields);
+  const followedLabels = useWidgetBindingValueLabels(group.context ?? NO_BINDINGS, null, fields);
   // The popover keeps the setup it opened with.
   const candidate = React.useMemo(() => {
     const descriptor = buildWidgetGroupInputsCandidate({ title: input.title, candidates: input.candidates });
@@ -172,6 +172,19 @@ export function useWidgetGroupInputsEditor(
     const fields = descriptor.inputs.fields.map(({ required: _required, requiredWhen: _requiredWhen, ...field }) => field);
     return { ...descriptor, inputs: { ...descriptor.inputs, fields } };
   }, [input.title, input.candidates]);
+  const boardValues = scope?.owner.kind === 'workBoard' ? group.context : undefined;
+  const labels = React.useMemo(() => {
+    if (!boardValues) return followedLabels;
+    // A saved Board filter without followers can use its existing local formatter.
+    const labels = { ...followedLabels };
+    for (const field of candidate?.inputs?.fields ?? NO_FIELDS) {
+      const binding = boardValues[field.path];
+      if (binding?.kind === 'value' && !Object.hasOwn(followedLabels, field.path)) {
+        labels[field.path] = describeWidgetBindingPinValue(field, binding.value, false, true);
+      }
+    }
+    return labels;
+  }, [boardValues, candidate, followedLabels]);
   const readings = React.useMemo(() => ({ fields, byChild, labels }), [fields, byChild, labels]);
   const editable = candidate !== null && scope !== null && setInputs !== undefined;
   const commands = useCurrentUiContextLocalCommands(editable ? [

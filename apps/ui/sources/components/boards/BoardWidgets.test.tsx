@@ -174,6 +174,10 @@ describe('WorkBoard widgets', () => {
         await act(async () => { expect(await setup.submit({ bindings: { branch: { kind: 'value', value: 'release' } } })).toMatchObject({ ok: true }); });
         await vi.waitFor(() => expect(b.board().context).toEqual({ branch: { kind: 'value', value: 'release' } }));
         expect(b.board().widgets?.[0]?.instance.bindings).toEqual(placed.instance.bindings);
+        await screen.unmount();
+        const reopened = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[CHECKS]}
+            dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
+        expect(reopened.findHostByTestId('board-filters:b1.branch')?.props.accessibilityLabel).toBe('Branch: release');
     });
     it.each(['canvas', 'status'] as const)('windows a data-sized widget body on the physical %s Board', async view => {
         const placed = placement(copy('windowed'));
