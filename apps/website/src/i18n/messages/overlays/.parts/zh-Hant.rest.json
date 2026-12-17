@@ -194,7 +194,7 @@
   "faq.FAQ_ITEMS.models.a.0": "通常可以。執行中的工作階段在它的輸入設定裡有一個模型選擇器，列出該代理程式自己的模型，加上你已啟用、而且該代理程式真的能用的每個 Provider 連線的模型。另外還有一個「Use CLI settings」選項，它告訴 Happier 完全不設定覆寫，讓 CLI 依自己的設定決定。",
   "faq.FAQ_ITEMS.models.a.1": "這個變更會不會在工作階段中途生效，取決於代理程式的執行環境：有些會套用到下一則提示，有些需要重啟或 fork。Happier 會告訴你是哪一種，並讓你維持在你挑的那個連線上。",
   "faq.FAQ_ITEMS.permissions.q": "我必須核准每一個權限提示嗎？",
-  "faq.FAQ_ITEMS.permissions.a.0": "只需要到你想要的程度。有四種權限模式：Default，維持供應商正常的按需詢問行為；Read-only，代理程式可以檢視，但寫入類的動作會被拒絕；Safe YOLO，自動允許讀取，但寫入前仍會詢問；以及 YOLO，在供應商允許的範圍內略過核准。你可以逐個工作階段設定、在執行中變更，或在 Settings → Providers 底下為每個代理程式設一個預設值，讓新的 Claude 工作階段以唯讀開始，而新的 Codex 工作階段不用。",
+  "faq.FAQ_ITEMS.permissions.a.0": "只需要到你想要的程度。有四種權限模式：Default，維持供應商正常的按需詢問行為；Read only，用於閱讀和規劃，不過有些代理程式仍然可以做修改；Auto，不詢問就編輯檔案，有些代理程式還會不詢問就執行風險較高的指令；以及 YOLO，在供應商允許的範圍內略過核准。你可以逐個工作階段設定、在執行中變更，或在 Settings → Providers 底下為每個代理程式設一個預設值，讓新的 Claude 工作階段以唯讀開始，而新的 Codex 工作階段不用。",
   "faq.FAQ_ITEMS.permissions.a.1": "有兩件事值得知道。不是每個供應商都支援每一種模式 — 在不支援的地方，Happier 會退回最接近的受支援行為，並顯示它最後採用的 Effective policy。還有，Plan 是工作階段模式，不是權限模式：處在 Plan 並不代表自動核准，你仍然可能收到提示。",
   "faq.FAQ_ITEMS.permissions.a.2": "當工作階段真的需要你時，它會移到「Needs attention」群組並推播一則通知，你可以直接從那則提醒回答，所以核准是一次點擊，而不是跑回筆電一趟。",
   "faq.FAQ_ITEMS.usage.q": "我可以看到自己用掉多少額度嗎？",

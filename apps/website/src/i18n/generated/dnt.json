@@ -214,9 +214,7 @@
   },
   "agents.AGENTS.kimi.lead.1": {
     "dnt": [
-      "`kimi --work-dir`",
-      "`acp`",
-      "`--yolo`"
+      "`kimi acp`"
     ]
   },
   "agents.AGENTS.kimi.lead.2": {

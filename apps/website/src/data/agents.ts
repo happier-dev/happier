@@ -124,17 +124,17 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
  * them shared by any two agents:
  *
  *   the launch          what Happier passes the binary. `qwen --acp
- *                       --approval-mode <mode>`, `kimi --work-dir <dir> … acp`,
+ *                       --approval-mode <mode>`, `kimi acp`,
  *                       `auggie --acp` plus a `--permission <tool>:<policy>`
- *                       pair per published tool, `kilo acp` with an
- *                       OPENCODE_PERMISSION object in the environment,
+ *                       pair per published tool, `kilo acp` with a
+ *                       KILO_PERMISSION object in the environment,
  *                       `copilot --acp`, `cursor-agent acp`, and for grok an
  *                       update-safe stdio mode. Read from
  *                       remote-dev/apps/cli/src/backends/<id>/acp/backend.ts.
  *   the permission mode how Read-only, Safe YOLO and YOLO are expressed to THAT
- *                       agent — a vendor approval-mode flag for qwen, a
- *                       generated Kimi agent file that removes the shell and
- *                       write tools, per-tool rules for auggie, a JSON policy
+ *                       agent — a vendor approval-mode flag for qwen, one
+ *                       of Kimi's own ACP modes (Read only gets the asking
+ *                       one), per-tool rules for auggie, a JSON policy
  *                       object for kilo. Six agents, six mechanisms.
  *   the sign-in flow    AGENT_LOCAL_CLI_CONFIG (packages/agents/src/localCli.ts)
  *                       gives each one its own: `codex login`, `opencode auth
@@ -296,9 +296,9 @@ export type AgentRecord = {
      *
      *   the launch          what Happier actually passes that binary.
      *                       `qwen --acp --approval-mode <mode>`,
-     *                       `kimi --work-dir <dir> … acp`, `auggie --acp` plus
+     *                       `kimi acp`, `auggie --acp` plus
      *                       a `--permission tool:policy` pair per tool,
-     *                       `kilo acp` with an OPENCODE_PERMISSION env object,
+     *                       `kilo acp` with a KILO_PERMISSION env object,
      *                       `copilot --acp`, `cursor-agent acp`.
      *   the permission mode how read-only, plan and yolo are expressed to THAT
      *                       agent, which is a different mechanism on all six.
@@ -796,7 +796,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Moonshot’s terminal agent stays on your computer. The conversation goes wherever you go, encrypted on the way.',
         lead: [
             'Kimi is the one Happier will not upgrade for you, and that is worth knowing on day one rather than on the day a release goes out. Moonshot distributes it with an install script rather than a package, so there is no managed copy under `~/.happier/` for Happier to bump — the version on your PATH is the version you last installed, and getting a newer one means running Moonshot’s installer again yourself.',
-            'The second thing that is particular to this one is how a read-only session is made read-only. Kimi has no flag for it, so Happier writes a small Kimi agent definition of its own — one that extends Kimi’s default agent and removes its shell, write-file and string-replace tools — and starts the CLI with that file. The launch is `kimi --work-dir` pointed at the directory you chose, then `acp`, with `--yolo` added when you have turned approvals off. So Read-only here is enforced by the agent’s own tool list rather than by something outside it deciding what to veto.',
+            'The second thing that is particular to this one is what the permission choices turn into. Happier starts it as `kimi acp` and picks one of Kimi’s own modes. Kimi has no read-only mode there, so Read only opens the same mode as Default, the one that asks before it acts. That makes it a good way to say you want reading and planning, but not a lock: Kimi still asks before an edit or a command, and goes ahead if you approve. The other names are easy to mix up. Auto in Happier uses the mode Kimi calls YOLO, which still asks about sensitive actions. YOLO in Happier uses the mode Kimi calls Auto, meant for work you leave unattended.',
             'Signing in is a slash command: the provider page starts `kimi` on the computer you picked and sends it `/setup`. Afterwards Happier does not go looking for confirmation — some of these status commands print tokens to a terminal, so the probe is left off and the page shows Unknown rather than reading something it has no business reading. If the session does hit an authentication error, that is where you find out: a 401 on the way out of the CLI is turned into a plain instruction to run `kimi login` and try again, instead of a stack trace in a log you were not watching.',
         ],
         whatItDoes: [

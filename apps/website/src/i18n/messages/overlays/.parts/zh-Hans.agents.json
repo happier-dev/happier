@@ -107,7 +107,7 @@
   "agents.AGENTS.kimi.h1": "从手机、浏览器或桌面使用 Kimi CLI",
   "agents.AGENTS.kimi.standfirst": "Moonshot 的终端智能体留在你的电脑上。对话跟着你走，路上是加密的。",
   "agents.AGENTS.kimi.lead.0": "Kimi 是 Happier 不会替你升级的那一个，这件事值得在第一天就知道，而不是等到某个版本发布的那天。Moonshot 用安装脚本而不是软件包来分发它，所以 `~/.happier/` 下没有由 Happier 托管、可供它升版的副本——你 PATH 上的版本就是你上次安装的版本，而想要更新的那一个，就得自己再跑 Moonshot 的安装程序。",
-  "agents.AGENTS.kimi.lead.1": "接下来专属于这一个的事，是只读会话是怎么变成只读的。Kimi 没有对应的命令行参数，所以 Happier 会自己写份小的 Kimi 智能体定义——那一份扩展 Kimi 的默认智能体，并移除其 shell、写文件和字符串替换工具——然后用那个文件启动 CLI。启动方式是 `kimi --work-dir` 指向你选择的目录，然后是 `acp`，在你关闭审批时再加上 `--yolo`。所以这里的只读由智能体自己的工具列表来执行，而不是由外部的某个东西来决定否决什么。",
+  "agents.AGENTS.kimi.lead.1": "接下来专属于这一个的事，是权限选项会变成什么。Happier 以 `kimi acp` 启动它，并选择 Kimi 自己的一种模式。Kimi 在那里没有只读模式，所以只读打开的是和默认相同的模式，也就是行动前会先询问的那一种。用它来表明你想阅读和规划很合适，但它不是一把锁：Kimi 在编辑或运行命令前仍会询问，你批准后它就会继续。其他名字很容易混淆。Happier 里的 Auto 用的是 Kimi 称为 YOLO 的模式，遇到敏感操作仍会询问。Happier 里的 YOLO 用的是 Kimi 称为 Auto 的模式，适合你放手不管的工作。",
   "agents.AGENTS.kimi.lead.2": "登录靠斜杠命令：供应商页面会在你选定的电脑上启动 `kimi` 并向它发送 `/setup`。之后 Happier 不会去寻找确认——这类状态命令中有些会把 token 打印到终端上，所以探测被关掉了，页面显示的是“未知”，而不是去读它无权去读的东西。如果会话确实碰到认证错误，那就是你得知的时候：CLI 出口处的 401 会被转成朴素的提示，让你运行 `kimi login` 再试，而不是变成你没在看的日志里的堆栈轨迹。",
   "agents.AGENTS.kimi.whatItDoes.0": "Kimi CLI 是 Moonshot AI 的终端编码智能体，用 Kimi 模型来处理你的仓库。`happier kimi` 会在你指定的目录里，用你自己的 Kimi 账户运行你已经安装好的那个可执行文件。",
   "agents.AGENTS.kimi.whatItDoes.1": "Happier 加的那部分并不光鲜，却正是人们安装它的全部理由：你离开工位时，会话不会结束。在手机上读它，回答权限请求，发出下条指令，然后让它在有代码的那台电脑上继续干活。",
