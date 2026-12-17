@@ -1350,7 +1350,7 @@ function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(r
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths, conservative);
   // An unrelated parent's plugin edit can trigger its own translations. Only
   // invalidate inline writers if this packet can also select translations.
-  if (inlinePaths && selected.translations && paths.every(isPluginSource)) {
+  if (inlinePaths && selected.translations) {
     selected.translations = runtimeGeneratedSelection(repo, git, base, tree, inlinePaths, true).translations;
   }
   return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, base, tree, paths, inlinePaths), paths);
@@ -1495,16 +1495,29 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
 
 // A retry may have captured entire apps just to resolve imports. Compare the
 // actual merged trees so imports added by the packet participate in replay.
-async function canReuseBundledProducts({ repo, git, tree, paths, previous }) {
+async function canReuseBundledProducts({ repo, git, base, tree, paths, previous }) {
   if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return false;
   const moved = commitChangedPaths({ repo, base: previous.sourceTree, tree })
     .map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return true;
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
-  if (recordedGeneratedInputsChanged(direct, moved) || selectBundledManifestChecks(moved).generatorChanged
-    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path)
-      || !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return false;
-  const bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
+  if (selectBundledManifestChecks(moved).generatorChanged
+    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return false;
+  const other = moved.filter(path => !isPluginSource(path));
+  if (recordedGeneratedInputsChanged(direct, other)
+    || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return false;
+  let bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
+  // The writer reads published manifests outside its selected workspaces.
+  // A new importer of this packet's shared source can change that selection.
+  const pluginChanges = moved.filter(isPluginSource);
+  if (pluginChanges.length && !previous.selected) return false;
+  if (previous.selected && (pluginChanges.length || previous.selected.size !== bundled.size)) {
+    const plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true });
+    if (!plan || plan.selected.symmetricDifference(previous.selected).size
+      || recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) return false;
+    bundled = new Map([...bundled].filter(([name]) => plan.selected.has(name.replace(/^@happier-dev\//u, ''))));
+    if (bundled.size !== plan.selected.size) return false;
+  }
   if (!bundled.size) return false;
   const affected = await bundledPluginsReadingSharedSource({
     repo, git, base: previous.sourceTree, tree, paths: moved, bundled,
@@ -1514,7 +1527,7 @@ async function canReuseBundledProducts({ repo, git, tree, paths, previous }) {
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
   const git = gitAt(repo);
-  if (await canReuseBundledProducts({ repo, git, tree, paths, previous })) return previous;
+  if (await canReuseBundledProducts({ repo, git, base, tree, paths, previous })) return previous;
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
@@ -1585,6 +1598,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
     return { files, sourceTree: tree, sourcePaths: new Set(paths),
+      selected: scoped ? publication.selected : undefined,
       inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
       verified: path => productPaths.has(path) };

@@ -483,8 +483,8 @@ async function finalizeAdmittedCommit({
           runtime = { entries, bundled, bundledInputs, inline, dto: projections.dto, renderedPaths: changed,
             inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
-          if (entries.length) reportCommitPublicationSegment('runtime-generated', {
-            candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs,
+          if (entries.length || runtime.inputs.length) reportCommitPublicationSegment('runtime-generated', {
+            candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs, entryCount: entries.length,
           });
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');

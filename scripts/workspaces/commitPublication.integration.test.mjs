@@ -830,6 +830,44 @@ test('a newly available font generator returns the borrowed Settings seat before
   assert.equal((await render(head)).requiresFullPreparation, true);
 });
 
+test('publication times a plugin render that writes no files and skips timing for unrelated source', async t => {
+  allowFixtureCapture(t);
+  const input = 'packages/plugins/design/src/manifest.ts';
+  const marker = join(mkdtempSync(join(tmpdir(), 'happier-render-timing-')), 'runs');
+  t.after(() => rmSync(dirname(marker), { recursive: true, force: true }));
+  const { repo, git, base, commit } = fixture(t, {
+    [input]: 'export const title = "Design";',
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': 'export const title = "Design";',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { appendFileSync } from 'node:fs';
+      appendFileSync(${JSON.stringify(marker)}, 'render\\n');
+    `,
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+  });
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  const log = t.mock.method(console, 'error');
+  const unrelated = commit('shared.txt', 'unrelated');
+  const first = await finalizeFrozenCommit({ repo, candidate: unrelated, ref });
+  assert.ok(first.commit, JSON.stringify(first));
+  git('read-tree', base);
+  const candidate = commit(input, 'export const title = "Design";\n');
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('diff', '--name-only', first.commit, result.commit), input);
+  assert.equal(readFileSync(marker, 'utf8'), 'render\n');
+  const renders = log.mock.calls.map(({ arguments: [line] }) => String(line))
+    .filter(line => line.includes('"segment":"runtime-generated"'))
+    .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)));
+  assert.deepEqual(renders.map(row => row.candidate), [candidate]);
+  assert.equal(renders[0].entryCount, 0);
+  assert.ok(renders[0].elapsedMs >= 0);
+});
+
 test('only a single bundled plugin source change can share quick preparation capacity', async t => {
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const source = 'packages/plugins/design/src/view.ts';
@@ -863,6 +901,7 @@ test('only a single bundled plugin source change can share quick preparation cap
 for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
   'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
+  'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
@@ -871,12 +910,13 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const expandedViewer = scenario === 'expanded viewer input';
     const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder';
     const appSourceReplay = scenario.endsWith(' source');
-    const packetImportsCli = scenario === 'packet-imported CLI source';
+    const pluginReplay = scenario.endsWith(' plugin source');
+    const packetImportsSource = scenario === 'packet-imported CLI source' || scenario === 'packet-imported plugin source';
     const alsoImported = scenario === 'also imported tooling source';
     const packaging = scenario === 'packaging-only source' || alsoImported;
     const eagerCommand = scenario === 'eager and lazy CLI source';
     const lazyCommand = scenario === 'lazy CLI source' || eagerCommand;
-    const importedCliSource = scenario === 'imported CLI source' || packetImportsCli || alsoImported || eagerCommand;
+    const importedCliSource = scenario === 'imported CLI source' || packetImportsSource || alsoImported || eagerCommand;
     const retry = suppliedManifest || viewerReplay || appSourceReplay
       || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
@@ -896,7 +936,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const unrelatedStack = 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs';
     const compiler = 'scripts/workspaces/commitPackageTypecheck.mjs';
     const importedCli = 'apps/cli/src/unrelated/generatorInput.mjs';
-    const packetInput = 'apps/cli/src/unrelated/packetInput.mjs';
+    const packetInput = pluginReplay ? 'packages/plugins/other/src/provider.mjs' : 'apps/cli/src/unrelated/packetInput.mjs';
     const renderLog = join(mkdtempSync(join(tmpdir(), 'happier-bundle-replay-')), 'runs');
     t.after(() => rmSync(dirname(renderLog), { recursive: true, force: true }));
     const source = title => 'export const title = ' + JSON.stringify(title) + ';';
@@ -909,6 +949,10 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       [schema]: 'original',
       [pluginMetadata]: 'export const label = "initial";',
       [unrelatedCli]: 'export const unrelated = 0;',
+      ...(scenario === 'unselected reader of CLI source' && {
+        'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}',
+        'packages/plugins/other/src/manifest.ts': 'export * from "../../../../' + unrelatedCli + '";',
+      }),
       ...(lazyCommand && {
         'apps/cli/src/cli/commandDescriptors.ts': `
           import './firstClassSessionCommands.ts';
@@ -932,6 +976,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       }),
       [importedCli]: 'export const suffix = "";',
       [packetInput]: 'export const suffix = "";',
+      ...(pluginReplay && { 'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}' }),
       'apps/server/scripts/schemaSync.ts': 'export {};',
 
       ...(viewerReplay && {
@@ -998,7 +1043,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
       assert.equal(await rollingGenerated(repo), 0);
     }
-    const contribution = packetImportsCli
+    const contribution = packetImportsSource
       ? 'export { suffix as packetSuffix } from "../../../../' + packetInput + '";\n' + source('after')
       : source('after');
     let candidate = commit(input, contribution);
@@ -1019,8 +1064,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
         parent = commit(codec, decoder);
       } else if (appSourceReplay) {
-        const path = packaging ? compiler : packetImportsCli ? packetInput : importedCliSource || lazyCommand ? importedCli
-          : scenario === 'unrelated CLI source' ? unrelatedCli : unrelatedStack;
+        const path = packaging ? compiler : packetImportsSource || pluginReplay ? packetInput : importedCliSource || lazyCommand ? importedCli
+          : scenario === 'unrelated CLI source' || scenario === 'unselected reader of CLI source' ? unrelatedCli : unrelatedStack;
         parent = commit(path, importedCliSource || lazyCommand ? 'export const suffix = " latest";' : 'export const unrelated = 1;');
       } else if (!viewerReplay) parent = commit(schema, 'new parent');
       // The bundle repairs the parent's manifest back to the exact previous
@@ -1083,7 +1128,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
 }
 
 for (const mode of ['source only', 'rolling declarations', 'stale copies', 'generated-only repair', 'workspace test', 'workspace helper',
-  'plugin parent', 'plugin dependency', 'plugin and new SDK writer']) {
+  'plugin parent', 'plugin and unrelated UI', 'plugin dependency', 'plugin and new SDK writer']) {
   test('an Action source packet publishes its generated DTO and type map or names stale copies (' + mode + ')', async t => {
     allowFixtureCapture(t);
     const input = 'packages/protocol/src/actions/specs/example.ts';
@@ -1189,6 +1234,7 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
       git('read-tree', base);
       if (pluginParent) {
         parent = commit(plugin, ' /* revised */');
+        if (mode === 'plugin and unrelated UI') parent = commit('apps/ui/sources/board/BoardTitle.tsx', 'export const title = "Board";');
         if (newWriter) parent = commit('packages/sdk/scripts/generateActions.ts', `
           import { copyFileSync } from 'node:fs';
           copyFileSync('${input}', '${sdkOutput}');
