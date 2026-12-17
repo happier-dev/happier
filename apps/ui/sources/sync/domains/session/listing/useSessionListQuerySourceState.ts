@@ -60,6 +60,7 @@ import { resolveSessionListHomeKey, type SessionListRowStateByServerId } from '.
 import { subscribeSessionListQueryHomeInvalidation } from './sessionListQueryInvalidation';
 import { isSessionListQueryHomeCoverageComplete } from './sessionListHomeObservation';
 import { createSessionListRowSelection, type SessionListRowPredicate } from './sessionListRowSelection';
+import { resolveOrdinarySessionListContinuation } from '@/sync/engine/sessions/ordinarySessionListFrontier';
 
 export type SessionListQueryHomeInput = Readonly<{
     serverId: string;
@@ -114,6 +115,7 @@ export type SessionListQuerySourceState = Readonly<{
     byServerId: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>;
     source: ReadonlyArray<SessionListIndexItem> | null;
     coverageComplete: boolean;
+    hasContinuation: boolean;
     loadNext(): Promise<void>;
     refresh(): Promise<void>;
     retry(): Promise<void>;
@@ -375,6 +377,7 @@ type SessionListQueryHomeStatesLayer = SessionListQueryHomeStatesState & Readonl
     renderMembershipByServerId: Readonly<Record<string, SessionListQueryRenderMembership | null>>;
     hasReadySource: boolean;
     hasPendingSource: boolean;
+    hasContinuation: boolean;
 }>;
 
 const retainedAddressesByMembership = new WeakMap<SessionListQueryMembership, readonly SessionAddress[]>();
@@ -658,13 +661,20 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             online: availability === 'pending' ? null : availability === 'online',
         });
     }, [managedOrdinaryHomes]);
+    const canContinueHome = React.useCallback((home: NormalizedQueryHome, state: SessionListQueryHomeState | undefined) => (
+        input.enabled && !home.deferRead
+        && state?.phase === 'ready'
+        && state.appliedQueryKey === home.queryKey
+        && resolveOrdinarySessionListContinuation(state) !== null
+    ), [input.enabled]);
     const loadNext = React.useCallback(async () => {
-        await Promise.all(readableHomes.map((home) => (
-            managedOrdinaryHomes.has(home.serverId)
+        await Promise.all(readableHomes.flatMap(home => {
+            if (!canContinueHome(home, readHomeState(home))) return [];
+            return [managedOrdinaryHomes.has(home.serverId)
                 ? loadNextOrdinarySessionListPage(home.serverId)
-                : controllersRef.current.get(home.serverId)?.loadNext()
-        )));
-    }, [readableHomes, managedOrdinaryHomes]);
+                : controllersRef.current.get(home.serverId)?.loadNext()];
+        }));
+    }, [canContinueHome, managedOrdinaryHomes, readableHomes, readHomeState]);
     const recover = React.useCallback(async (retryFailedOperation: boolean) => {
         const attempts = readableHomes.flatMap(home => {
             const state = readHomeState(home);
@@ -714,6 +724,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         let hasReadySource = false;
         let hasPendingSource = false;
         let coverageComplete = true;
+        let hasContinuation = false;
         for (const home of homes) {
             const state = readHomeState(home);
             nextStates[home.serverId] = state;
@@ -730,6 +741,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                 renderMembershipByServerId[home.serverId] = readRetainedRenderMembership(home, state);
                 continue;
             }
+            hasContinuation ||= canContinueHome(home, state);
             statusByServerId[home.serverId] = 'ready';
             renderMembershipByServerId[home.serverId] = { addresses: state.addresses, retained: false };
             hasReadySource = true;
@@ -771,11 +783,13 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                     emptySelectionComplete: input.emptySelectionComplete === true,
                 })
                 : input.enabled && coverageComplete && !hasPendingSource,
+            hasContinuation,
             loadNext,
             refresh,
             retry,
         };
     }, [
+        canContinueHome,
         controllerRevision,
         homes,
         input.enabled,
@@ -941,6 +955,7 @@ export function useSessionListQuerySourceState(input: SessionListQueryInput & Re
             && previousResult.source === source
             && previousResult.statesByServerId === layer.statesByServerId
             && previousResult.coverageComplete === coverageComplete
+            && previousResult.hasContinuation === layer.hasContinuation
             && previousResult.loadNext === layer.loadNext
             && previousResult.refresh === layer.refresh
             && previousResult.retry === layer.retry
@@ -952,6 +967,7 @@ export function useSessionListQuerySourceState(input: SessionListQueryInput & Re
             byServerId,
             source,
             coverageComplete,
+            hasContinuation: layer.hasContinuation,
             loadNext: layer.loadNext,
             refresh: layer.refresh,
             retry: layer.retry,

@@ -433,6 +433,28 @@ describe('buildSessionListViewData', () => {
         ]);
     });
 
+    it.each([
+        { age: 'oldest', unfiledCreatedAt: 1 },
+        { age: 'newest', unfiledCreatedAt: 50 },
+    ])('keeps Other sessions last when it holds the $age Session', ({ unfiledCreatedAt }) => {
+        const projectSession = (id: string, createdAt: number, path: string) => makeSession({
+            id, createdAt, active: true,
+            metadata: { machineId: 'm1', path, homeDir: '/home/u', host: 'm1', version: '0.0.0' },
+        });
+        const data = buildSessionListViewData({
+            second: projectSession('second', 30, '/home/u/repoB'),
+            unfiled: makeSession({ id: 'unfiled', createdAt: unfiledCreatedAt, active: true }),
+            first: projectSession('first', 10, '/home/u/repoA'),
+        }, {}, { layoutV1: 'projects' });
+
+        expect(data.filter(isProjectHeader).map(header => header.title)).toEqual([
+            '~/repoA', '~/repoB', t('sessionsList.otherSessions'),
+        ]);
+        expect(data.flatMap(item => item.type === 'session' ? [item.session.id] : [])).toEqual([
+            'first', 'second', 'unfiled',
+        ]);
+    });
+
     it('uses the canonical expanded grouping path for workspace scope while keeping home-relative display text', () => {
         const machine = makeMachine({
             id: 'm1',

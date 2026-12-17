@@ -32,10 +32,12 @@ describe('Sessions library empty scenes', () => {
         });
     });
 
-    it('never draws an empty scene while a Home can provide more rows or needs recovery', () => {
+    it('uses line recovery unless the phone Active page can continue from its empty scene', () => {
         expect(composeSessionsLibraryScene({ ...active, pending: true }).scene).toBe('loading');
         expect(composeSessionsLibraryScene({ ...active, incomplete: true }).scene).toBeNull();
         expect(composeSessionsLibraryScene({ ...active, hasNext: true }).scene).toBeNull();
+        expect(composeSessionsLibraryScene({ ...active, hasNext: true, incomplete: true, phoneContinuation: true }).scene)
+            .toBe('agentFinished');
         expect(composeSessionsLibraryScene({ ...active, rows: 1, pending: true }).scene).toBeNull();
     });
 

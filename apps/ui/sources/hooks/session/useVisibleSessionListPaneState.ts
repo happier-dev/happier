@@ -77,12 +77,13 @@ export function useSessionListPaneCommands(
     sessionsEnabled: boolean,
 ) {
     const { query, workflowRunWindow: runs } = pane;
+    const canContinueRuns = runs?.hasMore === true && !runs.loadingMore && !runs.loadMoreFailed;
     const loadNext = React.useCallback(async () => {
-        if (runs?.hasMore && !runs.loadingMore) runs.loadMore();
+        if (canContinueRuns) runs.loadMore();
         if (!sessionsEnabled) return;
         if (query?.active) await query.loadNext();
         else await sync.fetchMoreSessions();
-    }, [query, runs, sessionsEnabled]);
+    }, [canContinueRuns, query, runs, sessionsEnabled]);
     const refresh = React.useCallback(async (failedOnly: boolean) => {
         if (runs?.loadMoreFailed) runs.loadMore();
         else if (runs && (!sessionsEnabled || runs.status === 'failed')) runs.retry();
@@ -90,7 +91,7 @@ export function useSessionListPaneCommands(
         if (query?.active) await (failedOnly ? query.retry() : query.refresh());
         else await sync.refreshSessions();
     }, [query, runs, sessionsEnabled]);
-    return { loadNext, refresh };
+    return { loadNext, refresh, canContinue: canContinueRuns || (sessionsEnabled && query?.hasContinuation === true) };
 }
 
 function countVisibleSessions(index: ReadonlyArray<SessionListIndexItem> | null): number {

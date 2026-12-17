@@ -355,6 +355,8 @@ function groupSessionsByProject(params: Readonly<{
     if (!params.skipSort) {
         if (sortedGroups.length > 1) {
             sortedGroups.sort((a, b) => {
+                if (a.displayPath === null && b.displayPath !== null) return 1;
+                if (a.displayPath !== null && b.displayPath === null) return -1;
                 if (a.earliestCreatedAt !== b.earliestCreatedAt) return a.earliestCreatedAt - b.earliestCreatedAt;
                 return compareLocaleStrings(a.key, b.key);
             });

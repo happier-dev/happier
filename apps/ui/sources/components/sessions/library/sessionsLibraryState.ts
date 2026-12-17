@@ -11,11 +11,13 @@ function resolveSessionsLibraryScene(input: Readonly<{
     pending: boolean;
     incomplete: boolean;
     hasNext: boolean;
+    phoneContinuation?: boolean;
     narrowed: boolean;
     base: SessionsLibraryCoverage;
 }>) {
     if (input.rows > 0) return null;
     if (input.pending) return 'loading';
+    if (input.phoneContinuation && input.hasNext && input.tab === 'active') return 'agentFinished';
     if (input.incomplete || input.hasNext) return null;
     if (input.narrowed) return 'noMatch';
     if (input.tab === 'archived') return 'archiveEmpty';

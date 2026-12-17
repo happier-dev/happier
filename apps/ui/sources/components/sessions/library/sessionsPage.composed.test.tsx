@@ -75,9 +75,9 @@ it('operates the real Sessions destination independently of My work, with qualif
             if (request.home === 'beta' && query.cursor && failBeta) return Response.json({ error: 'unavailable' }, { status: 503 });
             const sessions = query.storage === 'archived' ? []
                 : query.cursor && request.home === 'beta' ? [record('lead', true), record('report', true, { sessionId: 'lead' }),
-                    createPlainSessionCurrentProjectionRecordFixture({
+                    { ...createPlainSessionCurrentProjectionRecordFixture({
                         id: 'without-project', active: false, metadata: { name: 'No recorded folder', path: '', host: 'dev' },
-                    })]
+                    }), viewer: createSessionViewerFixture() }]
                 : [record(request.home === 'beta' ? 'earlier' : 'retained-alpha', false)];
             const hasNext = query.storage === 'active' && request.home === 'beta' && !query.cursor;
             return Response.json(createSessionListSourceFixture({
@@ -273,6 +273,104 @@ it('operates the real Sessions destination independently of My work, with qualif
                 .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
             expect(await executor.execute('session.list.view.get', { view }, { ...context, serverId: alpha.id, expectedAccountId: 'alpha' }))
                 .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+        } finally {
+            await screen.unmount();
+            clearSessionListViewFilterRetentionForTests();
+        }
+    } finally {
+        disposeExecutor?.();
+        stopConcurrentCache?.();
+        standardCleanup();
+        await leaveHomeView?.();
+        await homes.dispose();
+    }
+});
+
+it('continues a healthy Home with older Active Sessions while another Home remains unavailable', async () => {
+    const homes = await serveSessionActionHome({
+        homes: [
+            { key: 'alpha', serverUrl: 'https://sessions-continue-alpha.test', accountId: 'alpha' },
+            { key: 'beta', serverUrl: 'https://sessions-continue-beta.test', accountId: 'beta', currentAccount: true },
+        ],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            const runPage = serveEmptyRunWindow(request, request.home);
+            if (runPage) return runPage;
+            if (request.path === '/v2/sessions/query') {
+                const query = SessionListQueryV1Schema.parse(request.body);
+                if (request.home === 'beta') return Response.json({ error: 'unavailable' }, { status: 503 });
+                const hasNext = !query.cursor;
+                return Response.json(createSessionListSourceFixture({
+                    sessions: hasNext ? [record('inactive-on-alpha', false)] : [record('older-active-on-alpha', true)],
+                    hasNext, nextCursor: hasNext ? cursor : null, attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    let disposeExecutor: (() => void) | undefined;
+    let leaveHomeView: (() => Promise<unknown>) | undefined;
+    let stopConcurrentCache: (() => void) | undefined;
+    try {
+        disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { clearSessionListViewFilterRetentionForTests } = await import('../shell/search/useSessionListViewFilters');
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { alpha, beta } = homes.homes;
+        if (!alpha || !beta) throw new Error('Both continuation Homes must be available');
+        const previousHomeView = loadEffectiveHomeViewState();
+        leaveHomeView = () => updateEffectiveHomeViewState(current => previousHomeView ?? {
+            ...current, activeTargetKind: null, activeTargetId: null,
+            groups: current.groups.filter(group => group.id !== 'continuation-homes'),
+        }, { scope: 'tab' });
+        await updateEffectiveHomeViewState(current => ({
+            ...current, activeTargetKind: 'group', activeTargetId: 'continuation-homes',
+            groups: [{ id: 'continuation-homes', name: 'Continuation Homes',
+                serverIds: [alpha.profileId, beta.profileId], presentation: 'grouped' }],
+        }), { scope: 'tab' });
+        startConcurrentSessionCacheSync();
+        stopConcurrentCache = stopConcurrentSessionCacheSync;
+
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-continuation" ref={view} pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui', serverId: beta.id, expectedAccountId: 'beta' } as const;
+            const getView = () => executor.execute('session.list.view.get', { view }, context);
+            const reads = () => homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
+                .map(request => [request.home, SessionListQueryV1Schema.parse(request.body).cursor ?? null]);
+            const activeRow = 'sessions-library-row:' + buildSessionListIndexNodeId({
+                type: 'session', serverId: alpha.id, sessionId: 'older-active-on-alpha',
+            });
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId('sessions-library:retry')).not.toBeNull();
+                expect(reads()).toEqual(expect.arrayContaining([['alpha', null], ['beta', null]]));
+            });
+            expect(screen.findHostByTestId(activeRow)).toBeNull();
+            expect.soft(screen.findHostByTestId('sessions-library:continue'), 'the healthy Home still has older Sessions').not.toBeNull();
+            expect(await getView()).toMatchObject({ ok: true, result: { tab: 'active', operations: ['continue', 'retry'] } });
+            const beforeContinue = reads().length;
+            await act(async () => {
+                expect(await executor.execute('session.list.view.set', { view, operation: 'continue' }, context)).toMatchObject({ ok: true });
+            });
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(screen.findHostByTestId(activeRow)).not.toBeNull();
+            });
+            expect(reads().slice(beforeContinue)).toEqual([['alpha', cursor]]);
+            expect(screen.findHostByTestId('sessions-library:retry')).not.toBeNull();
+            expect(screen.findHostByTestId('sessions-library:continue')).toBeNull();
+            expect(await getView()).toMatchObject({ ok: true, result: { operations: ['retry'] } });
         } finally {
             await screen.unmount();
             clearSessionListViewFilterRetentionForTests();
@@ -513,6 +611,71 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
         }
     },
 );
+
+it('uses the normal empty scene and offers one continuation for a phone Active page with older Sessions', async () => {
+    const accountId = 'phone-active';
+    const olderSession = 'older-active';
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'phone', serverUrl: 'https://sessions-phone-active.test', accountId, currentAccount: true }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            const runPage = serveEmptyRunWindow(request, accountId);
+            if (runPage) return runPage;
+            if (request.path === '/v2/sessions/query') {
+                const query = SessionListQueryV1Schema.parse(request.body);
+                const hasNext = !query.cursor;
+                return Response.json(createSessionListSourceFixture({
+                    sessions: [hasNext ? record('recent-finished', false) : record(olderSession, true)],
+                    hasNext, nextCursor: hasNext ? cursor : null, attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    const viewport = { width: 390, height: 844, scale: 1, fontScale: 1 };
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue(viewport);
+    try {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-phone-active" ref={view} pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const continuation = 'sessions-library:continue';
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId(continuation)).not.toBeNull();
+            });
+            const emptyScene = screen.findHostByTestId('sessions-library:active-empty');
+            expect(emptyScene, screen.getTextContent()).not.toBeNull();
+            expect(emptyScene?.findAll(node => node === screen.findHostByTestId(continuation))).toHaveLength(1);
+            expect(screen.getTextContent()).not.toContain(t('sessionsList.queryMoreAvailableDescription'));
+            expect(screen.findHostByTestId('sessions-library:show-all')).toBeNull();
+            expect(screen.findHostByTestId('sessions-library:retry')).toBeNull();
+
+            await screen.pressByTestIdAsync(continuation);
+            const row = buildSessionListIndexNodeId({ type: 'session', serverId: homes.homes.phone!.id, sessionId: olderSession });
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen, viewport);
+                expect(screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull();
+            });
+            expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            expect(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
+                .map(request => SessionListQueryV1Schema.parse(request.body).cursor ?? null)).toEqual([null, cursor]);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        dimensions.mockRestore();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
 
 it('hydrates title, agent and Project grouping for historical compact rows through the mounted query', async () => {
     const secret = new Uint8Array(32).fill(13);

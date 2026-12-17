@@ -38,7 +38,6 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { readSessionListMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListOrderingRules';
 import { isSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { resolveOrdinarySessionListContinuation } from '@/sync/engine/sessions/ordinarySessionListFrontier';
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
 import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/store/hooks';
 import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
@@ -300,11 +299,8 @@ export function SessionsLibrary() {
             </> : null}
         </Text>
     ), [openBrowse]);
-    const query = pane.query;
     const presentation = pane.queryPresentation;
-    const hasNext = Object.values(query?.statesByServerId ?? {}).some(
-        home => home !== undefined && resolveOrdinarySessionListContinuation(home) !== null,
-    ) || pane.workflowRunWindow?.hasMore === true;
+    const hasNext = commands.canContinue;
     const pending = pane.showLoading || presentation?.kind === 'initial_loading' || presentation?.kind === 'refreshing';
     const recovery = presentation && (presentation.kind === 'error' || presentation.kind === 'partial'
         || presentation.kind === 'ready' && !presentation.complete)
@@ -315,7 +311,7 @@ export function SessionsLibrary() {
         }) : null;
     const recoveryAction = recovery?.mode === 'none' ? null : recovery?.action;
     const retry = recoveryAction === 'retry' ? () => commands.refresh(true) : undefined;
-    const continuePage = hasNext && !pending && (visibleWorkCount > 0 || !retry) ? commands.loadNext : undefined;
+    const continuePage = hasNext && !pending ? commands.loadNext : undefined;
     const continueAction = continuePage ? {
         label: t(visibleWorkCount > 0 ? 'common.loadMore' : 'sessionsList.querySearchOlder'),
         onPress: () => { void continuePage(); },
@@ -343,17 +339,23 @@ export function SessionsLibrary() {
     const showEmptyFolders = grouped && !pruneForLibraryFilters && tab !== 'active'
         && (projection.hasFolderRows || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
     const base = useSessionsLibraryCoverage(active);
+    const phoneContinuation = phone && presentation?.kind === 'ready' && !presentation.historicalSharesWithheld
+        && recovery?.mode === 'empty' && recovery.action === 'load_more' && continueAction
+        ? { title: t(recovery.titleKey), action: { ...continueAction, invitation: false } }
+        : undefined;
     const { scene, showCreate } = composeSessionsLibraryScene({ tab, rows: visibleWorkCount, pending, hasNext, narrowed, base,
-        incomplete: presentation?.kind !== 'ready' || !presentation.complete });
+        incomplete: presentation?.kind !== 'ready' || !presentation.complete, phoneContinuation: phoneContinuation !== undefined });
     const narrowing = scene === 'noMatch'
         ? readSessionsLibraryNarrowing({ conditions: chrome.conditionWords, searchQuery: filters.filters.searchQuery }) : [];
     const state = scene === 'noMatch' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.noMatch')}
         reason={narrowing.length ? t('sessionsList.library.noMatchReason', { narrowing: narrowing.join(' · ') }) : undefined}
         action={{ label: t('usage.board.page.clearFiltersLabel'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }} testID="sessions-library:no-match" />
         : scene === 'archiveEmpty' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.archiveEmpty')} testID="sessions-library:archive-empty" />
-        : scene === 'agentFinished' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.noActiveSessions')} testID="sessions-library:active-empty"
-            // Show all only points to where the sessions are, so it is drawn bordered, not as the page's primary.
-            action={{ label: t('sessionsList.library.showAll'), invitation: false, onPress: () => setTab('all'), testID: 'sessions-library:show-all' }} />
+        : scene === 'agentFinished' ? <SurfaceStateCard kind="empty" scene={scene}
+            title={phoneContinuation?.title ?? t('sessionsList.library.noActiveSessions')} testID="sessions-library:active-empty"
+            action={phoneContinuation?.action ?? {
+                label: t('sessionsList.library.showAll'), invitation: false, onPress: () => setTab('all'), testID: 'sessions-library:show-all',
+            }} />
         : scene === 'firstRun' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.emptyState.title')} testID="sessions-library:first-run"
             reason={t('sessionsList.emptyState.firstRunLine')}
             action={{ label: t('commandPalette.commands.newSessionTitle'), onPress: startSession }}
@@ -387,7 +389,7 @@ export function SessionsLibrary() {
                         detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }}
                         onColumnsFit={columnsFit.onColumnsFit} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
                     </SessionListSurfaceDataActiveProvider>
-                    {recovery && recovery.mode !== 'none' && recovery.titleKey !== 'sessionsList.querySpaceEmptyTitle'
+                    {!(scene === 'agentFinished' && phoneContinuation) && recovery && recovery.mode !== 'none' && recovery.titleKey !== 'sessionsList.querySpaceEmptyTitle'
                         ? <SurfaceStateCard size="line" kind={presentation?.kind === 'ready' ? 'empty' : 'warning'} title={t(recovery.titleKey)}
                             reason={recovery.descriptionKey ? t(recovery.descriptionKey) : undefined}
                             action={retry
