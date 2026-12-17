@@ -657,7 +657,12 @@ describe('exact-machine filesystem Actions', () => {
     try {
       await writeFile(join(rootPath, 'source.bin'), bytes);
       const transfer = createPreparedFilesystemTransferClient({
-        openMachineTunnel: async () => ({ localPort: await lifecycle.ensureListening(), observedPath: 'direct', close: async () => {} }),
+        openMachineTunnel: async () => {
+          const finiteAdmission = { homeId: 'home', accountId: scope.accountId, grantId: 'full-upload-grant' };
+          const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+            finiteAdmission.grantId, new AbortController().signal, finiteAdmission));
+          return { ...proxy, finiteAdmission };
+        },
         executeAction: async (actionId, input, context) => runner.observe({ actionId, input, scope,
           execute: async operation => owner.execute(actionId, input, { ...context, ...operation,
             ...await verifiedFilesystemPersonContext(actionId, input, { accountId: scope.accountId,

@@ -23,6 +23,7 @@ import { preparePrivateProjectCheckout, admitPrivateProjectCheckoutDestination }
 import { createWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { createPrivateWorkspaceSyncSourceSeedPreparation } from '@/daemon/startup/workspaceSyncPrivateExecution';
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
@@ -85,7 +86,10 @@ it.skipIf(process.platform !== 'linux').each(['empty', 'same_machine', 'local_gi
     async function dialSeedCarrier(input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
     async function dialSeedCarrier(input: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {
       if (!transfers || input.flow !== 'file_transfer') throw new Error('Only the remote Git target needs a tunnel');
-      return { localPort: await transfers.ensureListening(), observedPath: 'direct', close: async () => {} };
+      const finiteAdmission = { homeId: 'canonical-home', accountId: 'member', grantId: 'remote-seed-grant' };
+      const proxy = await startAdmittedTransferTcpProxy(() => transfers.resolveFiniteTransferApplicationTarget(
+        finiteAdmission.grantId, input.signal ?? new AbortController().signal, finiteAdmission));
+      return { ...proxy, finiteAdmission };
     }
     boundary.launch = async (input, output) => {
       const frame = await readAgentLaunchFrame(input);

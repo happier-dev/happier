@@ -3014,10 +3014,12 @@ describe('bootstrapMachineSyncRuntime', () => {
                 const published = await finiteTransfers.publishTransferWhenReady({ transferId: 'first-copy',
                     payloadSource: createBufferTransferPayloadSource(Buffer.from('first copy bytes')) });
                 const destinationPath = join(directory, 'payload');
+                const envelope = bindTransferEnvelope({ homeId: 'home-1', accountId: 'account_1', grantId: 'tcp-fixed-target' });
+                if (envelope.format === 'unavailable') throw new Error('Expected the admitted transfer envelope');
                 await requestDirectPeerTransferToFile({ transferId: 'first-copy', destinationPath,
                     endpointCandidates: [buildLoopbackDirectTransferCandidate({ transferId: 'first-copy',
                         sourceCandidate: published.endpointCandidates[0]!, localPort: carrier.localPort })],
-                    envelope: bindTransferEnvelope({ homeId: 'home-1', accountId: 'account_1', grantId: 'tcp-fixed-target' }) });
+                    envelope });
                 expect(await readFile(destinationPath, 'utf8')).toBe('first copy bytes');
             } finally {
                 await carrier.close();

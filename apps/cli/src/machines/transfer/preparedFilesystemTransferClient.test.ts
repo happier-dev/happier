@@ -109,6 +109,7 @@ describe('headless prepared filesystem client', () => {
       const close = vi.fn(async () => {});
       const executeAction = vi.fn(async () => ({ ok: false as const, error: 'Unexpected Action request', errorCode: 'action_forbidden' }));
       const client = createPreparedFilesystemTransferClient({
+        // @ts-expect-error The native boundary supplies a malformed carrier for this refusal case.
         openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close }),
         executeAction,
       });
@@ -136,6 +137,7 @@ describe('headless prepared filesystem client', () => {
     });
     try {
       const client = createPreparedFilesystemTransferClient({
+        // @ts-expect-error The native boundary supplies a malformed carrier for this refusal case.
         openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close: closeTunnel }),
         executeAction: async () => ({ ok: true, result: {
           success: true, status: 'accepted', operationId: 'protected-download', destinationId: 'destination',
@@ -158,7 +160,7 @@ describe('headless prepared filesystem client', () => {
   });
   it('overlaps prepare RPC with openMachineTunnel and closes the tunnel cleanly when prepare returns an approval request', async () => {
     let resolvePrepare!: (value: { ok: true; result: unknown }) => void;
-    let resolveTunnel!: (value: { localPort: number; observedPath: 'direct'; close: () => Promise<void> }) => void;
+    let resolveTunnel!: (value: Awaited<ReturnType<Parameters<typeof createPreparedFilesystemTransferClient>[0]['openMachineTunnel']>>) => void;
     const closeTunnel = vi.fn(async () => undefined);
     let prepareStarted = false;
     let tunnelStarted = false;
@@ -182,7 +184,8 @@ describe('headless prepared filesystem client', () => {
     await Promise.resolve();
     expect(prepareStarted).toBe(true);
     expect(tunnelStarted).toBe(true);
-    resolveTunnel({ localPort: 48123, observedPath: 'direct', close: closeTunnel });
+    resolveTunnel({ localPort: 48123, observedPath: 'direct',
+      finiteAdmission: { homeId: 'home', accountId: 'account-one', grantId: 'approval-grant' }, close: closeTunnel });
     resolvePrepare({
       ok: true,
       result: {

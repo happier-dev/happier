@@ -84,7 +84,9 @@ describe('credentialed filesystem transfer Home identity', () => {
                 .rejects.toThrow('server_scope_mismatch');
             expect(requests).toEqual(beforeForeign);
             const tunnel = await client.openMachineTunnel({ targetMachineId: 'holder', serverId: 'srv_home' });
-            expect(tunnel.localPort).toBe(12345);
+            expect(tunnel).toMatchObject({ localPort: 12345,
+                finiteAdmission: { homeId: 'srv_home', accountId: 'account', grantId: 'finite-home-grant' },
+            });
             await tunnel.close();
 
             const grants = () => requests.filter(path => path.endsWith('/route-grants')).length;

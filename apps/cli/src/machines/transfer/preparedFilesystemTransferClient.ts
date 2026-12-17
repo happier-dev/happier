@@ -49,7 +49,7 @@ function bindDownloadEnvelope(admission: FiniteCarrierAdmission | undefined): Tr
 
 /** Headless finite-file adapter. Admission and lifecycle remain the remote Action owner. */
 export function createPreparedFilesystemTransferClient(params: Readonly<{
-  openMachineTunnel: (input: Readonly<{ targetMachineId: string; serverId?: string; signal?: AbortSignal }>) => Promise<FiniteTransferMachineTunnel & Readonly<{ finiteAdmission?: FiniteCarrierAdmission }>>;
+  openMachineTunnel: (input: Readonly<{ targetMachineId: string; serverId?: string; signal?: AbortSignal }>) => Promise<FiniteTransferMachineTunnel>;
   executeAction: (actionId: FilesystemTransferActionId | 'daemon.filesystem.copy' | 'action.operations.get', input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>) {
   const openCopyTunnel = async (leg: 'source' | 'destination', request: Parameters<typeof params.openMachineTunnel>[0]) => {

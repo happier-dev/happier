@@ -32,6 +32,7 @@ import {
   openDirectTransferPayloadEndpoint,
   parsePreparedDirectTransferExport,
 } from './directTransferSeedClient';
+import type { FiniteTransferMachineTunnel } from './workspaceSyncMachineCarrierStream';
 import {
   selectWorkspaceSyncTargetDriver,
   type TargetDriverSharedDeps,
@@ -387,7 +388,7 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
       transferId: 'xfer-issued',
       localMachineId: LOCAL_MACHINE_ID,
       sourceMachineId: REMOTE_MACHINE_ID,
-      issuedTunnel: { localPort: 60001, finiteAdmission: admission, close: issuedClose },
+      issuedTunnel: { localPort: 60001, observedPath: 'direct', finiteAdmission: admission, close: issuedClose },
       openCarrier,
     });
     expect(openCarrier).not.toHaveBeenCalled();
@@ -412,7 +413,9 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
 
     const tunnelClose = vi.fn(async () => {});
     const finiteAdmission = { homeId: 'home', accountId: 'owner', grantId: 'seed-grant' };
-    const openCarrier = vi.fn(async () => ({ localPort: 61234, finiteAdmission, close: tunnelClose }));
+    const openCarrier = vi.fn(async (): Promise<FiniteTransferMachineTunnel> => ({
+      localPort: 61234, observedPath: 'direct', finiteAdmission, close: tunnelClose,
+    }));
     const fetchPayloadFile = vi.fn(async () => {});
 
     await fetchDirectTransferPayloadViaCarrier({
@@ -454,7 +457,7 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
       destinationPath: '/tmp/unused',
       localMachineId: LOCAL_MACHINE_ID,
       sourceMachineId: REMOTE_MACHINE_ID,
-      openCarrier: async () => ({ localPort: 61235, finiteAdmission, close: failingTunnelClose }),
+      openCarrier: async () => ({ localPort: 61235, observedPath: 'direct', finiteAdmission, close: failingTunnelClose }),
       fetchPayloadFile: async () => { throw new Error('network drop'); },
     })).rejects.toThrow('network drop');
     expect(failingTunnelClose).toHaveBeenCalledTimes(1);

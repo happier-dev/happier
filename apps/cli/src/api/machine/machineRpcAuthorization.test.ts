@@ -1760,7 +1760,8 @@ describe('authorizeMachineRpcRequest', () => {
     async function dialSeedCarrier(input: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {
       if (input.flow !== 'file_transfer' || !input.prepareAdmittedFiniteTransfer) throw new Error('Expected the admitted seed carrier');
       await input.prepareAdmittedFiniteTransfer(publicKey);
-      return { localPort: 43210, observedPath: 'direct', close: async () => {} };
+      return { localPort: 43210, observedPath: 'direct',
+        finiteAdmission: { homeId: 'home', accountId: openTargetAdmission.actorAccountId, grantId: 'seed-grant' }, close: async () => {} };
     }
     const credentials = { token: 'target-fixture', encryption: null };
     const prepareSeed = createPrivateWorkspaceSyncSourceSeedPreparation({ targetMachineId: 'target-machine', credentials,

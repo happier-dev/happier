@@ -17,8 +17,10 @@ import {
 } from '@/machines/transfer/transferPayloadSource';
 import type {
   FiniteTransferMachineTunnel,
-  WorkspaceSyncMachineTunnelOpen,
+  WorkspaceSyncMachineTunnelOpenInput,
 } from './workspaceSyncMachineCarrierStream';
+
+type OpenSeedTransferCarrier = (input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>) => Promise<FiniteTransferMachineTunnel>;
 
 export type ParsedDirectTransferExport = Readonly<{
   transferId: string;
@@ -89,7 +91,7 @@ export async function openDirectTransferPayloadEndpoint(input: Readonly<{
   localMachineId: string;
   sourceMachineId: string;
   issuedTunnel?: FiniteTransferMachineTunnel;
-  openCarrier?: WorkspaceSyncMachineTunnelOpen;
+  openCarrier?: OpenSeedTransferCarrier;
   signal?: AbortSignal;
 }>): Promise<Readonly<{
   endpointCandidates: readonly TransferEndpointCandidate[];
@@ -130,7 +132,7 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
   localMachineId: string;
   sourceMachineId: string;
   issuedTunnel?: FiniteTransferMachineTunnel;
-  openCarrier?: WorkspaceSyncMachineTunnelOpen;
+  openCarrier?: OpenSeedTransferCarrier;
   fetchPayloadFile: DirectTransferPayloadFileFetcher<T>;
   signal?: AbortSignal;
 }>): Promise<T> {
