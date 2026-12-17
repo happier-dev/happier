@@ -1922,20 +1922,23 @@ export function useSessionListViewStateFromPaneState(
         buildSessionSectionGroupKey(section.address), section,
     ])), [organizationListViewState.sections]);
     // A closed Folder still belongs to the filtered view. Read membership before disclosure.
-    const sectionGroupKeysWithRowsSignature = React.useMemo(() => {
-        const keys = new Set<string>();
+    const [sectionGroupsWithSessions, sectionGroupsWithRuns] = React.useMemo(() => {
+        const sessionGroups = new Set<string>();
+        const runGroups = new Set<string>();
         for (const item of renderModels.selectionScopeListItems) {
-            if (item.type === 'session' && item.groupKind === 'folder' && item.folderId && item.serverId) {
-                keys.add(buildSessionSectionGroupKey({ serverId: item.serverId, sectionId: item.folderId }));
-            }
+            if ((item.type !== 'session' && item.type !== 'workflow_run') || item.groupKind !== 'folder'
+                || !item.folderId || !item.serverId) continue;
+            const groups = item.type === 'session' ? sessionGroups : runGroups;
+            groups.add(buildSessionSectionGroupKey({ serverId: item.serverId, sectionId: item.folderId }));
         }
-        return [...keys].sort().join('\n');
+        return [[...sessionGroups].sort().join('\n'), [...runGroups].sort().join('\n')] as const;
     }, [renderModels.selectionScopeListItems]);
     const sectionFactsByGroupKey = React.useMemo(() => {
         const sections = organizationListViewState.sections;
         const membership = projectSessionFolderSubtreeMembership(sections,
             organizationListViewState.sectionMemberSessionKeysBySectionKey,
-            new Set(sectionGroupKeysWithRowsSignature.split('\n')));
+            new Set(sectionGroupsWithSessions.split('\n')),
+            new Set(sectionGroupsWithRuns.split('\n')));
         const parentGroupKeys = new Set(sections.flatMap(section => section.parentId
             ? [buildSessionSectionGroupKey({ serverId: section.address.serverId, sectionId: section.parentId })] : []));
         return new Map(sections.map((section) => {
@@ -1947,12 +1950,13 @@ export function useSessionListViewStateFromPaneState(
                 icon: section.display.status === 'available' ? section.display.value.icon : null,
                 memberCount,
                 hasRowsInView: subtree?.hasVisibleMembers ?? false,
+                hasVisibleRun: subtree?.hasVisibleRun ?? false,
                 hasFolders: parentGroupKeys.has(groupKey),
             }] as const;
         }));
     }, [organizationListViewState.sectionMemberSessionKeysBySectionKey,
         organizationListViewState.sectionMembershipCompleteByServerId, organizationListViewState.sections,
-        sectionGroupKeysWithRowsSignature]);
+        sectionGroupsWithSessions, sectionGroupsWithRuns]);
     const writeSectionDefinition = React.useCallback((
         serverId: string | null | undefined,
         actionId: Parameters<typeof writeSessionSectionDefinition>[0]['actionId'],

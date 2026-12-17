@@ -23,6 +23,7 @@ import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionRea
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
+import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { t } from '@/text';
 
 // The test renderer has no native viewport. Paint the sidebar's real rows through the recycler boundary.
@@ -775,10 +776,22 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
     }
 });
 
-it('folds a Folder in the sidebar and unfolds the same Folder through the Sessions route', async () => {
+it.each([
+    { name: 'folds a Folder in the sidebar and unfolds the same Folder through the Sessions route', mixed: false },
+    { name: 'omits the count on a Folder that holds both a Session and a Run, including while closed', mixed: true },
+])('$name', async ({ mixed }) => {
     const { SESSION_ORGANIZATION_SNAPSHOT_VERSION } = await import('@happier-dev/protocol/sessions/organization/constants');
     const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
     const outsideHint = 'session-folder-header-project-section:outside-view';
+    const sourceArtifactId = '10000000-0000-4000-8000-000000000001';
+    const runWindow = mixed ? await createWorkflowRunListStorageFixture({
+        runs: [createWorkflowRunSummaryFixture({
+            id: 'filed-run', sourceArtifactId, ownerAccountId: 'folders', startedBy: 'user', origin: { kind: 'direct' },
+        })],
+        definition: createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }],
+        }),
+    }) : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
     const folder = (folderId: string, name: string, parentFolderId: string | null) => ({
         folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey: null,
         display: { t: 'plain', v: { name, icon: null } }, archivedAt: null, createdAt: 1, updatedAt: 1,
@@ -798,7 +811,11 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
                     schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1, pins: [], tags: [], tagAssignments: [],
                     orderEntries: [], labels: [], folders: [folder('project-section', 'Project section', null),
                         folder('release-folder', 'Release folder', 'project-section')],
-                    folderAssignments: [{ sessionId: 'filed-session', folderId: 'release-folder' }],
+                    folderAssignments: mixed && request.url.searchParams.get('entityKind') === 'workflow'
+                        ? [] : [{ sessionId: 'filed-session', folderId: 'release-folder' }],
+                    ...(mixed && request.url.searchParams.get('entityKind') === 'workflow' ? { entityFolderAssignments: [
+                        { entityKind: 'workflow', entityId: sourceArtifactId, folderId: 'release-folder' },
+                    ] } : {}),
                 } });
             }
             if (request.path === '/v2/sessions/query' || request.path === '/v2/sessions' || request.path === '/v2/sessions/active') {
@@ -810,7 +827,7 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
             if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
                 expect(request.accountId).toBe('folders');
                 expect(request.body).toMatchObject({ operation: 'list' });
-                return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+                return Response.json(runWindow);
             }
             return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
                 { method: request.method, headers: request.headers }) ?? undefined;
@@ -877,6 +894,33 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
                 expect(screen.getTextContent().split(/\s+/)).toContain('filed-session');
                 expect(screen.getTextContent()).toContain('unfiled-session');
             });
+            if (mixed) {
+                const runRowId = 'workflow-run-row:filed-run';
+                const folderCount = (id: string) => screen.findHostByTestId('session-folder-header-' + id)
+                    ?.findAll(node => typeof node.type === 'string')
+                    .flatMap(node => node.children.filter(child => typeof child !== 'object' && /^\d+$/.test(String(child))))
+                    .map(String);
+                const subtreeCounts = () => ['project-section', 'release-folder'].map(folderCount);
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId(runRowId), screen.getTextContent()).not.toBeNull();
+                    expect(homes.httpRequests.some(request => request.path === '/v2/session-organization'
+                        && request.url.searchParams.get('entityKind') === 'workflow')).toBe(true);
+                });
+                await invoke(t('common.collapse'));
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId(runRowId)).toBeNull();
+                    expect(screen.getTextContent().split(/\s+/)).not.toContain('filed-session');
+                    expect(folderCommands(t('common.expand'))).toHaveLength(1);
+                });
+                expect.soft(subtreeCounts(), 'the mixed Folder and its parent omit Session-only counts while closed').toEqual([[], []]);
+                await invoke(t('common.expand'));
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId(runRowId)).not.toBeNull();
+                    expect(screen.getTextContent().split(/\s+/)).toContain('filed-session');
+                });
+                expect(subtreeCounts(), 'the mixed Folder and its parent omit Session-only counts while open').toEqual([[], []]);
+                return;
+            }
             await invoke(t('common.collapse'));
             const changes = changedKeys();
             expect(changes).toHaveLength(1);

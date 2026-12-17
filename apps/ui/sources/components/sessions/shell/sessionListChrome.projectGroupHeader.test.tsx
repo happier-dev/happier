@@ -591,8 +591,8 @@ describe('ProjectGroupHeader menu items', () => {
         expect(ids).toEqual(['new-session', 'rename', 'icon', 'move-up', 'move-down', 'archive-all', 'remove']);
         expect(latestMenuProps.items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ category: 'remove', disabled: false }));
-        const iconItem = latestMenuProps.items.find((item: any) => item.id === 'icon');
-        expect(iconItem.submenu.readChoices()).toEqual(expect.arrayContaining([
+        const iconSubmenu = latestMenuProps.items.find((item: any) => item.id === 'icon')?.submenu;
+        expect(iconSubmenu?.readChoices?.() ?? iconSubmenu?.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'icon:rocket', checked: true }),
             expect.objectContaining({ id: 'icon:eye', checked: false }),
         ]));

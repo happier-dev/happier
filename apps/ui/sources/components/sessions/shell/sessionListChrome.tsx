@@ -641,6 +641,8 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     memberCount?: number;
     /** Whether this view draws any of its members; a counted section with none says where they are. */
     hasRowsInView?: boolean;
+    /** A Run in this subtree makes the Session-only badge incomplete for the current view. */
+    hasVisibleRun?: boolean;
     /** It holds folders, so its emptiness is not a place to drag into: no "Drag sessions here" under it. */
     hasFolders?: boolean;
     collapsed: boolean;
@@ -732,7 +734,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                count={props.memberCount}
+                count={props.hasVisibleRun ? undefined : props.memberCount}
                 // A folder is one block with its rows; a person's section heads its rows like every section label.
                 {...(treeIndentPx > 0 ? { level: 'subgroup' as const } : {})}
                 first={props.first}
@@ -799,7 +801,8 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     </>
                 )}
             />
-            {props.memberCount === 0 && props.hasFolders !== true && !props.collapsed && !displayLocked ? (
+            {props.memberCount === 0 && props.hasVisibleRun !== true && props.hasFolders !== true
+                && !props.collapsed && !displayLocked ? (
                 // Under a finger the place is a destination you move to (Organize, the move sheet); the hint
                 // is a note, not a control, so it keeps the list row's own height.
                 <View style={styles.sectionQuietHint}

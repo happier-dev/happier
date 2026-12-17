@@ -178,12 +178,19 @@ export function projectSessionSectionMembership(
     return membership;
 }
 
-/** Count each folder's attached Sessions once, then roll up the same counts to its ancestors. */
+type SessionFolderSubtreeMembership = {
+    count: number;
+    hasVisibleMembers: boolean;
+    hasVisibleRun: boolean;
+};
+
+/** Roll up attached Sessions and the current view's row membership to ancestor Folders. */
 export function projectSessionFolderSubtreeMembership(
     sections: readonly SessionSection[],
     memberKeysByFolder: Readonly<Record<string, readonly string[]>>,
     groupsWithVisibleMembers?: ReadonlySet<string>,
-): ReadonlyMap<string, Readonly<{ count: number; hasVisibleMembers: boolean }>> {
+    groupsWithVisibleRuns?: ReadonlySet<string>,
+): ReadonlyMap<string, Readonly<SessionFolderSubtreeMembership>> {
     const childrenByGroup = new Map<string, SessionSection[]>();
     for (const section of sections) {
         if (!section.parentId) continue;
@@ -192,20 +199,22 @@ export function projectSessionFolderSubtreeMembership(
         if (children) children.push(section);
         else childrenByGroup.set(parentGroup, [section]);
     }
-    const memberships = new Map<string, { count: number; hasVisibleMembers: boolean }>();
-    const resolve = ({ address }: SessionSection): { count: number; hasVisibleMembers: boolean } => {
+    const memberships = new Map<string, SessionFolderSubtreeMembership>();
+    const resolve = ({ address }: SessionSection): SessionFolderSubtreeMembership => {
         const groupKey = buildSessionSectionGroupKey(address);
         const cached = memberships.get(groupKey);
         if (cached) return cached;
         const membership = {
             count: memberKeysByFolder[buildSessionOrganizationServerKey(address.serverId, address.sectionId)]?.length ?? 0,
             hasVisibleMembers: groupsWithVisibleMembers?.has(groupKey) ?? false,
+            hasVisibleRun: groupsWithVisibleRuns?.has(groupKey) ?? false,
         };
         memberships.set(groupKey, membership);
         for (const child of childrenByGroup.get(groupKey) ?? []) {
             const descendant = resolve(child);
             membership.count += descendant.count;
             membership.hasVisibleMembers ||= descendant.hasVisibleMembers;
+            membership.hasVisibleRun ||= descendant.hasVisibleRun;
         }
         return membership;
     };

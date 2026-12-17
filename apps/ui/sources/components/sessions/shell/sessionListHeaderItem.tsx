@@ -92,7 +92,13 @@ type SessionListHeaderItemProps = Readonly<{
 }>;
 
 /** `hasFolders`: it holds folders of its own, so it is not an empty place to drag into (lab `fFolders`). */
-export type SessionSectionHeaderFacts = Readonly<{ icon: string | null; memberCount?: number; hasRowsInView?: boolean; hasFolders?: boolean }>;
+export type SessionSectionHeaderFacts = Readonly<{
+    icon: string | null;
+    memberCount?: number;
+    hasRowsInView?: boolean;
+    hasVisibleRun?: boolean;
+    hasFolders?: boolean;
+}>;
 
 /**
  * A group header, and the inline New section field when the list is naming one where it will land
@@ -166,6 +172,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 icon={sectionFacts?.icon ?? null}
                 memberCount={sectionFacts?.memberCount}
                 hasRowsInView={sectionFacts?.hasRowsInView}
+                hasVisibleRun={sectionFacts?.hasVisibleRun}
                 hasFolders={sectionFacts?.hasFolders}
                 collapsed={props.collapsedKeys[collapseKey] === true}
                 onToggleCollapse={() => props.onToggleCollapse(collapseKey)}
