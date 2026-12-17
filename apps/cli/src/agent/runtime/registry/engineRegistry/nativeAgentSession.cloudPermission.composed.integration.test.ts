@@ -44,6 +44,7 @@ import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protect
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { projectAgentRuntimeDaemonSessionOpenAttestationRequestV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createSessionHostServiceOwners } from './nativeAgentSession.composed.testkit';
@@ -333,6 +334,7 @@ it.each([
     if (!definition) throw new Error('Expected the published Kilo Agent declaration');
     const runtime = await createKiloAgentRuntime({ plugin: { id: pluginId, version: pluginVersion }, agent: { id: agentId }, signal });
     const { agent, backend } = createExternalContributionFixtures(agentId);
+    const refusedAttestations: string[] = [];
     async function open(providerSessionId?: string) {
         const permissionHandler = new ProviderEnforcedPermissionHandler(fixture.client, { logPrefix: '[Kilo Cloud fixture]' });
         const runtimeDescriptorV1 = usesComposedStart && !providerSessionId
@@ -349,6 +351,12 @@ it.each([
             backend: { ...backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
             lease: { ...createLease(agentId), pluginId, pluginVersion }, createSessionHostServiceOwners, runtime,
             createInvocationServices: async () => ({ ...services, exec }),
+            // The runner sends every open to the daemon's strict open attestation.
+            attestSessionOpen: async ({ request }) => {
+                try { projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(request); } catch (error) {
+                    refusedAttestations.push(error instanceof Error ? error.message : String(error));
+                }
+            },
             sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1 } },
         });
         return await plan.config.createSessionRuntime({
@@ -363,6 +371,7 @@ it.each([
         return;
     }
     let active = await open();
+    expect(refusedAttestations).toEqual([]);
     const outcomes = createSessionProviderInputOutcomeBinding({ getTarget: () => fixture.client });
     const observe = vi.fn(outcomes.observeProviderInputOutcome);
     const projectTranscript = createRuntimeTranscriptProjector();

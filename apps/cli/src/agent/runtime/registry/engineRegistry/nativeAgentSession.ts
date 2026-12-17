@@ -1225,8 +1225,6 @@ function buildNativeAgentSessionOpenInputs(
     launchEnvironment: NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
     runtimeDescriptorV1?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
     configuration: AgentSessionConfigurationSnapshot;
-    machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
-    originalStartRequestedDefault?: true;
     stateSharing: NonNullable<AgentSessionOpenRequest['stateSharing']>;
     connectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     providerBinding?: NonNullable<AgentSessionOpenRequest['providerBinding']>;
@@ -5663,14 +5661,20 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             // All binding sources are resolved now, including late Team custody.
             // Runtime model IDs come from the admitted binding; durable intent stays unchanged.
+            // The Machine permission ceiling and the original Start's Default request are
+            // SDK open facts. The daemon's strict open attestation never carries them.
             const machineAllowedPermissionIntents = readMachineAllowedPermissionIntents(happierConfiguration.organizationPolicy);
             const originalStartRequestedDefault = openInputs.runtimeDescriptorV1?.agent.source === 'cloud'
                 && readSessionCreationCorrespondence(hostRuntimeParams.metadata)?.recipe.requestedPermissionMode === 'default';
+            const nativeOpenFacts = machineAllowedPermissionIntents || originalStartRequestedDefault
+                ? Object.freeze({
+                    ...(machineAllowedPermissionIntents ? { machineAllowedPermissionIntents } : {}),
+                    ...(originalStartRequestedDefault ? { originalStartRequestedDefault: true as const } : {}),
+                })
+                : null;
             openInputs = Object.freeze({
                 ...openInputs,
                 configuration: projectNativeAgentProviderBindingConfiguration(openInputs.configuration, openInputs.providerBinding),
-                ...(machineAllowedPermissionIntents ? { machineAllowedPermissionIntents } : {}),
-                ...(originalStartRequestedDefault ? { originalStartRequestedDefault: true as const } : {}),
             });
             const agentEnvironment = hostRuntimeParams.agentEnvironment;
             if (agentEnvironment) {
@@ -6223,7 +6227,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     try {
                         const opened = await openNativeAgentSessionUntilAbort(() => {
                             if (canApplyNativeStartup) hostRuntimeParams.resolveFreshSessionSystemPrompt?.assertPreparedPlanCurrent?.();
-                            return sessionFactory.open(request, context);
+                            return sessionFactory.open(nativeOpenFacts ? Object.freeze({ ...request, ...nativeOpenFacts }) : request, context);
                         }, signal);
                         nativeOpenCompleted = true;
                         return opened;
