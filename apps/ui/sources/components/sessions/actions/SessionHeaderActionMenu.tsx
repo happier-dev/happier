@@ -51,6 +51,7 @@ import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings'
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
 import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -770,14 +771,15 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
           ? t(compactAvailability.status === 'unsupported' ? 'session.actionMenu.compactUnsupported' : 'session.actionMenu.compactChecking',
             { agent: compactAgentTitle })
           : undefined;
+        const title = resolveActionTitle(spec.id, spec);
         return {
           id: spec.id,
-          title: spec.title,
+          title,
           // A spec's description is written for agents; a menu row says only why it can't be used right now.
           subtitle: compactDisabledReason ?? (spec.id === 'session.handoff'
             ? resolveSessionHandoffMenuSubtitle(handoffAvailability)
             : undefined),
-          ...(compactDisabledReason ? { disabled: true, accessibilityLabel: `${spec.title}. ${compactDisabledReason}` } : {}),
+          ...(compactDisabledReason ? { disabled: true, accessibilityLabel: `${title}. ${compactDisabledReason}` } : {}),
           ...(spec.id === 'session.handoff' && handoffAvailability.available !== true
             ? { disabled: true }
             : {}),

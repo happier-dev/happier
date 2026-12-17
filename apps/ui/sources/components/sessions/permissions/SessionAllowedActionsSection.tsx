@@ -39,6 +39,7 @@ import {
 } from '@/sync/domains/state/storage';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 
 /** Session overrides are offered for agents, like the Account's per-Machine preferences. */
 const AUDIENCE = 'agent' as const;
@@ -73,7 +74,7 @@ export type SessionAllowedActionsCatalog = Readonly<{
  */
 export function sessionConsentActionTitle(actionId: string, catalog: SessionAllowedActionsCatalog | null): string {
   const builtIn = ActionIdSchema.safeParse(actionId);
-  if (builtIn.success) return getActionSpec(builtIn.data).title;
+  if (builtIn.success) return resolveActionTitle(builtIn.data, getActionSpec(builtIn.data));
   const contributed = parseQualifiedPluginActionId(actionId);
   const declared = contributed ? catalog?.actions.find((action) =>
     action.pluginId === contributed.pluginId && action.localId === contributed.localId) : undefined;

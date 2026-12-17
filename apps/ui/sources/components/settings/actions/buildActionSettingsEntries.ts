@@ -22,6 +22,7 @@ import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSe
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { TranslationKey } from '@/text';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
 import { describeActionForSettings } from './describeActionForSettings';
@@ -302,7 +303,7 @@ function hostDescriptorFromSpec(spec: ActionSpec): ActionSettingsDescriptor {
     return {
         kind: 'host' as const,
         actionId: spec.id,
-        title: spec.title,
+        title: resolveActionTitle(spec.id, spec),
         description: describeActionForSettings(spec),
         source: spec,
     };

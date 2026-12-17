@@ -22,7 +22,7 @@ const commandSections: Record<string, SettingsSectionDeclaration> = Object.fromE
         titleKey: KEYBOARD_COMMAND_GROUP_TITLE_KEYS[groupId],
         settings: Object.fromEntries(defaultKeyboardCommands
             .filter((command) => resolveKeyboardShortcutCommandGroupId(command.id) === groupId)
-            .map((command) => [command.id, { storage: commandStorage(command.id), ...(command.settingsTitle ? { title: command.settingsTitle } : {}) }])),
+            .map((command) => [command.id, { storage: commandStorage(command.id), titleKey: command.settingsTitleKey, ...(command.settingsTitle ? { title: command.settingsTitle } : {}) }])),
     }]),
 );
 

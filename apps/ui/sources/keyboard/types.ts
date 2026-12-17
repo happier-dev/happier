@@ -1,4 +1,5 @@
 import type { TranslationKeyNoParams } from '@/text';
+import type { ActionTitleKey } from '@/text/actionTitles';
 import type { DerivedKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SESSION_ACTION_METADATA } from '@happier-dev/protocol/sessions/actions/sessionActionMetadata';
 import type { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
@@ -164,7 +165,7 @@ type SessionKeyboardCommandTitleKey = Extract<
     TranslationKeyNoParams
 >;
 
-export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'] | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['titleKey'] | 'settingsKeyboard.groupApp' | Extract<
+export type KeyboardCommandSettingsTitleKey = ActionTitleKey | SessionKeyboardCommandTitleKey | (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'] | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['titleKey'] | 'settingsKeyboard.groupApp' | Extract<
     TranslationKeyNoParams,
     | 'sideChat.openSwitcher'
     | 'sideChat.togglePlacement'
@@ -343,7 +344,7 @@ export type ParsedKeybindingRule = KeybindingRule & Readonly<{
 export type KeyboardCommand = Readonly<{
     id: KeyboardCommandId;
     settingsTitleKey: KeyboardCommandSettingsTitleKey;
-    /** Catalog Actions already own their display title; do not translate an Action id. */
+    /** Text that has no translation key: a saved name, a destination, or an Action with only its spec title. */
     settingsTitle?: string;
     /** Catalog availability is descriptive; only offered destinations register an activation handler. */
     available?: boolean;

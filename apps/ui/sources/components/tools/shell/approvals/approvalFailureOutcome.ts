@@ -4,7 +4,7 @@ import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionEx
 import { readDeploymentConnectionPermissionRemedy, readDeploymentRefusalRecovery } from '@/components/projects/deployments/deploymentPresentation';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { listActionSpecs } from '@happier-dev/protocol/actions';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readLocalServiceDeclarationName } from '@happier-dev/protocol/actions/specs/localServices';
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema,
     type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -24,6 +24,7 @@ import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
 import { t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
@@ -255,22 +256,10 @@ function readServiceStartFailure(approval: ApprovalRequest, failure: ActionExecu
     };
 }
 
-let cachedActionSpecsRef: ReturnType<typeof listActionSpecs> | null = null;
-let cachedActionTitlesById: Map<string, string> | null = null;
-
 /** The Action's title, which names what was asked wherever the request is shown. */
 export function resolveApprovalActionTitle(approval: ApprovalRequest): string {
-    const specs = listActionSpecs();
-    if (specs !== cachedActionSpecsRef || cachedActionTitlesById === null) {
-        const index = new Map<string, string>();
-        for (let i = 0; i < specs.length; i += 1) {
-            const spec = specs[i]!;
-            if (spec.title && !index.has(spec.id)) index.set(spec.id, spec.title);
-        }
-        cachedActionSpecsRef = specs;
-        cachedActionTitlesById = index;
-    }
-    return cachedActionTitlesById.get(approval.actionId) || approval.actionId;
+    const spec = findActionSpec(approval.actionId);
+    return spec ? resolveActionTitle(spec.id, spec) : approval.actionId;
 }
 
 /** A request that never reached its effect must not name that effect as attempted. */

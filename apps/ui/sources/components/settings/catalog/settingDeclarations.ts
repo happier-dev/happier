@@ -28,6 +28,7 @@ import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, rea
     parseBuiltInAccountSettingValueV1, readBuiltInAccountSettingValueV1, buildBuiltInAccountSettingMutationV1,
     type PortableSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from '@happier-dev/protocol/actions/settings/builtInSettingsMetadata';
+import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import { readPortableAccountSettingBindingV1 } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import type { AtmospherePresentation, ProjectAtmosphere } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -464,8 +465,13 @@ function projectPortableDeclaration(anchor: string, adapter: SettingDeclaration,
                 ? { ...adapter.operation, ...portable.operation, kind: 'invoke' as const }
                 : undefined
         : adapter.operation;
+    const commandId = portable.storage?.owner === 'commandStorage' ? portable.storage.options?.[0] : undefined;
+    // The catalog's translated title applies to default-discoverable and configured-only Actions.
+    const usesCommandTitle = typeof commandId === 'string'
+        && (!portableLabelsByAnchor.has(anchor) || readCatalogActionKeyboardCommandMetadata(commandId) !== null);
+    const titleKey = usesCommandTitle ? adapter.titleKey ?? labels.titleKey : labels.titleKey;
     return {
-        ...adapter, titleKey: labels.titleKey, descriptionKey: labels.descriptionKey, keywordKeys: labels.keywordKeys,
+        ...adapter, titleKey, descriptionKey: labels.descriptionKey, keywordKeys: labels.keywordKeys,
         sensitive: portable.sensitive, numberDisplay: portable.numberDisplay, storage, operation,
     };
 }

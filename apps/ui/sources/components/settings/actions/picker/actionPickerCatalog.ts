@@ -1,6 +1,8 @@
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
+import { resolveActionTitle } from '@/text/actionTitles';
+
 import { ACTION_SETTINGS_CATEGORY_SUBGROUPS, ACTION_SETTINGS_FAMILY_ORDER, resolveActionSettingsPlacement, type ActionSettingsFamily } from '../actionSettingsFamily';
 import { describeActionForSettings } from '../describeActionForSettings';
 
@@ -37,7 +39,7 @@ export function buildActionPickerCatalog(specs: readonly ActionSpec[]): ActionPi
         const { category, subgroup, protocolFamily } = resolveActionSettingsPlacement(spec.id);
         const item: ActionPickerItem = {
             id: spec.id,
-            title: spec.title,
+            title: resolveActionTitle(spec.id, spec),
             description: describeActionForSettings(spec),
             effect: spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none' ? 'reads' : 'changes',
             risky: spec.safety === 'danger',

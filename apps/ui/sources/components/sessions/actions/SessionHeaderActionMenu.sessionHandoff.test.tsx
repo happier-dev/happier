@@ -2597,7 +2597,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       expect.arrayContaining([
         expect.objectContaining({
           id: 'subagents.plan.start',
-          title: 'Start plan run',
         }),
       ]),
     );

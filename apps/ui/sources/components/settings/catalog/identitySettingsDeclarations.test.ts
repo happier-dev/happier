@@ -7,7 +7,8 @@ vi.mock('react-native', async () => {
 
 import { buildSettingHref, defineSettingsPage } from './settingDeclarations';
 import { SERVER_CONFIG_REGISTRY_BASE } from '@happier-dev/protocol/serverConfig/registry';
-import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 
 // Match the app's runtime-first composition, as the Providers declaration harness does.
 await import('./runtime/useResolvedSettingsPageCatalog');
@@ -28,11 +29,24 @@ describe('scoped identity setting destinations', () => {
             display: { settings: { undeclaredPreference: { titleKey: 'common.enabled' } } },
         } })).toThrow('Undeclared built-in setting');
     });
+    it('keeps the portable title when a static setting adapter supplies another label', () => {
+        const page = defineSettingsPage({ pageId: 'appearance', sections: {
+            theme: { settings: { themeMode: { titleKey: 'common.enabled' } } },
+        } });
+        expect(page.settings.themeMode.titleKey).toBe('settingsAppearance.theme');
+    });
+
     it('projects every built-in page row from the shared portable declaration', () => {
+        const authoredAnchors = new Set(BUILT_IN_SETTINGS_DECLARATIONS_V1.map(declaration => declaration.anchor));
         for (const page of SETTINGS_PAGE_DECLARATIONS) for (const row of Object.values(page.settings)) {
             const portable = readBuiltInSettingDeclarationV1(row.anchor);
             expect(portable, row.anchor).not.toBeNull();
-            expect(row.titleKey, row.anchor).toBe(portable!.titleKey);
+            // The keyboard Settings search test exercises localized Action titles for both command families.
+            const commandId = portable!.storage?.owner === 'commandStorage' ? portable!.storage.options?.[0] : undefined;
+            const catalogCommand = typeof commandId === 'string' && readCatalogActionKeyboardCommandMetadata(commandId);
+            if (!catalogCommand && (authoredAnchors.has(row.anchor) || portable!.storage?.owner !== 'commandStorage')) {
+                expect(row.titleKey, row.anchor).toBe(portable!.titleKey);
+            }
             expect(row.descriptionKey, row.anchor).toBe(portable!.descriptionKey);
             expect(row.storage?.scope, row.anchor).toBe(portable!.storage?.scope);
             expect(row.storage?.access, row.anchor).toBe(portable!.storage?.access);

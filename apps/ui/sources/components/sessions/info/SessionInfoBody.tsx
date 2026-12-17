@@ -21,6 +21,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { resolveActionDescription } from '@/text/actionTitles';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import {
@@ -1349,7 +1350,7 @@ function SessionInfoContent({
               testID="session-info-hand-off"
               title={t('sessionPages.info.handOff')}
               detail={t('sessionPages.info.handOffDetail')}
-              accessibilityHint={getActionSpec('session.handoff').description}
+              accessibilityHint={resolveActionDescription(getActionSpec('session.handoff')) ?? undefined}
               icon={<Icon name="arrows-left-right" />}
               showChevron={false}
               onPress={performHandoff}

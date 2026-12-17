@@ -1,5 +1,6 @@
 import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKey, KeybindingRule } from './types';
 import { canonicalKeyboardCommandId } from './commandAliases';
+import { resolveActionTitleKey } from '@/text/actionTitles';
 import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -13,6 +14,12 @@ export const sessionPanelKeyboardCommands = RIGHT_SIDEBAR_DESTINATION_METADATA.m
     tabId: tab.id,
     settingsTitleKey: tab.titleKey,
 }));
+
+/** A catalog Action's command reads the Action's own translated title; the spec title is only for an Action without one. */
+function readCatalogActionCommandTitle(command: Readonly<{ id: string; titleKey: 'settingsKeyboard.groupApp'; title: string }>): Pick<KeyboardCommand, 'settingsTitleKey' | 'settingsTitle'> {
+    const key = resolveActionTitleKey(command.id.slice('action:'.length));
+    return key ? { settingsTitleKey: key } : { settingsTitleKey: command.titleKey, settingsTitle: command.title };
+}
 
 /** Focus-owned triage commands share discovery between Keyboard settings and Search. */
 export const triageKeyboardCommands: readonly KeyboardCommand[] = [
@@ -53,8 +60,8 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
     ...triageKeyboardCommands,
     ...DERIVED_KEYBOARD_COMMAND_METADATA.filter(command => canonicalKeyboardCommandId(command.id) === command.id).map((command): KeyboardCommand => ({
-        id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,
-        ...('title' in command ? { settingsTitle: command.title } : {}),
+        id: command.id, nativeConsumable: true, allowInEditable: true,
+        ...('title' in command ? readCatalogActionCommandTitle(command) : { settingsTitleKey: command.titleKey }),
     })),
     ...sessionPanelKeyboardCommands.map(({ id, settingsTitleKey }): KeyboardCommand => ({ id, settingsTitleKey })),
     { id: 'sessionList.source.toggle', settingsTitleKey: 'settingsKeyboard.commands.sessionListSourceToggle' },
@@ -1056,8 +1063,8 @@ export function getKeyboardCommand(commandId: string): KeyboardCommand | undefin
     const destinationCommand = readAppDestinationKeyboardCommand(commandId);
     if (destinationCommand) return destinationCommand;
     const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
-    if (catalogAction) return { id: catalogAction.id, settingsTitleKey: catalogAction.titleKey,
-        settingsTitle: catalogAction.title, nativeConsumable: true, allowInEditable: true };
+    if (catalogAction) return { id: catalogAction.id, ...readCatalogActionCommandTitle(catalogAction),
+        nativeConsumable: true, allowInEditable: true };
     const definitionId = readSavedWorkflowKeyboardCommandId(commandId);
     if (definitionId !== null) return { id: `workflow:${encodeURIComponent(definitionId)}`, settingsTitleKey: 'workflows.start.workflow',
         settingsTitle: definitionId, nativeConsumable: true, allowInEditable: true };

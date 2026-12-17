@@ -1316,6 +1316,13 @@ const ACTION_TITLE_KEYS = {
     'providers.batch.cancel': 'actionPresentation.titles.providers_batch_cancel',
 } as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
 
+export type ActionTitleKey = (typeof ACTION_TITLE_KEYS)[keyof typeof ACTION_TITLE_KEYS];
+
+/** The title as a key, for declarations that translate when they are shown. Null when the Action only has its spec title. */
+export function resolveActionTitleKey(actionId: string): ActionTitleKey | null {
+    return Object.hasOwn(ACTION_TITLE_KEYS, actionId) ? ACTION_TITLE_KEYS[actionId as keyof typeof ACTION_TITLE_KEYS] : null;
+}
+
 const ACTION_SUMMARY_KEYS = {
     'session.access.context.set': 'session.access.contextChangeSummary',
     'workflow.trigger.remove': 'workflows.page.deleteBody',
@@ -1375,9 +1382,8 @@ export function resolveBotDraftActionTitle(actionId: string): string | null {
 }
 
 export function resolveActionTitle(actionId: string, spec: Pick<ActionSpec, 'title'> | null): string {
-    if (Object.hasOwn(ACTION_TITLE_KEYS, actionId)) {
-        return t(ACTION_TITLE_KEYS[actionId as keyof typeof ACTION_TITLE_KEYS]);
-    }
+    const key = resolveActionTitleKey(actionId);
+    if (key) return t(key);
     const title = spec?.title.trim();
     return title && title !== actionId && title !== actionId.split('.').join(' ')
         ? title

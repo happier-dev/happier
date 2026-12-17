@@ -60,14 +60,20 @@ describe('choosing a token’s Actions', () => {
         const picker = await mountPicker({ families: [], ids: [] });
         try {
             await picker.search('session.fork');
-            const english = t('actionPresentation.descriptions.session_fork');
-            expect(picker.screen.getTextContent()).toContain(english);
+            const englishDescription = t('actionPresentation.descriptions.session_fork');
+            const englishTitle = t('sessionInfo.forkSession');
+            expect(picker.screen.getTextContent()).toContain(englishDescription);
+            expect(picker.screen.getTextContent()).toContain(englishTitle);
 
             await act(async () => { commitPreferredLanguage('de'); });
-            const german = t('actionPresentation.descriptions.session_fork');
-            expect(german).not.toBe(english);
-            expect(picker.screen.getTextContent()).toContain(german);
-            expect(picker.screen.getTextContent()).not.toContain(english);
+            const germanDescription = t('actionPresentation.descriptions.session_fork');
+            const germanTitle = t('sessionInfo.forkSession');
+            expect(germanDescription).not.toBe(englishDescription);
+            expect(germanTitle).not.toBe(englishTitle);
+            expect(picker.screen.getTextContent()).toContain(germanDescription);
+            expect(picker.screen.getTextContent()).toContain(germanTitle);
+            expect(picker.screen.getTextContent()).not.toContain(englishDescription);
+            expect(picker.screen.getTextContent()).not.toContain(englishTitle);
             expect(picker.changes).toHaveLength(0);
         } finally {
             await picker.screen.unmount();

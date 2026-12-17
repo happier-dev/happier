@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
@@ -47,7 +48,7 @@ function buildPresentation(
     if (!actionId || !targetSessionId || !turnId) return null;
 
     const parsedActionId = ActionIdSchema.safeParse(actionId);
-    const actionTitle = parsedActionId.success ? getActionSpec(parsedActionId.data).title || actionId : actionId;
+    const actionTitle = parsedActionId.success ? resolveActionTitle(parsedActionId.data, getActionSpec(parsedActionId.data)) : actionId;
 
     return {
         actionId,

@@ -552,7 +552,8 @@ describe('ActionSettingsDetailView', () => {
         const summarySwitch = renderedProps(Switch).find((switchProps) =>
             switchProps.testID === 'settings-actions:action:review.start:enabled',
         );
-        expect(summarySwitch?.accessibilityLabel).toBe('Start review');
+        const { t } = await import('@/text');
+        expect(summarySwitch?.accessibilityLabel).toBe(t('scmComparison.startReview'));
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:cli')).toBe(true);
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:api')).toBe(true);
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:plugin')).toBe(true);
