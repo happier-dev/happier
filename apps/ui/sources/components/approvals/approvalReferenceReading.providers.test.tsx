@@ -1,7 +1,8 @@
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { renderHook, flushHookEffects } from '@/dev/testkit';
+import { renderHook, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -15,6 +16,7 @@ installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { readActionApprovalSubject } = await import('./actionApprovalPresentation');
+const { ActionApprovalFieldsCard } = await import('./ActionApprovalFieldsCard');
 const { resolveApprovalRequestTitle, useApprovalRequestTitle } = await import('./approvalRequestTitle');
 const { useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -109,6 +111,41 @@ describe('Provider approval reference reading', () => {
         const unknown = await renderHook(() => useApprovalReferenceReading(
             { ...slot, purpose: { ...slot.purpose, id: 'not-declared' } }, 'pool-a', home));
         expect(unknown.getCurrent().label).toBeUndefined();
+    });
+
+    it('names the bundled DeepSeek Flash model in the mounted approval and in confirmation', async () => {
+        const actionArgs = PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse({
+            ...input, agentTargetKey: 'agent:happier.agent.opencode/opencode', modelId: 'deepseek-flash',
+        });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+            connections: [{ v: 1, id: actionArgs.connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+                role: 'named', displayName: 'Personal DeepSeek', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        const accountFixture = createProviderSettingsAccountHarness();
+        onTestFinished(async () => {
+            standardCleanup();
+            await accountFixture.reset();
+            installHomeGovernanceBoundaries(harness);
+        });
+        const { serverId: home } = await accountFixture.restore({ accountId: 'recipient',
+            serverIdentityId: 'srv_approval', currentAccount: true, catalog });
+        const request = { actionId, actionArgs, status: 'open' as const };
+        const presentation = describeApprovalActionFields(request);
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={home}
+            request={request} presentation={presentation} />);
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            const missing = readActionApprovalSubject({ ...request, actionArgs: { ...actionArgs, connectionId: 'pc_missing' } });
+            expect(await readApprovalReferenceForConfirmation(missing, account)).toMatchObject({ text: '', named: false });
+            const name = 'DeepSeek V4.1 Flash';
+            const confirmation = await readApprovalReferenceForConfirmation(readActionApprovalSubject(request), account);
+            expect({ mountedText: screen.getTextContent(), confirmation }).toMatchObject({
+                mountedText: expect.stringContaining(name), confirmation: { text: name, named: true },
+            });
+        } finally {
+            account.dispose();
+            await screen.unmount();
+        }
     });
 
     it('uses the declared model as the subject and names the Agent in the generic approval reader', async () => {

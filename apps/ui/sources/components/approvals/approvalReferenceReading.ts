@@ -10,7 +10,9 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
-import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -117,6 +119,20 @@ function readApprovalProject(reference: ApprovalReference | undefined, rows: Pro
         ? rows.organizations.find(row => row.key.projectKey === reference.id) ?? null : null;
 }
 
+function readApprovalProviderModelName(scope: ServerAccountScope | null | undefined, reference: ApprovalReference | undefined): string | null {
+    if (!scope || reference?.kind !== 'providerModel') return null;
+    const { connectionId, id } = reference;
+    const manual = readProviderCatalogModel(scope, connectionId, id);
+    const source = readProviderCatalogConnection(scope, connectionId)?.source;
+    const catalog = source?.kind === 'contribution'
+        ? readAccountProviderDeclaration(source.contributionKey, { kind: 'account' })?.definition.catalog
+        : undefined;
+    const staticModels = catalog && 'staticModels' in catalog ? catalog.staticModels : [];
+    const name = resolveModelDisplayName(manual ?? { id }, staticModels);
+    // The catalog's fallback is the raw ID. An approval keeps that ID in Technical details.
+    return name === id ? manual?.name ?? null : name;
+}
+
 /** An invocation has captured its Account; references are read there, never on the focused Home. */
 export async function readApprovalReferenceForConfirmation(reference: ApprovalReference | undefined,
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<ApprovalReferenceReading> {
@@ -139,7 +155,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         providerConnection: readProviderCatalogConnection(scope, reference.kind === 'providerConnection' ? reference.id
             : reference.kind === 'providerModel' ? reference.connectionId
             : reference.kind === 'connectedAccount' ? reference.purpose?.connectionId ?? '' : ''),
-        providerManualModel: reference.kind === 'providerModel' ? readProviderCatalogModel(scope, reference.connectionId, reference.id) : null,
+        providerModelName: readApprovalProviderModelName(scope, reference),
         providerCatalogLoading: getProviderCatalogSnapshot(scope)?.status === 'loading',
         savedSecret: reference.kind === 'savedSecret'
             ? readSavedSecretCatalogName(scope, reference.id) : undefined,
@@ -517,8 +533,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const catalogServerId = providerConnectionId || slotConnectionId ? approvalServerId : null;
     const providerConnection = useProviderCatalogForServer(catalogServerId,
         snapshot => readProviderCatalogConnection(snapshot?.scope, providerConnectionId ?? slotConnectionId ?? ''));
-    const providerManualModel = useProviderCatalogForServer(catalogServerId,
-        snapshot => reference?.kind === 'providerModel' ? readProviderCatalogModel(snapshot?.scope, reference.connectionId, reference.id) : null);
+    const providerModelName = useProviderCatalogForServer(catalogServerId,
+        snapshot => readApprovalProviderModelName(snapshot?.scope, reference));
     const providerCatalogLoading = useProviderCatalogForServer(catalogServerId, snapshot => snapshot?.status === 'loading');
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const declarations = readAccountProviderDeclarations({ kind: 'account' });
@@ -594,7 +610,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectCensusComplete, agents,
-        providerConnection, providerManualModel, providerCatalogLoading, declarations, localizePluginText,
+        providerConnection, providerModelName, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
         principalName: principal.name, principalResolving: principal.resolving,
         approvalProfileName: profileId === null ? undefined : lookup.value ?? undefined,
@@ -798,7 +814,7 @@ type ApprovalReferenceSources = {
     projectCensusComplete?: boolean;
     agents?: ReturnType<typeof useAgentCatalogIdentities>;
     providerConnection?: ReturnType<typeof readProviderCatalogConnection>;
-    providerManualModel?: ReturnType<typeof readProviderCatalogModel>;
+    providerModelName?: string | null;
     providerCatalogLoading?: boolean;
     declarations: ReturnType<typeof readAccountProviderDeclarations>;
     /** Absent where no plugin projection is mounted (a confirmation read): a declared title then reads by its fallback. */
@@ -969,8 +985,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return { text: title ?? '', named: Boolean(title) };
     }
     if (reference?.kind === 'providerModel') {
-        const manual = sources.providerManualModel;
-        return { text: manual?.name ?? '', named: Boolean(manual?.name) };
+        const name = sources.providerModelName;
+        return { text: name ?? '', named: Boolean(name) };
     }
     if (reference?.kind === 'providerConnection') {
         const connection = sources.providerConnection;
