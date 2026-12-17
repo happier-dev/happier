@@ -102,7 +102,7 @@ type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtif
     & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean }>;
 export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>> & Readonly<{
     /** The exact opened row, retained by readers that also need its authenticated access metadata. */
-    artifact?: DecryptedArtifact;
+    artifact: DecryptedArtifact;
     /** Local capability bound to this admitted resource's exact mode/key; never serialized. */
     openAssociatedContent?: (content: Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>) => Promise<unknown>;
     sealAssociatedContent?: (value: unknown) => Promise<Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>>;
