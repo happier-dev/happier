@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { acquireLock } from './fileLock.mjs';
+import { acquireLock, waitForLockRelease } from './fileLock.mjs';
 import { boardVersion, boardWriterLockPath, readBoardPrepend } from './boardPublication.mjs';
 import { isAllLeads, parseBoardHeading, readBoardHeadingChunks } from './postBoardEntry.mjs';
 
@@ -128,16 +128,11 @@ async function readCommittedPrepend(board, previous, stat, signal) {
   if (ready) return ready;
 
   // The replacement can wake us before the writer publishes the version it
-  // committed. Join that same writer lock only during this publication gap.
+  // committed. Observe the release without queuing a writer for every reader.
   const lock = boardWriterLockPath(board);
   try { await fs.lstat(lock); }
   catch (error) { if (error.code === 'ENOENT') return readHint(); throw error; }
-  const { published, release } = await acquireLock(lock, { readPublished: readHint, signal });
-  if (release) {
-    await release().catch(error => console.error(`Board writer lock cleanup failed: ${error.message}`));
-    return readHint();
-  }
-  return published;
+  return (await waitForLockRelease(lock, { readPublished: readHint, signal })) ?? readHint();
 }
 
 export function createSharedBoardReader(names) {

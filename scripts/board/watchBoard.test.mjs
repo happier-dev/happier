@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSharedBoardReader } from './sharedReader.mjs';
+import { boardWriterLockPath, publishBoardPrepend } from './boardPublication.mjs';
+import { acquireLock } from './fileLock.mjs';
 import { postBoardEntry } from './postBoardEntry.mjs';
 
 const watcher = fileURLToPath(new URL('./watchBoard.mjs', import.meta.url));
@@ -517,6 +519,43 @@ test('active action watchers read only canonical prepends and share streamed cat
   assert.ok(bytes(catchUpReads) <= baselineBytes + appendedBytes, 'fresh watchers share one catch-up read');
   assert.ok(Math.max(...activeReads, ...catchUpReads) < Buffer.byteLength(body), 'fallback scans stream the Markdown');
 
+});
+
+test('a watcher crossing a board rename consumes the published prepend without competing for the writer lock', async t => {
+  const f = await fixture(t);
+  const old = heading('Programme', 'ASK', 'already delivered');
+  const next = heading('Programme', 'HOLD', 'after rename');
+  await fs.writeFile(f.board, old + '\n');
+  const read = createSharedBoardReader(new Set(['Programme']));
+  const { signal } = new AbortController();
+  const before = await fs.stat(f.board, { bigint: true });
+  assert.deepEqual((await read(f.board, signal)).map(row => row.heading), [old]);
+
+  const lock = boardWriterLockPath(f.board);
+  const holder = await acquireLock(lock);
+  const draft = f.board + '.draft';
+  await fs.writeFile(draft, next + '\n' + old + '\n');
+  await fs.rename(draft, f.board);
+  const after = await fs.stat(f.board, { bigint: true });
+  // Hold the real writer between rename and hint publication until the observer
+  // has seen the live holder. Count only the reader's filesystem writes.
+  const observed = Promise.withResolvers();
+  const readFile = fs.readFile.bind(fs);
+  t.mock.method(fs, 'readFile', async (file, ...args) => {
+    const data = await readFile(file, ...args);
+    if (path.dirname(file) === lock) observed.resolve();
+    return data;
+  });
+  const preparations = t.mock.method(fs, 'mkdtemp');
+  const reading = read(f.board, signal);
+  try {
+    await Promise.race([observed.promise, reading.then(() => assert.fail('reader replayed history before publication'))]);
+    await publishBoardPrepend(f.board, before, after, Buffer.byteLength(next + '\n'));
+  } finally {
+    await holder.release();
+  }
+  assert.deepEqual((await reading).map(row => row.heading), [next]);
+  assert.equal(preparations.mock.callCount(), 0, 'a watcher must not create a lock contender for the writer');
 });
 
 test('cold and shared recovery select only subscribed headings in board order, once per post', async t => {
