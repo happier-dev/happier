@@ -217,6 +217,8 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
  * F opens a list's filter menu (polish lab `filters:menu`), for every funnel wherever its list stands. One document
  * listener serves every mounted funnel; the press goes to the funnel nearest the reader's focus (the deepest shared
  * ancestor; the most recently mounted among equals), never to one hidden in a retained pane, and never from a text field.
+ * Focus inside a page region (a pane, the main page, a dialog) keeps the press in that region: a pane whose list has no
+ * funnel of its own opens nothing, rather than the filter of another region's list (the sidebar's Sessions, say).
  */
 type FunnelEntry = { node: () => unknown; open: () => void };
 const FILTER_MENU_KEY = 'F';
@@ -233,6 +235,14 @@ function sharedDepth(a: Node, b: Node): number {
   return depth;
 }
 
+/** The page regions a focused element belongs to: ARIA landmark roles and their native elements, plus dialogs. */
+const FOCUS_REGION = '[role="region"],[role="main"],[role="navigation"],[role="complementary"],[role="dialog"],main,nav,aside,dialog';
+
+function focusRegion(from: Node): Element | null {
+  const element = from instanceof Element ? from : from.parentElement;
+  return element?.closest(FOCUS_REGION) ?? null;
+}
+
 function isPresented(node: HTMLElement): boolean {
   if (!node.isConnected || node.closest('[aria-hidden="true"]') !== null) return false;
   for (let at: HTMLElement | null = node; at !== null; at = at.parentElement) {
@@ -246,11 +256,13 @@ function onFilterKey(event: KeyboardEvent): void {
   const target = event.composedPath()[0];
   if (isHappierTextEntryTarget(target)) return;
   const from = target instanceof Node ? target : document.body;
+  const region = focusRegion(from);
   let best: Readonly<{ entry: FunnelEntry; depth: number }> | null = null;
   for (const entry of funnels) {
     const node = entry.node();
     // A funnel in a hidden (retained) pane has no box: it is not the one the reader sees.
     if (!(node instanceof HTMLElement) || !isPresented(node)) continue;
+    if (region !== null && !region.contains(node)) continue;
     const depth = sharedDepth(node, from);
     if (best === null || depth >= best.depth) best = { entry, depth };
   }

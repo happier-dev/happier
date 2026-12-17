@@ -273,6 +273,32 @@ describe('every funnel, wherever its list stands (delta 29)', () => {
     expect(document.querySelector('input[placeholder="Add filter…"]')).not.toBeNull();
   });
 
+  it('keeps an F pressed inside a page region to that region: another region\'s funnel never answers it', async () => {
+    await mountColumn([]);
+    const funnel = document.querySelector('[aria-label="Filter"]')!;
+    // A pane of its own (the Database page beside the sidebar's Sessions list), whose table has no funnel.
+    const pane = document.createElement('section');
+    pane.setAttribute('role', 'region');
+    pane.setAttribute('aria-label', 'Show Database');
+    const cell = document.createElement('div');
+    cell.tabIndex = 0;
+    pane.append(cell);
+    document.body.append(pane);
+    try {
+      cell.focus();
+      await act(async () => { cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, composed: true })); });
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      // The same F inside the region that holds the funnel's list still opens it.
+      let column: Element = funnel;
+      while (column.parentElement !== null && column.parentElement !== document.body) column = column.parentElement;
+      pane.append(column);
+      await act(async () => { cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, composed: true })); });
+      expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    } finally {
+      pane.remove();
+    }
+  });
+
   it('leaves an F typed into a code editor to the editor (an editor host that is a textbox, not contenteditable)', async () => {
     await mountColumn([]);
     // Monaco on Chromium types through EditContext: its focus target is a plain div with role="textbox".
