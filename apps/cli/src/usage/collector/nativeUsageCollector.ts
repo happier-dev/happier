@@ -296,7 +296,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         if (result.coverageConfirmed) life.confirmedCoverageSequence = sequence;
     }
 
-    async function publish(life: Lifetime, mayFinishInBatch: boolean): Promise<Publication> {
+    async function publish(life: Lifetime, mayFinishInBatch: boolean, heldSessionLinks: Set<string>): Promise<Publication> {
         const checkpoint = life.unwrittenCheckpoint;
         if (checkpoint) {
             // The failed save kept the old sequence, possibly after a
@@ -323,21 +323,23 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             for (const [key] of linkCandidates(sessionKey, row)) if (!Object.hasOwn(threadLinks, key)) return false;
             return true;
         };
+        let hasHeldLinks = false;
         for (const row of source.pending) {
             const sessionKey = sessionKeyOf(source, row);
             if (!sessionKey || (refusedRows.size > 0 && refusedRows.has(externalKeyOf(source, row) ?? ''))) continue;
             for (const [key, fields] of linkCandidates(sessionKey, row)) {
-                if (!Object.hasOwn(threadLinks, key) && !unresolved.has(key)) {
-                    unresolved.set(key, { nativeSessionId: row.nativeSessionId, sessionSourceFields: fields });
-                }
+                if (Object.hasOwn(threadLinks, key)) continue;
+                if (heldSessionLinks.has(key)) hasHeldLinks = true;
+                else if (!unresolved.has(key)) unresolved.set(key, { nativeSessionId: row.nativeSessionId, sessionSourceFields: fields });
             }
         }
         // Ready rows can publish while Machine identity backfill is still unavailable.
         const ready = await publishRows(life, mayFinishInBatch, resolveProject, refusedRows, attemptedRefusals, claimsPresent);
         if (!isActive(life)) return ready;
         if (ready.stopped === 'transport' || !unresolved.size) {
-            await settlePublication(life, ready.failure);
-            return ready;
+            const failure = ready.failure ?? (hasHeldLinks ? 'native_session_link_unresolved' : undefined);
+            await settlePublication(life, failure);
+            return { ...ready, failure };
         }
         if (!await raceWithAbort(links.waitForBackfill(), life.controller.signal)) {
             const failure = ready.failure ?? 'native_session_link_backfill_unavailable';
@@ -353,13 +355,24 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             return { failure, stopped: 'transport' };
         }
         if (!isActive(life)) return ready;
-        for (const [key, link] of claims.claims) if (unresolved.has(key)) threadLinks[key] = link;
-        const linked = await publishRows(life, mayFinishInBatch, resolveProject, refusedRows, attemptedRefusals, claimsPresent,
-            claims.claims.size ? threadLinks : undefined, ready.failure);
+        let admittedLinks = false;
+        for (const key of unresolved.keys()) {
+            const claim = claims.claims.get(key);
+            if (claim !== undefined) {
+                threadLinks[key] = claim;
+                admittedLinks = true;
+            } else if (!claims.failed) {
+                heldSessionLinks.add(key);
+                hasHeldLinks = true;
+            }
+        }
+        // Without any newly admitted claims the second scan cannot send a row.
+        const linked = admittedLinks
+            ? await publishRows(life, mayFinishInBatch, resolveProject, refusedRows, attemptedRefusals, claimsPresent, threadLinks, ready.failure)
+            : { failure: ready.failure, stopped: 'held' } as const;
         const failure = linked.stopped === 'transport' ? linked.failure
             : claims.failed ? 'native_session_link_lookup_failed'
-            : linked.failure ?? ([...unresolved.keys()].some(key => !Object.hasOwn(threadLinks, key))
-                ? 'native_session_link_unresolved' : undefined);
+            : linked.failure ?? (hasHeldLinks ? 'native_session_link_unresolved' : undefined);
         await settlePublication(life, failure);
         if (claims.failed || linked.stopped === 'transport') return { failure, stopped: 'transport' };
         return ready.stopped === 'held' && linked.stopped === 'held' ? { failure, stopped: 'held' } : { failure };
@@ -545,8 +558,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         if (batch.length && isActive(life) && await sendWindow()) return { failure, stopped: 'transport' };
         return confirmedAny ? { failure } : { failure, stopped: 'held' };
     }
-    async function capture(life: Lifetime, changes: Lifetime['changedNativeSessions'], continuation: boolean):
-        Promise<{ reading: boolean; changedRows: boolean } | undefined> {
+    async function capture(life: Lifetime, changes: Lifetime['changedNativeSessions'], continuation: boolean, heldSessionLinks: ReadonlySet<string>):
+        Promise<{ reading: boolean; publishableRows: boolean } | undefined> {
         let replayReplacement = true;
         let observedFiles = continuation ? undefined : life.subscription?.readObservation?.().changedFiles;
         while (isActive(life)) {
@@ -596,6 +609,16 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             if (value.outcome !== 'advanced') { await error(life, value.outcome); return; }
             if (value.coverage.reason === 'reading' && value.nextCursor === source.cursor) { await error(life, 'accounting_cursor_not_advanced'); return; }
             let changedRows = false;
+            let publishableRows = false;
+            const noteChangedRow = (row: PendingObservation) => {
+                changedRows = true;
+                if (publishableRows) return;
+                const key = heldSessionLinks.size ? sessionKeyOf(source, row) : undefined;
+                if (key) {
+                    for (const [candidate] of linkCandidates(key, row)) if (heldSessionLinks.has(candidate)) return;
+                }
+                publishableRows = true;
+            };
             await commit(next => {
                 if (!isActive(life)) return false;
                 const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
@@ -615,12 +638,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                         const replacement = sessionKey ? retainLinkCandidates(sessionKey, row, previous) : row;
                         if (!isDeepStrictEqual(previous, replacement)) {
                             current.pending[index] = replacement;
-                            changedRows = true;
+                            noteChangedRow(replacement);
                         }
                     } else {
                         current.pending.push(row);
                         if (key) retained.set(key, current.pending.length - 1);
-                        changedRows = true;
+                        noteChangedRow(row);
                     }
                 }
                 current.cursor = value.nextCursor;
@@ -631,7 +654,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 return changedRows || cursor !== current.cursor || asOf !== current.asOf
                     || previousError !== current.error || !isDeepStrictEqual(coverage, current.coverage);
             });
-            return { reading: value.coverage.reason === 'reading', changedRows };
+            return { reading: value.coverage.reason === 'reading', publishableRows };
         }
         return undefined;
     }
@@ -670,9 +693,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const before = input.onSourceChanged ? beforeActivation ?? projectSource(requireSource(life.sourceId), false, life.unwrittenCheckpoint) : undefined;
         const task = Promise.resolve().then(async () => {
             let continuation = false;
+            let capturedPublish = false;
             let stoppedPublication: Lifetime['refusedRows'] | undefined;
-            while (isActive(life) && (life.publish || continuation)) {
-                const publishNow = life.publish;
+            const heldSessionLinks = new Set<string>();
+            while (isActive(life) && (life.publish || capturedPublish || continuation)) {
+                const publishNow = life.publish || capturedPublish;
+                // Only an external wake can change a claim omitted from an earlier lookup.
+                if (life.publish) heldSessionLinks.clear();
+                capturedPublish = false;
                 const readNow = life.dirty;
                 const sourceError = requireSource(life.sourceId).error;
                 const reconcile = continuation || Boolean(sourceError && !isNativeIngestError(sourceError));
@@ -685,7 +713,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     let transportStopped = stoppedPublication === life.refusedRows;
                     if (publishNow && !transportStopped) {
                         const attempt = life.refusedRows;
-                        const publication = await publish(life, !readNow);
+                        const publication = await publish(life, !readNow, heldSessionLinks);
                         transportStopped = publication.stopped === 'transport';
                         if (transportStopped && !life.publish) stoppedPublication = attempt;
                         // A held pass can finish entirely in microtasks. Give the daemon's
@@ -702,12 +730,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }
                 if (!isActive(life)) break;
                 if (readNow) {
-                    const progress = await capture(life, changes, reconcile);
+                    const progress = await capture(life, changes, reconcile, heldSessionLinks);
                     continuation = progress?.reading === true;
                     life.dirty ||= continuation;
                     if (continuation && !requireSource(life.sourceId).pending.length) await publishCoverage(life);
-                    // A cursor or coverage change alone does not make held rows eligible.
-                    if (progress?.changedRows && stoppedPublication !== life.refusedRows) life.publish = true;
+                    capturedPublish = progress?.publishableRows === true && stoppedPublication !== life.refusedRows;
                 }
                 if (life.importRun && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
                     input.onSourceChanged?.();

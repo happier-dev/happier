@@ -682,6 +682,72 @@ describe('consented native accounting collector', () => {
         }
     }, 30_000);
 
+    it.each([1, 100_000])('settles a read with %i retained rows waiting for a missing Session claim', async rowCount => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-usage-unresolved-session-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, agent, sourceKey: directory }).sourceRootKey;
+        const row = (index: number): NativeUsageCaptureSource['pending'][number] => ({
+            nativeSessionId: 'unresolved', inferenceId: `row-${index}`, observedAt: index,
+            observation: { provider: 'codex', source: 'native', scope: 'turn_delta', key: `row-${index}`, modelId: 'model',
+                tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                cost: null, contextUsedTokens: null, contextWindowTokens: null },
+        });
+        let saved: Awaited<ReturnType<ReturnType<typeof createNativeUsageCaptureStore>['load']>> = { v: 1, authority,
+            sources: [{ sourceId, sourceKey: directory, agent, source: { kind: 'codexHome', home: 'user', homePath: directory },
+                root: directory, supported: true, consented: true, cursor: '0',
+                coverage: { complete: false, reason: 'reading' }, coverageSequence: 1, error: 'native_session_link_unresolved',
+                pending: Array.from({ length: rowCount }, (_, index) => row(index)) }] };
+        let resolveLink = false;
+        let eventLoopTurn = false;
+        let turn: Promise<void> | undefined;
+        const resolve = vi.fn<NonNullable<Parameters<typeof createNativeUsageCollector>[0]['nativeSessionLinks']>['resolve']>(async (_source, threads) => {
+            turn ??= new Promise<void>(done => setImmediate(() => { eventLoopTurn = true; done(); }));
+            return { claims: new Map(resolveLink ? [...threads.keys()].map(key => [key, null]) : []), failed: false };
+        });
+        const publishNativeBatch = vi.fn<Parameters<typeof createNativeUsageCollector>[0]['publishNativeBatch']>(async rows =>
+            ({ acknowledgedCount: rows.length, coverageConfirmed: true }));
+        let reads = 0;
+        const collector = createNativeUsageCollector({
+            authority, storage, store: { async load() { return saved; }, async save(next) { saved = next; } },
+            budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
+            readAccounting: async (source) => {
+                const page = Number(source.cursor);
+                reads++;
+                if (page >= 3) return { ok: true, value: { outcome: 'unchanged' } };
+                return { ok: true, value: { outcome: 'advanced', nextCursor: String(page + 1), observations: [row(rowCount + page)],
+                    coverage: page === 2 ? { complete: true } : { complete: false, reason: 'reading' } } };
+            },
+            subscribeSource: async () => ({ dispose() {} }),
+            nativeSessionLinks: { waitForBackfill: async () => true, resolve },
+            publishNativeBatch,
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            await collector.initialize();
+            await collector.flushPending();
+            expect(eventLoopTurn).toBe(true);
+            expect(reads).toBe(3);
+            expect(resolve).toHaveBeenCalledTimes(1);
+            expect(publishNativeBatch.mock.calls.map(([rows, , , , fact]) => [rows.length, fact?.status])).toEqual([[0, 'partial']]);
+            expect(saved.sources[0]).toMatchObject({ cursor: '3', error: 'native_session_link_unresolved' });
+            expect(saved.sources[0]?.pending).toHaveLength(rowCount + 3);
+            if (rowCount === 1) {
+                resolveLink = true;
+                await collector.retryPendingPublication();
+                expect(resolve).toHaveBeenCalledTimes(2);
+                expect(publishNativeBatch.mock.calls.at(-1)?.[0]).toHaveLength(4);
+                expect(saved.sources[0]?.pending).toEqual([]);
+            }
+        } finally {
+            await turn;
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    }, 30_000);
+
     it('excludes confirmed rows from the Sources count while their local checkpoint cannot be saved', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-usage-unwritten-checkpoint-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
