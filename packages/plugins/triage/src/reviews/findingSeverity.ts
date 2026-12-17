@@ -7,11 +7,13 @@ export const FINDING_SEVERITY_LABEL = Object.freeze({
   blocker: 'Blocker', high: 'High', medium: 'Medium', low: 'Low', nit: 'Nit',
 } as const satisfies Record<FindingSeverity, string>);
 
-export function findingSeverityKey<TSeverity extends FindingSeverity>(severity: TSeverity) {
+type FindingSeverityKey = keyof typeof FINDING_SEVERITY_LABEL;
+
+export function findingSeverityKey<TSeverity extends FindingSeverityKey>(severity: TSeverity) {
   return `plugins.triage.surface.detail.finding.severity.${severity}` as const;
 }
 
 /** The severities as one choice, most severe first. */
-export const FINDING_SEVERITY_OPTIONS = (Object.keys(FINDING_SEVERITY_LABEL) as FindingSeverity[]).map(value => ({
+export const FINDING_SEVERITY_OPTIONS = (Object.keys(FINDING_SEVERITY_LABEL) as FindingSeverityKey[]).map(value => ({
   value, label: { key: findingSeverityKey(value), fallback: FINDING_SEVERITY_LABEL[value] },
 }));
