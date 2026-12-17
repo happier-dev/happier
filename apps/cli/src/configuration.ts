@@ -23,6 +23,7 @@ import { ensurePrivateDirectoryPreservingTraversalSync } from './utils/fs/protec
 import {
   readActiveServerFromSettingsFile,
   resolveServerSelection,
+  type RecoveryHomeAddress,
 } from './configuration/serverSelection'
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -67,6 +68,7 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly serverUrl: string
   /** Configured profile route. Runtime requests use resolveServerHttpBaseUrl() instead. */
   public readonly apiServerUrl: string
+  public readonly recoveryHomeAddressOverride: RecoveryHomeAddress | undefined;
   /**
    * Deprecated alias: historically used as “public URL for QR/deep links”.
    * In schema v6+ the canonical/share URL is `serverUrl`, so this is always equal to `serverUrl`.
@@ -165,6 +167,7 @@ class Configuration extends SessionRuntimeConfiguration {
 
     this.serverUrl = resolved.serverUrl
     this.apiServerUrl = resolved.apiServerUrl
+    this.recoveryHomeAddressOverride = resolved.recoveryHomeAddressOverride;
     this.publicServerUrl = resolved.serverUrl
     this.webappUrl = resolved.webappUrl
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')

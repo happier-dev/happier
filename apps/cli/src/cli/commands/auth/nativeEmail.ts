@@ -28,6 +28,7 @@ import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCur
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
@@ -126,6 +127,8 @@ type CapturedNativeAttempt = Readonly<{
   serverIdentityId: string;
   normalizedEmail: string;
   invitationToken: string | null;
+  /** Configuration still names the saved route until a moved Home signs in. */
+  startingAddress?: RecoveryHomeAddress;
 }>;
 
 function readSecretFlagOrPrompt(args: readonly string[], flag: string, prompt: string, jsonMode: boolean): Promise<string> {
@@ -151,10 +154,11 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
   // Server selection is process-global; a concurrent selection change between
   // prelogin and credential persistence must not land credentials for the
   // wrong Home.
+  const address = captured.startingAddress ?? captured;
   if (
     configuration.activeServerId !== captured.serverId
-    || configuration.serverUrl !== captured.serverUrl
-    || resolveServerHttpBaseUrl() !== captured.serverApiUrl
+    || configuration.serverUrl !== address.serverUrl
+    || resolveServerHttpBaseUrl() !== address.apiServerUrl
   ) {
     throw new NativeEmailCommandError(
       'cancelled',
@@ -350,16 +354,13 @@ type ExistingAccountRecoverySignIn = Readonly<{
   secret: Uint8Array;
   expectedAccountId?: string;
   locator?: Uint8Array;
-  serverApiUrl: string;
-  serverIdentityId: string;
   signal?: AbortSignal;
 }>;
 
-export async function authenticateExistingAccountWithLegacySecret(input: ExistingAccountRecoverySignIn): Promise<string> {
-  return (await authenticateExistingAccountRecoveryProof(input)).token;
-}
-
-async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRecoverySignIn) {
+export async function authenticateExistingAccountWithLegacySecret(input: ExistingAccountRecoverySignIn & Readonly<{
+  serverApiUrl: string;
+  serverIdentityId: string;
+}>): Promise<string> {
   const captured: CapturedNativeAttempt = {
     serverId: configuration.activeServerId,
     serverUrl: configuration.serverUrl,
@@ -368,8 +369,14 @@ async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRe
     normalizedEmail: '',
     invitationToken: null,
   };
+  return (await authenticateExistingAccountRecoveryProof(input, captured)).token;
+}
+
+async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRecoverySignIn, captured: CapturedNativeAttempt) {
   const redeem = async (proofSuite?: 'ml-dsa-65') => {
-    const challenge = await issueExistingAccountRecoveryChallenge({ ...input, captured });
+    const challenge = await issueExistingAccountRecoveryChallenge({
+      captured, expectedAccountId: input.expectedAccountId, signal: input.signal,
+    });
     return await redeemNativePasswordChallenge({
       captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
       ...(proofSuite ? { proofSuite } : {}),
@@ -1035,20 +1042,24 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
       let retireUnadmittedSignIn: (() => Promise<boolean>) | undefined;
       try {
         signal?.throwIfAborted();
-        const serverApiUrl = resolveServerHttpBaseUrl();
         const serverId = configuration.activeServerId;
-        const serverUrl = configuration.serverUrl;
+        const startingAddress = { serverUrl: configuration.serverUrl, apiServerUrl: resolveServerHttpBaseUrl() };
         phase = 'home_features';
-        const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverApiUrl, ...(signal ? { signal } : {}) });
-        const serverIdentityId = snapshot.status === 'ready'
-          ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? ''
-          : '';
-        if (!serverIdentityId) throw new NativeEmailCommandError('unsupported');
+        const selected = await resolveRecoveryHomeSelection({
+          serverId,
+          address: startingAddress,
+          suppliedAddress: configuration.recoveryHomeAddressOverride,
+          organizationPolicy: configuration.organizationPolicy,
+          ...(signal ? { signal } : {}),
+        });
+        if (!selected.ok) throw new NativeEmailCommandError(selected.code);
+        const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged } = selected;
         const captured: CapturedNativeAttempt = {
           serverId,
           serverUrl,
           serverApiUrl,
           serverIdentityId,
+          startingAddress,
           normalizedEmail: '',
           invitationToken: null,
         };
@@ -1060,10 +1071,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           authenticated = await authenticateExistingAccountRecoveryProof({
             secret: parsed.bytes,
             locator: parsed.locator,
-            serverApiUrl,
-            serverIdentityId,
             ...(signal ? { signal } : {}),
-          });
+          }, captured);
         } catch (error) {
           if (!parsed.locator || !(error instanceof InvalidNativeAccountProof)) throw error;
           if (jsonRequested) {
@@ -1084,6 +1093,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const { observation } = await observeAuthenticatedHomeConnection({
           serverUrl: serverApiUrl, token, ...(signal ? { signal } : {}),
         }, serverIdentityId);
+        if (addressChanged && (observation.kind !== 'available'
+          || new URL(observation.descriptor.canonicalServerUrl).href !== new URL(serverUrl).href)) {
+          throw new NativeEmailCommandError('home-address-mismatch', 'The signed-in Home did not publish the verified address.');
+        }
         const accountId = readAccountIdFromToken(token);
         if (parsed.locator && !accountId) throw new NativeEmailCommandError('authentication_failed');
         let plain = false;
@@ -1160,14 +1173,18 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         assertStillCaptured(captured);
         phase = 'credential_persistence';
         if (observation.kind === 'available') {
-          const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
-          await adoptServerProfileHomeConnectionDescriptor({
+          const { adoptServerProfileHomeConnectionDescriptor, ServerProfileDescriptorRevisionError } = await import('@/server/serverProfiles');
+          const adopted = await adoptServerProfileHomeConnectionDescriptor({
             descriptor: observation.descriptor,
             expectedProfileId: serverId,
-            createIfMissing: true,
+            createIfMissing: !addressChanged,
             webappUrl: configuration.webappUrl,
             observation: 'exact',
           });
+          if (addressChanged && adopted.outcome === 'stale') {
+            throw new ServerProfileDescriptorRevisionError('stale_home_descriptor',
+              adopted.profile.homeConnectionDescriptor!.revision, observation.descriptor.revision);
+          }
           signal?.throwIfAborted();
           assertStillCaptured(captured);
         }

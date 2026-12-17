@@ -7,7 +7,6 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnro
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration, reloadConfiguration } from '@/configuration';
-import * as serverFeaturesClient from '@/features/serverFeaturesClient';
 import * as persistence from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -58,8 +57,14 @@ describe('CLI recovery-key login PQ enrollment', () => {
     const origin = new URL(serverUrl).origin;
     const profileId = configuration.activeServerId;
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
-      expect(new URL(String(url)).pathname).toBe('/v1/features/authenticated');
-      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+      const path = new URL(String(url)).pathname;
+      const authorization = new Headers(init?.headers).get('authorization');
+      if (path === '/v1/features') {
+        expect(authorization).toBeNull();
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+      }
+      expect(path).toBe('/v1/features/authenticated');
+      expect(authorization).toBe(`Bearer ${token}`);
       return Response.json({
         features: {},
         capabilities: { serverIdentity: { serverIdentityId: homeId } },
@@ -69,10 +74,6 @@ describe('CLI recovery-key login PQ enrollment', () => {
     }));
 
     vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
-    vi.spyOn(serverFeaturesClient, 'fetchServerFeaturesSnapshot').mockResolvedValue({
-      status: 'ready',
-      features: { capabilities: { serverIdentity: { serverIdentityId: homeId } } } as never,
-    });
     vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: 'machine-pq-1' } as never);
     const writeDataKey = vi.spyOn(persistence, 'writeCredentialsDataKey').mockResolvedValue();
     const chunks: string[] = [];
@@ -214,10 +215,9 @@ describe('CLI recovery-key login PQ enrollment', () => {
     const origin = new URL(serverUrl).origin;
 
     vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
-    vi.spyOn(serverFeaturesClient, 'fetchServerFeaturesSnapshot').mockResolvedValue({
-      status: 'ready',
-      features: { capabilities: { serverIdentity: { serverIdentityId: homeId } } } as never,
-    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => new URL(String(url)).pathname === '/v1/features'
+      ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })
+      : new Response(null, { status: 404 })));
     vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: `machine-${mode}` } as never);
     if (custody !== 'absent') {
       await persistence.writeCredentialsLegacy({ token: previousToken, secret });

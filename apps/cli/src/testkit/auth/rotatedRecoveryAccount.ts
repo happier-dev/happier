@@ -74,6 +74,12 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   const state = {
     phase: 'replaced' as 'original' | 'replaced',
     servedHome: homeId,
+    canonicalOrigin: null as string | null,
+    descriptorRevision: 1,
+    authenticatedDescriptor: 'current' as 'current' | 'missing' | 'stale',
+    challengeOrigin: null as string | null,
+    challengeHome: null as string | null,
+    publicFeatureReads: 0,
     historyStatus: 200,
     historyReads: 0,
     currentnessReads: 0,
@@ -92,22 +98,33 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   const currentRecipientFingerprint = computeContentPublicKeyFingerprint(await deriveAccountXWingDraft11PublicKey(account.contentRoot));
   const app = fastify();
   let origin = '';
-  const features = async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId: state.servedHome } },
-    homeConnectionDescriptor: { v: 1, homeServerIdentityId: state.servedHome, canonicalServerUrl: origin, revision: 1,
-      endpoints: [{ kind: 'https', url: origin }] } });
-  app.get('/v1/features', features);
-  app.get('/v1/features/authenticated', features);
+  const features = (authenticated: boolean) => ({
+    features: {},
+    capabilities: { serverIdentity: { serverIdentityId: state.servedHome } },
+    ...(!authenticated || state.authenticatedDescriptor !== 'missing' ? {
+      homeConnectionDescriptor: {
+        v: 1, homeServerIdentityId: state.servedHome, canonicalServerUrl: state.canonicalOrigin ?? origin,
+        revision: authenticated && state.authenticatedDescriptor === 'stale' ? 1 : state.descriptorRevision,
+        endpoints: [{ kind: 'https', url: origin }],
+      },
+    } : {}),
+  });
+  app.get('/v1/features', async () => {
+    state.publicFeatureReads += 1;
+    return features(false);
+  });
+  app.get('/v1/features/authenticated', async () => features(true));
   app.post('/v1/auth/challenge', async () => {
     const now = Date.now();
     return { challengeId: `ch-${state.signIns}`, nonce: randomBytes(32).toString('base64'), issuedAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + 60_000).toISOString(), audience: { serverIdentityId: state.servedHome, origin } };
+      expiresAt: new Date(now + 60_000).toISOString(), audience: { serverIdentityId: state.challengeHome ?? state.servedHome, origin: state.challengeOrigin ?? state.canonicalOrigin ?? origin } };
   });
   app.post('/v1/auth', async request => {
     state.signIns += 1;
     // The Home mints the credential kind the signed request asks for.
     const provenance = (request.body as { credentialKind?: string }).credentialKind === 'terminal'
       ? { v: 1, kind: 'terminal', authority: 'account_automation' } : { v: 1, kind: 'account', authority: 'present_user' };
-    return { success: true, token: `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: `sign-in-${state.signIns}`,
+    return { success: true, token: `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: `sign-in-${new URL(origin).port}-${state.signIns}`,
       provenance })).toString('base64url')}.sig` };
   });
   app.post('/v1/account/sign-ins/logout', async () => ({ status: 'signed_out' }));

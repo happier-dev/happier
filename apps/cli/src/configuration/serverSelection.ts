@@ -5,7 +5,10 @@ import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import {
+  assertOrganizationPolicyEndpointAllowed,
+  type OrganizationPolicyLoadResult,
+} from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
@@ -90,6 +93,8 @@ function safeCreateComparableServerUrlKey(url: string | null | undefined): strin
   }
 }
 
+export type RecoveryHomeAddress = Readonly<{ serverUrl: string; apiServerUrl: string }>;
+
 export function resolveServerSelection(params: Readonly<{
   envServerUrl: string | null;
   envLocalServerUrl: string | null;
@@ -100,7 +105,11 @@ export function resolveServerSelection(params: Readonly<{
   serversDir: string;
   organizationPolicy?: OrganizationPolicyLoadResult;
   buildDefaultProfile?: BuildDefaultProfile;
-}>): Readonly<{ activeServerId: string; serverUrl: string; apiServerUrl: string; webappUrl: string }> {
+}>): RecoveryHomeAddress & Readonly<{
+  activeServerId: string;
+  webappUrl: string;
+  recoveryHomeAddressOverride?: RecoveryHomeAddress;
+}> {
   const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
   const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
   const defaultHome = policyHome ?? buildDefaultProfile.home;
@@ -140,17 +149,6 @@ export function resolveServerSelection(params: Readonly<{
     const explicitActivePersisted = explicitActiveServerId && params.persisted
       ? params.persisted.servers[explicitActiveServerId] ?? null
       : null;
-    if (explicitActivePersisted && !matchesUrl(explicitActivePersisted, envCanonicalServerUrl)) {
-      const canonical = normalizeServerUrl(explicitActivePersisted.serverUrl);
-      const apiServerUrl = resolveServerProfileApiUrl(explicitActivePersisted);
-      return {
-        activeServerId: resolveActiveServerId(explicitActivePersisted.id),
-        serverUrl: canonical,
-        apiServerUrl,
-        webappUrl: explicitActivePersisted.webappUrl,
-      };
-    }
-
     const envPublicServerUrl = normalizeUrl(params.envPublicServerUrl);
     const envLocalServerUrl = normalizeUrl(params.envLocalServerUrl);
     const ignoreStaleLocalOverride =
@@ -162,6 +160,18 @@ export function resolveServerSelection(params: Readonly<{
       (ignoreStaleLocalOverride ? null : envLocalServerUrl)
       ?? (envPublicServerUrl ? normalizeUrl(params.envServerUrl) : null)
       ?? envCanonicalServerUrl;
+
+    if (explicitActivePersisted && !matchesUrl(explicitActivePersisted, envCanonicalServerUrl)) {
+      const canonical = normalizeServerUrl(explicitActivePersisted.serverUrl);
+      const apiServerUrl = resolveServerProfileApiUrl(explicitActivePersisted);
+      return {
+        activeServerId: resolveActiveServerId(explicitActivePersisted.id),
+        serverUrl: canonical,
+        apiServerUrl,
+        webappUrl: explicitActivePersisted.webappUrl,
+        recoveryHomeAddressOverride: { serverUrl: envCanonicalServerUrl, apiServerUrl: envApiServerUrl },
+      };
+    }
 
     const persistedMatch = params.persisted
       ? (() => {
@@ -252,4 +262,68 @@ export function resolveServerSelection(params: Readonly<{
     apiServerUrl: defaultHome?.url ?? '',
     webappUrl: normalizeUrl(params.envWebappUrl) ?? resolveDefaultWebappUrl(defaultHome?.url ?? '', buildDefaultProfile),
   };
+}
+
+type RecoveryHomeSelection =
+  | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean }>)
+  | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'unsupported' }>;
+
+/** Select one destination for a recovery proof while its persisted profile stays selected. */
+export async function resolveRecoveryHomeSelection(params: Readonly<{
+  serverId: string;
+  address: RecoveryHomeAddress;
+  suppliedAddress?: RecoveryHomeAddress;
+  organizationPolicy: OrganizationPolicyLoadResult;
+  signal?: AbortSignal;
+}>): Promise<RecoveryHomeSelection> {
+  const [
+    { resolveServerProfileHomeIdentityId },
+    { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot },
+    { normalizeServerHttpBaseUrl },
+    { canonicalizeKeyChallengeV2AudienceOrigin },
+  ] = await Promise.all([
+    import('@/server/serverProfiles'),
+    import('@/features/serverFeaturesClient'),
+    import('@/api/client/serverHttpBaseUrl'),
+    import('@happier-dev/protocol/auth/keyChallenge'),
+  ]);
+  const savedIdentity = await resolveServerProfileHomeIdentityId(params.serverId);
+  const supplied = params.suppliedAddress;
+  if (supplied && !savedIdentity) return { ok: false, code: 'home-address-mismatch' };
+
+  const readHome = (apiServerUrl: string) => observeServerFeaturesSnapshot({
+    serverUrl: apiServerUrl, ...(params.signal ? { signal: params.signal } : {}),
+  });
+  const assertAddressAllowed = (serverUrl: string) =>
+    assertOrganizationPolicyEndpointAllowed(params.organizationPolicy, 'home', serverUrl);
+  const candidate = supplied ?? params.address;
+  const selected = { ...candidate, apiServerUrl: normalizeServerHttpBaseUrl(candidate.apiServerUrl) };
+  if (supplied) assertAddressAllowed(supplied.serverUrl);
+
+  const snapshot = await readHome(selected.apiServerUrl);
+  params.signal?.throwIfAborted();
+  const reachedIdentity = readServerIdentityIdFromFeaturesSnapshot(snapshot);
+  if (!reachedIdentity) return { ok: false, code: supplied ? 'home-address-mismatch' : 'unsupported' };
+  if (savedIdentity && reachedIdentity !== savedIdentity) return { ok: false, code: 'home-identity-mismatch' };
+
+  const policyLocked = params.organizationPolicy.status === 'loaded' && params.organizationPolicy.policy.home?.locked;
+  const descriptor = snapshot.status === 'ready' ? snapshot.features.homeConnectionDescriptor : undefined;
+  if (!supplied && !policyLocked && savedIdentity && descriptor
+    && canonicalizeKeyChallengeV2AudienceOrigin(descriptor.canonicalServerUrl)
+      !== canonicalizeKeyChallengeV2AudienceOrigin(selected.serverUrl)) {
+    if (descriptor.homeServerIdentityId !== savedIdentity) return { ok: false, code: 'home-identity-mismatch' };
+    const serverUrl = normalizeServerUrl(descriptor.canonicalServerUrl);
+    assertAddressAllowed(serverUrl);
+    // The old carrier can announce an address. Only the new address can receive the proof.
+    const apiServerUrl = normalizeServerHttpBaseUrl(serverUrl);
+    const current = await readHome(apiServerUrl);
+    params.signal?.throwIfAborted();
+    if (current.status !== 'ready') return { ok: false, code: 'home-address-mismatch' };
+    if (readServerIdentityIdFromFeaturesSnapshot(current) !== savedIdentity) {
+      return { ok: false, code: 'home-identity-mismatch' };
+    }
+    return { ok: true, serverUrl, apiServerUrl, serverIdentityId: savedIdentity, addressChanged: true };
+  }
+
+  return { ok: true, ...selected, serverIdentityId: savedIdentity ?? reachedIdentity, addressChanged: !!supplied };
 }

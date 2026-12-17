@@ -6,6 +6,21 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 
+const installedPolicy = vi.hoisted(() => ({ lockedHomeUrl: null as string | null }));
+vi.mock('@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile', async importOriginal => {
+  const actual = await importOriginal<typeof import('@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile')>();
+  const { parseOrganizationPolicyV1 } = await import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1');
+  return {
+    ...actual,
+    // Replace the installed OS policy read. Policy parsing and enforcement remain real.
+    loadOrganizationPolicy: (...args: Parameters<typeof actual.loadOrganizationPolicy>) => installedPolicy.lockedHomeUrl
+      ? parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 1, organization: 'Example', home: { url: installedPolicy.lockedHomeUrl, locked: true },
+      }))
+      : actual.loadOrganizationPolicy(...args),
+  };
+});
+
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
 afterEach(() => { process.exitCode = undefined; env.restore(); vi.restoreAllMocks(); vi.resetModules(); });
 
@@ -25,14 +40,15 @@ async function recoveryHome() {
   const home = await startReplacedRecoveryHome({ homeId, accountId, account });
   onTestFinished(async () => { await home.close(); });
 
-  const startProcess = (dir: string) => {
-    env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])) });
+  type HomeSelectionEnv = Partial<Record<(typeof CLI_HOME_SELECTION_ENV_KEYS)[number], string>>;
+  const startProcess = (dir: string, selection?: HomeSelectionEnv) => {
+    env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])), ...selection });
     process.exitCode = undefined;
     vi.resetModules();
   };
 
-  const login = async (dir: string, key: string, flags: readonly string[]) => {
-    startProcess(dir);
+  const login = async (dir: string, key: string, flags: readonly string[], selection?: HomeSelectionEnv) => {
+    startProcess(dir, selection);
     const { handleAuthEmailNativeCommand } = await import('./nativeEmail');
     const chunks: string[] = [];
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
@@ -53,10 +69,10 @@ async function recoveryHome() {
   };
 
   /** A later process on that computer: it resolves the Home and the sign-in from the saved profile. */
-  const reopen = async (dir: string) => {
+  const reopen = async (dir: string, canonicalOrigin = home.origin) => {
     startProcess(dir);
     const { configuration } = await import('@/configuration');
-    expect(configuration.serverUrl).toBe(home.origin);
+    expect(configuration.serverUrl).toBe(canonicalOrigin);
     const { readStoredCredentialsForServerId } = await import('@/persistence');
     const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
     if (!credentials) throw new Error('Expected the saved sign-in');
@@ -81,8 +97,8 @@ async function recoveryHome() {
   };
 
   /** What a daemon start does with the saved sign-in: register the saved Machine again, then prepare its content key. */
-  const registerSavedMachine = async (dir: string) => {
-    const { credentials, serverId } = await reopen(dir);
+  const registerSavedMachine = async (dir: string, canonicalOrigin?: string) => {
+    const { credentials, serverId } = await reopen(dir, canonicalOrigin);
     const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
     const { ApiClient } = await import('@/api/api');
     const { ensureMachineRegistered } = await import('@/api/machine/ensureMachineRegistered');
@@ -200,6 +216,136 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       expect([...f.home.state.machines.keys()]).toEqual([machineId]);
     });
   }, caseTimeoutMs);
+
+  describe('after the Home changes its canonical address', () => {
+    const otherHome = 'srv_98765432109876543210987654321098';
+    const keepMachine = ['--force', '--keep-machine-id'];
+
+    async function signInBeforeMove(dir: string, exactIdentity = true) {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      f.home.state.descriptorRevision = 2;
+      if (!exactIdentity) f.home.state.authenticatedDescriptor = 'missing';
+      expect(await f.login(dir, f.originalKey, f.selectHome))
+        .toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const { serverId, credentials } = await f.reopen(dir);
+      const old = f.home.state;
+      const [machineId] = old.machines.keys();
+      expect(machineId).toBeDefined();
+
+      const moved = await startReplacedRecoveryHome({ homeId, accountId, account: f.account });
+      onTestFinished(async () => { await moved.close(); });
+      const currentAddress = moved.origin.replace('127.0.0.1', 'localhost');
+      old.canonicalOrigin = currentAddress;
+      moved.state.canonicalOrigin = currentAddress;
+      moved.state.descriptorRevision = 3;
+      // These listeners represent two addresses for the same Home and Machine records.
+      moved.state.machines = old.machines;
+      moved.state.machineFingerprints = old.machineFingerprints;
+      return {
+        f, moved, old, currentAddress, serverId, credentials, machineId,
+        selection: {
+          HAPPIER_ACTIVE_SERVER_ID: serverId,
+          HAPPIER_PUBLIC_SERVER_URL: currentAddress,
+          HAPPIER_LOCAL_SERVER_URL: moved.origin,
+        },
+      };
+    }
+
+    async function expectRetainedLogin(dir: string, setup: Awaited<ReturnType<typeof signInBeforeMove>>) {
+      const { f, serverId, credentials, machineId, old } = setup;
+      const reopened = await f.reopen(dir);
+      expect(reopened.serverId).toBe(serverId);
+      expect(reopened.credentials.token === credentials.token).toBe(true);
+      expect([...old.machines.keys()]).toEqual([machineId]);
+    }
+
+    const routes = ['Stack supplies the new address', 'an ordinary install learns the new address'] as const;
+
+    it.each(routes)('keeps the scope and Machine when %s', async mode => {
+      await withTempDir('rotated-home-move-', async dir => {
+        const { f, moved, old, currentAddress, serverId, machineId, selection } = await signInBeforeMove(dir);
+        const oldSignIns = old.signIns;
+        const oldFeatureReads = old.publicFeatureReads;
+        expect(await f.login(dir, f.currentKey, keepMachine, mode === routes[0] ? selection : undefined))
+          .toEqual({ exitCode: 0, error: null, historyReads: 0 });
+        expect(old.signIns).toBe(oldSignIns);
+        expect(old.publicFeatureReads - oldFeatureReads).toBe(mode === routes[0] ? 0 : 1);
+        expect(moved.state.publicFeatureReads).toBe(1);
+        expect(moved.state.signIns).toBe(1);
+        expect(moved.state.historyReads).toBe(1);
+        expect((await f.reopen(dir, currentAddress)).serverId).toBe(serverId);
+        const again = await f.registerSavedMachine(dir, currentAddress);
+        expect(again).toMatchObject({ registered: { machineId, rotated: false } });
+        expect([...moved.state.machines.keys()]).toEqual([machineId]);
+      });
+    }, caseTimeoutMs);
+
+    describe.each(routes)('%s', mode => {
+      it.each([
+        { refused: 'challenge origin', served: { challengeOrigin: 'https://wrong-origin.example.test' }, code: 'home-address-mismatch' },
+        { refused: 'reached Home', served: { servedHome: otherHome }, code: 'home-identity-mismatch' },
+        { refused: 'challenge Home', served: { challengeHome: otherHome }, code: 'home-identity-mismatch' },
+      ])('refuses a different $refused before redemption or persistence', async ({ served, code }) => {
+        await withTempDir('rotated-home-move-refusal-', async dir => {
+          const setup = await signInBeforeMove(dir);
+          const { f, moved, old, selection } = setup;
+          Object.assign(moved.state, served);
+          const signIns = old.signIns;
+          expect(await f.login(dir, f.currentKey, keepMachine, mode === routes[0] ? selection : undefined))
+            .toEqual({ exitCode: 1, error: code, historyReads: 0 });
+          expect(old.signIns).toBe(signIns);
+          expect(moved.state.signIns).toBe(0);
+          await expectRetainedLogin(dir, setup);
+        });
+      }, caseTimeoutMs);
+    });
+
+    it('keeps the saved address if the newly advertised address cannot be reached', async () => {
+      await withTempDir('rotated-home-offline-', async dir => {
+        const setup = await signInBeforeMove(dir);
+        const { f, moved, old } = setup;
+        await moved.close();
+        const proofCount = old.signIns;
+        expect(await f.login(dir, f.currentKey, keepMachine))
+          .toEqual({ exitCode: 1, error: 'home-address-mismatch', historyReads: 0 });
+        expect(old.signIns).toBe(proofCount);
+        await expectRetainedLogin(dir, setup);
+      });
+    }, caseTimeoutMs);
+
+    it.each(['locked Home', 'no exact identity'] as const)('does not contact the new address with %s', async condition => {
+      await withTempDir('rotated-home-move-unbound-', async dir => {
+        const setup = await signInBeforeMove(dir, condition !== 'no exact identity');
+        const { f, moved, old, selection } = setup;
+        installedPolicy.lockedHomeUrl = condition === 'locked Home' ? f.home.origin : null;
+        try {
+          const proofCount = old.signIns;
+          expect(await f.login(dir, f.currentKey, keepMachine, selection))
+            .toEqual({ exitCode: 1, error: 'home-address-mismatch', historyReads: 0 });
+          expect(moved.state.publicFeatureReads).toBe(0);
+          expect(old.signIns).toBe(proofCount);
+          expect(moved.state.signIns).toBe(0);
+        } finally {
+          installedPolicy.lockedHomeUrl = null;
+        }
+        await expectRetainedLogin(dir, setup);
+      });
+    }, caseTimeoutMs);
+
+    it.each(['missing', 'stale'] as const)('keeps the prior sign-in when the authenticated descriptor is %s', async authenticatedDescriptor => {
+      await withTempDir('rotated-home-move-unconfirmed-', async dir => {
+        const setup = await signInBeforeMove(dir);
+        const { f, moved, selection } = setup;
+        moved.state.authenticatedDescriptor = authenticatedDescriptor;
+        expect(await f.login(dir, f.currentKey, keepMachine, selection)).toMatchObject({
+          exitCode: 1, error: authenticatedDescriptor === 'stale' ? 'stale_home_descriptor' : 'home-address-mismatch',
+        });
+        expect(moved.state.signIns).toBe(1);
+        await expectRetainedLogin(dir, setup);
+      });
+    }, caseTimeoutMs);
+  });
 
   it('re-pairs the kept Machine sealed to the original recipient, and registers it again from the saved sign-in', async () => {
     await withTempDir('rotated-kept-original-root-', async dir => {
