@@ -219,7 +219,7 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
                         {voice.quotaAdmissionRefused ? <VoiceSetupQuotaActions
                             onSwitched={voice.onDismissFailedAttempt}
                         /> : null}
-                        <VoiceTransport voice={voice} size="island" />
+                        <VoiceTransport voice={voice} size={voice.quotaAdmissionRefused ? 'glance' : 'island'} />
                     </>
                 )
                 : <VoiceSetupTryReadout voice={voice} />} />

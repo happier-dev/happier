@@ -919,6 +919,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(getVoiceSessionSnapshot()).toMatchObject({ errorCode: 'voice_no_allowance', errorRecoveryAction: 'none' });
       expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
       expect(browser.captures).toHaveLength(0);
+      expect(setup.getTextContent()).toContain(t('voicePresence.dismiss'));
+      expect(setup.getTextContent()).toContain(t('voiceMoments.setupNotNow'));
       expect(setup.findByTestId('voice-setup-quota-switch-own-stack')).not.toBeNull();
       if (canPurchaseTopUp) {
         await vi.waitFor(() => expect(setup.findByTestId('voice-setup-quota-add-minutes')).not.toBeNull());
