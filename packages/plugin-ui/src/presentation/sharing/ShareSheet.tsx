@@ -114,8 +114,9 @@ const styles = StyleSheet.create({
   full: { flex: 1, minHeight: 0 }, compact: { minHeight: 0 },
   footer: { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx,
     borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    flexWrap: 'wrap', gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
-  handoffs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
+    gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
+  // Done keeps the trailing edge: a long note or several hand-offs wrap inside this side, never push Done to a line of its own.
+  handoffs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   // A wrapping column sizes its line to the widest child, which would stop Done short of the edge.
   footerNote: { flexShrink: 1, minWidth: 0 },
   action: { flexGrow: 0 }, phoneFooter: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
