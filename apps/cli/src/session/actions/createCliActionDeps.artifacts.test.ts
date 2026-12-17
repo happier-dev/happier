@@ -975,18 +975,17 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
   it('keeps source grants and their reads under the original signed second-opinion invocation', async () => {
     const keyPair = tweetnacl.sign.keyPair();
     const accountId = 'source-owner';
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const target = { kind: 'machine' as const, machineId: 'executor-machine' };
     const authorization = { v: 1, token: 'second-opinion-root-proof', binding: {
       serverIdentityId: 'physical-home', accountId, authentication: { kind: 'account', tokenEpoch: 0 },
       machineId: target.machineId, custodianAccountId: accountId, installationId: 'installation',
       actionId: 'discussion.second_opinion.start', requestId: 'opinion-request', requestEnvelopeDigest: 'd'.repeat(43), target,
+      accountEncryptionMode: currentness.mode,
     } } satisfies ExternalActionExecutionAuthorizationV1;
     const grant = { artifactId, principal: { kind: 'account' as const, accountId: 'reviewer' }, accessLevel: 'view' as const };
     http.get.mockImplementation(async (url: string) => {
-      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (url.endsWith(`/v1/artifacts/${artifactId}`)) return { status: 200, data: {
         id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ title: 'Source' }), body: encodePlainArtifactStoredContent({ body: 'Passage' }),
@@ -1004,7 +1003,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(http.put.mock.calls[0]?.[1]).toEqual(grant);
     const requests = [...http.get.mock.calls.map(([url, config]) => ({ method: 'GET', url, body: undefined, config })),
       ...http.put.mock.calls.map(([url, body, config]) => ({ method: 'PUT', url, body, config }))];
-    expect(requests.some(request => new URL(request.url).pathname === '/v1/account/encryption')).toBe(false);
+    expect(new Set(requests.map(request => `${request.method} ${new URL(request.url).pathname}`))).toEqual(new Set([
+      `GET /v1/artifacts/${artifactId}`,
+      `PUT /v1/artifacts/${artifactId}/access/grants`,
+    ]));
     for (const request of requests) {
       const headers = request.config.headers;
       expect(headers.Authorization).toBeUndefined();
@@ -1019,7 +1021,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const unsignedHost = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
       serverId: 'home', serverIdentityId: 'physical-home', serverHttpBaseUrl: 'https://source-home.test' });
     await expect(unsignedHost.artifactAccessAction!({ actionId: 'artifact.access.grants.set', input: grant, context }))
-      .rejects.toMatchObject({ code: 'execution_not_authorized' });
+      .rejects.toMatchObject({ code: 'action_failed', effectAttempted: false,
+        details: { authorizationRefusalReason: 'signing_key_missing' },
+        failureCause: { phase: 'execution_authorization', errorCode: 'signing_key_missing' } });
     expect(http.get).not.toHaveBeenCalled();
     expect(http.put).not.toHaveBeenCalled();
   });
