@@ -122,16 +122,19 @@ test.describe('ui e2e: settings notifications', () => {
             if (typeof window.Notification !== 'function') return;
             const observed = { hidden: false, tags: [] as Array<string | null> };
             Object.assign(window, { notificationObservation: observed });
-            // Control page visibility in headless Chromium and observe the actual browser
-            // notification constructor. The SPA, permission and authenticated socket stay real.
+            // Headless Chromium can deny Notification.permission despite granting the
+            // Permissions API state. Capture delivery at the system notification boundary.
             Object.defineProperty(document, 'visibilityState', {
                 get: () => observed.hidden ? 'hidden' : 'visible',
             });
             window.Notification = new Proxy(window.Notification, {
-                construct(target, args: [string, NotificationOptions?]) {
-                    const notification = new target(...args);
+                get(target, key, receiver) {
+                    if (key === 'permission') return 'granted';
+                    return Reflect.get(target, key, receiver);
+                },
+                construct(_target, args: [string, NotificationOptions?]) {
                     observed.tags.push(args[1]?.tag ?? null);
-                    return notification;
+                    return Object.assign(new EventTarget(), { close() {}, onclick: null });
                 },
             });
         });
@@ -211,6 +214,26 @@ test.describe('ui e2e: settings notifications', () => {
             [sessionId, 'ready', openSessionReadySeq],
             [sessionId, 'ready', hiddenReadySeq],
         ]);
+
+        const peer = await context.newPage();
+        try {
+            await gotoDomContentLoadedWithRetries(peer, `${uiBaseUrl}/settings/notifications?happier_hmr=0`);
+            const enabled = peer.getByTestId('settings-notifications-local-enabled').getByRole('switch');
+            await expect(enabled).toHaveAttribute('aria-checked', 'true');
+            const beforeOptOut = [...sockets].reverse().find((candidate) => !candidate.isClosed());
+            if (!beforeOptOut) throw new Error('Missing live socket before the other tab opts out');
+
+            await enabled.click();
+            await expect(enabled).toHaveAttribute('aria-checked', 'false');
+            await expect.poll(() => beforeOptOut.isClosed()).toBe(true);
+
+            await enabled.click();
+            await expect(enabled).toHaveAttribute('aria-checked', 'true');
+            await expect.poll(() => sockets.some((candidate) => candidate !== beforeOptOut && !candidate.isClosed())).toBe(true);
+        } finally {
+            await peer.close();
+        }
+
         const socket = [...sockets].reverse().find((candidate) => !candidate.isClosed());
         if (!socket) throw new Error('Missing live socket before document freeze');
         await page.evaluate(() => { document.dispatchEvent(new Event('freeze')); });
