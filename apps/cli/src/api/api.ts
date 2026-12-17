@@ -36,6 +36,8 @@ import { readSessionCreationInitialTriggerError } from './session/sessionCreatio
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionsHttp';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -318,6 +320,16 @@ const RUNNER_BROKER_ORIGIN = {
   owner: 'runner-broker', purpose: 'authorize-readiness',
   callSite: 'api/api.ts#authorizeRunnerBrokerReadiness',
 } satisfies RequestOriginDeclaration;
+
+function restrictedSessionTransportScopeMismatch() {
+  const code = RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH;
+  return Object.assign(new Error(code), {
+    code,
+    failureCause: {
+      code, phase: 'client_start', failureReason: 'permission_denied', retryable: false,
+    } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>,
+  });
+}
 
 export class ApiClient {
 
@@ -2045,7 +2057,7 @@ export class ApiClient {
         : restrictedRuntime.serverIdentityId === verifiedHomeIdentityId;
       if (!matchesHome || restrictedRuntime.serverId !== serverId
         || restrictedRuntime.machineId !== this.localMachineId || restrictedRuntime.sessionId !== session.id) {
-        throw new Error('restricted_session_transport_scope_mismatch');
+        throw restrictedSessionTransportScopeMismatch();
       }
       addRestrictedSessionRuntimeCallProof({ sessionId: session.id, serverUrl: serverHttpBaseUrl, token, proof: restrictedRuntime.proof });
     }
@@ -2054,7 +2066,7 @@ export class ApiClient {
       serverUrl: serverHttpBaseUrl,
       createSessionSocketTransport: ({ sessionId, machineId }) => {
         if (sessionId !== restrictedRuntime.sessionId || machineId !== restrictedRuntime.machineId) {
-          throw new Error('restricted_session_transport_scope_mismatch');
+          throw restrictedSessionTransportScopeMismatch();
         }
         return createSessionSocketTransport({ token, serverUrl: serverHttpBaseUrl, sessionId, machineId,
           restrictedSessionExecution: restrictedRuntime.proof });

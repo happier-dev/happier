@@ -275,6 +275,38 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
             await expect(attach).rejects.toThrow('restricted_session_transport_scope_mismatch');
             expect(apiSessionClientConstructorMock).not.toHaveBeenCalled();
             expect(createSocketAtBoundary).not.toHaveBeenCalled();
+            if (scope === 'different Home') {
+              const { reportSessionRunnerFailure } = await import('@/cli/resolveSessionRunnerFailureExitCode');
+              const { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } =
+                await import('@/daemon/spawn/childStderrDiagnostic');
+              const { projectSessionSpawnFailure } = await import('@/session/creation/projectSessionSpawnFailure');
+              const { readSessionStartupFailurePreview } = await import('@happier-dev/protocol/sessions/control/runtimeIssueV1');
+              const { logger } = await import('@/ui/logger');
+              const error = await attach.catch((failure: unknown) => failure);
+              let stderr: ReturnType<typeof appendBoundedChildStderr> = { head: '', tail: '' };
+              const output = vi.spyOn(console, 'error').mockImplementation((...values: unknown[]) => {
+                stderr = appendBoundedChildStderr(stderr, `${values.join(' ')}\n`);
+              });
+              const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+              let exitCode: number;
+              try {
+                exitCode = reportSessionRunnerFailure(error);
+              } finally {
+                output.mockRestore();
+                fatal.mockRestore();
+              }
+              const code = 'restricted_session_transport_scope_mismatch';
+              const failure = buildChildExitBeforeWebhookFailure({
+                pid: 123, code: exitCode, signal: null, failureCause: stderr.failureCause,
+              });
+              expect(failure.errorDetail.code).toBe(code);
+              expect(projectSessionSpawnFailure(failure)).toMatchObject({
+                type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+                  code, message: readSessionStartupFailurePreview(code),
+                  failureCause: { code, phase: 'client_start', failureReason: 'permission_denied', retryable: false },
+                },
+              });
+            }
           }
           await axios.get(`${runnerOrigin}/v2/sessions/${sessionId}/pending`, {
             headers: { Authorization: `Bearer ${machineBearer}` },

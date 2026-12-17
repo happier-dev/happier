@@ -133,7 +133,10 @@ export function isAgentIsolationLaunchMaterialFailureCode(value: unknown): value
  * PluginError accepts arbitrary plugin strings; only these host-owned codes
  * may cross startup diagnostic and launch-result boundaries. Broker codes use
  * their schema at lookup time so cyclic Protocol entry graphs can initialize. */
+export const RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH = 'restricted_session_transport_scope_mismatch';
+
 export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
+  [RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH]: 'This Machine could not connect to the approved Home for this Session. Check the Home and Machine before starting again.',
   ...AGENT_ISOLATION_LAUNCH_MATERIAL_FAILURE_PREVIEWS,
   ACCOUNT_SETTINGS_SCOPE_CHANGED: 'Account Settings changed during startup. Retry starting the session.',
   no_eligible_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
