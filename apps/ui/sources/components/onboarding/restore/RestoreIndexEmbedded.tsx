@@ -18,9 +18,8 @@ import {
     type RestoreScanComputerQrViewProps,
 } from '@/components/account/restore/RestoreScanComputerQrView';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
-import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 
-import { resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
+import { resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { StepRowWayButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import { StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
@@ -76,10 +75,10 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     }, [height, isDesktopShell, width]);
     const isWebPhoneWithCamera =
         Platform.OS === 'web' && canUseScanner && isWebMobileLikeQrScannerHost(heuristicViewport);
-    // Production entry point for the requester-displayed direction: an explicit
-    // caller target wins, otherwise this device's own unambiguous saved Home.
+    // Production entry point for the requester-displayed direction: an explicit caller target wins; a requested
+    // Approve step is for the active Home; otherwise this device's own unambiguous observed Home.
     const reverseTargetProfileId = React.useMemo(
-        () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : resolveReverseQrTargetProfileId(props.initialView === 'qr' ? getActiveServerId() : undefined)),
+        () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : props.initialView === 'qr' ? resolveRequestedQrTargetProfileId() : resolveReverseQrTargetProfileId()),
         [props.initialView, props.repairAccountId, props.reverseTargetProfileId],
     );
     const showScannerFirst =

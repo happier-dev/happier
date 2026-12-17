@@ -5,6 +5,7 @@ import type { IModal } from '@/modal';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
+import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { installTokenStorageWebPlatformMocks, installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -14,6 +15,7 @@ import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserCl
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { t } from '@/text';
 
@@ -54,6 +56,9 @@ const { disconnectActiveServerConnection } = await import('@/sync/runtime/orches
 const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { RestoreQrView } = await import('./RestoreQrView');
+const { default: RestoreShowQrRoute } = await import('@/app/(app)/restore/show-qr');
+const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
+const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 
 const descriptor = HomeConnectionDescriptorV1Schema.parse({
     v: 1, homeServerIdentityId: 'srv_known_home', canonicalServerUrl: 'https://known-home.example.test',
@@ -81,6 +86,10 @@ async function seedHome(connection = descriptor) {
         descriptorAuthority: 'current_connection_observation' })).id;
     // The server Account exists; this device has not enrolled into it yet.
     await TokenStorage.removeCredentialsForServerUrl(connection.canonicalServerUrl, { serverId: profileId });
+    setPairingFeatures(connection);
+}
+
+function setPairingFeatures(connection: typeof descriptor) {
     features = createRootLayoutFeaturesResponse();
     features.capabilities.serverIdentity.serverIdentityId = connection.homeServerIdentityId;
     features.capabilities.server.canonicalServerUrl = connection.canonicalServerUrl;
@@ -109,6 +118,29 @@ async function authorized(token = enrolledToken) {
     return Response.json(await makeAuthorizedHomeQrResponseForTests(parsed.invite, registeredPublicKey, token));
 }
 
+const pairingFetch: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== descriptor.canonicalServerUrl) return homes.request(input, init);
+    if (url.pathname === '/v1/features') return Response.json({ ...features });
+    if (url.pathname === '/v1/auth/pairing/request') {
+        registerCount += 1;
+        return registered ? Response.json({ state: 'requested' }) : Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    if (url.pathname === '/v2/auth/account/request') {
+        const body: unknown = JSON.parse(String(init?.body ?? '{}'));
+        if (body && typeof body === 'object' && 'pairId' in body) {
+            approvalPollSignal = init?.signal ?? null;
+            return waitForNetworkResponseForTests(poll.promise, init?.signal);
+        }
+        if (body && typeof body === 'object' && 'publicKey' in body && typeof body.publicKey === 'string') {
+            registeredPublicKey = body.publicKey;
+        }
+        if (pendingCodeStart) return waitForNetworkResponseForTests(pendingCodeStart, init?.signal);
+        return Response.json({ state: 'requested' });
+    }
+    return homes.request(input, init);
+};
+
 beforeEach(async () => {
     browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/restore' });
     storage = installLocalStorageMock();
@@ -120,32 +152,9 @@ beforeEach(async () => {
     boundary.alertAsync.mockReset().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } });
     installBrowserClipboardBoundary(async value => { await boundary.copy(value); });
-    focusedProfileId = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-home.test' });
-    await seedHome();
     poll = createDeferred<Response>(); heldResponses.push(poll);
     link = ''; registeredPublicKey = ''; registerCount = 0; registered = true; pendingCodeStart = null; approvalPollSignal = null;
-    setRuntimeFetch(async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.origin !== descriptor.canonicalServerUrl) return homes.request(input, init);
-        if (url.pathname === '/v1/features') return Response.json({ ...features });
-        if (url.pathname === '/v1/auth/pairing/request') {
-            registerCount += 1;
-            return registered ? Response.json({ state: 'requested' }) : Response.json({ error: 'not_found' }, { status: 404 });
-        }
-        if (url.pathname === '/v2/auth/account/request') {
-            const body: unknown = JSON.parse(String(init?.body ?? '{}'));
-            if (body && typeof body === 'object' && 'pairId' in body) {
-                approvalPollSignal = init?.signal ?? null;
-                return waitForNetworkResponseForTests(poll.promise, init?.signal);
-            }
-            if (body && typeof body === 'object' && 'publicKey' in body && typeof body.publicKey === 'string') {
-                registeredPublicKey = body.publicKey;
-            }
-            if (pendingCodeStart) return waitForNetworkResponseForTests(pendingCodeStart, init?.signal);
-            return Response.json({ state: 'requested' });
-        }
-        return homes.request(input, init);
-    });
+    setRuntimeFetch(pairingFetch);
 });
 afterEach(async () => {
     await standardCleanup();
@@ -155,7 +164,121 @@ afterEach(async () => {
     await homes.reset(); storage.restore(); vi.unstubAllGlobals(); vi.restoreAllMocks(); browser.restore();
 });
 
+describe('Requested Approve step from a fresh browser tab', () => {
+    it('reopens the selected Home Account Profile after requester approval', async ({ onTestFailed }) => {
+        const phases = new Set<string>();
+        onTestFailed(() => { console.info(`Fresh-tab QR handoffs: ${[...phases].join(' → ')}`); });
+        browser.reconfigureUrl('https://app.happier.dev/restore/show-qr');
+        const otherAccountId = 'other-home-account';
+        const otherProfileId = await homes.addHome({
+            name: 'Other Home', serverUrl: 'https://other-home.test', accountId: otherAccountId,
+        });
+        homes.answer(otherProfileId, 'GET /v1/account/profile', {
+            body: { ...profileDefaults, id: otherAccountId },
+        });
+        const selected = await profiles.upsertServerProfile({
+            name: 'Selected Home', serverUrl: descriptor.canonicalServerUrl,
+        });
+        await profiles.setActiveServerId(selected.id, { scope: 'tab' });
+        expect(profiles.getActiveServerId()).toBe(selected.id);
+        expect(profiles.getServerProfileById(selected.id)?.serverIdentityId).toBeUndefined();
+        phases.add('selected unobserved Home in the tab');
+
+        setPairingFeatures(descriptor);
+        features = { ...features, homeConnectionDescriptor: descriptor };
+        const authenticatedDescriptor = { ...descriptor, revision: descriptor.revision + 1 };
+        const accountId = 'known-home-account';
+        let reopeningProfile = false;
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin === descriptor.canonicalServerUrl) {
+                const signed = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+                    .get('authorization') === `Bearer ${enrolledToken}`;
+                const readiness = createServerAccountConnectionProbeHttpResponse(url.pathname);
+                if (readiness) {
+                    if (url.pathname === '/health') return readiness;
+                    phases.add(signed ? 'selected Home authenticated ping accepted' : 'selected Home authenticated ping rejected');
+                    return signed ? readiness : new Response(null, { status: 401 });
+                }
+                if (url.pathname === '/v1/features/authenticated') {
+                    phases.add(signed ? 'authenticated Home discovery accepted' : 'authenticated Home discovery rejected');
+                    return signed ? Response.json({ ...features, homeConnectionDescriptor: authenticatedDescriptor })
+                        : new Response(null, { status: 401 });
+                }
+                if (url.pathname === '/v1/account/profile') {
+                    if (reopeningProfile) {
+                        phases.add(signed ? 'reopened Profile request accepted' : 'reopened Profile request rejected');
+                    }
+                    return signed ? Response.json({ ...profileDefaults, id: accountId })
+                        : new Response(null, { status: 401 });
+                }
+            }
+            const response = await pairingFetch(input, init);
+            if (url.origin === descriptor.canonicalServerUrl) {
+                if (url.pathname === '/v1/features') phases.add('public Home discovery returned');
+                if (url.pathname === '/v2/auth/account/request') {
+                    phases.add(approvalPollSignal ? 'approval response returned' : 'requester registration returned');
+                }
+                if (url.pathname === '/v1/auth/pairing/request') {
+                    phases.add(response.status === 404 ? 'pre-scan request returned 404' : 'trusted scan visible to requester');
+                }
+            }
+            return response;
+        });
+        registered = false;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+
+        phases.add('started Approve route mount');
+        const screen = await renderScreen(
+            <React.Profiler id="fresh-tab-approve" onRender={() => { phases.add('Approve route committed'); }}>
+                <AuthProvider initialCredentials={null}><RestoreShowQrRoute /></AuthProvider>
+            </React.Profiler>,
+        );
+        phases.add('initial render settled');
+        await vi.waitFor(() => {
+            expect(Boolean(readRenderedQrLink(screen)) || screen.findHostByTestId('restore-choose-home') !== null,
+                'Approve renders a requester QR or prompts for a Home').toBe(true);
+        });
+        const requesterQr = readRenderedQrLink(screen);
+        phases.add(requesterQr ? 'requester QR visible' : 'Approve prompted for a Home');
+        expect(Boolean(requesterQr), 'a fresh selected Home renders its requester QR').toBe(true);
+        link = requesterQr!;
+        const invite = parseHomeQrInviteDeepLink(link)?.invite;
+        expect(invite?.direction).toBe('requester_displays');
+        expect(invite?.home).toEqual(descriptor);
+        expect(Boolean(registeredPublicKey)).toBe(true);
+        await vi.waitFor(() => expect(phases.has('pre-scan request returned 404')).toBe(true));
+
+        registered = true;
+        await act(async () => { await vi.advanceTimersByTimeAsync(enrollmentPollingBackoffMs(1)); });
+        await vi.waitFor(() => expect(approvalPollSignal).not.toBeNull());
+        phases.add('requester waiting for approval');
+        await act(async () => { poll.resolve(await authorized()); });
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/'));
+        phases.add('entered the shell');
+        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(descriptor.canonicalServerUrl);
+
+        await screen.unmount();
+        browser.reconfigureUrl('https://app.happier.dev/');
+        const credentials = await TokenStorage.getCredentials();
+        if (!credentials) throw new Error('The active Home has no retained credentials after approval');
+        phases.add('reopened active Home credentials');
+        reopeningProfile = true;
+        let reopenedAccountId: string | undefined;
+        await fetchAndApplyProfile({ credentials, applyProfile: profile => { reopenedAccountId = profile.id; } });
+        expect(phases.has('reopened Profile request accepted')).toBe(true);
+        expect(reopenedAccountId).toBe(accountId);
+        phases.add('reopened selected Home Profile');
+    });
+});
+
 describe('RestoreQrView known-target requester QR', () => {
+    beforeEach(async () => {
+        focusedProfileId = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-home.test' });
+        await seedHome();
+    });
+
     it('keeps the pairing-link way in the row before the invite arrives and cannot open it early', async () => {
         const codeStart = createDeferred<Response>();
         pendingCodeStart = codeStart.promise;

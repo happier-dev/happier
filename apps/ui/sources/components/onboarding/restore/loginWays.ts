@@ -1,5 +1,5 @@
 import { resolveObservedReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
-import { getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerId, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 /**
@@ -14,6 +14,15 @@ export function resolveReverseQrTargetProfileId(selectedProfileId?: string): str
     }
     const eligible = listServerProfiles().filter(resolveObservedReversePairingHome);
     return eligible.length === 1 ? eligible[0].id : null;
+}
+
+/**
+ * The Approve step the person asked for (`/restore/show-qr` without a Home, the wizard's code way) is for
+ * the active Home. Offering the way needs an observed Home; showing it does not: the requester session
+ * admits the Home itself, reading its public discovery when this device has not observed it yet.
+ */
+export function resolveRequestedQrTargetProfileId(): string | null {
+    return getServerProfileById(getActiveServerId())?.id ?? null;
 }
 
 /**
