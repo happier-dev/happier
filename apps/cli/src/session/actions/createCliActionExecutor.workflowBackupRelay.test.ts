@@ -44,7 +44,7 @@ import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActio
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { assertDeploymentContentAuthorityForHost } from '@/deployments/deploymentDefinitionAdmission';
@@ -273,7 +273,7 @@ function harness(
       } };
     }
     if (path === '/v1/account/encryption/currentness')
-      return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      return await createAccountEncryptionCurrentnessRequestFixture(credentials)();
     if (path !== `/v1/machines/${targetFields.machineId}`)
       throw new Error(`Unexpected Home read ${url}`);
     return {

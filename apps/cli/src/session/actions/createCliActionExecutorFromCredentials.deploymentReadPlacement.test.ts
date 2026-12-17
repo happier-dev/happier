@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -52,6 +52,7 @@ describe('deployment read placement from a CLI on another Machine', () => {
             const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+                if (path === '/v1/account/encryption/currentness') return await createAccountEncryptionCurrentnessRequestFixture(credentials)();
                 if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
                     id: machineId, kind: 'persistent', active: true, activeAt: Date.now(), installationId: 'installation',
                     revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,

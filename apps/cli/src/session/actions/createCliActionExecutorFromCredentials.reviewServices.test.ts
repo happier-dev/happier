@@ -560,7 +560,8 @@ it('allows a guest-owned Workflow step to run review.prepare_round and review.se
     observedArtifactAuthHeaders.length = 0;
     const prepareInput = {
       reviewRound,
-      reviewInput: { instructions: 'Review the repository.', scope: 'repository', reviewerIds: ['codex'], engineIds: ['codex'] },
+      reviewInput: { instructions: 'Review the repository.', scope: 'repository',
+        reviewers: [{ kind: 'engine', engineId: 'codex' }] },
       previousRoundContext: null,
     };
     const prepared = await guestExecutor.execute('review.prepare_round', prepareInput, guestWorkflowContext);

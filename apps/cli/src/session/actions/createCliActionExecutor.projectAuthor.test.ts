@@ -17,6 +17,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -61,6 +62,7 @@ function authorHost(respond: (method: string, request: unknown) => unknown | Pro
     // compare/rebase and operation-to-terminal output resolution remain real.
     vi.spyOn(axios, 'request').mockImplementation(async config => {
         if (config.url === `${baseUrl}/v1/account/encryption`) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (config.url === `${baseUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
         if (config.url === `${baseUrl}/v1/projects/execution/config/read`) {
             expect(config.data).toEqual({ address });
             return { status: 200, data: content ? { status: 'present', revision, content } : { status: 'absent' } };
@@ -76,6 +78,7 @@ function authorHost(respond: (method: string, request: unknown) => unknown | Pro
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         if (url === `${baseUrl}/v1/account/encryption`) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (url === `${baseUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
         if (url === `${baseUrl}/v1/machines`) return { status: 200, data: [{ id: workspace.machineId, kind: 'persistent',
             active: true, revokedAt: null, replacedByMachineId: null }, { id: 'unrelated-retired-child', kind: 'persistent',
             active: false, revokedAt: 1, replacedByMachineId: null, devcontainerChild: {
@@ -99,8 +102,17 @@ function authorHost(respond: (method: string, request: unknown) => unknown | Pro
                 id: unrelatedKey.id, serverId: workspace.serverId, machineId: 'unrelated-retired-child', rootPath: '/unrelated', createdAtMs: 1,
             } } } }] } };
     });
-    io.mockImplementation(() => createApiSessionSocketStub({ emitWithAck(event, payload) {
+    io.mockImplementation(() => createApiSessionSocketStub({ async emitWithAck(event, payload) {
         expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+        // A plugin's own-Machine work is admitted by Home and relayed to the exact Machine.
+        const call = payload as { method: string; params: unknown };
+        const prefix = `${workspace.machineId}:`;
+        if (call.method !== `${prefix}${RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT}`) {
+            expect(call.method.startsWith(prefix)).toBe(true);
+            const method = call.method.slice(prefix.length);
+            requests.push({ method, request: call.params });
+            return { ok: true, result: await respond(method, call.params) };
+        }
         expect(payload).toMatchObject({ method: `${workspace.machineId}:${RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT}`,
             params: { machineId: workspace.machineId, scope: 'workspace', workspaceRoot: workspace.rootPath, projection: 'managed_bindings' } });
         observedSnapshots.push(payload);

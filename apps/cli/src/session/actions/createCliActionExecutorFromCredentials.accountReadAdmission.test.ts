@@ -6,6 +6,7 @@ import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2, pre
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -20,6 +21,7 @@ import tweetnacl from 'tweetnacl';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -31,8 +33,8 @@ describe('original CLI Account admission', () => {
             result: { ok: true, result: { items: [{ machineId: 'offline-machine', active: false, serverId: 'srv_home' }] } } },
         { actionId: 'machines.roles.get', input: { serverId: 'srv_home', machineId: 'offline-machine' }, path: '/v1/machines/offline-machine',
             result: { ok: true, result: { status: 'ready', source: 'default', metadataVersion: 7 } } },
-        { actionId: 'plugins.enable', input: { pluginId: 'example', scope: 'account' }, path: null,
-            result: { ok: false, errorCode: 'daemon_unavailable' } },
+        { actionId: 'plugins.enable', input: { pluginId: 'example.plugin', scope: 'account' }, path: null,
+            result: { ok: true, result: { scope: 'account', enabled: true } } },
     ] as const)('routes $actionId when the CLI has no local daemon', async ({ actionId, input, path, result }) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-account-route-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'operator', tokenEpoch: 4,
@@ -46,9 +48,21 @@ describe('original CLI Account admission', () => {
             const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
                 const pathname = new URL(url).pathname;
                 if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
                 expect(url).toBe(`https://home.test${path}`);
                 expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
                 return { status: 200, data: pathname === '/v1/machines' ? [machine] : { machine } };
+            });
+            const intent = { pluginId: 'example.plugin', desiredVersion: null, enabled: false, offlineUiHosting: 'disabled',
+                writableCollections: [], revision: '1' } as const;
+            const homeWrites = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, options) => {
+                expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+                if (url === `https://home.test${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']}`) {
+                    return { status: 200, data: { availabilityCursor: 1, hostingCapability: { enabled: false },
+                        intent, release: null, uiArtifacts: [], packageAssets: [] } };
+                }
+                expect(url).toBe(`https://home.test${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set']}`);
+                return { status: 200, data: { intent: { ...intent, enabled: true, revision: '2' } } };
             });
             const executor = createCliActionExecutorFromCredentials({
                 credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
@@ -62,6 +76,7 @@ describe('original CLI Account admission', () => {
             });
             expect(execution, execution.ok ? undefined : execution.errorCode).toMatchObject(result);
             if (path) expect(homeReads.mock.calls.filter(([url]) => new URL(url).pathname === path)).toHaveLength(1);
+            else expect(homeWrites.mock.calls.at(-1)?.[1]).toMatchObject({ pluginId: 'example.plugin', enabled: true, expectedRevision: '1' });
         });
     });
 
@@ -88,6 +103,7 @@ describe('original CLI Account admission', () => {
             vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
                 const path = new URL(url).pathname;
                 if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
                 if (path === '/v1/machines') return { status: 200, data: [] };
                 expect(options?.headers?.Authorization === `Bearer ${token}`).toBe(true);
                 if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [artifact]) };
@@ -137,6 +153,8 @@ describe('original CLI Account admission', () => {
                 provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
             const secret = new Uint8Array(32).fill(17);
             const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
+            const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: { type: 'legacy' as const, secret } };
+            const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
             const machine = { id: machineId, kind: 'persistent', active: false, revokedAt: null, replacedByMachineId: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId, displayName: 'Reader' },
                     role: 'manage', resourceMode: 'e2ee', accessState: 'ready' }) };
@@ -146,6 +164,7 @@ describe('original CLI Account admission', () => {
             });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+                if (new URL(url).pathname === '/v1/account/encryption/currentness') return await readCurrentness();
                 if (url.endsWith('/v1/machines')) return { status: 200, data: [machine] };
                 if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine } };
                 throw new Error(`Unexpected admission read ${new URL(url).pathname}`);
@@ -167,7 +186,7 @@ describe('original CLI Account admission', () => {
                     execution: { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' } }).response };
             });
             const executor = createCliActionExecutorFromCredentials({
-                credentials: { token, credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } },
+                credentials,
                 serverId: configuration.activeServerId, serverApiUrl: 'https://home.test', machineId, externalActionClient: true,
                 resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
                     features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) }),

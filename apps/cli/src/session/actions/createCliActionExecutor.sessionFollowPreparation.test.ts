@@ -409,7 +409,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
       expect(preparedRequests).toEqual(prepares ? [{
         v: 1, sourceSessionId, destinationSessionId, sourceDataEncryptionKeyBase64: encodeBase64(sourceKey),
       }] : []);
-      if (prepares) expect(io).toHaveBeenCalledWith(serverUrl, expect.objectContaining({
+      if (prepares) expect(io).toHaveBeenCalledWith(new URL(serverUrl).href, expect.objectContaining({
         auth: expect.objectContaining({ token: credentials.token, clientType: 'user-scoped' }),
       }));
     } finally {
