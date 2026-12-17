@@ -22,7 +22,27 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     requests.add(request);
     request.once('close', () => requests.delete(request));
   };
-  proxy.on('proxyReq', trackRequest);
+  proxy.on('proxyReq', (upstreamRequest, request, response) => {
+    trackRequest(upstreamRequest);
+    const disconnectClient = () => {
+      if (!response.writableEnded) upstreamRequest.destroy();
+    };
+    const requestClosed = () => {
+      // IncomingMessage also closes after a normally completed request body.
+      // The response still owns that exchange until it finishes or closes.
+      if (!request.complete || request.socket.destroyed) disconnectClient();
+    };
+    request.once('aborted', disconnectClient);
+    request.once('close', requestClosed);
+    response.once('close', disconnectClient);
+    upstreamRequest.once('close', () => {
+      request.removeListener('aborted', disconnectClient);
+      request.removeListener('close', requestClosed);
+      response.removeListener('close', disconnectClient);
+    });
+    // The client may have gone away before http-proxy emitted proxyReq.
+    if (request.aborted || request.socket.destroyed || response.destroyed) disconnectClient();
+  });
   proxy.on('proxyReqWs', trackRequest);
   proxy.on('open', trackSocket);
   proxy.on('error', (_error, _request, response) => {

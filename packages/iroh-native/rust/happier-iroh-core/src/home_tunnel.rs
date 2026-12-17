@@ -15,6 +15,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -337,19 +338,37 @@ impl HomeTunnel {
                         loop_state.streams_opened.fetch_add(1, Ordering::Relaxed);
                         let stream_connection = loop_connection.clone();
                         streams.spawn(async move {
-                            let Ok(stream_connection) = stream_connection.for_local_stream().await else {
-                                return;
+                            // Read concurrently with acquisition: a peek cannot see FIN
+                            // behind unread request bytes. Pin one acquisition so each
+                            // read does not restart a dial, stream open, or preamble.
+                            let acquire = async {
+                                let connection = stream_connection.for_local_stream().await.ok()?;
+                                let (mut send, recv) = connection.open_bi().await.ok()?;
+                                send.write_all(&[TUNNEL_PREAMBLE]).await.ok()?;
+                                Some((send, recv))
                             };
-                            // One bidi stream per local TCP connection; the preamble is
-                            // written immediately because Iroh streams are lazy until
-                            // the first write.
-                            let Ok((mut send, mut recv)) = stream_connection.open_bi().await else {
-                                return;
+                            tokio::pin!(acquire);
+                            let mut pending = Vec::new();
+                            let (mut send, mut recv) = loop {
+                                tokio::select! {
+                                    biased;
+                                    opened = &mut acquire => {
+                                        let Some(stream) = opened else { return };
+                                        break stream;
+                                    }
+                                    read = socket.read_buf(&mut pending) => {
+                                        if !matches!(read, Ok(n) if n > 0) {
+                                            // EOF/reset cancels acquisition and releases
+                                            // the accepted socket, including queued FIN.
+                                            return;
+                                        }
+                                    }
+                                }
                             };
-                            if send.write_all(&[TUNNEL_PREAMBLE]).await.is_err() {
-                                return;
-                            }
-                            let (mut socket_read, mut socket_write) = socket.split();
+                            let (socket_read, mut socket_write) = socket.split();
+                            // Bytes read during acquisition precede the live stream;
+                            // the ordinary pump owns backpressure and half-close.
+                            let mut socket_read = std::io::Cursor::new(pending).chain(socket_read);
                             pump_bidirectional(
                                 &mut socket_read,
                                 &mut socket_write,
@@ -422,5 +441,127 @@ impl HomeTunnel {
         let _ = self.shutdown.send(true);
         self.connection.close(b"tunnel_released");
         let _ = self.task.await;
+    }
+}
+
+#[cfg(test)]
+mod acquisition_tests {
+    use super::*;
+    use crate::{EndpointConfig, IrohEndpoint, RelayPolicy};
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    type Streams = Vec<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>;
+
+    // Hold real QUIC streams until peer stream credit is exhausted. No mocked
+    // domain owner: open_bi is stalled by the real transport's flow control.
+    async fn stalled_tunnel() -> (
+        IrohEndpoint, IrohEndpoint, HomeTunnel, AcceptedIrohConnection, (Streams, Streams),
+    ) {
+        let config = EndpointConfig {
+            relay_policy: RelayPolicy::Disabled,
+            ..EndpointConfig::default()
+        };
+        let server = IrohEndpoint::bind(&config).await.unwrap();
+        let client = IrohEndpoint::bind(&config).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(CONSUMER_CHANNEL_CAPACITY);
+        let registration = server.register_consumer(IrohAlpn::HomeTunnel, tx).unwrap();
+        let direct = server.endpoint().addr().ip_addrs().next().copied().unwrap();
+        let tunnel = HomeTunnel::start(&client, HomeTunnelConfig {
+            endpoint_id: server.id().to_string(),
+            direct_addresses: vec![direct],
+            ..HomeTunnelConfig::default()
+        }).await.unwrap();
+        let accepted = rx.recv().await.unwrap();
+        let connection = tunnel.connection.current();
+        let mut streams = Vec::new();
+        loop {
+            let open = connection.open_bi();
+            tokio::pin!(open);
+            let opened = poll_fn(|cx| Poll::Ready(match open.as_mut().poll(cx) {
+                Poll::Ready(result) => Some(result.unwrap()),
+                Poll::Pending => None,
+            })).await;
+            let Some(stream) = opened else { break };
+            streams.push(stream);
+        }
+        assert!(!streams.is_empty(), "fixture must first open real streams successfully");
+        // Materialize and accept the held streams so the later control reads
+        // the newly admitted stream, not an implicitly opened lower stream ID.
+        let mut incoming = Vec::new();
+        for (send, _) in &mut streams {
+            send.write_all(&[TUNNEL_PREAMBLE]).await.unwrap();
+            incoming.push(accepted.connection.accept_bi().await.unwrap());
+        }
+        // The received connection owns its admission; no acceptor pump is
+        // started, so neither the streams nor their credit can be released.
+        drop(registration);
+        (server, client, tunnel, accepted, (streams, incoming))
+    }
+
+    #[tokio::test]
+    async fn local_fin_behind_request_bytes_cancels_stalled_open_bi() {
+        let (server, client, tunnel, _accepted, _streams) = stalled_tunnel().await;
+        let mut local = TcpStream::connect(tunnel.local_addr().unwrap()).await.unwrap();
+        local.write_all(&[b'x'; 65]).await.unwrap();
+        local.shutdown().await.unwrap();
+        let mut byte = [0u8; 1];
+        let closed = tokio::time::timeout(Duration::from_secs(5), local.read(&mut byte)).await;
+        // Capture the observation before teardown, which would otherwise mask
+        // the leak by cancelling the owning JoinSet itself.
+        tunnel.stop_and_wait().await;
+        client.shutdown().await;
+        server.shutdown().await;
+        assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
+            "peer FIN behind 65 queued bytes must release the accepted socket without QUIC credit");
+    }
+
+    #[tokio::test]
+    async fn quic_close_settles_credit_blocked_open_bi() {
+        let (server, client, tunnel, accepted, _streams) = stalled_tunnel().await;
+        let connection = tunnel.connection.current();
+        let open = connection.open_bi();
+        tokio::pin!(open);
+        assert!(poll_fn(|cx| Poll::Ready(open.as_mut().poll(cx).is_pending())).await);
+        accepted.connection.close(0u32.into(), b"test_peer_closed");
+        let closed = tokio::time::timeout(Duration::from_secs(5), &mut open).await;
+        tunnel.stop_and_wait().await;
+        client.shutdown().await;
+        server.shutdown().await;
+        assert!(matches!(closed, Ok(Err(_))),
+            "closed QUIC must wake a blocked stream open");
+    }
+
+    #[tokio::test]
+    async fn acquisition_preserves_buffered_bytes_when_stream_credit_returns() {
+        let (server, client, tunnel, accepted, streams) = stalled_tunnel().await;
+        let mut local = TcpStream::connect(tunnel.local_addr().unwrap()).await.unwrap();
+        let payload = [b'y'; 65];
+        local.write_all(&payload).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Finish held streams so QUIC crosses its MAX_STREAMS threshold and returns real credit.
+        for ((mut c_send, mut c_recv), (mut s_send, mut s_recv)) in streams.0.into_iter().zip(streams.1.into_iter()) {
+            let _ = c_send.finish();
+            let _ = s_send.finish();
+            let _ = s_recv.read_to_end(16).await;
+            let _ = c_recv.read_to_end(16).await;
+        }
+        let exchange = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut send, mut recv) = accepted.connection.accept_bi().await.unwrap();
+            let mut received = [0u8; 66];
+            recv.read_exact(&mut received).await.unwrap();
+            assert_eq!(received[0], TUNNEL_PREAMBLE);
+            assert_eq!(&received[1..], &payload);
+            send.write_all(b"ok").await.unwrap();
+            let mut response = [0u8; 2];
+            local.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response, b"ok");
+        }).await;
+        drop(local);
+        tunnel.stop_and_wait().await;
+        client.shutdown().await;
+        server.shutdown().await;
+        exchange.expect("resumed stream must preserve request and response bytes");
     }
 }
