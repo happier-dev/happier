@@ -691,10 +691,10 @@ export function createAdmissionBroker({ root,
   // Full PSI counts time when every non-idle task is stalled on memory.
   const memoryFullPressureThreshold = 10;
   const hostMemoryStalled = (memory = sample) => memory.memoryFullPressureAvg10 > memoryFullPressureThreshold;
-  function memoryWaitReason(requiredKiB, availableKiB, memory = sample) {
+  function memoryWaitReason(check, requiredKiB, availableKiB, memory = sample) {
     return hostMemoryStalled(memory)
       ? { check: 'psi', requiredKiB, thresholdPercent: memoryFullPressureThreshold, observedPercent: memory.memoryFullPressureAvg10 }
-      : { check: 'slice', requiredKiB, availableKiB };
+      : { check, requiredKiB, availableKiB };
   }
   function slotResourceBudget(observation = cpu) {
     const { pressure, slotCharges } = observation;
@@ -707,11 +707,14 @@ export function createAdmissionBroker({ root,
       growthKiB += slotGrowthKiB(slot, chargeKiB);
       reservedCpuCores += slotCharges.get(slot) ?? slot.cpuCores;
     }
-    const memoryBalanceKiB = Math.min(sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB,
-      hostRoomKiB(sample) - growthKiB);
-    return { growthKiB, reservedMemoryKiB, totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
+    // Available memory already combines host and cgroup observations. A low
+    // balance here alone cannot identify the jobs slice as the bottleneck.
+    const balanceKiB = sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB;
+    const hostKiB = hostRoomKiB(sample) - growthKiB;
+    const memoryCheck = hostKiB < balanceKiB ? 'host-growth' : 'memory-budget';
+    return { growthKiB, memoryCheck, reservedMemoryKiB, totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
       unreservedCpuCores: Math.max(0, totalCpuCores - reservedCpuCores - pressure),
-      unreservedMemoryKiB: hostMemoryStalled() ? 0 : Math.max(0, memoryBalanceKiB) };
+      unreservedMemoryKiB: hostMemoryStalled() ? 0 : Math.max(0, Math.min(balanceKiB, hostKiB)) };
   }
   function canRepriceCpu(slot) {
     return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
@@ -937,7 +940,9 @@ export function createAdmissionBroker({ root,
             + Math.min(slotHostCommitmentKiB(item, slot) + growth.freedBy(slot), Math.max(0, (sample.hostAvailableMemoryKiB ?? 0) - reason.availableKiB))
             >= reason.requiredKiB - reason.availableKiB;
           break;
-        case 'slice':
+        case 'memory-budget':
+        case 'host-growth':
+        case 'protected-surplus':
           clearsShortfall = slotMemoryChargeKiB(slot) + growth.freedBy(slot) >= reason.requiredKiB - reason.availableKiB;
           break;
         case 'cpu':
@@ -1005,7 +1010,7 @@ export function createAdmissionBroker({ root,
     }
     // Publish the same head reservation used by drain and read-only checks.
     // Publication-blocked demand has no memory reservation.
-    const { growthKiB, ...reportedBudget } = budget;
+    const { growthKiB, memoryCheck, ...reportedBudget } = budget;
     return { ...sample, ...reportedBudget, ramDisk, overruns, nextOverrunAt, durationHistoryUnavailableCount, backfillCount, headWait,
       head: head ? { className: symbolicClass(head), minimumFloorKiB: minimumFloor(head),
         ageMs: Math.max(0, Date.now() - head.arrivedAt), reservationKiB: reservation.memoryKiB,
@@ -2103,7 +2108,8 @@ export function createAdmissionBroker({ root,
         item.waitingForMemory = minimumFloorKiB > offerMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory;
         item.waitReason = item.waitingForMemory
-          ? memoryWaitReason(minimumFloorKiB, offerMemoryKiB)
+          ? memoryWaitReason(offerMemoryKiB < budget.unreservedMemoryKiB ? 'protected-surplus' : budget.memoryCheck,
+            minimumFloorKiB, offerMemoryKiB)
           : { check: 'cpu', requiredCores: item.floorOptions ? Math.min(...item.floorOptions
             .filter(option => option.floorKiB <= offerMemoryKiB).map(option => accountedCpuCores(item, option.workers)))
             : minimumCpuCores(item), availableCores: offerCpuCores };
@@ -2560,7 +2566,7 @@ export function createAdmissionBroker({ root,
             const roomKiB = hostRoomKiB(host);
             if (hostMemoryStalled(host) || !(roomKiB >= growthKiB)) {
               hostMemoryFits = false;
-              item.waitReason = memoryWaitReason(growthKiB, roomKiB, host);
+              item.waitReason = memoryWaitReason('host-growth', growthKiB, roomKiB, host);
             } else if (checkHostMemoryFloor) {
               const availableKiB = hostMemoryFloorAvailableKiB(item, { availableKiB: host.hostAvailableMemoryKiB });
               hostMemoryFits = availableKiB >= item.autoHostMemoryFloorKiB;

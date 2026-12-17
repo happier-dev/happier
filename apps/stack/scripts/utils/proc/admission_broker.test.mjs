@@ -2171,7 +2171,11 @@ for (const cause of ['outside growth', 'full stall']) {
       else memoryFullPressureAvg10 = 11;
     }, 'capacity-wait');
     assert.equal(released.releasedReservation, true);
-    assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+    const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.equal(snapshot.activeCount, 0);
+    const check = cause === 'outside growth' ? 'host-growth' : 'psi';
+    assert.equal(snapshot.headWait.check, check);
+    assert.deepEqual(snapshot.queue.waiting.map(row => row.waitCheck), [check]);
     hostAvailableMemoryKiB = 20;
     memoryFullPressureAvg10 = 0;
     await clock.tick();
@@ -2595,6 +2599,19 @@ test('a shared preparation step takes the highest rank among the runs waiting on
   await commit.admit();
 });
 
+test('a CPU-blocked producer leaves only protected surplus for a queued follower', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 1, readCpuPressure: () => 0 });
+  const holder = await (await acquire(root, 10, t, { cpuCost: 1 })).admit();
+  const producer = await acquire(root, 60, t, priorityIdentity(root, 'producer'));
+  const follower = await acquire(root, 40, t, { cpuCost: 1 });
+  const queued = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(queued.head.reservationKiB, 60);
+  assert.deepEqual(queued.queue.waiting.map(row => row.waitCheck), ['cpu', 'protected-surplus']);
+  await holder.release();
+  await (await producer.admit()).release();
+  await (await follower.admit()).release();
+});
+
 test('a producer-ranked head holds free capacity too: nothing backfills past it once it is next', linux, async t => {
   // Systemic 18:35Z: repo-dev's 18.5 GiB server bundle sat at position 1 while
   // smaller validation jobs were admitted into memory that was already free.
@@ -2822,7 +2839,7 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   assert.equal(snapshot.head.minimumFloorKiB, 80);
   assert.ok(snapshot.head.ageMs >= 5000);
   assert.equal(snapshot.head.reservationKiB, 80);
-  assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'slice', requiredKiB: 80,
+  assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'memory-budget', requiredKiB: 80,
     availableKiB: 60, blockingSlot: { slotId: held.admitted.slotId, phase: 'running' } });
   assert.equal(snapshot.waitingByClassAndFloor.reduce((n, bucket) => n + bucket.count, 0), 4);
   assert.deepEqual(snapshot.waitingByClassAndFloor.find(bucket => bucket.className === 'compilation'), {
@@ -2835,11 +2852,23 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   assert.deepEqual(audited.headWait, snapshot.headWait);
   assert.deepEqual(audited.waitingByClassAndFloor, snapshot.waitingByClassAndFloor);
   assert.equal(audited.unreservedMemoryKiB, snapshot.unreservedMemoryKiB);
-  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'slice' });
+  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'memory-budget' });
   assert.deepEqual(audited.queue.waiting.slice(1).map(row => row.waitCheck), ['later-turn', 'later-turn', 'later-turn']);
   const before = reads;
   broker.status(); broker.status();
   assert.equal(reads, before, 'diagnostic projection never samples processes or memory');
+  await held.release();
+});
+
+test('a job that fits the worker budget reports the tighter host room after active growth', linux, async t => {
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 90, totalMemoryKiB: 100,
+    hostAvailableMemoryKiB: 90, hostTotalMemoryKiB: 100 }) });
+  const held = await (await acquire(root, 40, t)).admit();
+  await acquire(root, 45, t);
+  const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(snapshot.headWait.check, 'host-growth');
+  assert.equal(snapshot.headWait.availableKiB, 40);
+  assert.deepEqual(snapshot.queue.waiting.map(row => row.waitCheck), ['host-growth']);
   await held.release();
 });
 
@@ -4164,7 +4193,7 @@ test('the head floor survives a stream of small jobs, holding spare memory with 
   assert.equal(broker.status().activeCount, 2, 'smaller follower must wait while the fitting head waits');
   assert.equal(broker.status().waitingCount, 2);
   const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
-  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['slice', 'protected-turn']);
+  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['memory-budget', 'protected-turn']);
   const assertNoBackfill = async () => {
     for (let index = 0; index < 4; index += 1) {
       const arrival = await acquire(root, 20, t, { noWait: true });
