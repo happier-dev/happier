@@ -16,7 +16,7 @@ import {
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -108,7 +108,7 @@ function readBlockFacts(
 
 /** Where the open step sits among the numbered steps (the one ordinal owner), and its neighbours; `null` for a container. */
 function readStepPosition(draft: WorkflowEditorDraft, blockId: string): string | null {
-  const ids = [...listWorkflowBlockOrdinalsV1(draft.blocks).keys()];
+  const ids = [...listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1(draft)).keys()];
   const index = ids.indexOf(blockId);
   return index < 0 ? null : JSON.stringify([index + 1, ids.length, ids[index - 1] ?? null, ids[index + 1] ?? null]);
 }

@@ -242,6 +242,54 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     }
   });
 
+  it('navigates the numbered root end cards in the same order as the Workflow', async () => {
+    const draftStore = createWorkflowEditorReadable({
+      name: 'Weekly triage',
+      ...twoStepDefinition,
+      onRunFailure: [{ kind: 'wait', id: 'notify', document: { text: 'Notify', references: [], attachments: [] } }],
+      alwaysAtEnd: [{ kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] } }],
+    });
+    function Inspector() {
+      const [blockId, setBlockId] = React.useState('notify');
+      return <WorkflowStepIoOverlay
+        draftStore={draftStore}
+        blockId={blockId}
+        initialTab="step"
+        onChange={vi.fn()}
+        editable
+        compact={false}
+        anchorRef={{ current: null }}
+        renderStepTab={() => null}
+        settings={null}
+        runId={null}
+        runChoices={[]}
+        onSelectRun={vi.fn()}
+        runDefinition={null}
+        runHistory={emptyHistory}
+        runLifetime={null}
+        debugCut={null}
+        canSeedRun={false}
+        pinScope={null}
+        onClose={vi.fn()}
+        onOpenBlock={setBlockId}
+        testIDPrefix="wf"
+      />;
+    }
+
+    const screen = await renderScreen(<Inspector />);
+    const number = () => screen.findHostByTestId('wf-step-io-number')?.props.children;
+    expect(number()).toBe(3);
+    await screen.pressByTestIdAsync('wf-step-io-previous');
+    expect(number()).toBe(2);
+    await screen.pressByTestIdAsync('wf-step-io-next');
+    expect(number()).toBe(3);
+    await screen.pressByTestIdAsync('wf-step-io-next');
+    expect(number()).toBe(4);
+    expect(screen.findHostByTestId('wf-step-io-next')?.props.disabled).toBe(true);
+    await screen.pressByTestIdAsync('wf-step-io-previous');
+    expect(number()).toBe(3);
+  });
+
   it('opens under the tool band and heads the step with its mark, its kind and its place among the numbered steps', async () => {
     const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
     const onOpenBlock = vi.fn();
