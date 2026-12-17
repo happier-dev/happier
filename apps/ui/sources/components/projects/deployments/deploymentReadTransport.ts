@@ -104,7 +104,7 @@ function normalizeSettledArtifact(result: unknown): ReadArtifactContentResult {
 async function readAccountArtifactContents(
     account: LazyActionAccountContext,
     ids: readonly string[],
-    options: Readonly<{ signal?: AbortSignal; fresh?: boolean }>,
+    options: Parameters<LazyActionAccountContext['readArtifactContents']>[1],
 ): Promise<ReadArtifactContentResult[]> {
     const results: readonly unknown[] = await account.readArtifactContents(ids, options);
     return results.map(normalizeSettledArtifact);
@@ -711,7 +711,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             let coverage = page.coverage;
             const sourceNames = new Map(page.projectSources?.map(source => [source.id, source.name]));
             const previousById = new Map(options.previousItems?.map(item => [item.environment.id, item]));
-            const rows = page.items.flatMap(({ environment }) => {
+            const rows = page.items.flatMap<DeploymentDataServiceReadItemV1>(({ environment }) => {
                 if (environment.contentRedacted === true) {
                     return [{ environment, title: SHARED_ENVIRONMENT_FALLBACK_TITLE, content: null, projectSourceName: null }];
                 }
@@ -1027,7 +1027,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         // Public Actions require a nonempty exact vector; All omits it.
         listEnvironments: (scope, query, options): Promise<DeploymentReadResultV1<DeploymentEnvironmentCollectionV1>> => query.environmentIds?.length === 0 || query.previewPullRequestIds?.length === 0
             ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
-            : scoped(scope, options, async account => {
+            : scoped<DeploymentEnvironmentCollectionV1>(scope, options, async account => {
             const { includeDatabaseMoveCandidates, namesOnly, ...metadataQuery } = query;
             if (namesOnly) {
                 const windowKey = metadataQuery.environmentIds !== undefined && metadataQuery.cursor === undefined
@@ -1068,7 +1068,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 ...page.items.map(row => row.contentRedacted === true ? null : row.contentArtifactId),
                 ...receipts.map(row => row.contentArtifactId), ...serving.map(row => row.contentArtifactId),
                 ...domains.map(row => row.contentArtifactId)], ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
-            const items = [];
+            const items: DeploymentEnvironmentCollectionV1['items'][number][] = [];
             let coverage = page.coverage;
             const domainsByEnvironment = new Map<string, { items: Parameters<typeof resolveDeploymentLiveAddress>[1][number][]; complete: boolean }>();
             for (const [index, domain] of domains.entries()) {
@@ -1195,7 +1195,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }),
                 ...(coverage === undefined ? {} : { coverage }) } };
         }),
-        readEnvironment: (scope, environmentId, options) => scoped(scope, options, async account => {
+        readEnvironment: (scope, environmentId, options) => scoped<DeploymentEnvironmentDetailV1>(scope, options, async account => {
             const metadata = await readEnvironmentMetadata(scope, environmentId, options);
             if (!metadata.ok) return metadata;
             const detail = metadata.value;

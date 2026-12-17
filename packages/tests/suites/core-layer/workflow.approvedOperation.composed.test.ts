@@ -16,7 +16,7 @@ import {
     openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1, WorkflowRunSummaryV1Schema,
     type AutomationAccountCurrentnessWitnessV1, type WorkflowAcceptedSnapshotV1, type ExternalActionExecutionAuthorizationV1, type ActionExecutorContext,
-    DeploymentPublishInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentPublishInputV1, type DeploymentPrepareInputV1,
+    DeploymentEnvironmentCreateResultV1Schema, type DeploymentPrepareInputV1,
     type MachineSetupApplyInputV1, type MachineSetupCombinedPlanInputV1, type MachineSetupAppChildV1, type MachinePresetItemV1, type MachineSetupDesiredV1,
     MachineSetupCombinedPlanResultV1Schema,
     DeploymentTemplateInstantiateInputV1Schema, DeploymentTemplateInstantiateResultV1Schema,
@@ -59,7 +59,6 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { resolveApprovalExecutor } from '../../../../packages/protocol/src/approvals/resolveApprovalExecutor';
 import { createWorkflowCoordinator } from '../../../../apps/cli/src/daemon/workflows/coordinator';
 import { DurableWorkflowCoordinatorStore, createProductionWorkflowRunCoordinator } from '../../../../apps/cli/src/daemon/workflows/production';
 import { createWorkflowActionContextResolver } from '../../../../apps/cli/src/daemon/workflows/workflowActionContext';
@@ -114,7 +113,6 @@ import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker } from '../../../../apps/cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCredentialedTargetActionCurrentIntent } from '../../../../apps/cli/src/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { prepareSessionCreationTarget } from '../../../../apps/cli/src/session/creation/prepareSessionCreationTarget';
-import { createPublishProjectActionDeps, buildPublishWorkflow } from '../../../../apps/cli/src/workspaces/publishProject';
 import { buildMachineSetupWorkflow, buildMachineSetupTargetApplyInput, createCombinedMachineSetupActionDeps } from '../../../../apps/cli/src/machines/setup/composeMachineSetup';
 import { createHostActionOperationRuntime } from '../../../../apps/cli/src/daemon/actionOperations/createHostActionOperationRuntime';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -772,7 +770,7 @@ function reviewedSetupWireSources(presetRevision = 1, contentEncryptionMode: 'pl
 
 async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_removed' | 'second_reply_lost' | 'recoverable_reply_lost' | 'correspondence_write_lost'
     | 'retained_permission' | 'missing_permission' = 'exact',
-    publishHostChoice?: PublishHostChoice, registeredPublish = false, registeredSetup = false, preparedApp = false,
+    publishHostChoice?: PublishHostChoice, registeredSetup = false, preparedApp = false,
     authoredSetup?: 'multi' | 'app_missing', deploymentAdmission?: 'owner' | 'non_deployer', catalogAccountMode?: 'plain' | 'e2ee', flow?: DeploymentFlowCostObserver, deploymentWalk?: 'move' | 'dataMove') {
     nativeBoundary.installationScope ??= new AsyncLocalStorage();
     const mode = catalogAccountMode ?? 'plain';
@@ -795,7 +793,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     cleanups.push(server.close);
     const workflowDirectory = await mkdtemp(join(tmpdir(), 'happier-combined-workflow-project-'));
     cleanups.push(async function removeWorkflowProjectDirectory() { await removeTempDir(workflowDirectory); });
-    const profileId = registeredPublish || registeredSetup ? server.homeId : 'test-profile';
+    const profileId = registeredSetup ? server.homeId : 'test-profile';
     const nativeLaunchIndex = nativeBoundary.launches.length;
     const receivingDiagnostics: Array<Readonly<Record<string, string | boolean>>> = [];
     const receivingOperations = new Map<string, ReturnType<typeof createHostActionOperationRuntime>>();
@@ -999,7 +997,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         // executor's caller-supplied fixture context. Require one parent review.
         const policy = await runWithServerHttpBaseUrl(server.baseUrl, () => updateAccountSettingsV2OnceAgainstLatest({
             credentials, mutate: settings => ({ ...settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
-                actions: { [registeredPublish ? 'deployments.publish' : 'machines.setup.apply']: { approvalRequiredSurfaces: ['cli'] } } }) }) }));
+                actions: { 'machines.setup.apply': { approvalRequiredSurfaces: ['cli'] } } }) }) }));
         expect(policy.status).toBe('applied');
     }
     // Real workspace preparation reads SCM through the daemon-applied runtime,
@@ -1015,11 +1013,11 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         controller: environmentController, builder: personChoice, runtime: agentMachine,
     });
     if (publishHostChoice === 'person') {
-        expect(resolveCombinedActionWorkflowHostV1({ actionId: 'deployments.publish', machines: await server.readMachines() }))
+        expect(resolveCombinedActionWorkflowHostV1({ actionId: 'machines.setup.apply', machines: await server.readMachines(), targetMachineIds: [] }))
             .toMatchObject({ kind: 'selection_required', review: { machineId: null } });
     }
-    const selection = resolveCombinedActionWorkflowHostV1({ actionId: 'deployments.publish', machines: await server.readMachines(),
-        projectEnvironmentControllerMachineIds: environments.map(environment => environment.controllerMachineId),
+    const selection = resolveCombinedActionWorkflowHostV1({ actionId: 'machines.setup.apply', machines: await server.readMachines(),
+        targetMachineIds: environments.map(environment => environment.controllerMachineId).filter((id): id is string => id !== null),
         ...(publishHostChoice === 'person' ? { selectedMachineId: personChoice.id } : {}),
         ...(publishHostChoice === 'agent' ? { agentMachineId: agentMachine.id } : {}),
         ...(publishHostChoice === undefined ? { selectedMachineId: environmentController.id } : {}),
@@ -1029,7 +1027,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const others = server.machines.filter(machine => machine.id !== selection.machineId);
     const [first, second] = others;
     if (!host || !first || !second) throw new Error('existing_publish_host_required');
-    if (registeredPublish || registeredSetup) {
+    if (registeredSetup) {
         const previousMachineId = nativeBoundary.machineId;
         const previousIdentity = nativeBoundary.identity;
         nativeBoundary.machineId = host.id;
@@ -1041,7 +1039,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     let runId: string = randomUUID();
     const parentRequestId = randomUUID();
     const rootId = randomUUID();
-    const steps: Array<{ actionId: 'machines.setup.apply'; input: MachineSetupApplyInputV1 }> = (deploymentAdmission ? [] : [first, second]).map(machine => ({ actionId: 'machines.setup.apply' as const,
+    const steps: Array<{ actionId: 'machines.setup.apply'; input: MachineSetupApplyInputV1 }> = (deploymentAdmission ? [first] : [first, second]).map(machine => ({ actionId: 'machines.setup.apply' as const,
         input: { homeId: server.homeId, machineId: machine.id, targets: [{ homeId: server.homeId, machineId: machine.id,
             desiredRevision: 0, recipePlans: [], exclusions: [], sources: reviewedSetupWireSources(1, mode) }] } }));
     const setupInput: MachineSetupApplyInputV1 = { homeId: server.homeId, machineId: host.id,
@@ -1060,10 +1058,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         setupInput.machineId = target.machineId;
         setupInput.targets = [target];
     }
-    // Permission replay exercises the admitted Publish host, not cross-host
-    // preparation. Its signed parent cannot stand in for target A admission.
     const permissionReplay = control === 'retained_permission' || control === 'missing_permission';
-    const nativeMachine = deploymentAdmission || permissionReplay ? host : first;
+    const nativeMachine = first;
     const nativeApp = preparedApp || deploymentAdmission || catalog ? await createNativeSetupApp(server, nativeMachine, catalog, credentials, flow, deploymentWalk === 'dataMove') : undefined;
     if (deploymentWalk === 'move') {
         // The builder and the replacement runtime share a process in this
@@ -1082,7 +1078,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             Object.defineProperty(configuration, 'happyHomeDir', property);
         });
     }
-    if (nativeApp && (registeredPublish || registeredSetup)) {
+    if (nativeApp && registeredSetup) {
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
             publicKey: Buffer.from(host.keys.publicKey).toString('base64url'), privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
     }
@@ -1095,28 +1091,11 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         target.appChildren = [nativeApp.child];
     }
     if (registeredSetup && !authoredSetup) runId = deriveWorkflowReplacementId(['machines.setup.apply', server.homeId, server.accountId, parentRequestId]);
-    let publishFixture: Readonly<{ input: DeploymentPublishInputV1 }> | undefined;
-    if (registeredPublish && !nativeApp) throw new Error('Publish requires real candidate preparation');
-    if (registeredPublish && nativeApp) {
-        if (nativeApp.child.actionId !== 'deployments.deploy' || !nativeApp.environmentId || !nativeApp.definition)
-            throw new Error('prepared_publish_deployment_required');
-        publishFixture = { input: DeploymentPublishInputV1Schema.parse({ serverId: server.homeId,
-            requestKey: randomUUID(), hostMachineId: host.id,
-            project: { kind: 'existing', projectSourceId: nativeApp.projectSourceId, sourceRevision: 1 },
-            definition: { kind: 'stored', contentRevision: nativeApp.definition.contentRevision,
-                composeDigest: nativeApp.definition.composeDigest },
-            destination: { kind: 'ownServer', controllerMachineId: nativeMachine.id, buildMachineId: nativeMachine.id,
-                machines: [{ machineId: nativeMachine.id, installationId: nativeMachine.installationId }] },
-            environment: { kind: 'existing', environmentId: nativeApp.environmentId,
-                expectedRevision: nativeApp.child.input.expectedRevision },
-            preparedChildren: { setup: steps.map(step => step.input), deploy: nativeApp.child.input } }) };
-        runId = deriveWorkflowReplacementId(['deployments.publish', server.homeId, server.accountId, publishFixture.input.requestKey]);
-    }
     const definition: WorkflowDefinitionV1 = authoredSetup ? { version: 1, defaults: {}, inputs: [], blocks: [{
         kind: 'action', id: 'authored-setup', actionId: 'machines.setup.apply',
         input: Object.fromEntries(Object.entries(setupInput).map(([key, value]) => [key,
             { kind: 'literal' as const, value: projectNativeJsonValueForTransport(value) }])),
-    }] } : registeredSetup ? buildMachineSetupWorkflow(setupInput) : publishFixture ? buildPublishWorkflow(publishFixture.input)
+    }] } : registeredSetup ? buildMachineSetupWorkflow(setupInput)
       : { version: 1, inputs: [], defaults: {}, blocks: steps.map((step, index) => ({
         kind: 'action', id: `setup-${index}`, actionId: step.actionId,
         input: Object.fromEntries(Object.entries(step.input).map(([key, value]) => [key, { kind: 'literal' as const, value }])),
@@ -1201,7 +1180,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                 ? [{ code: issue.code, path: issue.path.filter((part: unknown): part is string | number => typeof part === 'string' || typeof part === 'number') }] : []) };
     };
     const createOwner = (context?: ActionExecutorContext, setupParentInput = setupInput) => {
-        const ownerStorage = context && (publishFixture || registeredSetup) ? createCliWorkflowRunStorage(
+        const ownerStorage = context && registeredSetup ? createCliWorkflowRunStorage(
             { token: server.token, serverHttpBaseUrl: server.baseUrl },
             async key => key === 'machineId' ? host.id : null,
             (requestContext, effectActionId, request) => {
@@ -1210,9 +1189,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                     privateKey: host.keys.secretKey, installationId: host.installationId });
                 return resolved.ok ? resolved.headers : null;
             }, value => typeof value === 'string' && value.trim() ? value.trim() : null,
-        ).createWorkflowRunStorage({ parent: registeredSetup
-            ? { actionId: 'machines.setup.apply', input: setupParentInput }
-            : { actionId: 'deployments.publish', input: publishFixture!.input }, context })
+        ).createWorkflowRunStorage({ parent: { actionId: 'machines.setup.apply', input: setupParentInput }, context })
         : context ? createWorkflowRunStorageClient({ token: server.token,
             machineId: host.id, serverHttpBaseUrl: server.baseUrl,
             createPublisherHeader: async ({ path, body }) => server.publisherHeader({ machineId: host.id, path, body }),
@@ -1220,7 +1197,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                 const body = request.body && typeof request.body === 'object' ? request.body as Record<string, unknown> : {};
                 lastPublishRunRequest = { method: request.method, path: request.path, operation: body.operation, runId: body.runId };
                 const resolved = resolveExternalActionServerRequestHeaders({ context,
-                    effectActionId: registeredSetup ? 'machines.setup.apply' : 'deployments.publish', method: request.method, path: request.path, body: request.body,
+                    effectActionId: 'machines.setup.apply', method: request.method, path: request.path, body: request.body,
                     daemonToken: server.token, serverIdentityId: server.homeId,
                     privateKey: host.keys.secretKey, installationId: host.installationId });
                 return resolved.ok ? resolved.headers : null;
@@ -1228,10 +1205,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         return createWorkflowRunActionOwner({ storage: { ...ownerStorage,
         // The shared owner carries opaque storage operands; the real HTTP
         // transport/server validates their operation-specific schemas.
-        // Publish uses the production caller-bound factory's retained requester
-        // Run authority and default installed publisher signer.
         execute: async (operation, options) => {
-            if (context && (publishFixture || registeredSetup)) lastPublishRunRequest = { method: 'POST',
+            if (context && registeredSetup) lastPublishRunRequest = { method: 'POST',
                 path: '/v3/automations/runs/workflow-storage', operation: operation.operation, runId: operation.runId };
             try {
                 return await ownerStorage.execute(operation as Parameters<typeof storage.execute>[0],
@@ -1275,10 +1250,10 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     };
     const owner = createOwner();
     const startInput = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition }, executionTarget: { kind: 'session' } });
-    const input = registeredSetup && !authoredSetup ? setupInput : publishFixture?.input ?? startInput;
-    const parentActionId = registeredSetup && !authoredSetup ? 'machines.setup.apply' as const : publishFixture ? 'deployments.publish' as const : 'workflow.run.start' as const;
+    const input = registeredSetup && !authoredSetup ? setupInput : startInput;
+    const parentActionId = registeredSetup && !authoredSetup ? 'machines.setup.apply' as const : 'workflow.run.start' as const;
     const parentTarget = { kind: 'machine' as const, machineId: host.id,
-        ...(publishFixture || registeredSetup && !authoredSetup ? {} : { project: { machineId: host.id, directory: workflowDirectory } }) };
+        ...(registeredSetup && !authoredSetup ? {} : { project: { machineId: host.id, directory: workflowDirectory } }) };
     const verifyParentAuthorization = (authorization: ExternalActionExecutionAuthorizationV1) => verifyExternalActionExecutionAuthorizationCurrent({
         authorization, effectActionId: parentActionId, target: parentTarget, privateKey: host.keys.secretKey,
         installationId: host.installationId, serverHttpBaseUrl: server.baseUrl });
@@ -1289,7 +1264,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const parentLifetime = new AbortController();
     cleanups.push(async () => { parentLifetime.abort(); });
     const projectParentAuthorization = async (authorization: ExternalActionExecutionAuthorizationV1) => {
-        if (registeredPublish || registeredSetup) {
+        if (registeredSetup) {
             const requester = await admitRequesterAccountActionContext({ authorization, credentials,
                 serverId: profileId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
                 isCurrent: () => verifyParentAuthorization(authorization),
@@ -1344,50 +1319,14 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         serverId: profileId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         externalActionMachineInstallationId: host.installationId, externalActionMachineRequestPrivateKey: host.keys.secretKey });
     let deploymentPreparationCalls = 0;
-    let replayedPublishPermissionMode: ActionExecutorContext['callerPermissionMode'];
-    const publishDeps = publishFixture && !custodyRecovery ? createPublishProjectActionDeps({
-        ...(nativeApp ? { prepareDeploymentAction: async request => {
-            deploymentPreparationCalls++;
-            const preparationMachine = preparedApp ? host : nativeMachine;
-            const preparationDependencies = preparationMachine === nativeMachine ? nativeApp.dependencies
-                : nativeApp.createDependencies(preparationMachine);
-            const scope = nativeBoundary.installationScope;
-            if (!scope) throw new Error('native_preparation_installation_scope_required');
-            // These daemons share a process, not installed identity files.
-            // Preparation runs as the real Publish host; production target
-            // review routes each native render through its receiving daemon.
-            const prepared = await scope.run({ machineId: preparationMachine.id, credentials, identity: { version: 1, createdAt: 1,
-                installationId: preparationMachine.installationId,
-                publicKey: Buffer.from(preparationMachine.keys.publicKey).toString('base64url'),
-                privateKey: Buffer.from(preparationMachine.keys.secretKey).toString('base64url') } },
-                () => preparationDependencies.prepareDeploymentAction(request));
-            if ('errorCode' in prepared) {
-                const ingress = request.context as RpcActionExecutorContext;
-                receivingDiagnostics.push({ boundary: 'publish-native-preparation', errorCode: prepared.errorCode,
-                    bindingMachineMatches: request.context.externalActionExecutionAuthorization?.binding.machineId === preparationMachine.id,
-                    signedRole: request.context.externalActionExecutionAuthorization?.binding.admittedMachineRole ?? 'absent',
-                    receivingMachineMatches: ingress.machineAdmission?.machineId === preparationMachine.id,
-                    receivingInstallationMatches: ingress.machineAdmission?.installationId === preparationMachine.installationId,
-                    receivingRole: ingress.machineAdmission?.role ?? 'absent',
-                    verifierPresent: ingress.verifyMachineAdmissionCurrent !== undefined });
-            }
-            return prepared;
-        } } : {}),
-        orchestrationDirectory: workflowDirectory,
-        readHostFacts: async () => ({ machines: await server.readMachines() }),
-        startCombined: async request => {
-            replayedPublishPermissionMode = request.context.callerPermissionMode;
-            try { return await createOwner(request.context).startCombined(request); }
-            catch (error) { recordParentWorkflowFailure(error); throw error; }
-        },
-        waitForRun: request => createOwner(request.context).execute({ actionId: 'workflow.run.wait',
-            input: { runId: request.start.runId, conditions: ['terminal'] }, context: request.context }),
-        readInvocations: (request, input) => createOwner(request.context).execute({ actionId: 'workflow.run.invocations.list',
-            input, context: request.context }),
-    }) : {};
+    let replayedParentPermissionMode: ActionExecutorContext['callerPermissionMode'];
     const setupArtifactReads: Array<{ artifactAvailable: boolean; documentAvailable: boolean }> = [];
     const setupDeps = createCombinedMachineSetupActionDeps({ readDeps: () => publishReadDeps,
         targetPlan: async request => {
+            if (!('targets' in request.input) && request.input.sources?.some(source => source.kind === 'direct'
+                && source.setup.items?.some(item => item.kind === 'app'))) {
+                deploymentPreparationCalls++;
+            }
             try { return await publishReadDeps.machineSetupPlan!(request); }
             catch (error) {
                 const authorization = request.context.externalActionExecutionAuthorization;
@@ -1408,19 +1347,25 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             }
         }, orchestrationDirectory: workflowDirectory,
         readHostFacts: async () => ({ machines: await server.readMachines() }),
-        startCombined: request => createOwner(request.context,
-            request.parent.actionId === 'machines.setup.apply' ? request.parent.input : setupInput).startCombined(request),
+        startCombined: async request => {
+            replayedParentPermissionMode = request.context.callerPermissionMode;
+            try {
+                return await createOwner(request.context,
+                    request.parent.actionId === 'machines.setup.apply' ? request.parent.input : setupInput).startCombined(request);
+            } catch (error) { recordParentWorkflowFailure(error); throw error; }
+        },
         waitForRun: request => createOwner(request.context,
             request.parent.actionId === 'machines.setup.apply' ? request.parent.input : setupInput).execute({ actionId: 'workflow.run.wait',
             input: { runId: request.start.runId, conditions: ['terminal'] }, context: request.context }),
+        readInvocations: (request, read) => createOwner(request.context,
+            request.parent.actionId === 'machines.setup.apply' ? request.parent.input : setupInput).execute({ ...read, context: request.context }),
     });
     const operations = createHostActionOperationRuntime({ machineId: host.id, serverId: profileId,
         custodyBinding: { serverId: profileId, installationId: host.installationId },
         resolveAccountId: async () => server.accountId });
     const admission = createActionExecutor(createActionExecutorBoundaryFixture({
         actionAutomations: publishReadDeps.actionAutomations,
-        ...(registeredSetup ? { ...setupDeps, runActionOperation: operations.runActionOperation }
-            : publishFixture ? { ...publishDeps, runActionOperation: operations.runActionOperation } : {}),
+        ...(registeredSetup ? { ...setupDeps, runActionOperation: operations.runActionOperation } : {}),
         approvalsCreate: async args => { parentPrompts.push(args.request); return approvalsCreate(args); },
         approvalsGet, approvalsUpdate, isApprovalExecutionOriginCurrent: originCurrentness,
         prepareApprovalExecutionAuthorization: async ({ authorization }) => {
@@ -1961,7 +1906,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     }) : undefined;
     effectiveHostDeps = createActionExecutorBoundaryFixture({
         actionAutomations: hostActionDeps.actionAutomations,
-        ...(deploymentStorage || publishFixture || nativeApp ? { runActionOperation: operations.runActionOperation } : {}),
+        ...(deploymentStorage || nativeApp ? { runActionOperation: operations.runActionOperation } : {}),
         ...(authoredSetup ? { prepareMachineSetupApply: hostActionDeps.prepareMachineSetupApply,
             runActionOperation: operations.runActionOperation } : {}),
         readApprovedOperation: hostActionDeps.readApprovedOperation,
@@ -2016,7 +1961,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                 throw error;
             }
         },
-        ...(publishFixture || nativeApp ? { deploymentAction: deploymentStorage?.deploymentAction ?? hostActionDeps.deploymentAction } : {}),
+        ...(nativeApp ? { deploymentAction: deploymentStorage?.deploymentAction ?? hostActionDeps.deploymentAction } : {}),
         ...(nativeApp ? { resolveEnvironmentApprovalScope: deploymentStorage?.resolveEnvironmentApprovalScope ?? publishReadDeps.resolveEnvironmentApprovalScope } : {}),
     });
     const seedAcceptedSetup = async () => {
@@ -2150,16 +2095,9 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             ? { ...runEncryption.runCrypto, randomBytes: tweetnacl.randomBytes } : runEncryption.runCrypto;
         const expectedSetupSteps = steps.map(step => ({ ...step, input: buildMachineSetupTargetApplyInput(step.input.targets[0]!) }));
         expect(approved.approvedOperation).toMatchObject({ parent: { actionId: parentActionId, input },
-            approvedBy: { accountId: server.accountId }, steps: authoredSetup ? [{ actionId: 'machines.setup.apply', input: setupInput }] : publishFixture
-                ? [...expectedSetupSteps, { actionId: 'deployments.deploy', input: publishFixture.input.preparedChildren.deploy }]
+            approvedBy: { accountId: server.accountId }, steps: authoredSetup ? [{ actionId: 'machines.setup.apply', input: setupInput }]
                 : nativeApp ? [...expectedSetupSteps, { actionId: nativeApp.child.actionId, input: nativeApp.child.input }] : expectedSetupSteps });
-        // Publish approval replays on the deciding app with its witnessed review,
-        // not the original signed requester binding. It must not invent a starter.
-        if (registeredPublish) {
-            expect(resolveApprovalExecutor(StoredApprovalRequestSchema.parse(openApproval)))
-                .toEqual({ kind: 'app', placement: 'account' });
-            expect(approved.origin?.authenticatedStarterV1).toBeUndefined();
-        } else expect(approved.origin?.authenticatedStarterV1).toEqual({ requestRef: parentRequestId,
+        expect(approved.origin?.authenticatedStarterV1).toEqual({ requestRef: parentRequestId,
             requester: { accountId: server.accountId, serverId: server.homeId } });
         const claim = await server.claim(host.id);
         expect(claim.runId).toBe(runId);
@@ -2517,8 +2455,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             return launch.machineId && (preset?.kind === 'accountPreset' || preset?.kind === 'accountPresetOpaque') ? [{ machineId: launch.machineId, presetRevision: preset.presetRevision }] : [];
         }) : effects;
     }, prompts, parentPrompts, host, first, second, storage, runId, delivered, readStoredSnapshot,
-        selection, environments, environmentController, personChoice, agentMachine, publishFixture, nativeApp, nativeReceiptAdmissions,
-        readDeploymentPreparationCalls: () => deploymentPreparationCalls, replayedPublishPermissionMode,
+        selection, environments, environmentController, personChoice, agentMachine, nativeApp, nativeReceiptAdmissions,
+        readDeploymentPreparationCalls: () => deploymentPreparationCalls, replayedParentPermissionMode,
         readCorrespondenceWriteLost: () => correspondenceWriteLost,
         readApprovalRequests: () => runWithServerHttpBaseUrl(server.baseUrl, () => approvals.approvalsList({ serverId: profileId })),
         held, approvalCoordinator, receiverLifetime, approvalsGet, receiverRefusals, hostSetupFailures, reconcileInvocations, recoverRetainedInvocations,
@@ -2658,7 +2596,7 @@ async function seedWorkflowDeploymentEnvironment(fixtureRun: Awaited<ReturnType<
 
 async function walkReplacementLinkMove(mode: 'plain' | 'e2ee', approvalDecision: 'approve' | 'reject') {
     vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file');
-    const fixtureRun = await fixture('exact', undefined, false, true, false, undefined, undefined, mode, undefined, 'move');
+    const fixtureRun = await fixture('exact', undefined, true, false, undefined, undefined, mode, undefined, 'move');
     const { server, host: source, first: destination, nativeApp } = fixtureRun;
     expect(server.currentness.mode).toBe(mode);
     if (!nativeApp) throw new Error('Move requires the installed Docker fixture');
@@ -2719,7 +2657,7 @@ async function walkReplacementLinkMove(mode: 'plain' | 'e2ee', approvalDecision:
 }
 
 async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMachine' | 'otherMachine' = 'sameMachine') {
-    const fixtureRun = await fixture('exact', undefined, false, true, false, undefined, undefined, mode, undefined, 'dataMove');
+    const fixtureRun = await fixture('exact', undefined, true, false, undefined, undefined, mode, undefined, 'dataMove');
     const { server, host: source, nativeApp, credentials } = fixtureRun;
     // The same Machine opens the source's own seal; another Machine first receives a copy seal.
     const destination = placement === 'sameMachine' ? source : fixtureRun.first;
@@ -2931,7 +2869,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         { kind: 'multi' as const, code: 'approval_required' },
         { kind: 'app_missing' as const, code: 'machine_setup_app_preparation_unavailable' },
     ])('keeps authored $kind setup at its canonical composer rather than the native receiver', async ({ kind, code }) => {
-        const run = await fixture('exact', undefined, false, true, false, kind);
+        const run = await fixture('exact', undefined, true, false, kind);
         const accepted = await run.readStoredSnapshot();
         expect(accepted.workspaceTarget.project).toMatchObject({ machineId: run.host.id, directory: run.workflowDirectory });
         expect(accepted.workspaceTarget.project.directory).not.toBe(configuration.happyHomeDir);
@@ -2972,6 +2910,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             orchestrationDirectory: '/workflow-project',
             startCombined: async () => { throw new Error('plan_cannot_start_workflow'); },
             waitForRun: async () => { throw new Error('plan_cannot_wait_for_workflow'); },
+            readInvocations: async () => { throw new Error('plan_cannot_read_workflow_invocations'); },
         });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture(combined));
         const input = { homeId: server.homeId, machineId: routing.id, targets };
@@ -3147,7 +3086,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
     });
 
     it('keeps offline setup targets in public combined Plan without converting revoked authority into offline', async () => {
-        const run = await fixture('exact', undefined, false, true);
+        const run = await fixture('exact', undefined, true);
         const initialPlan = await run.publicSetupPlan();
         expect(initialPlan, JSON.stringify(initialPlan)).toMatchObject({ ok: true, result: {
             targets: [run.first, run.second].map(machine => ({ homeId: run.server.homeId, machineId: machine.id,
@@ -3175,7 +3114,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.delivered).toEqual([]);
     });
     it('retries only failed B through a fresh public setup Plan and Apply without replaying completed A', async () => {
-        const run = await fixture('exact', undefined, false, true);
+        const run = await fixture('exact', undefined, true);
         const acceptedBefore = await run.readStoredSnapshot();
         const approvedBefore = acceptedBefore.approvedOperation;
         const failuresBefore = nativeBoundary.failedPtyStarts.length;
@@ -3242,7 +3181,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.prompts).toEqual([]);
     });
     it('runs one setup parent through exact full-list singleton children without replaying a completed target', async () => {
-        const run = await fixture('second_reply_lost', undefined, false, true);
+        const run = await fixture('second_reply_lost', undefined, true);
         const accepted = await run.readStoredSnapshot();
         expect(accepted.approvedOperation?.parent.actionId).toBe('machines.setup.apply');
         expect(accepted.approvedOperation?.steps).toHaveLength(2);
@@ -3264,20 +3203,20 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.parentPrompts).toHaveLength(1);
         expect(run.prompts).toEqual([]);
     });
-    it('admits a replayed Publish with its stored permission mode instead of the deciding mode', async () => {
-        const run = await fixture('retained_permission', undefined, true, false, true);
-        expect(run.replayedPublishPermissionMode).toBe('default');
+    it('admits a replayed combined setup with its stored permission mode instead of the deciding mode', async () => {
+        const run = await fixture('retained_permission', undefined, true, true);
+        expect(run.replayedParentPermissionMode).toBe('default');
         expect(await run.readStoredSnapshot()).toMatchObject({
-            approvedOperation: { parent: { actionId: 'deployments.publish' } },
+            approvedOperation: { parent: { actionId: 'machines.setup.apply' } },
         });
     });
-    it('refuses a replayed Publish whose stored permission mode is missing with the Workflow code', async () => {
-        await expect(fixture('missing_permission', undefined, true, false, true)).rejects.toMatchObject({ code: 'run_access_denied' });
+    it('refuses a replayed combined setup whose stored permission mode is missing with the Workflow code', async () => {
+        await expect(fixture('missing_permission', undefined, true, true)).rejects.toMatchObject({ code: 'run_access_denied' });
     });
     it('runs setup A+B then its real prepared existing-Project app with one approval and no native replay', async () => {
         const flow = createDeploymentFlowCostObserver();
         cleanups.push(async () => { console.info('FLOWBUDGET_COUNTS', JSON.stringify(await flow.result('native-deploy'))); flow.dispose(); });
-        const run = await fixture('exact', undefined, false, true, true, undefined, undefined, undefined, flow);
+        const run = await fixture('exact', undefined, true, true, undefined, undefined, undefined, flow);
         if (!run.nativeApp) throw new Error('native_setup_app_required');
         flow.observeNativeCommands(() => run.nativeApp!.docker.readInvocations());
         const accepted = await run.readStoredSnapshot();
@@ -3380,7 +3319,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             return response;
         });
         cleanups.push(async () => { axios.interceptors.response.eject(headerObservation); });
-        const run = await fixture('exact', undefined, false, true, false, undefined, undefined, mode);
+        const run = await fixture('exact', undefined, true, false, undefined, undefined, mode);
         const app = run.nativeApp;
         if (!app || app.child.actionId !== 'deployments.templates.instantiate') throw new Error('catalog_setup_app_required');
         expect(run.server.currentness.mode).toBe(mode);
@@ -3487,7 +3426,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(await readSetupApprovalActions()).toEqual(['machines.setup.apply', 'machines.setup.apply']);
     });
     it('retains the admitted CRLF source after editing its plain Preset and reapplies the saved copy', async () => {
-        const run = await fixture('exact', undefined, false, true);
+        const run = await fixture('exact', undefined, true);
         expect(run.server.currentness.mode).toBe('plain');
         expect(await run.coordinateProduction()).toMatchObject({ state: 'succeeded' });
         const mutatePreset = async <Id extends 'machines.presets.create' | 'machines.presets.update'>(
@@ -3555,13 +3494,15 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(second.runId).not.toBe(first.runId);
         expect(run.prompts).toEqual([]);
     });
-    it.each(['owner', 'non_deployer'] as const)('enforces real server deployment admission for the reviewed Publish caller (%s)', async caller => {
-        const run = await fixture('exact', undefined, true, false, false, undefined, caller);
-        if (!run.nativeApp?.environmentId || !run.publishFixture) throw new Error('prepared_publish_admission_fixture_required');
+    it.each(['owner', 'non_deployer'] as const)('enforces real server deployment admission for the reviewed deploy caller (%s)', async caller => {
+        const run = await fixture('exact', undefined, true, true, undefined, caller);
+        if (!run.nativeApp?.environmentId || run.nativeApp.child.actionId !== 'deployments.deploy')
+            throw new Error('prepared_deploy_admission_fixture_required');
+        const deployInput = run.nativeApp.child.input;
         const accepted = await run.readStoredSnapshot();
-        expect(accepted.approvedOperation?.parent.actionId).toBe('deployments.publish');
+        expect(accepted.approvedOperation?.parent.actionId).toBe('machines.setup.apply');
         expect(accepted.materializedLeaves.filter(leaf => leaf.kind === 'action').map(leaf => leaf.actionId))
-            .toEqual(['deployments.deploy']);
+            .toEqual(['machines.setup.apply', 'deployments.deploy']);
         expect(await run.server.readDeploymentEffects(run.nativeApp.environmentId)).toEqual([]);
         const preparationCalls = run.readDeploymentPreparationCalls();
         expect(preparationCalls).toBe(1);
@@ -3572,7 +3513,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         const spec = getActionSpec('deployments.deploy');
         if (!spec.serverTransport) throw new Error('deployment_server_transport_required');
         const admissionRequest = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-            inputSchema: spec.inputSchema, input: run.publishFixture.input.preparedChildren.deploy });
+            inputSchema: spec.inputSchema, input: deployInput });
         const deploymentResponses: Array<{ status: number; data: unknown }> = [];
         const previousAdapter = axios.defaults.adapter;
         const transport = axios.getAdapter(previousAdapter);
@@ -3606,7 +3547,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         }
         if (caller === 'owner') {
             expect(effects).toMatchObject([{ requestedByAccountId: run.server.accountId,
-                contentArtifactId: run.publishFixture.input.preparedChildren.deploy.contentArtifactId }]);
+                contentArtifactId: deployInput.contentArtifactId }]);
             expect(effects).toHaveLength(1);
             expect(deploymentReplies).toEqual([{ status: 200, ok: true, deploymentId: effects[0]!.id }]);
             expect(run.nativeReceiptAdmissions).toMatchObject([{ deploymentId: effects[0]!.id }]);
@@ -3676,8 +3617,10 @@ describe('server-stored combined Workflow approval across two receiving Action f
         const machines = await server.readMachines();
         // This consumes actual Environment reads at the host resolver boundary.
         // It exercises the host dependency independently of the Publish composer.
-        const selection = { actionId: 'deployments.publish' as const, machines,
-            projectEnvironmentControllerMachineIds: environments.map(environment => environment.controllerMachineId) };
+        const targetMachineIds = environments
+            .map(environment => environment.controllerMachineId)
+            .filter((id): id is string => id !== null);
+        const selection = { actionId: 'machines.setup.apply' as const, machines, targetMachineIds };
         const suggested = resolveCombinedActionWorkflowHostV1(selection);
         expect(suggested).toMatchObject({ kind: 'ready', machineId: controller.id,
             review: { machineId: controller.id, machines } });
@@ -3687,10 +3630,10 @@ describe('server-stored combined Workflow approval across two receiving Action f
             .toMatchObject({ kind: 'ready', machineId: builder.id });
         expect(resolveCombinedActionWorkflowHostV1({ ...selection, agentMachineId: builder.id, selectedMachineId: runtime.id }))
             .toMatchObject({ kind: 'ready', machineId: runtime.id });
-        expect(resolveCombinedActionWorkflowHostV1({ actionId: 'deployments.publish', machines }))
+        expect(resolveCombinedActionWorkflowHostV1({ actionId: 'machines.setup.apply', machines, targetMachineIds: [] }))
             .toMatchObject({ kind: 'selection_required', review: { machineId: null, machines } });
-        expect(resolveCombinedActionWorkflowHostV1({ actionId: 'deployments.publish', machines: [] }))
-            .toEqual({ kind: 'platform_only', review: { machineId: null, machines: [] } });
+        expect(resolveCombinedActionWorkflowHostV1({ actionId: 'machines.setup.apply', machines: [], targetMachineIds: [] }))
+            .toEqual({ kind: 'selection_required', review: { machineId: null, machines: [] } });
         const excludingCreated = resolveCombinedActionWorkflowHostV1({ ...selection, createdMachineIds: [controller.id] });
         expect(excludingCreated).toMatchObject({ kind: 'selection_required', review: { machineId: null } });
         expect(excludingCreated.review.machines.map(machine => machine.machineId)).not.toContain(controller.id);
@@ -3699,6 +3642,8 @@ describe('server-stored combined Workflow approval across two receiving Action f
         await server.setMachineOnline(controller.id, false);
         const freshMachines = await server.readMachines();
         expect(resolveCombinedActionWorkflowHostV1({ ...selection, machines: freshMachines }))
+            .toMatchObject({ kind: 'selection_required', review: { machineId: null, machines: freshMachines } });
+        expect(resolveCombinedActionWorkflowHostV1({ ...selection, machines: freshMachines, selectedMachineId: controller.id }))
             .toMatchObject({ kind: 'unavailable', code: 'machine_unavailable', machineId: controller.id, role: 'controller' });
         await server.setMachineOnline(runtime.id, false);
         expect(resolveCombinedActionWorkflowHostV1({ ...selection, machines: await server.readMachines(), selectedMachineId: runtime.id }))
