@@ -557,6 +557,60 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('saves the created child while ignoring the parent compute operation returned by schema-copy Create', async () => {
+    // Neon v2 schema-copy Create on 2026-12-17 returned the child's operations,
+    // the parent's start_compute and two project-level epc_sync operations.
+    const child = { ...branch, current_state: 'init' };
+    const childEndpoint = endpoint('ep-preview', child.id);
+    const operationId = (index: number) => `00000000-0000-4000-8000-00000000001${index}`;
+    const childActions = ['create_branch', 'timeline_update_protected_config', 'start_compute',
+      'apply_schema_from_branch', 'sync_dbs_and_roles_from_compute'];
+    const childOperations = childActions.map((action, index) => ({
+      ...nativeOperation(operationId(index), child.id, action), status: index === 0 ? 'running' : 'scheduling',
+    }));
+    const parentCompute = { ...nativeOperation(operationId(5), mainBranch.id, 'start_compute'),
+      endpoint_id: 'ep-main', status: 'scheduling' };
+    const projectOperations = [6, 7].map(index => {
+      const { branch_id: _branchId, ...operation } = nativeOperation(operationId(index), child.id, 'epc_sync');
+      return { ...operation, status: 'scheduling' };
+    });
+    const relevant = [...childOperations, ...projectOperations];
+    const reply = [...childOperations.slice(0, 3), parentCompute, ...childOperations.slice(3), ...projectOperations];
+    const settled = new Set<string>();
+    let annotationValue: unknown;
+    const h = await host(request => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname.endsWith('/branches')) {
+        if (request.method === 'GET') return { branches: [] };
+        annotationValue = JSON.parse(new TextDecoder().decode(request.body)).annotation_value;
+        return { branch: child, operations: reply, endpoints: [childEndpoint] };
+      }
+      if (pathname.endsWith(`/branches/${child.id}`)) {
+        if (request.method === 'DELETE') return { operations: [] };
+        return { branch: child, annotation: { object: { id: child.id }, value: annotationValue } };
+      }
+      const operation = reply.find(row => pathname.endsWith(`/operations/${row.id}`));
+      if (operation) {
+        settled.add(operation.id);
+        return { operation: { ...operation, status: 'finished' } };
+      }
+      if (pathname.endsWith(`/branches/${child.id}/roles/owner/reset_password`)) {
+        expect(settled).toEqual(new Set(relevant.map(row => row.id)));
+        return { role: { branch_id: child.id, name: 'owner', password: 'child-password' }, operations: [] };
+      }
+      expect(pathname.endsWith('/connection_uri')).toBe(true);
+      expect(searchParams.get('branch_id')).toBe(child.id);
+      return { uri: 'postgresql://owner:child-password@example/child_db' };
+    });
+    try {
+      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: child.name, correlation,
+        initialization: 'parent-schema' })).resolves.toMatchObject({ status: 'provisioned', branchId: child.id, ready: false,
+        operationIds: relevant.map(row => row.id), connectionSave: { status: 'complete' } });
+      expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password', 'child-password']);
+      expect(h.requests.some(request => request.method === 'DELETE')).toBe(false);
+    } finally { await h.kit.dispose(); }
+  });
+
   it('refuses separate Save after branch Create without storing a copied password', async () => {
     const branchCollection = `/api/v2/projects/${project.id}/branches`;
     const endpointId = 'ep-preview';

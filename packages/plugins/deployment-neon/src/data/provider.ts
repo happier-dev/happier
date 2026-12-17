@@ -111,8 +111,20 @@ function branch(value: unknown, projectId: string, operations: readonly { status
     ...(typeof item.parent_id === 'string' ? { parentBranchId: item.parent_id } : {}),
     isDefault: item.default === true, protected: item.protected === true };
 }
-function operations(body: RecordValue) {
-  return list(body.operations ?? []).map(value => { const operation = record(value); return { id: text(operation.id), status: text(operation.status) }; });
+type OperationSource = 'create-reply' | 'mutation-response' | 'branch-list';
+function matchesOperationBranch(value: unknown, branchId: string, source: OperationSource) {
+  if (value === branchId || (source !== 'branch-list' && value === undefined)) return true;
+  // The Create reply can contain operations for other branches. Keep them out of
+  // the child's readiness and polling. An addressed read of a retained ID stays strict.
+  if (source === 'create-reply' && typeof value === 'string' && value.length > 0) return false;
+  throw new PluginError({ code: 'deployment_conflict' });
+}
+function operations(body: RecordValue, createdBranchId?: string) {
+  return list(body.operations ?? []).flatMap(value => {
+    const operation = record(value);
+    if (createdBranchId !== undefined && !matchesOperationBranch(operation.branch_id, createdBranchId, 'create-reply')) return [];
+    return [{ id: text(operation.id), status: text(operation.status) }];
+  });
 }
 const operationFinished = ({ status }: { status: string }) => status === 'finished' || status === 'skipped';
 async function readOperation(
@@ -124,12 +136,9 @@ async function readOperation(
 ) {
   const body = await request(context, `${projectPath(projectId)}/operations/${segment(id)}`);
   const value = record(body.operation);
-  // A mutation response already associates these operation IDs with the request.
-  // A branch list caller supplies its own IDs, so it needs the branch identity from Neon.
-  const matchesBranch = value.branch_id === branchId || (source === 'mutation-response' && value.branch_id === undefined);
-  if (value.id !== id || value.project_id !== projectId || !matchesBranch) {
-    throw new PluginError({ code: 'deployment_conflict' });
-  }
+  if (value.id !== id || value.project_id !== projectId) throw new PluginError({ code: 'deployment_conflict' });
+  // Mutation IDs already belong to this request. Branch list supplies its own IDs.
+  matchesOperationBranch(value.branch_id, branchId, source);
   return { id, status: text(value.status) };
 }
 async function waitForBranchOperations(projectId: string, branchId: string, pending: ReturnType<typeof operations>, context: Context) {
@@ -429,9 +438,9 @@ async function captureCreated(body: RecordValue, projectId: string, branchId: st
   return { ...(endpointId ? { endpointId, connectionSave: savedResult({ providerProjectId: projectId, branchId, endpointId,
     database: input.database, role: input.role }, input, refs, code) } : {}), ...(rolePassword ? { rolePassword } : {}), ...(code ? { code } : {}) };
 }
-function configured(input: Input, projectId: string, branchId: string, body: RecordValue, recovered = false) {
-  const observedOperations = operations(body);
-  const found = branch(body.branch, projectId, observedOperations);
+function configured(input: Input, projectId: string, branchId: string, value: unknown,
+  observedOperations: ReturnType<typeof operations>, recovered = false) {
+  const found = branch(value, projectId, observedOperations);
   return { status: 'provisioned' as const, providerProjectId: projectId, branchId, ready: found.ready,
     operationIds: observedOperations.map(item => item.id), recovered, engine: 'postgres' as const,
     providerIdentity: { providerAccountId: account(input), providerResourceId: projectId, providerEnvironment: branchId },
@@ -475,7 +484,7 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context,
   const page = next(body, 'branches');
   if (checkAbsence && !input.cursor && !page.nextCursor && !candidates.length) return { status: 'absent' as const };
   if (input.cursor || candidates.length !== 1 || page.nextCursor) return { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...page };
-  return { ...configured(input, selected.providerProjectId, text(candidates[0]!.id), { branch: candidates[0], operations: [] }, true),
+  return { ...configured(input, selected.providerProjectId, text(candidates[0]!.id), candidates[0], [], true),
     correlation: input.correlation, providerResourceOrigin: 'createdBranch' as const };
 }
 // Admission parsed the union; its base branch structurally includes the save branch.
@@ -484,7 +493,8 @@ function hasCreatedSaveIntent(input: CreateBranchInput): input is CreateBranchIn
 }
 type CreatedBranch = ReturnType<typeof configured> & { correlation: Correlation; providerResourceOrigin: 'createdBranch' };
 
-async function prepareBranchConnections(created: CreatedBranch, body: RecordValue | undefined, input: BranchSaveIntent, context: Context) {
+async function prepareBranchConnections(created: CreatedBranch, body: RecordValue | undefined,
+  createOperations: ReturnType<typeof operations>, input: BranchSaveIntent, context: Context) {
   const { providerProjectId, branchId } = created;
   const path = `${projectPath(providerProjectId)}/branches/${segment(branchId)}`;
   if (body) {
@@ -492,7 +502,7 @@ async function prepareBranchConnections(created: CreatedBranch, body: RecordValu
     if (child.isDefault || child.protected) throw new PluginError({ code: 'deployment_conflict' });
   }
   if (body) {
-    await waitForBranchOperations(providerProjectId, branchId, operations(body), context);
+    await waitForBranchOperations(providerProjectId, branchId, createOperations, context);
   } else if (!created.ready) {
     // Recovery has no operation IDs from the lost reply. Read the exact branch's state.
     for (;;) {
@@ -556,6 +566,7 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
   if (before && before.status === 'provisioned') throw new PluginError({ code: 'deployment_conflict' });
   const known: { providerProjectId: string; branchId?: string } = { providerProjectId: selected.providerProjectId };
   let body: RecordValue | undefined;
+  let createOperations: ReturnType<typeof operations> = [];
   let created: CreatedBranch;
   try {
     body = await request(context, `${projectPath(selected.providerProjectId)}/branches`, 'POST', {
@@ -564,8 +575,9 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
         ...(input.initialization === 'parent-schema' ? { 'happier.sourceBranch': selected.branchId } : {}) } });
     const branchId = mutationResponse(() => branchIdentity(record(body!.branch), selected.providerProjectId));
     known.branchId = branchId;
-    created = { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body!)), correlation: input.correlation,
-      providerResourceOrigin: 'createdBranch' as const };
+    createOperations = mutationResponse(() => operations(body!, branchId));
+    created = { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body!.branch, createOperations)),
+      correlation: input.correlation, providerResourceOrigin: 'createdBranch' as const };
   } catch (error) {
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;
     if (context.signal.aborted) return { status: 'outcome_unknown' as const, ...known, code: unknownCode(error) };
@@ -586,7 +598,7 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
 
   let prepared: Awaited<ReturnType<typeof prepareBranchConnections>>;
   try {
-    prepared = await prepareBranchConnections(created, body, save, context);
+    prepared = await prepareBranchConnections(created, body, createOperations, save, context);
   } catch (error) {
     return cleanUpBranchAfterPasswordFailure(input, created, error, context);
   }
@@ -727,7 +739,7 @@ async function recoverProject(input: Input & { name: string; requestKey: string;
   }
   if (matchesFound.length !== 1 || incomplete) return unknown;
   const found = matchesFound[0]!;
-  return configured(input, found.projectId, text(found.branch.id), { branch: found.branch, operations: [] }, true);
+  return configured(input, found.projectId, text(found.branch.id), found.branch, [], true);
 }
 export async function provision(input: Input & CreatedSaveIntent & { name: string; regionId: string; requestKey: string; recover?: true; cursor?: string }, context: Context) {
   if (input.recover) return recoverProject(input, context);
@@ -746,7 +758,7 @@ export async function provision(input: Input & CreatedSaveIntent & { name: strin
     captured = await captureCreated(body, projectId, branchId, input, context);
     return { ...mutationResponse(() => {
       const created = project(body.project, account(input));
-      return { ...configured(input, projectId, branchId, body),
+      return { ...configured(input, projectId, branchId, body.branch, operations(body)),
         ...(created.engineVersion === undefined ? {} : { engineVersion: created.engineVersion }), providerConsole: created.providerConsole };
     }), ...captured, providerResourceOrigin: 'created' as const };
   } catch (error) {

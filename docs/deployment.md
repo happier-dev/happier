@@ -3621,6 +3621,10 @@ Account Actions on the Environment controller, with invocation-bound provider
 HTTP and Plan 42 secret custody. Preview admission compares the stored parent
 coordinates with the template's current data link. Neon saves a new preview
 branch's verified, reset connection pair in Create, before Bind or Deploy.
+For Neon schema-only Create, the returned child identifies which branch
+operations count toward readiness. Project operations from the same reply
+can settle alongside the child. Operations identified with a different branch
+are omitted from the child's polling and receipt.
 Supabase checks its Management API branch status before reading preview
 poolers and saving a connection. Project creation and preview branch mutations
 never replay an ambiguous write: they re-observe or return an explicit unknown
