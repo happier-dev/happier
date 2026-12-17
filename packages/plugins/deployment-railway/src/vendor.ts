@@ -82,21 +82,57 @@ function writeRefused(error: unknown): boolean {
     || isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'deployment_access_denied');
 }
 
-async function readDatabaseVolumePreview(project: ReturnType<typeof railway>['project'], selection: ServiceSelection, signal: AbortSignal) {
+type VolumeRemovalUnverifiedCreation =
+  | Readonly<Record<string, never>>
+  | Readonly<{ url: string }>
+  | Readonly<{ name: string; url: string }>;
+
+type VolumeRemovalKept = Readonly<{
+  kind: 'kept';
+  otherEnvironments: number;
+  url: string;
+}>;
+
+type VolumeRemovalPreview =
+  | VolumeRemovalKept
+  | Readonly<{ kind: 'unchecked'; unverifiedCreation: VolumeRemovalUnverifiedCreation }>;
+
+type VolumeRemovalOutcome =
+  | VolumeRemovalKept
+  | Readonly<{ kind: 'kept-unchecked'; unverifiedCreation: VolumeRemovalUnverifiedCreation }>;
+
+type ProviderScope = Readonly<{ projectName: string; environmentName: string }>;
+
+type DatabaseVolumePreview =
+  | Readonly<{ providerScope: ProviderScope; volumeRemoval: VolumeRemovalPreview }>
+  | Readonly<{ providerScope: ProviderScope }>
+  | Readonly<{ volumeRemoval: VolumeRemovalPreview }>
+  | Readonly<Record<string, never>>;
+
+async function readDatabaseVolumePreview(
+  project: ReturnType<typeof railway>['project'],
+  selection: ServiceSelection,
+  signal: AbortSignal,
+): Promise<DatabaseVolumePreview> {
   const inventory = await project.readServiceVolume(selection).catch(() => {
     signal.throwIfAborted();
     return undefined;
   });
-  if (!inventory) return { volumeRemoval: { kind: 'unchecked' as const, unverifiedCreation: {} } };
+  if (!inventory) return { volumeRemoval: { kind: 'unchecked', unverifiedCreation: {} } };
   const { providerScope, volume } = inventory;
   // An attachment identifies current use. Delete requires proof of creation, which Railway's template acknowledgment does not provide.
-  const volumeRemoval = volume && (volume.otherEnvironments
-    ? { kind: 'kept' as const, otherEnvironments: volume.otherEnvironments, url: volume.url }
-    : { kind: 'unchecked' as const, unverifiedCreation: { ...(volume.name ? { name: volume.name } : {}), url: volume.url } });
-  return {
-    ...(providerScope ? { providerScope } : {}),
-    ...(volumeRemoval ? { volumeRemoval } : {}),
-  };
+  const volumeRemoval: VolumeRemovalPreview | undefined = !volume
+    ? undefined
+    : volume.otherEnvironments
+      ? { kind: 'kept', otherEnvironments: volume.otherEnvironments, url: volume.url }
+      : {
+        kind: 'unchecked',
+        unverifiedCreation: volume.name ? { name: volume.name, url: volume.url } : { url: volume.url },
+      };
+  if (providerScope && volumeRemoval) return { providerScope, volumeRemoval };
+  if (providerScope) return { providerScope };
+  if (volumeRemoval) return { volumeRemoval };
+  return {};
 }
 
 export async function previewDatabaseVolume(selection: ServiceSelection, context: PluginAccountActionContext): Promise<JsonValue> {
@@ -106,10 +142,13 @@ export async function previewDatabaseVolume(selection: ServiceSelection, context
 export async function removeDatabase(selection: ServiceSelection, context: PluginAccountActionContext, observeOnly: boolean): Promise<JsonValue> {
   const { project } = railway(context);
   const phase = 'deployment.railway.data.delete';
-  const preview = observeOnly ? undefined : (await readDatabaseVolumePreview(project, selection, context.signal)).volumeRemoval;
-  const volumeRemoval = preview?.kind === 'unchecked'
-    ? { kind: 'kept-unchecked' as const, unverifiedCreation: preview.unverifiedCreation }
-    : preview;
+  const previewResult = observeOnly ? undefined : await readDatabaseVolumePreview(project, selection, context.signal);
+  const preview = previewResult && 'volumeRemoval' in previewResult ? previewResult.volumeRemoval : undefined;
+  const volumeRemoval: VolumeRemovalOutcome | undefined = preview === undefined
+    ? undefined
+    : preview.kind === 'unchecked'
+      ? { kind: 'kept-unchecked', unverifiedCreation: preview.unverifiedCreation }
+      : preview;
   let deleteCause: ActionFailureCauseV1 | undefined;
   let removed: Awaited<ReturnType<typeof settleDeploymentTargetResourceRemovalV1>>;
   try {
