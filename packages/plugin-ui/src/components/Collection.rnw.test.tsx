@@ -6193,31 +6193,36 @@ describe('board', () => {
         retainEmpty: true,
       },
     });
-    view.measure(980);
-    const columns = ['empty-a', 'empty-b', 'empty-c', 'needs', 'rest'].map(
-      (key) => view.query(`collection:column:${key}`)!,
-    );
-    expect(columns.every((column) => column !== null)).toBe(true);
-    const widths = columns.map((column) =>
-      Number.parseFloat(getComputedStyle(column).width),
-    );
-    expect(new Set(widths).size).toBe(1);
-    expect(widths.reduce((sum, width) => sum + width, 0)).toBeLessThanOrEqual(
-      980,
-    );
-    // An empty column says so by its count alone: no second "None" line under "Needs you 0".
-    expect(columns[0]!.textContent).not.toContain('None');
-    expect(columns[0]!.querySelector('[data-testid^="row:"]')).toBeNull();
-    expect(view.query('collection:hints')).toBeNull();
-    view.measure(600);
-    const narrowWidths = columns.map((column) =>
-      Number.parseFloat(getComputedStyle(column).width),
-    );
-    expect(new Set(narrowWidths).size).toBe(1);
-    expect(narrowWidths.reduce((sum, width) => sum + width, 0)).toBeGreaterThan(
-      600,
-    );
-    view.unmount();
+    try {
+      view.measure(980);
+      const readColumns = () => ['empty-a', 'empty-b', 'empty-c', 'needs', 'rest'].map(
+        (key) => view.query(`collection:column:${key}`)!,
+      );
+      const columns = readColumns();
+      expect(columns.every((column) => column !== null)).toBe(true);
+      const widths = columns.map((column) =>
+        Number.parseFloat(getComputedStyle(column).width),
+      );
+      expect(new Set(widths).size).toBe(1);
+      expect(widths.reduce((sum, width) => sum + width, 0)).toBeLessThanOrEqual(
+        980,
+      );
+      // An empty column says so by its count alone: no second "None" line under "Needs you 0".
+      expect(columns[0]!.textContent).not.toContain('None');
+      expect(columns[0]!.querySelector('[data-testid^="row:"]')).toBeNull();
+      expect(view.query('collection:hints')).toBeNull();
+      view.measure(600);
+      // A board that no longer fits scrolls sideways in its own scroller, so its columns are new nodes.
+      const narrowWidths = readColumns().map((column) =>
+        Number.parseFloat(getComputedStyle(column).width),
+      );
+      expect(new Set(narrowWidths).size).toBe(1);
+      expect(narrowWidths.reduce((sum, width) => sum + width, 0)).toBeGreaterThan(
+        600,
+      );
+    } finally {
+      view.unmount();
+    }
   });
 
   it("keeps a board's card track at the caller's narrowest card and brings the open card's column into view", async () => {

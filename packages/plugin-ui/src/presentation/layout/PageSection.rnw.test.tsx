@@ -208,10 +208,11 @@ describe('HappierPageSheet groups, row inset and row dividers', () => {
     expect(style('framed').borderBottomColor).toBe('rgb(18, 52, 86)');
     expect(style('framed').borderTopColor).toBe('rgb(10, 11, 12)');
     expect(style('framed').boxShadow).toContain('rgba(0, 0, 0, 0.02)');
-    expect(style('flat').boxShadow).toBe('');
+    // An unset shadow computes to `currentcolor none`.
+    expect(style('flat').boxShadow).toMatch(/none$/);
     expect(style('flat').borderBottomWidth).not.toBe('1px');
     expect(style('hostless').borderBottomColor).toBe('rgb(10, 11, 12)');
-    expect(style('hostless').boxShadow).toBe('');
+    expect(style('hostless').boxShadow).toMatch(/none$/);
     view.unmount();
   });
 
