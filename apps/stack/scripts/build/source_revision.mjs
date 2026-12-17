@@ -176,10 +176,16 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
     git(repoDir, ['ls-files', '-z', '-o', '--exclude-standard']),
   ]);
   const tree = {};
+  const revisionFiles = new Set();
   for (const entry of nulList(treeRaw)) {
     const tab = entry.indexOf('\t');
     const [mode, type, id] = entry.slice(0, tab).split(' ');
-    if (type === 'blob') tree[entry.slice(tab + 1)] = [mode, id];
+    if (type !== 'blob') continue;
+    const path = entry.slice(tab + 1);
+    tree[path] = [mode, id];
+    // Even a full-tree consumer resolves its installation before extracting
+    // the archive. A declared overlay carries the selected bytes or deletion.
+    if (isRevisionDependencyInput(path) && !Object.hasOwn(identity.overlay, path)) revisionFiles.add(path);
   }
   const overlayBlobs = {};
   for (let i = 0; i < nonNullOverlayEntries.length; i += 1) {
@@ -191,7 +197,6 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
     overlayBlobs[path] = bytes;
   }
 
-  const revisionFiles = new Set();
   let inputsByComponent;
   if (!fullTree) {
     // Inventory workspace ownership from the same authored tree the compiler
@@ -236,11 +241,8 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
     // A host's live input walk can admit paths the controller's walk omits
     // (including tracked fixtures). Ship their Git bytes within the selected
     // workspace owners too: a mirror has no Git objects to repair them later.
-    // The revision's dependency inputs name its own installation on the host
-    // (resolveRevisionDependencyRoot); they ship with it like any tracked input.
     for (const path of Object.keys(tree)) {
-      if (!Object.hasOwn(identity.overlay, path) && (files.has(path) || isRevisionDependencyInput(path)
-        || matchesOwnerPrefix(path))) revisionFiles.add(path);
+      if (!Object.hasOwn(identity.overlay, path) && (files.has(path) || matchesOwnerPrefix(path))) revisionFiles.add(path);
     }
   }
   // A later commit served as base + its diff (source revision trees): ship the
@@ -320,7 +322,33 @@ export async function readSourceCaptureBuildInputs({ repoDir, component, descrip
 
 /** The identity a capture records and a selection compares. */
 export function sourceRevisionIdentity(descriptor) {
-  return { revision: descriptor.revision, overlayDigest: descriptor.overlayDigest ?? null, key: descriptor.key };
+  const revision = descriptor.commit?.revision ?? descriptor.revision;
+  const overlayDigest = descriptor.overlayDigest ?? null;
+  return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }) };
+}
+
+/** Resolve the target files while leaving the base descriptor available for archive and install lookup. */
+export function sourceRevisionTargetDescriptor(descriptor) {
+  if (!descriptor.commit) return descriptor;
+  const { commit, ...base } = descriptor;
+  const tree = { ...base.tree };
+  const blobs = { ...base.blobs };
+  const untracked = [...base.untracked];
+  for (const [path, entry] of Object.entries(commit.paths)) {
+    const commitBlob = `commit:${path}`;
+    const hasOverlay = Object.hasOwn(base.overlay, path);
+    if (entry) {
+      tree[path] = entry;
+      if (!hasOverlay) blobs[path] = blobs[commitBlob];
+    } else {
+      delete tree[path];
+      if (!hasOverlay) delete blobs[path];
+      // A file removed by the selected commit cannot survive as a host extra.
+      untracked.push(path);
+    }
+    delete blobs[commitBlob];
+  }
+  return { ...base, ...sourceRevisionIdentity(descriptor), tree, blobs, untracked };
 }
 
 async function writeRevisionEntry(target, mode, bytes) {
@@ -338,6 +366,7 @@ async function writeRevisionEntry(target, mode, bytes) {
  */
 export async function applySourceRevision({ captureDir, sourceDir, files, ownerDirs = [], restoreOwnerDirs = ownerDirs,
   descriptor, env = process.env, signal }) {
+  descriptor = sourceRevisionTargetDescriptor(descriptor);
   // Authored untracked paths (the controller's --exclude-standard list) are other lanes' uncommitted
   // work and never enter a revision capture, even under a package's shipped `files` dirs: only ignored
   // generated outputs may survive through that rule (untracked vault.json, 2026-11-16).

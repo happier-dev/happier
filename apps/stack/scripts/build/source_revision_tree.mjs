@@ -28,7 +28,7 @@ import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../r
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
 import { isManagedQaSourceStack, readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { deriveOverlayServerClients, deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { deriveOverlayServerClients, deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionIdentity, sourceRevisionKey, sourceRevisionTargetDescriptor, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 /**
  * Stacks that opt into authored execution use a shared revision tree and apply
@@ -734,6 +734,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   repoDir = resolve(repoDir);
   treeDir = resolve(treeDir);
   let descriptor = await readTreeDescriptor(descriptorPath);
+  const identity = sourceRevisionIdentity(descriptor);
   const staging = `${treeDir}.tmp-${randomUUID()}`;
   const prepareBase = async () => {
     // Decide again on direct-revision fallback, where only declared overlays remain.
@@ -759,17 +760,12 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
       // commit whose generation or import graph the requested revision repairs.
       if (!descriptor.commit || signal?.aborted) throw error;
       console.error(`[source-tree] base=${descriptor.revision} preparation failed; preparing requested revision=${descriptor.commit.revision} directly`);
-      const tree = { ...descriptor.tree };
-      for (const [path, entry] of Object.entries(descriptor.commit.paths)) {
-        if (entry) tree[path] = entry;
-        else delete tree[path];
-      }
       await rm(staging, { recursive: true, force: true });
-      descriptor = { ...descriptor, revision: descriptor.commit.revision, tree, commit: undefined };
+      descriptor = sourceRevisionTargetDescriptor(descriptor);
       base = await prepareBase();
     }
     await rm(join(staging, BASE_MARKER), { force: true });
-    await writeFile(join(staging, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir, revision: descriptor.commit?.revision ?? descriptor.revision }));
+    await writeFile(join(staging, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir, revision: identity.revision }));
     // The file changes from the base to the served commit, from Git objects.
     for (const [path, entry] of Object.entries(descriptor.commit?.paths ?? {})) {
       if (!entry) await rm(join(staging, path), { force: true, recursive: true });
@@ -808,13 +804,11 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   const supportFingerprint = await stageTreeNativeSupport({ treeDir, treesRoot,
     dependencyRootDir: revisionInstallDir(treesRoot, installIdentity), env, signal });
   await writeOwnFile(join(treeDir, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir,
-    revision: descriptor.commit?.revision ?? descriptor.revision, supportFingerprint }));
+    revision: identity.revision, supportFingerprint }));
   // A new base, or a Stack that moved to another base, can leave an unreferenced one.
   await sweepSourceRevisionBases({ treesRoot, repoDir, signal });
-  const revision = descriptor.commit?.revision ?? descriptor.revision;
-  return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, revision, base: descriptor.revision, installIdentity,
-    overlayDigest: descriptor.overlayDigest ?? null, supportFingerprint,
-    key: sourceRevisionKey({ revision, overlayDigest: descriptor.overlayDigest ?? null }) };
+  return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, ...identity, base: descriptor.revision,
+    installIdentity, supportFingerprint };
 }
 
 /** Restore write permission before deleting a tree (bases are kept read-only). */

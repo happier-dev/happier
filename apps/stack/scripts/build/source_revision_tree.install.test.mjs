@@ -14,8 +14,8 @@ import { adoptDependencyInstallation, inspectDependencyRefresh, resolveDependenc
 import { readSourceRevisionDescriptor, resolveSourceRevision } from './source_revision.mjs';
 import { captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs } from './build_source_runtime.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
-import { extractRevision, prepareRevisionInstall, REVISION_DEPENDENCIES_MISMATCH_CODE } from './source_revision_install.mjs';
-import { prepareSourceRevisionBase, resolveSourceTreeRevision, setSourceRevisionTreeWritable, writeSourceRevisionArchive } from './source_revision_tree.mjs';
+import { extractRevision, prepareRevisionInstall, resolveRevisionDependencyRoot, REVISION_DEPENDENCIES_MISMATCH_CODE } from './source_revision_install.mjs';
+import { prepareSourceRevisionBase, recordSourceTreeBases, resolveSourceTreeRevision, setSourceRevisionTreeWritable, writeSourceRevisionArchive } from './source_revision_tree.mjs';
 
 // A pnpm workspace with a committed lockfile. Its only external dependency is a
 // local directory, so real pnpm installs it with no registry.
@@ -371,6 +371,65 @@ test('a revision bundle capture generates with its revision\'s own installation 
     /: borrowed .*runtime .*node-abi=/);
   assert.equal(await readFile(join(head.outputDir, 'apps/server/generated/default-client/prisma-version'), 'utf8'), '7.0.0');
   assert.equal(head.manifest.dependencyRootDir, undefined, 'the checkout\'s installation serves a revision with its identity');
+});
+
+test('a full-tree descriptor lets a mirror install the selected workspace dependencies', async t => {
+  const { fixture, repoDir, env, pnpm, write, serverManifest } = await createPnpmRevisionFixture(t);
+  const treesRoot = fixture.path('mirror-trees');
+  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, outputDir: fixture.path('descriptor') });
+  const descriptor = await readSourceRevisionDescriptor(revision.descriptorPath);
+  const archivePath = fixture.path('revision.tar.gz');
+  await writeSourceRevisionArchive({ repoDir, revision: revision.base, outputPath: archivePath });
+  await write('apps/server/package.json', serverManifest('dep-two'));
+  pnpm(['install', '--offline', '--ignore-scripts']);
+  await rm(join(repoDir, '.git'), { recursive: true });
+
+  const root = await resolveRevisionDependencyRoot({ repoDir, descriptor, treesRoot,
+    env: { ...env, HAPPIER_STACK_SOURCE_MIRROR: '1' },
+    requestBaseArchive: async ({ revision: requested, path }) => {
+      assert.equal(requested, revision.base);
+      await cp(archivePath, path);
+    } });
+  assert.equal(loadFixtureDep(root), 'committed');
+  assert.equal(loadFixtureDep(repoDir), 'uncommitted');
+});
+
+test('a base-plus-commit descriptor captures the requested web sources and revision', async t => {
+  const { fixture, repoDir, env, write } = await createPnpmRevisionFixture(t);
+  const git = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+  const commit = async message => {
+    await git('add', '-A');
+    await git('commit', '--quiet', '-m', message);
+    return (await git('rev-parse', 'HEAD')).stdout.trim();
+  };
+  const entry = 'apps/ui/sources/app/_layout.tsx';
+  const retired = 'apps/ui/sources/app/retired.tsx';
+  const added = 'apps/ui/sources/app/added.tsx';
+  await write(entry, 'export const screen = "base";');
+  await write(retired, 'export const retired = true;');
+  const base = await commit('UI base');
+  const treesRoot = fixture.path('trees');
+  await recordSourceTreeBases({ treesRoot, bases: [base] });
+  await write(entry, 'export const screen = "requested";');
+  await rm(join(repoDir, retired));
+  await write(added, 'export const added = true;');
+  const requested = await commit('UI target');
+  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: requested, outputDir: fixture.path('descriptor') });
+  assert.equal(revision.base, base);
+  assert.equal(revision.commitPaths, 3);
+
+  // The host's mirror still holds the base UI. Isolate capture from dependency
+  // resolution using the already installed workspace shared by both revisions.
+  await write(entry, 'export const screen = "base";');
+  await write(retired, 'export const retired = true;');
+  await rm(join(repoDir, added));
+  const web = await captureSourceWebBuildInputs({ repoDir, outputDir: fixture.path('web'),
+    env, revision, dependencyRootDir: repoDir });
+  assert.equal(web.revision.revision, requested);
+  assert.equal(web.revision.key, revision.key);
+  assert.equal(await readFile(join(web.repoDir, entry), 'utf8'), 'export const screen = "requested";');
+  assert.equal(await readFile(join(web.repoDir, added), 'utf8'), 'export const added = true;');
+  await assert.rejects(readFile(join(web.repoDir, retired)), { code: 'ENOENT' });
 });
 
 test('a mirror captures runtime and web inputs with the revision installation obtained from the controller', async t => {
