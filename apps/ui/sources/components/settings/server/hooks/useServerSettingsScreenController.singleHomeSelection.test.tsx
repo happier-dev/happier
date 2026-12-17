@@ -41,6 +41,38 @@ afterEach(standardCleanup);
 afterAll(() => vi.unstubAllEnvs());
 
 describe('useServerSettingsScreenController single-Home selection', () => {
+    it('projects a stale legacy group target without writing Home selection when Settings opens', async () => {
+        const home = await harness.addHome({ name: 'A', serverUrl: 'https://a.example.test', accountId: null });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { loadHomeViewState, getServerProfileById, subscribeHomeViewState } = await import('@/sync/domains/server/serverProfiles');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { useServerSettingsScreenController } = await import('./useServerSettingsScreenController');
+        const profile = getServerProfileById(home);
+        if (!profile) throw new Error('Expected the saved Home');
+        expect(loadHomeViewState()).toBeNull();
+        storage.getState().applySettingsLocal({
+            serverSelectionActiveTargetKind: 'group',
+            serverSelectionActiveTargetId: 'removed-group',
+        });
+
+        let writes = 0;
+        const stop = subscribeHomeViewState(() => { writes += 1; });
+        try {
+            const hook = await renderHook(() => useServerSettingsScreenController(), {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
+            });
+            expect(hook.getCurrent().activeGroupId).toBeNull();
+            expect(hook.getCurrent().activeServerId).toBe(home);
+            expect(writes).toBe(0);
+            expect(loadHomeViewState()).toBeNull();
+            await act(async () => { await hook.getCurrent().onSwitchServer(profile, 'device'); });
+            expect(writes).toBe(1);
+            expect(loadHomeViewState()).toMatchObject({ activeTargetKind: 'server', activeTargetId: home });
+        } finally {
+            stop();
+        }
+    });
+
     it.each([true, false])('selecting a Home leaves group mode through the canonical HomeView owner (signed in: %s)', async (signedIn) => {
         const accountId = signedIn ? 'owner' : null;
         const a = await harness.addHome({ name: 'A', serverUrl: 'https://a.example.test', accountId });

@@ -22,7 +22,6 @@ import {
     listServerProfileScopeIds,
     normalizeServerSelectionSettingsForProfileScopeIds,
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
-import { isAllHomesSelectionTargetId } from '@/sync/domains/server/selection/allHomesSelectionTarget';
 import { resolveActiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
 import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serverSelectionTypes';
 import { useShallow } from 'zustand/react/shallow';
@@ -269,38 +268,6 @@ export function useServerSettingsScreenController(): ServerSettingsController {
             : '';
         return value.length > 0 ? value : null;
     }, [activeServerSnapshot.activeLocalRelayUrl]);
-
-    React.useEffect(() => {
-        const normalizedStored = normalizeStoredServerSelectionGroups(serverSelectionScopeSettings.serverSelectionGroups);
-        const rawComparable = Array.isArray(serverSelectionGroups) ? serverSelectionGroups : [];
-        if (JSON.stringify(normalizedStored) !== JSON.stringify(rawComparable)) {
-            void setHomeViewSelectionSettings((current) => ({
-                ...current,
-                serverSelectionGroups: normalizeServerSelectionGroupsForSettings(normalizedStored),
-            }), { targetScope: routineSelectionScope });
-            return;
-        }
-        const kind = serverSelectionActiveTargetKind === 'server' || serverSelectionActiveTargetKind === 'group'
-            ? serverSelectionActiveTargetKind
-            : null;
-        const id = String(serverSelectionActiveTargetId ?? '').trim();
-        // "All Homes" is a virtual selection, never a stored group: it is not a stale target.
-        if (kind === 'group' && id && !isAllHomesSelectionTargetId(id) && !normalizedStored.some((profile) => profile.id === id)) {
-            void setHomeViewSelectionSettings((current) => ({
-                ...current,
-                serverSelectionActiveTargetKind: activeServerIdValue ? 'server' : null,
-                serverSelectionActiveTargetId: activeServerIdValue || null,
-            }), { targetScope: routineSelectionScope });
-        }
-    }, [
-        activeServerIdValue,
-        serverSelectionActiveTargetId,
-        serverSelectionActiveTargetKind,
-        serverSelectionGroups,
-        serverSelectionScopeSettings.serverSelectionGroups,
-        setHomeViewSelectionSettings,
-        routineSelectionScope,
-    ]);
 
     const activeMultiServerProfileId = React.useMemo(() => {
         const target = resolvedActiveSelection.activeTarget;
