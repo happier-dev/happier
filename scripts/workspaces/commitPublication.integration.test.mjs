@@ -1890,7 +1890,7 @@ test('publication with superseded gate code returns a replay status before judgi
   assert.equal(git('rev-parse', 'refs/heads/v0.3'), base);
 });
 
-test('publication waiting for its lock detects a gate replacement before publishing', async t => {
+test('publication waiting for its lock detects a gate replacement before publishing', t => {
   const gatePath = 'scripts/workspaces/commitGate.mjs';
   const { repo, base, git, commit } = fixture(t, { [gatePath]: readFileSync(gate) });
   const candidate = commit('additional.txt', 'queued candidate\n');
@@ -1898,14 +1898,22 @@ test('publication waiting for its lock detects a gate replacement before publish
   const newer = commit(gatePath, '// published replacement gate\n');
   git('update-ref', 'refs/heads/v0.3', base);
 
-  const result = await finalizeFrozenCommit({
-    repo, candidate, ref: 'refs/heads/v0.3',
-  }, undefined, async (_, publish) => {
-    git('update-ref', 'refs/heads/v0.3', newer, base);
-    return await publish();
-  });
-  assert.equal(result.gate?.verdict, 'incomplete', JSON.stringify(result));
-  assert.equal(result.gate?.check, 'publication tooling');
+  // The legacy publisher compares its loaded functions to Git. Run it in
+  // native Node because the suite's TypeScript loader rewrites dynamic imports.
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { execFileSync } from 'node:child_process';
+    import { finalizeFrozenCommit } from ${JSON.stringify(new URL('./commitGate.mjs', import.meta.url).href)};
+    const [, candidate, newer, base] = process.argv;
+    const ref = 'refs/heads/v0.3';
+    const result = await finalizeFrozenCommit({ repo: process.cwd(), candidate, ref }, undefined, async (_, publish) => {
+      execFileSync('git', ['update-ref', ref, newer, base]);
+      return await publish();
+    });
+    assert.equal(result.gate?.verdict, 'incomplete', JSON.stringify(result));
+    assert.equal(result.gate?.reason?.code, 'stale_publication_tooling');
+    assert.equal(result.gate.reason.head, newer);
+  `, candidate, newer, base], { cwd: repo });
   assert.equal(git('rev-parse', 'refs/heads/v0.3'), newer);
 });
 
