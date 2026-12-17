@@ -5103,6 +5103,9 @@ describe('managed Machine detail', () => {
                     .map(node => ({ id: node.props.testID, code: node.props.diagnosticCode })) })).toEqual([{ homeId, machineId: machine.enrolledMachineId }]);
             });
             expect(applies).toEqual([]);
+            // The pressed row stays and carries its own progress while the plan is read.
+            const retryButton = () => screen.tree.findAllByType(RoundButton).filter(node => node.props.testID === 'managed-machine.setup-retry');
+            expect(retryButton().map(node => node.props.loading)).toEqual([true]);
             if (outcome === 'retired') { await screen.unmount(); unmounted = true; }
             releasePlan.resolve();
             await flushHookEffects({ cycles: 30 });
@@ -5112,6 +5115,9 @@ describe('managed Machine detail', () => {
                     expect(applies).toEqual([expected]);
                     expect(screen.findByTestId('managed-machine.approval')).not.toBeNull();
                 });
+                // Setup still waits on the person: nothing is running, and a second request is not offered.
+                expect(retryButton().map(node => ({ loading: node.props.loading, disabled: node.props.disabled })))
+                    .toEqual([{ loading: false, disabled: true }]);
                 await act(async () => retry());
                 expect(applies).toEqual([expected]);
                 expect(plans).toEqual([{ homeId, machineId: machine.enrolledMachineId },

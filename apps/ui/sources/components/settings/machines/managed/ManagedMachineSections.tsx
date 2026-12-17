@@ -339,8 +339,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // (requireManagedCreationAccessInTx); power, resize, Archive and moves stay with Manage.
     const canDelete = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
         && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
-    const canRecoverCreation = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined && machine.creationState === 'active'
-        && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
+    const canPresentCreationRecovery = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
+        && machine.creationState === 'active' && (canManage || creatorScoped);
+    const canRecoverCreation = canPresentCreationRecovery && pending === null && !approval.approvalPending;
     const destinationVisible = useDestinationVisibility();
     const runtimeActive = React.useSyncExternalStore(subscribeToRuntimeActiveChange, isRuntimeActive, isRuntimeActive);
     const observeCreator = creatorScoped && destinationVisible && runtimeActive;
@@ -811,11 +812,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         onReset: resetPolicy };
     const keepChannel = useLiveValueChannel(keep);
     const installationOperation = currentManagedCreationOperation(machine, operation);
-    const setupRecovery = canRecoverCreation && machine.enrolledMachineId ? {
+    // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
+    const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
+        : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
+    const setupRecovery = canPresentCreationRecovery && machine.enrolledMachineId ? {
+        pending: setupActionPending, disabled: !canRecoverCreation,
         ...(machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
             homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
-        ...(canMutate ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
+        ...(canManage ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
             { ...target, expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.skipSetup' }) } : {}),
     } : undefined;
     const installationPrompt = readManagedInstallationPrompt(installationOperation);

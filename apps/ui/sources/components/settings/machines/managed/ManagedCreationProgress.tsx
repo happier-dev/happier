@@ -39,7 +39,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
     /** D53: Setup recovers on this same enrolled machine. */
-    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void }>;
+    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean }>;
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
@@ -96,6 +96,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const setup = managedCreationSetup(machine, operation);
     const retrySetup = setup?.recoveryActions.includes('retrySetup') ? props.setupRecovery?.retry : undefined;
     const skipSetup = setup?.recoveryActions.includes('continueWithoutSetup') ? props.setupRecovery?.skip : undefined;
+    const { pending: setupActionPending, disabled: setupActionsDisabled } = props.setupRecovery ?? {};
     // A local machine runs on its controller and never bills; "may bill" would contradict its receipt.
     const mayBill = resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: props.provider ?? null }).kind !== 'local';
     // Native identity is for finding a resource Happier may have lost; a healthy one is already named by its size and image.
@@ -184,9 +185,11 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                 testID="managed-machine.setup" accessoryLayout="adaptive"
                 rightElement={retrySetup || skipSetup ? <View style={setupActions}>
                     {skipSetup ? <RoundButton title={t('managedMachines.creation.skipSetup')} display="inverted" size="small"
-                        testID="managed-machine.setup-skip" onPress={skipSetup} /> : null}
+                        testID="managed-machine.setup-skip" onPress={skipSetup}
+                        loading={setupActionPending === 'skip'} disabled={setupActionsDisabled === true && setupActionPending !== 'skip'} /> : null}
                     {retrySetup ? <RoundButton title={t('managedMachines.creation.retrySetup')} display="secondary" size="small"
-                        testID="managed-machine.setup-retry" onPress={retrySetup} /> : null}
+                        testID="managed-machine.setup-retry" onPress={retrySetup}
+                        loading={setupActionPending === 'retry'} disabled={setupActionsDisabled === true && setupActionPending !== 'retry'} /> : null}
                 </View> : undefined} />
         </ItemGroup> : null}
         {operationCard ? <ItemGroup>
