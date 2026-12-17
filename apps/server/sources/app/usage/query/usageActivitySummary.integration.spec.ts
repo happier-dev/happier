@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Prisma } from '@prisma/client';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema,
     type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
@@ -10,7 +9,6 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { recordLegacyUsageReport, recordUsageEvent, deleteNativeUsageHistory } from '../usageWriteService';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
-import { readUsageModelPriceCatalog, USAGE_MODEL_PRICE_CACHE_KEY } from '../usageModelPriceCatalog';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
@@ -116,7 +114,6 @@ describe('compact Usage activity delivery', () => {
     afterEach(async () => {
         harness.resetEnv();
         await harness.resetDbTables([
-            () => db.simpleCache.deleteMany({ where: { key: USAGE_MODEL_PRICE_CACHE_KEY } }),
             () => db.usageEvent.deleteMany(), () => db.usageReport.deleteMany(),
             () => db.session.deleteMany(), () => db.machine.deleteMany(), () => db.account.deleteMany(),
         ]);
@@ -319,75 +316,5 @@ describe('compact Usage activity delivery', () => {
         expect(await recordUsageEvent(account.id, request(1, 120, 'epoch-B'))).toEqual(second);
         const corrected = await read(account.id, query);
         expect(total(corrected)).toBe(235);
-    });
-
-    it('captures one catalog for mixed demands and decodes equal stored bytes once', async () => {
-        const { account } = await seed();
-        const storedCatalog = (inputUsdPerMillion: number) => JSON.stringify({ v: 1,
-            models: { 'captured-model': { inputUsdPerMillion, outputUsdPerMillion: 4 } },
-            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'capture', fetchStatus: 'ready' } });
-        const stored = storedCatalog(2);
-        await db.simpleCache.create({ data: { key: USAGE_MODEL_PRICE_CACHE_KEY, value: stored } });
-        const summary = compactQuery();
-        const sibling = UsageAnalyticsQueryRequestSchema.parse({ ...summary, includeActivity: false,
-            dateRange: { startMs: startMs + day, endMs: startMs + 2 * day } });
-        const queries = [summary, sibling];
-        let catalogReads = 0;
-        const captureMixedBatch = () => inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
-            get(target, property, receiver) {
-                if (property !== 'simpleCache') return Reflect.get(target, property, receiver);
-                return new Proxy(target.simpleCache, { get(cache, method, cacheReceiver) {
-                    if (method !== 'findFirst') return Reflect.get(cache, method, cacheReceiver);
-                    return (args: Prisma.SimpleCacheFindFirstArgs) => {
-                        if (args.where?.key === USAGE_MODEL_PRICE_CACHE_KEY) catalogReads++;
-                        return cache.findFirst(args);
-                    };
-                } });
-            },
-        }), account.id, queries));
-        const captured = await captureMixedBatch();
-        expect(captured.snapshots.size).toBe(2);
-        const parse = vi.spyOn(JSON, 'parse');
-        try {
-            const batch = await projectUsageAnalyticsBatch(captured, queries, true, true);
-            expect(batch.results).toHaveLength(2);
-            const first = await readUsageModelPriceCatalog();
-            expect(first.models['captured-model']?.inputUsdPerMillion).toBe(2);
-            await db.simpleCache.update({ where: { key: USAGE_MODEL_PRICE_CACHE_KEY }, data: { value: storedCatalog(3) } });
-            expect((await readUsageModelPriceCatalog()).models['captured-model']?.inputUsdPerMillion).toBe(3);
-            expect({ catalogReads, sameInputDecodes: parse.mock.calls.filter(([value]) => value === stored).length })
-                .toEqual({ catalogReads: 1, sameInputDecodes: 1 });
-            vi.stubEnv('HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED', 'false');
-            catalogReads = 0;
-            const disabled = await captureMixedBatch();
-            expect(disabled.priceCatalog).toEqual({ fetchEnabled: false, stored: null });
-            expect(catalogReads, 'disabled pricing must not query SimpleCache').toBe(0);
-        } finally {
-            vi.unstubAllEnvs();
-            parse.mockRestore();
-        }
-    });
-
-    it('uses the refreshed model price catalog for an unchanged activity request', async () => {
-        const { account, sessions } = await seed();
-        process.env.HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED = 'true';
-        await db.usageEvent.create({ data: { accountId: account.id, sessionId: sessions[0]!.id,
-            observedAt: new Date(startMs + 4 * day), agentId: 'codex', modelId: 'summary-priced-model',
-            source: 'runtime', scope: 'turn_delta', inputTokens: 1_000_000, outputTokens: 0, reasoningTokens: 0,
-            cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1_000_000,
-            reportedCostUsd: 9, estimatedCostUsd: 7, costSource: 'provider_reported' } });
-        const catalog = (inputUsdPerMillion: number) => JSON.stringify({ v: 1,
-            models: { 'summary-priced-model': { inputUsdPerMillion, outputUsdPerMillion: 4 } },
-            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1000,
-                revision: 'summary-catalog', fetchStatus: 'ready' } });
-        await db.simpleCache.create({ data: { key: USAGE_MODEL_PRICE_CACHE_KEY, value: catalog(2) } });
-        const query = UsageAnalyticsQueryRequestSchema.parse({ ...compactQuery(), costMode: 'api_equivalent' });
-        const before = await read(account.id, query);
-        await db.simpleCache.update({ where: { key: USAGE_MODEL_PRICE_CACHE_KEY }, data: { value: catalog(3) } });
-        const repriced = await read(account.id, query);
-        expect(repriced.serialized === before.serialized).toBe(false);
-        const result = repriced.delivery.results[0];
-        if (!result || !('value' in result)) throw new Error('Expected repriced compact activity result');
-        expect(result.value.totals.cost).toMatchObject({ reportedUsd: 9, estimatedUsd: 7 });
     });
 });

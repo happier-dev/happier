@@ -33,9 +33,10 @@ export async function compareAndSetSimpleCache(
     key: string,
     expectedValue: string | null,
     nextValue: string,
+    expectedUpdatedAt?: Date,
 ): Promise<boolean> {
     try {
-        return await inTx((tx) => compareAndSetSimpleCacheInTx(tx, key, expectedValue, nextValue));
+        return await inTx((tx) => compareAndSetSimpleCacheInTx(tx, key, expectedValue, nextValue, expectedUpdatedAt));
     } catch (error) {
         if (expectedValue === null && isPrismaErrorCode(error, "P2002")) return false;
         throw error;
@@ -48,6 +49,7 @@ export async function compareAndSetSimpleCacheInTx(
     key: string,
     expectedValue: string | null,
     nextValue: string,
+    expectedUpdatedAt?: Date,
 ): Promise<boolean> {
     if (expectedValue === null) {
         const existing = await tx.simpleCache.findUnique({ where: { key }, select: { key: true } });
@@ -55,9 +57,11 @@ export async function compareAndSetSimpleCacheInTx(
         await tx.simpleCache.create({ data: { key, value: nextValue }, select: { key: true } });
         return true;
     }
+    // Version readers need each committed update to advance even within a clock tick.
+    const updatedAt = expectedUpdatedAt && new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1));
     const updated = await tx.simpleCache.updateMany({
-        where: { key, value: expectedValue },
-        data: { value: nextValue },
+        where: { key, value: expectedValue, ...(expectedUpdatedAt && { updatedAt: expectedUpdatedAt }) },
+        data: { value: nextValue, ...(updatedAt && { updatedAt }) },
     });
     return updated.count === 1;
 }
