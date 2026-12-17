@@ -123,6 +123,19 @@ async function runVitestConfig(createVitest, root, config, files, results, repla
   }
 }
 
+async function prepareCliTests(worktree, root, files) {
+  const tooling = join(worktree, 'apps/stack/scripts/utils/dev_targets');
+  const { resolveRemoteCommandPolicy } = await import(pathToFileURL(join(tooling, 'remote_commands.mjs')).href);
+  const { requiredTools } = resolveRemoteCommandPolicy(['vitest', 'run', ...files], { repoRoot: worktree, cwd: root });
+  if (!requiredTools) return;
+  const { prepareRemoteValidationWorkspace, sourceTestNativeScope } =
+    await import(pathToFileURL(join(tooling, 'remote_validation_workspace.mjs')).href);
+  await prepareRemoteValidationWorkspace({
+    repoDir: worktree, componentRelativeDir: 'apps/cli', validationKind: 'source-test', focusedTest: true,
+    requiredTools, preparationScope: sourceTestNativeScope?.('apps/cli', files, root),
+  });
+}
+
 async function runFocusedVitest(root, files, configs) {
   const require = createRequire(join(root, 'package.json'));
   const { createVitest } = await import(pathToFileURL(require.resolve('vitest/node')).href);
@@ -242,9 +255,16 @@ async function runFiles(worktree, dirs, files, tree) {
       rows.push({ file, status: unavailable ? 'unavailable' : 'fail', detail });
     }
   }
+  let cliPreparation;
   for (const { root, configs, files, indices } of vitestBatches.values()) {
     let results;
     try {
+      if (root === join(worktree, 'apps/cli')) {
+        // All CLI projects consume the same native outputs. Include every selected target.
+        cliPreparation ??= prepareCliTests(worktree, root, [...vitestBatches.values()]
+          .filter(batch => batch.root === root).flatMap(batch => batch.files.map(file => join(worktree, file))));
+        await cliPreparation;
+      }
       results = await runFocusedVitest(root, files.map(file => join(worktree, file)), configs);
     } catch (error) {
       results = files.map(() => ({ status: 'unavailable', detail: diagnostic(error) }));

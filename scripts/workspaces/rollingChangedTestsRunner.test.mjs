@@ -210,4 +210,13 @@ test('rejects on the first run only', async () => {
   assert.equal(await readFile(join(worktree, 'apps/cli/failed-setup-count.txt'), 'utf8'), 'x', 'failed project setup applies to every file');
   const starts = (await readFile(join(worktree, 'apps/cli/selected-setup-count.txt'), 'utf8')).trim().split('\n').length;
   assert.equal(starts, 1, 'compatible files should start the owning Vitest project once');
+
+  // The same passing files need the checked CLI's native setup once it declares the tool.
+  // This fixture deliberately lacks the setup module, so neither file may be reported green.
+  await writeFile(join(worktree, 'apps/cli/package.json'), JSON.stringify({
+    ...JSON.parse(treeFiles['apps/cli/package.json']), happierSourceTestTools: ['go'],
+  }));
+  const blocked = runFixture(checkout, worktree, [files[0], files[3]]);
+  assert.deepEqual(blocked.report.rows.map(row => row.status), ['unavailable', 'unavailable'], blocked.output);
+  for (const row of blocked.report.rows) assert.match(row.detail, /native process custody preparation/iu);
 });
