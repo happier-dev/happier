@@ -3549,7 +3549,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           ...(pageTargetKey === undefined ? {} : { pageTargetKey }),
           store: multipleStore, eligibleKeys: navigationKeys });
       } } : {}) },
-    scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? viewportScrollRequest },
+    // A page scrolls around its list and keeps its own place. This view's saved offset is the list's own, so asking for
+    // it on entering a view would pull the page back to the list's start.
+    scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? (pageScroll ? null : viewportScrollRequest) },
     ...(pageSections && palette !== null ? {
       sectionHeaderTitleRole: sheetTable ? 'group' as const : 'section' as const,
       sectionHeaderStyle: {

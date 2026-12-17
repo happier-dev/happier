@@ -6851,6 +6851,31 @@ describe('page list windowing', () => {
   const mountedRows = (view: ReturnType<typeof mount>) => [...view.container.querySelectorAll('[data-testid^="row:"]')]
     .filter((node) => node.getAttribute('data-testid')!.split(':').length === 2).length;
 
+  it.each([
+    ['nobody scrolled stays at its top', 0],
+    ['someone scrolled is not sent back to the start of its list', 2_000],
+  ])('a page %s when its table recomposes into a phone list', async (_name, reading) => {
+    const tracker = pageTracker(844);
+    // The page's own header stands above the list.
+    const listTop = 143;
+    const page = { ...tracker, measureSpan: async () => ({ top: listTop }) };
+    const view = mount({ presentation: 'table', detail: 'none', grouping: bandsOf(200), scroll: 'page-virtualized', scrollTracker: page,
+      items: rowsOf(200) });
+    try {
+      view.measure(1440, 844);
+      await act(async () => {});
+      if (reading > 0) await act(async () => { tracker.scrollToOffset(reading); });
+      // The page picks the phone's list view itself, so the Collection enters a view it hasn't shown before.
+      view.measure(390, 844);
+      await view.update({ presentation: 'list' });
+      await act(async () => {});
+      if (reading === 0) expect(page.getWindow()!.top).toBe(0);
+      else expect(page.getWindow()!.top).toBeGreaterThan(listTop);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it.each<Shape>(['phone list', 'desktop table', 'grouped page sections', 'one sheet of bands'])(
     'mounts only the rows near the page window, however long the %s (page scroll)',
     async (shape) => {
