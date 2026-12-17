@@ -246,7 +246,11 @@ describe('WorkspaceSyncController', () => {
     } finally { await controller.shutdown(); await rm(fixture, { recursive: true, force: true }); }
   });
 
-  it.each(['setup', 'stage-and-cleanup', 'applied-and-cleanup'] as const)('settles registered conflict Apply when %s fails', async failure => {
+  it.each([
+    'setup', 'stage-and-cleanup', 'applied-and-cleanup', 'applied-and-capture-cleanup', 'stage-and-capture-cleanup',
+  ] as const)('settles registered conflict Apply when %s fails', async failure => {
+    const captureCleanupFails = failure === 'applied-and-capture-cleanup' || failure === 'stage-and-capture-cleanup';
+    const applySucceeds = failure === 'applied-and-cleanup' || failure === 'applied-and-capture-cleanup';
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-apply-stage-'));
     const sourceRoot = join(fixture, 'source');
     const targetRoot = join(fixture, 'target');
@@ -278,6 +282,9 @@ describe('WorkspaceSyncController', () => {
         const exported = await authority.prepareConflictResolutionExport(request);
         return {
           requestPayload: async ({ transferId, destinationPath }) => {
+            if (failure === 'stage-and-capture-cleanup') {
+              throw Object.assign(new Error('Source Machine is offline'), { code: 'peer_unavailable' });
+            }
             const payload = transferId === request.operationId
               ? exported.payloadSource
               : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: {} });
@@ -331,8 +338,9 @@ describe('WorkspaceSyncController', () => {
     const warn = vi.spyOn(logger, 'warnLocalFile');
     const remove = fileSystem.rm;
     const removeStage = vi.spyOn(fileSystem, 'rm').mockImplementation(async (file, options) => {
-      if (failure !== 'setup' && String(file).startsWith(join(materialDirectory, 'stage-'))) {
-        throw Object.assign(new Error('Stage directory is busy'), { code: 'EBUSY' });
+      const failingDirectoryPrefix = captureCleanupFails ? 'capture-' : 'stage-';
+      if (failure !== 'setup' && String(file).startsWith(join(materialDirectory, failingDirectoryPrefix))) {
+        throw Object.assign(new Error('Resolution material directory is busy'), { code: 'EBUSY' });
       }
       await remove(file, options);
     });
@@ -345,12 +353,14 @@ describe('WorkspaceSyncController', () => {
       });
       const endpoint = failure === 'setup'
         ? { status: 'failed', errorCode: 'conflict_stage_prepare_failed' }
-        : { status: failure === 'applied-and-cleanup' ? 'applied' : 'offline' };
-      await expect(readFile(targetPath, 'utf8')).resolves.toBe(failure === 'applied-and-cleanup' ? 'source' : 'target');
+        : { status: applySucceeds ? 'applied' : 'offline' };
+      await expect(readFile(targetPath, 'utf8')).resolves.toBe(applySucceeds ? 'source' : 'target');
       expect(reply).toMatchObject({ endpoints: [{ workspaceRefId: 'b', ...endpoint }] });
       if (failure !== 'setup') {
         expect(warn).toHaveBeenCalledWith('[Workspace Sync] Conflict material cleanup failed', expect.objectContaining({
-          operationId: expect.any(String), failureCause: expect.objectContaining({ errorCode: 'EBUSY' }),
+          operationId: captureCleanupFails ? 'approved-stage' : expect.any(String),
+          resource: captureCleanupFails ? 'capture' : 'stage',
+          failureCause: expect.objectContaining({ errorCode: 'EBUSY' }),
         }));
       }
     } finally {

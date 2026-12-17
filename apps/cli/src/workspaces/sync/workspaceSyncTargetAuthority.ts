@@ -6,6 +6,7 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { logger } from '@/ui/logger';
+import { reportConflictMaterialCleanup } from './workspaceSyncConflictMaterialCleanup';
 import { isWorkspaceSyncRpcErrorCode } from '@/api/machine/workspaceSyncRpcErrors';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } from './workspaceSyncExecutionNamespace';
@@ -560,14 +561,6 @@ function typeConflictStageFailure(error: unknown, step: ConflictStageStep, opera
     ? { phase: `workspace_sync.target.conflict_stage.${step}`, errorClass: 'UnknownThrownValue', errorCode: code, httpStatus: null }
     : { ...projected, errorCode: code };
   return Object.assign(new Error(`Reviewed workspace conflict staging failed during ${step}`), { code, failureCause });
-}
-
-function reportConflictMaterialCleanup(error: unknown, operationId: string, resource: 'stage' | 'export'): void {
-  try {
-    logger.warnLocalFile('[Workspace Sync] Conflict material cleanup failed', {
-      operationId, resource, failureCause: projectActionFailureCauseV1(error, undefined, { allowUnknownErrorCode: true }),
-    });
-  } catch { /* Diagnostics cannot replace the settled outcome. */ }
 }
 
 function authorityError(code: string, message: string, workspaceSyncIngressRefusal?:

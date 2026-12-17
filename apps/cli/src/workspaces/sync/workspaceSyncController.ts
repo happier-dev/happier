@@ -30,6 +30,7 @@ import { createParkWatch } from '@/daemon/lifecycle/parkWatch';
 import type { WorkspaceSyncStatusWatchRequestV1, WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { computeManagedConnectionBackoffMs, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { logger } from '@/ui/logger';
+import { reportConflictMaterialCleanup } from './workspaceSyncConflictMaterialCleanup';
 
 export type WorkspaceSyncResolvedRef = Readonly<{
   serverId?: string;
@@ -2486,16 +2487,22 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       });
       return finish();
     } finally {
-      try {
-        for (const plan of [...stagedAlternatives, ...staged]) {
-          if (!plan.applyStarted) await this.discardStagedConflictResolutionAtTarget?.({ ...plan.common, signal: undefined });
+      for (const plan of [...stagedAlternatives, ...staged]) {
+        if (plan.applyStarted) continue;
+        try {
+          await this.discardStagedConflictResolutionAtTarget?.({ ...plan.common, signal: undefined });
+        } catch (error) {
+          reportConflictMaterialCleanup(error, plan.common.operationId, 'stage');
         }
-      } finally {
-        for (const [sourceWorkspaceRefId, sourceMachineId] of captureSources) {
+      }
+      for (const [sourceWorkspaceRefId, sourceMachineId] of captureSources) {
+        try {
           await this.releaseConflictResolutionCaptureAtSource?.({
             actionReceiptId, actionInput, operationId: actionReceiptId,
             sourceMachineId, sourceWorkspaceRefId,
           });
+        } catch (error) {
+          reportConflictMaterialCleanup(error, actionReceiptId, 'capture');
         }
       }
     }
