@@ -4096,7 +4096,9 @@ async function settleTerminalRefusalCustody(input: Readonly<{
     endpoint: shell.endpoint,
     content: { text: nonAdmission.reason === 'unsupportedContent'
       ? 'This target does not support this message’s content or attachments. The message was not delivered.'
-      : 'This message could not be admitted.' },
+      : nonAdmission.reason === 'targetUnavailable'
+        ? 'Your trusted Machine needs to be online to continue. Bring it online and reopen the session in Happier, then send your message again.'
+        : 'This message could not be admitted.' },
     deliveryKey: 'ingress-refusal:' + obligation.value.id,
     replyContext: { replyToMessageId: shell.message.id },
     linkPreviewPolicy: 'suppress',
@@ -4917,6 +4919,16 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         knownNoEffectCleanup: true,
       });
       return retryOutcome;
+    }
+    if (result?.status === 'rejected' && result.code === 'owner_metadata_unavailable') {
+      const terminal = await settleIngressEffectTerminal({
+        context: input.context,
+        authority,
+        obligation,
+        disposition: 'rejected',
+        nonAdmission: { reason: 'targetUnavailable', senderFeedbackEligible: true },
+      });
+      return settleTerminalRefusalCustody({ context: input.context, obligation: terminal });
     }
     if (result === null || result.status === 'rejected') {
       const canCarry = ingress.kind === 'fullText' && fullText.endpoint.kind === 'thread'
