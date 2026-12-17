@@ -231,7 +231,7 @@ it('reports the typed refusal of a protected provider identity write to the runn
   expect(patch).not.toHaveBeenCalled();
 });
 
-it('seals the admitted Provider binding at a protected reopen and protected runtime facts only for the admitted guest Session', async () => {
+it.each(['guest', 'owner'] as const)('seals protected reopen metadata in one read and write as the Machine %s', async requester => {
   const sessionId = 'project-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
   const machine = nacl.box.keyPair();
@@ -250,11 +250,13 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   }) };
   let row: ReturnType<typeof createSessionRecordFixture> | undefined;
   let retireRequesterOnSessionRead: (() => Promise<void>) | undefined;
+  let ownerSessionReads = 0;
   const fixture = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0],
     'codex', true, undefined, undefined, {
       requesterCredentials: credentials,
-      machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+      machineAccess: requester === 'guest' ? { custodianAccountId: 'custodian', role: 'use' }
+        : { custodianAccountId: 'requester', role: 'manage', admitted: true },
       freshRequesterCustody: true,
       homeServerIdentityId: 'srv_open_attestation',
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_open_attestation' }),
@@ -265,6 +267,7 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
         if (row && path === `/v2/sessions/${sessionId}`) {
+          ownerSessionReads += 1;
           await retireRequesterOnSessionRead?.();
           return { status: 200, data: { session: { ...row } } };
         }
@@ -272,7 +275,7 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
       },
     });
   const { tracked, runner, retainedAgent } = fixture;
-  expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(false);
+  expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(requester === 'owner');
   const authorityPath = join(fixture.f.directory, 'owner-publication-authority.json');
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
   tracked.hostedSession = hostedSessionFixture();
@@ -322,7 +325,14 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     machineId: 'reported-machine',
     sessionWorkspaceLocationV1: { v: 1, machineId: 'reported-machine', agentPath: '/moved/checkout', machinePath: '/moved/checkout' },
     permissionMode: 'yolo', permissionModeUpdatedAt: 99, sessionLogPath: '/reported-log-path' });
-  expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true, result: { status: 'recorded' } });
+  const initialVersion = row.metadataVersion;
+  const openedRuntimeDescriptor = { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' as const } };
+  expect(await fixture.dispatch({
+    ...opening, requestId: 'native-open',
+    ...(requester === 'owner' ? { openedRuntimeDescriptor,
+      request: { kind: 'resume' as const, sessionId, cwd: fixture.cwd, providerSessionId: 'native-open' },
+      providerSessionId: 'native-open' } : {}),
+  })).toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(JSON.stringify(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })))
     .toContain('reopen-endpoint');
   expect(JSON.stringify(decryptStoredSessionPayload({
@@ -339,6 +349,11 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   expect(JSON.stringify(started)).not.toContain('reported-machine');
   expect(JSON.stringify(started)).not.toContain('reported-log-path');
   expect(JSON.stringify(started)).not.toContain('yolo');
+  if (requester === 'owner') {
+    expect({ reads: ownerSessionReads, writes: row.metadataVersion - initialVersion }).toEqual({ reads: 1, writes: 1 });
+    expect(started?.nativeSession?.runtimeDescriptorV1).toMatchObject(openedRuntimeDescriptor);
+    return;
+  }
   // A shared person reopening a Session they don't own has no owner metadata to seal; the Open still records.
   const ownerVersion = row.metadataVersion;
   const { ownerMetadata: ownerLeaf, ...sharedProjection } = row;

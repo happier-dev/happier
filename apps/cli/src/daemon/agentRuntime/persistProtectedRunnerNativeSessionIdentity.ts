@@ -26,10 +26,15 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { matchesRetainedSessionAgentId } from './runnerAgentSessionOpenAttestation';
 
 type ProtectedRunnerOwnerPublication =
-  | Readonly<{ kind: 'identity'; providerSessionId: string | null; openedRuntimeDescriptor?: RuntimeDescriptorV1 }>
-  | Readonly<{ kind: 'runtimeFacts'; facts: SessionOwnerRuntimeFacts }>
-  | Readonly<{ kind: 'runnerStart'; start: SessionRunnerStart }>
-  | Readonly<{ kind: 'providerBinding'; sessionBindingMetadata: SessionProviderBindingMetadataV1 }>;
+  | Readonly<{
+      kind: 'open';
+      identity?: Readonly<{ providerSessionId: string | null; openedRuntimeDescriptor?: RuntimeDescriptorV1 }>;
+      start?: SessionRunnerStart;
+      providerBinding?: SessionProviderBindingMetadataV1;
+    }>
+  | Readonly<{ kind: 'runtimeFacts'; facts: SessionOwnerRuntimeFacts }>;
+
+type ProtectedRunnerOpenReceipt = Readonly<{ identityPersisted: boolean }>;
 
 /** Publish the exact runner's owner fields through the daemon's Account credentials. */
 export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
@@ -39,14 +44,17 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   publication: ProtectedRunnerOwnerPublication;
   isTrackedCurrent(): boolean | Promise<boolean>;
   signal: AbortSignal;
-}>): Promise<boolean | SessionOwnerRuntimeFactsReceipt> {
+}>): Promise<boolean | SessionOwnerRuntimeFactsReceipt | ProtectedRunnerOpenReceipt> {
   const { publication } = input;
   const { runtime } = input;
   const { bootstrap } = runtime;
   const { credentials } = bootstrap;
-  if ((publication.kind === 'identity' && !bootstrap.allowNativeAccountCredentials)
-    || bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId
+  if (bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId
     || credentials.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) return false;
+
+  const opened = publication.kind === 'open' ? publication : undefined;
+  const identity = bootstrap.allowNativeAccountCredentials ? opened?.identity : undefined;
+  if (opened && !identity && !opened.start && !opened.providerBinding) return { identityPersisted: false };
 
   const verifyCurrent = async (): Promise<boolean> => {
     if (!await input.isTrackedCurrent()) return false;
@@ -62,7 +70,8 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
     if (!rawSession) throw new Error('protected_runner_owner_metadata_session_unavailable');
     // Only the Session's owner has owner metadata to seal. A shared person's runner has no owner
     // metadata either, so its binding and runtime facts have nowhere to go and the Session proceeds.
-    if (publication.kind !== 'identity' && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') return true;
+    const isOwner = readSessionAccessProjectionRoleV1(rawSession) === 'owner';
+    if (!isOwner && !identity) return opened ? { identityPersisted: false } : true;
     const modelIntent = publication.kind === 'runtimeFacts' && publication.facts.modelIntent
       ? createSessionModelIntentCandidate(publication.facts.modelIntent, {
         serverId: bootstrap.attribution.serverId, accountId: bootstrap.attribution.accountId, sessionId: input.sessionId,
@@ -72,9 +81,10 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
       // The decrypted record is this Session's metadata; the owner-fact helpers below take it as Metadata.
       updater: record => {
         const metadata = record as Metadata;
-        const needsProviderIdentity = publication.kind === 'identity' && publication.providerSessionId !== null
-          && readProviderSessionIdSessionState(metadata).value === null;
-        if (publication.kind === 'identity' && !publication.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
+        const providerSessionId = identity?.providerSessionId ?? null;
+        const needsProviderIdentity = providerSessionId !== null && readProviderSessionIdSessionState(metadata).value === null;
+        if (opened && !(isOwner && (opened.start || opened.providerBinding))
+          && !identity?.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
         const agentId = resolveAgentIdFromSessionMetadata(metadata);
         if (!agentId || !matchesRetainedSessionAgentId(input.retainedAgent, agentId)) {
           throw new PluginError({
@@ -82,10 +92,6 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             message: 'Session Agent does not match the retained runner Agent',
           });
         }
-        if (publication.kind === 'providerBinding') {
-          return applySessionProviderBindingMetadataV1(metadata, publication.sessionBindingMetadata) as typeof metadata;
-        }
-        if (publication.kind === 'runnerStart') return applySessionRunnerStart(metadata, publication.start);
         if (publication.kind === 'runtimeFacts') {
           const { activeModel } = publication.facts;
           const model = activeModel?.sessionBindingMetadata?.model;
@@ -101,13 +107,16 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
           return applySessionOwnerRuntimeFacts(withIntent, facts);
         }
 
-        const updated = publication.openedRuntimeDescriptor
-          ? applyRuntimeDescriptorSessionMetadata(metadata, projectRuntimeDescriptorForAgentSurface(publication.openedRuntimeDescriptor))
-          : metadata;
+        const withStart = isOwner && publication.start ? applySessionRunnerStart(metadata, publication.start) : metadata;
+        const withBinding = isOwner && publication.providerBinding
+          ? applySessionProviderBindingMetadataV1(withStart, publication.providerBinding) as Metadata : withStart;
+        const updated = identity?.openedRuntimeDescriptor
+          ? applyRuntimeDescriptorSessionMetadata(withBinding, projectRuntimeDescriptorForAgentSurface(identity.openedRuntimeDescriptor))
+          : withBinding;
         return needsProviderIdentity
           ? writeProviderSessionIdSessionState(updated, {
             metadataKey: getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null,
-            value: publication.providerSessionId,
+            value: providerSessionId,
           })
           : updated;
       },
@@ -116,7 +125,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
       const { accepted, updatedAt } = modelIntent.readState();
       return { modelIntent: { accepted, updatedAt } };
     }
-    return publication.kind !== 'identity' || publication.providerSessionId === null
-      || readProviderSessionIdSessionState(written.metadata).value === publication.providerSessionId;
+    return opened ? { identityPersisted: !!identity && (identity.providerSessionId === null
+      || readProviderSessionIdSessionState(written.metadata).value === identity.providerSessionId) } : true;
   });
 }

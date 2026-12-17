@@ -14301,7 +14301,7 @@ export async function startDaemonSessionControlRuntime(
                 && opened?.request.sessionId === sessionId && !opened.refusal && !opened.failure;
               if (mayPublish) {
                 const publication = await enqueueOwnerPublication({ kind: 'runtimeFacts', facts: operation.ownerRuntimeFacts });
-                if (publication === true || (typeof publication === 'object' && !isPluginError(publication))) {
+                if (publication === true || (typeof publication === 'object' && 'modelIntent' in publication)) {
                   return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const,
                     ...(publication !== true && publication.modelIntent ? { modelIntent: publication.modelIntent } : {}) } };
                 }
@@ -14314,8 +14314,8 @@ export async function startDaemonSessionControlRuntime(
                 message: 'Owner runtime facts could not be persisted',
               } };
             }
-            let identityPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
-            let bindingPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
+            let openPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
+            let admittedBinding: typeof tracked.admittedProviderBindingMetadata;
             const attestation =
               await recordTrackedRunnerAgentSessionOpenAttestation({
                 tracked,
@@ -14327,35 +14327,31 @@ export async function startDaemonSessionControlRuntime(
                 providerSessionId: operation.providerSessionId,
                 ...(operation.openedRuntimeDescriptor ? { openedRuntimeDescriptor: operation.openedRuntimeDescriptor } : {}),
                 onRecorded: (recorded, openedRuntimeDescriptor) => {
-                  // A protected runner cannot write that it runs; a later identity commit repeats no start.
-                  if (operation.phase === 'commit' && !operation.awaitProviderSessionIdPersistence
-                    && tracked.requesterSessionRuntimeContext?.bootstrap.accountEncryptionMode === 'e2ee') {
-                    void enqueueOwnerPublication({ kind: 'runnerStart', start: {
-                      machineId: params.machineId, hostPid: runner.pid,
-                      hostProcessStartTimeMs: runner.processStartTimeMs, startedAtMs: Date.now(),
-                      attachMetadataIdentityPolicy: tracked.spawnOptions?.attachMetadataIdentityPolicy ?? null,
-                      reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
-                    } });
-                  }
-                  const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
-                  if (operation.phase === 'commit' && tracked.hostedSession
-                    && (openedRuntimeDescriptor || providerSessionId !== null)) {
-                    identityPublication = enqueueOwnerPublication({
-                      kind: 'identity', providerSessionId,
-                      ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
-                    });
-                  }
-                  // The protected runner skipped its own write; seal the binding this daemon admitted.
-                  const admittedBinding = tracked.admittedProviderBindingMetadata;
-                  if (operation.phase === 'commit' && admittedBinding) {
-                    bindingPublication = enqueueOwnerPublication({ kind: 'providerBinding', sessionBindingMetadata: admittedBinding });
+                  if (operation.phase === 'commit') {
+                    admittedBinding = tracked.admittedProviderBindingMetadata;
+                    // A later identity commit repeats no start. Seal the facts of this commit in one owner update.
+                    const start = !operation.awaitProviderSessionIdPersistence
+                      && tracked.requesterSessionRuntimeContext?.bootstrap.accountEncryptionMode === 'e2ee' ? {
+                        machineId: params.machineId, hostPid: runner.pid,
+                        hostProcessStartTimeMs: runner.processStartTimeMs, startedAtMs: Date.now(),
+                        attachMetadataIdentityPolicy: tracked.spawnOptions?.attachMetadataIdentityPolicy ?? null,
+                        reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
+                      } : undefined;
+                    const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
+                    const identity = tracked.hostedSession && (openedRuntimeDescriptor || providerSessionId !== null)
+                      ? { providerSessionId, ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}) } : undefined;
+                    if (start || identity || admittedBinding) {
+                      openPublication = enqueueOwnerPublication({ kind: 'open', start, identity, providerBinding: admittedBinding });
+                    }
                   }
                   sessionLiveWorkProducer.notifySessionChanged(sessionId);
                 },
               });
-            if (attestation && bindingPublication) {
-              const sealed = await bindingPublication;
-              if (sealed !== true) {
+            const sealed = attestation && (admittedBinding || operation.awaitProviderSessionIdPersistence)
+              ? await openPublication : undefined;
+            const opened = typeof sealed === 'object' && 'identityPersisted' in sealed ? sealed : undefined;
+            if (attestation && admittedBinding) {
+              if (!opened) {
                 return { ok: false as const, error: isPluginError(sealed)
                   ? { code: sealed.code, message: sealed.message }
                   : { code: 'agent_runtime_daemon_service_provider_binding_persistence_failed',
@@ -14364,10 +14360,9 @@ export async function startDaemonSessionControlRuntime(
               tracked.admittedProviderBindingMetadata = undefined;
             }
             if (attestation && operation.awaitProviderSessionIdPersistence) {
-              const persisted = await identityPublication;
-              if (persisted !== true) {
-                return { ok: false as const, error: isPluginError(persisted)
-                  ? { code: persisted.code, message: persisted.message }
+              if (!opened?.identityPersisted) {
+                return { ok: false as const, error: isPluginError(sealed)
+                  ? { code: sealed.code, message: sealed.message }
                   : { code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed',
                     message: 'Provider Session identity could not be persisted' } };
               }
