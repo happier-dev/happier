@@ -2832,7 +2832,9 @@ describe('Project deployments page', () => {
       },
     });
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-    const deploy = vi.fn(async () => ({ ok: false as const, error: 'approval_canceled' as const }));
+    const deploy = vi.fn(async () => {
+      throw new HappyError('approval_canceled', false, { code: 'approval_canceled' });
+    });
     const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
       demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={deploy}
       review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />);

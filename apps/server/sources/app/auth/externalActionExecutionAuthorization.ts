@@ -7420,8 +7420,9 @@ export async function verifyExternalActionMachineRpcExecution(
         if (!principal) {
             const current = await verifyCurrentExternalActionPrincipal(binding);
             principal = current && projectVerifiedExternalActionBoundPrincipal(binding, current);
-            if (!principal || !await hasCurrentExecutionMachineAdmission(binding, signer)
-                || !resolveCredentialActionAdmissionV1({ spec: getActionSpec(binding.actionId), authority: principal.authority,
+            const spec = findActionSpec(binding.actionId);
+            if (!principal || !spec || !await hasCurrentExecutionMachineAdmission(binding, signer)
+                || !resolveCredentialActionAdmissionV1({ spec, authority: principal.authority,
                     grant: 'grant' in binding ? binding.grant : null }).ok) return null;
         }
         return { binding, effectActionId: execution.effectActionId, target: execution.target, principal,
