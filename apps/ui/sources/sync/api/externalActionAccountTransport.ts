@@ -224,7 +224,9 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
             .map(read => read.status === 'fulfilled' ? read.value : null),
         readArtifactWithKey: async artifactId => {
             const artifact = await account.readArtifactPublicLinkResource(artifactId, signal, { prepareRecipientKeys: false });
-            return artifact?.revision ? { ...artifact, revision: artifact.revision } : null;
+            return artifact?.revision
+                ? { ...artifact, body: typeof artifact.body === 'string' ? artifact.body : null, revision: artifact.revision }
+                : null;
         },
     };
 }
