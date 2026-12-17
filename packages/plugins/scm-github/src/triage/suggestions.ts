@@ -1,5 +1,5 @@
-import { ScmSuggestionV1Schema, type ScmSuggestionV1 } from '@happier-dev/protocol/scm';
-import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { ScmSuggestionV1Schema, type ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
+import { parseUnifiedDiffHunks } from '@happier-dev/plugin-sdk/scm';
 
 /** Read only complete suggestion fences, excluding fences nested in ordinary code blocks. */
 function replacements(body: string): readonly string[] {

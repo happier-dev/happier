@@ -34,7 +34,7 @@ import {
   type TriageRowFactV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { parseUnifiedDiffHunks } from '@happier-dev/plugin-sdk/scm';
 import { readGitlabDiscussionResolution } from '../mapping/discussionResolution.js';
 import type { GitlabComparisonFileV1, GitlabPatchEvidenceV1 } from './contracts.js';
 import type { GitlabDetailPageV1 } from './reads.js';

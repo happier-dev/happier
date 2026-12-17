@@ -35,8 +35,8 @@ import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
 import { TriageHappierReviewSummary, TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
-import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
-import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
+import { splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
+import { parseScmPatchPaths } from '@happier-dev/plugin-sdk/scm';
 import {
   Action,
   Badge,
