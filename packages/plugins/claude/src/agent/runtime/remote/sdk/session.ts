@@ -581,15 +581,21 @@ function mapSdkRuntimeEvent(params: Readonly<{
     const text = extractTextDeltaFromStreamEvent(params.message)
         ?? extractTextStartFromStreamEvent(params.message);
     if (text) {
-        return ClaudeProviderEventSchema.parse({
-            sessionId: params.sessionId,
+        const sidechainId = readSdkSidechainId(params.message);
+        const turnId = params.turnId && !isReplayClaudeAgentSdkMessage(params.message) && !sidechainId
+            ? params.turnId.trim() : undefined;
+        const event: Extract<ProviderEventMessage, { kind: 'message-delta' }> = {
+            sessionId: params.sessionId.trim(),
             emittedAtMs: Date.now(),
             kind: 'message-delta',
-            ...(readSdkSidechainId(params.message) ? { sidechainId: readSdkSidechainId(params.message) } : {}),
-            ...(params.turnId && !isReplayClaudeAgentSdkMessage(params.message) && !readSdkSidechainId(params.message)
-                ? { turnId: params.turnId } : {}),
+            ...(sidechainId ? { sidechainId } : {}),
+            ...(turnId !== undefined ? { turnId } : {}),
             delta: { text },
-        });
+        };
+        // The SDK projection already admitted text and provider identity. Keep
+        // the schema's diagnostic if the local envelope is ever invalid.
+        return event.sessionId && turnId !== '' && Number.isSafeInteger(event.emittedAtMs) && event.emittedAtMs >= 0
+            ? event : ClaudeProviderEventSchema.parse(event);
     }
     if (isSdkResultMessage(params.message) && !params.turnId) return null;
     if (isSdkResultMessage(params.message) && params.message.subtype === 'success' && params.message.is_error !== true) {

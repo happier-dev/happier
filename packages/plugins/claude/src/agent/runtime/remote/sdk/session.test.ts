@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 
 import { describe, expect, it, vi } from 'vitest';
+import { ClaudeProviderEventSchema } from '../../providerEvents.js';
 import {
   ProviderConnectionIdSchema,
   registerSensitiveDiagnosticValues,
@@ -6059,9 +6060,20 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         expect(exec.spawnClient).toHaveBeenCalledTimes(1);
       });
 
-      await exec.emit({ type: 'stream_event', event: {
-        type: 'content_block_delta', delta: { type: 'text_delta', text: 'Reading the file.' },
-      } });
+      const readProviderEvent = vi.spyOn(ClaudeProviderEventSchema, 'parse');
+      try {
+        await exec.emit({ type: 'stream_event', event: {
+          type: 'content_block_delta', delta: { type: 'text_delta', text: 'Reading the file.' },
+        } });
+        await vi.waitFor(() => expect(runtimeEvents).toContainEqual(expect.objectContaining({
+          kind: 'message-delta', turnId: 'claude-agent-sdk-turn-1', delta: { text: 'Reading the file.' },
+        })));
+        expect(readProviderEvent.mock.calls.filter(([event]) =>
+          typeof event === 'object' && event !== null && 'kind' in event && event.kind === 'message-delta',
+        )).toHaveLength(0);
+      } finally {
+        readProviderEvent.mockRestore();
+      }
       await exec.emit({
         type: 'assistant',
         uuid: 'assistant-tools-1',
