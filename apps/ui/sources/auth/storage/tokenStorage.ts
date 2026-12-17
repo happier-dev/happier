@@ -17,6 +17,7 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { completeDesktopAccountCredentialReplacement, publishDesktopAccountCredentialMutation, retireDesktopAccountWindowsBeforeCredentialChange } from '@/desktop/window/accountWindowAuthBoundary';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -92,6 +93,26 @@ export type ServerCredentialLookupOptions = Readonly<{
     /** Ordinary authentication refresh retains genuine keys for the same Account. Exact replacement remains the default. */
     preserveHistoricalEncryption?: boolean;
 }>;
+
+type ServerCredentialRemovalOptions = ServerCredentialLookupOptions & Readonly<{
+    confirmedErasureAccountId?: string;
+}>;
+
+function nativeErasureKey(credentialKey: string): string {
+    return `pending_account_erasure:${credentialKey}`;
+}
+
+function readNativeErasureAccountId(credentialKey: string): string | undefined {
+    return Platform.OS === 'web' ? undefined : getPersistenceStorage().getString(nativeErasureKey(credentialKey));
+}
+
+function credentialBelongsToAccount(credential: AuthCredentials, accountId: string): boolean {
+    try {
+        return parseToken(credential.token) === accountId;
+    } catch {
+        return false;
+    }
+}
 
 /**
  * How a credential read reports a device secure-storage read failure.
@@ -2139,8 +2160,11 @@ async function readCredentialsForScopedKeys(
     // Only the presence probes may surface a storage failure; the migration
     // re-reads below stay tolerant so a failed probe never half-migrates.
     const primaryRaw = await readCredentialRawByKey(keys.primary, storageReadFailure);
+    const erasedAccountId = readNativeErasureAccountId(keys.primary);
+    const isErased = (credential: AuthCredentials) => erasedAccountId !== undefined
+        && credentialBelongsToAccount(credential, erasedAccountId);
     const primaryParsed = parseCredentialsRaw(primaryRaw);
-    if (primaryParsed) return primaryParsed;
+    if (primaryParsed) return isErased(primaryParsed) ? null : primaryParsed;
 
     if (keys.legacy.length === 0) return null;
     // One unreadable legacy scope must not hide a credential a sibling scope
@@ -2157,14 +2181,14 @@ async function readCredentialsForScopedKeys(
         const legacyKey = keys.legacy[index]!;
         const legacyRaw = legacyRaws[index] ?? null;
         const legacyParsed = parseCredentialsRaw(legacyRaw);
-        if (!legacyParsed || !legacyRaw) continue;
+        if (!legacyParsed || !legacyRaw || isErased(legacyParsed)) continue;
 
         // A different writer may claim primary custody while legacy probes are
         // in flight. Re-read before migration; the concurrent primary wins and
         // the legacy scope remains available for its actual owner/recovery.
         const concurrentPrimaryRaw = await readCredentialRawByKey(keys.primary);
         const concurrentPrimary = parseCredentialsRaw(concurrentPrimaryRaw);
-        if (concurrentPrimary) return concurrentPrimary;
+        if (concurrentPrimary) return isErased(concurrentPrimary) ? null : concurrentPrimary;
         const migrated = await writeCredentialRawByKey(keys.primary, legacyRaw);
         if (migrated) {
             const verifiedPrimaryRaw = await readCredentialRawByKey(keys.primary);
@@ -2181,7 +2205,10 @@ async function readCredentialsForScopedKeys(
     }, authority, true);
 }
 
-async function removeCredentialKeysAtomically(targetKeys: readonly string[]): Promise<boolean> {
+async function removeCredentialKeysAtomically(
+    targetKeys: readonly string[],
+    storageFailure: 'absent' | 'surface' = 'absent',
+): Promise<boolean> {
     const keys = uniqueStrings(targetKeys);
     const previousRawByKey = new Map<string, string | null>();
     for (const key of keys) {
@@ -2193,8 +2220,12 @@ async function removeCredentialKeysAtomically(targetKeys: readonly string[]): Pr
         const previousRaw = previousRawByKey.get(key);
         if (previousRaw === undefined) continue;
         if (await readCredentialRawByKey(key) !== previousRaw) continue;
-        const removed = await removeCredentialByKey(key);
-        if (removed) continue;
+        let failure: unknown;
+        try {
+            if (await removeCredentialByKey(key, storageFailure)) continue;
+        } catch (error) {
+            failure = error;
+        }
 
         for (const [previousKey, previousRaw] of previousRawByKey) {
             if (previousRaw === null) continue;
@@ -2202,6 +2233,7 @@ async function removeCredentialKeysAtomically(targetKeys: readonly string[]): Pr
                 await writeCredentialRawByKey(previousKey, previousRaw);
             }
         }
+        if (failure !== undefined) throw failure;
         return false;
     }
     return true;
@@ -3221,7 +3253,7 @@ export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
 export async function removeHomeCredentialsUnderMutationAuthority(
     authority: HomeMutationAuthority,
     serverUrl: string,
-    options: ServerCredentialLookupOptions = {},
+    options: ServerCredentialRemovalOptions = {},
 ): Promise<boolean> {
     return await withHomeMutationAuthority(authority, async (owned) => {
         const keys = await getAuthKeys(serverUrl, options);
@@ -3230,6 +3262,14 @@ export async function removeHomeCredentialsUnderMutationAuthority(
         const removed = await serializeCredentialScopeOperations(
             targetKeys,
             async () => {
+                if (options.confirmedErasureAccountId) {
+                    const erasedAccountId = options.confirmedErasureAccountId;
+                    const matchingKeys = await Promise.all(targetKeys.map(async key => {
+                        const credential = parseCredentialsRaw(await readCredentialRawByKey(key, 'surface'));
+                        return credential && credentialBelongsToAccount(credential, erasedAccountId) ? key : null;
+                    }));
+                    return await removeCredentialKeysAtomically(uniqueStrings(matchingKeys), 'surface');
+                }
                 if (options.expectedCredentials || desktopHostKind() === 'tauri') {
                     let raws: (string | null)[];
                     try { raws = await Promise.all(targetKeys.map(key => readCredentialRawByKey(key, 'surface'))); }
@@ -3615,9 +3655,45 @@ export const TokenStorage = {
         });
     },
 
+    /**
+     * Native secure storage and device state have independent failure boundaries.
+     * Keep only the erased Account identity while secure cleanup is unfinished.
+     */
+    async rememberNativeConfirmedAccountErasure(scope: ServerAccountScope): Promise<void> {
+        if (Platform.OS === 'web') return;
+        const profile = findServerProfileForIdentifier(scope.serverId);
+        const keys = await getAuthKeys(profile?.canonicalServerUrl ?? profile?.serverUrl, { serverId: scope.serverId });
+        if (!keys) throw new Error('Original Home credential scope is unavailable');
+        getPersistenceStorage().set(nativeErasureKey(keys.primary), scope.accountId);
+    },
+
+    async hasPendingNativeAccountErasure(serverUrl: string, scope: ServerAccountScope): Promise<boolean> {
+        if (Platform.OS === 'web') return false;
+        const keys = await getAuthKeys(serverUrl, { serverId: scope.serverId });
+        return keys !== null && readNativeErasureAccountId(keys.primary) === scope.accountId;
+    },
+
+    async readActiveNativeConfirmedAccountErasure(): Promise<ServerAccountScope | null> {
+        if (Platform.OS === 'web') return null;
+        const serverId = resolveServerCredentialKeyScope()?.serverId;
+        if (!serverId) return null;
+        const keys = await getAuthKeys();
+        const accountId = keys && readNativeErasureAccountId(keys.primary);
+        return accountId ? { serverId, accountId } : null;
+    },
+
+    async forgetNativeConfirmedAccountErasure(scope: ServerAccountScope): Promise<void> {
+        if (Platform.OS === 'web') return;
+        const profile = findServerProfileForIdentifier(scope.serverId);
+        const keys = await getAuthKeys(profile?.canonicalServerUrl ?? profile?.serverUrl, { serverId: scope.serverId });
+        if (keys && readNativeErasureAccountId(keys.primary) === scope.accountId) {
+            getPersistenceStorage().delete(nativeErasureKey(keys.primary));
+        }
+    },
+
     async removeCredentialsForServerUrl(
         serverUrl: string,
-        options: ServerCredentialLookupOptions = {},
+        options: ServerCredentialRemovalOptions = {},
     ): Promise<boolean> {
         return await withHomeMutationAuthority(
             undefined,

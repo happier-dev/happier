@@ -417,7 +417,10 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 areServerProfileIdentifiersEquivalent(resolveServerProfileScopeId(profile), activeServerId)
             ))
             : undefined;
-        const pushCleanupTargets = activeServerUrl && activeCredentials
+        const erasureAccountId = options?.localOnly && forgottenScope
+            && await TokenStorage.hasPendingNativeAccountErasure(activeServerUrl, forgottenScope)
+            ? forgottenScope.accountId : undefined;
+        const pushCleanupTargets = !erasureAccountId && activeServerUrl && activeCredentials
             ? loadExpoPushTokensToUnregister().map((pushToken) => ({
                     credentials: activeCredentials,
                     token: pushToken,
@@ -446,12 +449,18 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         // persistence, other Home credentials, and Account Service credentials
         // remain intact; only an explicit global-forget flow may clear them.
         if (activeServerUrl) {
-            const removed = await TokenStorage.removeCredentialsForServerUrl(activeServerUrl, {
-                serverId: activeServerId || undefined,
-                ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
-            });
-            if (!removed) {
-                throw new Error('Failed to remove active Home credentials');
+            try {
+                const removed = await TokenStorage.removeCredentialsForServerUrl(activeServerUrl, {
+                    serverId: activeServerId || undefined,
+                    ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
+                    ...(erasureAccountId ? { confirmedErasureAccountId: erasureAccountId } : {}),
+                });
+                if (!removed) throw new Error('Failed to remove active Home credentials');
+            } catch (cause) {
+                if (!erasureAccountId) throw cause;
+                throw Object.assign(new Error('Failed to remove credentials for the erased Account', { cause }), {
+                    code: 'account_erasure_credential_remove_failed',
+                });
             }
         }
         if (archiveServerId) getStorage().getState().clearSessionArchiveOperations(archiveServerId);

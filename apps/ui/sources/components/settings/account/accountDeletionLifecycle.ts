@@ -3,6 +3,7 @@ import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/ho
 import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { readAccountErasureProviderResourceBlockerV1 } from '@happier-dev/deployments';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AccountErasureManagedResourcesReviewRequiredError, type DeleteCurrentAccountOptions } from '@/sync/api/account/deleteCurrentAccount';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
@@ -107,10 +108,14 @@ export async function completeAccountDeletion(params: Readonly<{
                             }
                         }
                     }
+                    if (erasure) await TokenStorage.rememberNativeConfirmedAccountErasure(params.target.scope);
                     await removeRunnerCreatorCustodyForAccount(params.target.scope);
                     await params.replace('/');
                 },
             });
+            if (erasure && lifecycle.kind === 'completed') {
+                await TokenStorage.forgetNativeConfirmedAccountErasure(params.target.scope);
+            }
             return { ...lifecycle, erasure, ...(manualRevokeRequired ? { manualRevokeRequired: true as const } : {}) };
         } catch (cause) {
             if (erasure) throw new AccountDeletedLocalCleanupError(() => attempt(false), erasure, manualRevokeRequired, { cause });

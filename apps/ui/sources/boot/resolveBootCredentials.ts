@@ -172,6 +172,13 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
     serverId: string;
     accountId: string;
 }>): Promise<AuthCredentials | null> {
+    if (platformOs !== 'web' && !target) {
+        const scope = await TokenStorage.readActiveNativeConfirmedAccountErasure();
+        if (scope) {
+            const { finishNativeConfirmedAccountErasure } = await import('@/auth/flows/finishNativeConfirmedAccountErasure');
+            await finishNativeConfirmedAccountErasure(scope, getActiveServerSnapshot().serverUrl);
+        }
+    }
     const routineSelectionScope = target ? 'tab' : resolveRoutineServerSelectionScope(platformOs, isDesktopHost());
     const webServerOverride = platformOs === 'web' && !target
         ? readWebServerUrlOverrideFromLocation()

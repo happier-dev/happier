@@ -21,11 +21,12 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 const nativeStorage = vi.hoisted(() => ({
     values: new Map<string, string>(),
     beforeRead: undefined as ((key: string) => Promise<void>) | undefined,
+    beforeDelete: undefined as ((key: string) => void) | undefined,
 }));
 const nativeStorageBoundary = {
     getItemAsync: async (key: string) => { await nativeStorage.beforeRead?.(key); return nativeStorage.values.get(key) ?? null; },
     setItemAsync: async (key: string, value: string) => { nativeStorage.values.set(key, value); },
-    deleteItemAsync: async (key: string) => { nativeStorage.values.delete(key); },
+    deleteItemAsync: async (key: string) => { nativeStorage.beforeDelete?.(key); nativeStorage.values.delete(key); },
 };
 installTokenStorageWebPlatformMocks({ secureStore: () => nativeStorageBoundary });
 // Install storage and transport boundaries before runtime-bearing helpers load their consumers.
@@ -52,6 +53,7 @@ describe('AuthContext with the production connection manager', () => {
         const { resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         resetRuntimeFetch();
         nativeStorage.beforeRead = undefined;
+        nativeStorage.beforeDelete = undefined;
         nativeStorage.values.clear();
         restorePlatform?.();
         restorePlatform = undefined;
@@ -791,17 +793,32 @@ describe('AuthContext with the production connection manager', () => {
         }
     });
 
-    it('retries confirmed Account deletion cleanup for original Home A while Home B remains focused and signed in', async () => {
+    it.each(['background Home retry', 'iOS Retry', 'iOS cold reopen'] as const)('recovers confirmed Account erasure through %s', async mode => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
         vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
         vi.stubGlobal('document', {});
+        const native = mode !== 'background Home retry';
+        if (native) {
+            const { Platform } = await import('react-native');
+            const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+            restorePlatform = () => {
+                if (previous) Object.defineProperty(Platform, 'OS', previous);
+            };
+        }
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const erasures: string[] = [];
-        setRuntimeFetch(async input => {
+        const requestsWithErasedBearer: string[] = [];
+        const original = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' };
+        setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             if (!['https://erase-a.example.test', 'https://erase-b.example.test'].includes(url.origin)) throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/v1/auth/account/delete') { erasures.push(url.origin); return Response.json({ status: 'deleted' }); }
+            if (erasures.length && new Headers(init?.headers).get('authorization') === `Bearer ${original.token}`) {
+                requestsWithErasedBearer.push(url.pathname);
+                return new Response(null, { status: 401 });
+            }
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -816,7 +833,6 @@ describe('AuthContext with the production connection manager', () => {
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const homeA = await profiles.upsertServerProfile({ serverUrl: 'https://erase-a.example.test', name: 'Erase A' });
         const homeB = await profiles.upsertServerProfile({ serverUrl: 'https://erase-b.example.test', name: 'Keep B' });
-        const original = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' };
         const other = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWIifQ.signature' };
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         await expect(TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id }, original)).resolves.toBe(true);
@@ -832,24 +848,60 @@ describe('AuthContext with the production connection manager', () => {
         const { AuthProvider, getCurrentAuth } = await import('./AuthContext');
         const { AccountDeletedLocalCleanupError, completeAccountDeletion } = await import('@/components/settings/account/accountDeletionLifecycle');
         const { deleteCurrentAccount } = await import('@/sync/api/account/deleteCurrentAccount');
+        const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+        if (native) {
+            await expect(resolveBootCredentials('ios')).resolves.toEqual(original);
+            const key = [...nativeStorage.values.entries()].find(([, raw]) => raw === JSON.stringify(original))?.[0];
+            if (!key) throw new Error('Expected the original credential in native secure storage');
+            nativeStorage.beforeDelete = entry => {
+                if (entry === key) throw Object.assign(new Error('Keychain unavailable'), { code: 'ERR_SECURESTORE_DELETE' });
+            };
+        }
         const screen = await renderScreen(React.createElement(AuthProvider, { initialCredentials: original, children: React.createElement(React.Fragment, null) }));
         try {
             const auth = getCurrentAuth();
             if (!auth) throw new Error('Expected real Auth provider');
-            const replace = vi.fn().mockImplementationOnce(async () => { throw new Error('Navigation unavailable'); });
+            if (native) {
+                // Erasure starts from a usable Account. Settle the initial Project census from
+                // the existing Sync owner so requests already admitted during startup cannot
+                // race this test's measurement of local erasure recovery.
+                const { sync } = await import('@/sync/sync');
+                const projectRows = sync.projectAccountRowsOwnerFor(target.scope);
+                if (!projectRows) throw new Error('Expected the original Project rows owner');
+                await projectRows;
+            }
+            const replace = vi.fn();
+            if (!native) replace.mockImplementationOnce(async () => { throw new Error('Navigation unavailable'); });
             const failure = await completeAccountDeletion({ target, deleteCurrentAccount: options => deleteCurrentAccount(original, options), replace,
                 logout: options => auth.logout({ ...options, target: { serverId: homeA.id, serverUrl: homeA.serverUrl }, expectedCredentials: original }),
             }).then(() => null, (error: unknown) => error);
             expect(failure).toBeInstanceOf(AccountDeletedLocalCleanupError);
             if (!(failure instanceof AccountDeletedLocalCleanupError)) throw new Error('Expected retryable Account deletion cleanup');
             expect(erasures).toEqual([homeA.serverUrl]);
-            await act(async () => { await profiles.setActiveServerId(homeB.id, { scope: 'device' }); await auth.refreshFromActiveServer(); });
-            expect(getCurrentAuth()?.credentials).toEqual(other);
-            await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } }); });
+            if (mode === 'background Home retry') {
+                await act(async () => { await profiles.setActiveServerId(homeB.id, { scope: 'device' }); await auth.refreshFromActiveServer(); });
+                expect(getCurrentAuth()?.credentials).toEqual(other);
+            }
+            if (mode === 'iOS cold reopen') {
+                // Still unavailable during the next boot. It must not restore a signed-in Account
+                // only because the Keychain still returns the erased credential.
+                await expect(resolveBootCredentials('ios')).resolves.toBeNull();
+                nativeStorage.beforeDelete = undefined;
+                await expect(resolveBootCredentials('ios')).resolves.toBeNull();
+            } else {
+                nativeStorage.beforeDelete = undefined;
+                await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } }); });
+                if (native) expect(failure.cause).toMatchObject({
+                    code: 'account_erasure_credential_remove_failed',
+                    cause: { code: 'ERR_SECURESTORE_DELETE' },
+                });
+            }
             expect(erasures).toEqual([homeA.serverUrl]);
             expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id })).toBeNull();
             expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id })).toEqual(other);
-            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: other });
+            if (mode === 'background Home retry') expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: other });
+            if (mode === 'iOS Retry') expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null });
+            expect(requestsWithErasedBearer).toEqual([]);
         } finally { await screen.unmount(); }
     });
 });
