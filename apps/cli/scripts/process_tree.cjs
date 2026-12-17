@@ -132,7 +132,17 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   const graceMs = Math.max(1, opts?.graceMs ?? 1000);
   let probeFailed = false;
   let signallingFailed = false;
+  let discoveryFailed = false;
+  let discoveryErrorCode;
   const onSignalFailure = () => { signallingFailed = true; };
+  const incomplete = () => Object.assign(new Error('Process-tree termination could not be verified'), {
+    code: 'process_tree_termination_incomplete',
+    // Keep categories and the recognized code only: native error text can contain private data.
+    discoveryFailed,
+    discoveryErrorCode,
+    probeFailed,
+    signallingFailed,
+  });
   const expectedFingerprints = proc.processInstanceFingerprint === undefined
     ? null : new Map([[pid, proc.processInstanceFingerprint]]);
   const readFingerprint = opts?.readProcessInstanceFingerprint;
@@ -159,23 +169,18 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     kill(pid, 'SIGCONT');
   };
 
-  // Keep child runtimes attached to their owning CLI process tree and explicitly terminate
-  // descendants on disposal so provider processes cannot outlive their supervisor.
-  // On POSIX, stop the root before taking the process-tree snapshot. Without this fence, a
-  // freshly spawned descendant can be reported to its parent before it is visible in the
-  // process listing; killing the parent then reparents that descendant and loses the only
-  // relationship that lets this owner find it.
+  // An owned ChildProcess can be stopped during discovery because its exit observation
+  // also lets the exit guard release the fence. A retained PID requires a readable birth
+  // witness at every effect. If that read fails after SIGSTOP, we cannot safely resume it.
   let rootObservedAlive = isAlive(pid) && stillOwned(pid);
   if (expectedFingerprints && !rootObservedAlive && !probeFailed) return { rootObservedAlive };
-  const rootStopped = process.platform !== 'win32' && rootObservedAlive;
+  const rootStopped = !expectedFingerprints && process.platform !== 'win32' && rootObservedAlive;
   if (rootStopped) {
     holdFencedRoot(releaseOnOwnerExit);
     kill(pid, 'SIGSTOP');
   }
 
   let descendants;
-  let discoveryFailed = false;
-  let discoveryErrorCode;
   try {
     descendants = expectedFingerprints && !rootObservedAlive
       ? [] : await resolveDescendantPids(pid, enumerate);
@@ -204,10 +209,8 @@ async function killProcessTree(proc, opts, enumerate = psList) {
       }
     }
   } catch (error) {
-    // Process enumeration is an external best-effort boundary. The known root must still be
-    // resumed and terminated when the OS denies or transiently exhausts that boundary; making
-    // every caller fail before that attempt leaves the known root alive. Afterward,
-    // missing discovery remains an unverified cleanup, not successful completion.
+    // Continue best-effort cleanup for an owned child even when enumeration fails.
+    // A caller acting on a retained fingerprint still needs the root intact for retry.
     discoveryFailed = true;
     discoveryErrorCode = readDiscoveryErrorCode(error);
     descendants = [];
@@ -215,6 +218,9 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   // Discovery yields to the OS: an externally killed root may have lost its descendants.
   // Retain discovered descendants, but never resume or signal an exited root by its stale PID.
   if (!stillOwned(pid)) rootObservedAlive = false;
+  // An incomplete snapshot is retryable while the retained root still owns its children.
+  // Killing that root would orphan the unverified children and erase their ancestry.
+  if (expectedFingerprints && (discoveryFailed || probeFailed)) throw incomplete();
   const all = rootObservedAlive || (!expectedFingerprints && !rootHasExited())
     ? [...descendants, pid] : descendants;
 
@@ -222,7 +228,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   for (const targetPid of descendants) kill(targetPid, 'SIGTERM');
   if (rootStopped) kill(pid, 'SIGCONT');
   kill(pid, 'SIGTERM');
-  releaseFencedRoot(releaseOnOwnerExit);
+  if (rootStopped) releaseFencedRoot(releaseOnOwnerExit);
   await waitForAllGone(all, graceMs, isAlive);
 
   const remaining = all.filter((p) => isAlive(p));
@@ -232,16 +238,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   await waitForAllGone(forced, Math.min(250, graceMs), isAlive);
   // A signalable PID alone may be a defunct child. Preserve the existing reap semantics;
   // only actual OS failures make this best-effort cleanup explicitly incomplete.
-  if (discoveryFailed || probeFailed || signallingFailed) {
-    throw Object.assign(new Error('Process-tree termination could not be verified'), {
-      code: 'process_tree_termination_incomplete',
-      // Keep categories and the recognized code only: native error text can contain private data.
-      discoveryFailed,
-      discoveryErrorCode,
-      probeFailed,
-      signallingFailed,
-    });
-  }
+  if (discoveryFailed || probeFailed || signallingFailed) throw incomplete();
   return { rootObservedAlive };
 }
 

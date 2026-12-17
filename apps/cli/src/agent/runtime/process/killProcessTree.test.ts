@@ -31,7 +31,7 @@ describe('killProcessTree', () => {
         if (++enumerations === 1) return [{ pid: childPid, ppid: pid }];
         throw Object.assign(new Error('process enumeration failed'), { code: 'EIO' });
       })).rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
-      expect(signal.mock.calls.filter(([, sent]) => sent === 'SIGTERM' || sent === 'SIGKILL')).toEqual([]);
+      expect(signal.mock.calls.filter(([, sent]) => sent !== 0)).toEqual([]);
     } finally {
       signal.mockRestore();
     }
