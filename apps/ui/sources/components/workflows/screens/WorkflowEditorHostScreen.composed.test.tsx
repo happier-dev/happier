@@ -4912,6 +4912,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(destinations).toEqual([`/workflows/${createdDefinitionId()}`]);
         expect(readAlert()).toBeUndefined();
         expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
+        // Nothing unsaved is left on the device, so reopening the saved Workflow never reads as edited.
+        expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX))).toEqual([]);
         await screen.unmount();
     });
     it.each([false, true])('uses the existing stack for editor Back, with a list fallback only for a deep link (hasHistory=%s)', async hasHistory => {

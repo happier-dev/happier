@@ -130,27 +130,30 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
         }
     }, [key]);
     const writeFailed = React.useRef<string | null>(null);
+    // The promoting render's writers follow the saved identity. A later New gets its own destination.
+    const destination = React.useMemo((): { key: string | null } => ({ key }), [key]);
 
     const write = React.useCallback((draft: WorkflowDeviceDraft | null) => {
         if (key === null || !account?.isCurrent()) return;
+        const target = destination.key ?? key;
         try {
             // Same device store as Session draft values, cleared by the same sign-out owner.
             const storage = getPersistenceStorage();
             if (draft === null) {
-                storage.delete(key);
+                storage.delete(target);
                 if (read.draft !== null) setDiscardedRecovery(read.draft);
             } else {
-                storage.set(key, encode(draft));
+                storage.set(target, encode(draft));
             }
-            if (writeFailed.current === key) {
+            if (writeFailed.current === target) {
                 writeFailed.current = null;
                 setWriteFailedKey(null);
             }
         } catch {
-            writeFailed.current = key;
-            setWriteFailedKey(key);
+            writeFailed.current = target;
+            setWriteFailedKey(target);
         }
-    }, [account, key, read.draft]);
+    }, [account, destination, key, read.draft]);
     /**
      * A create gives the document its saved identity: its draft moves under that source key in one step, so a
      * reopen continues the saved Workflow and a fresh New never offers the create again. Returns the new key.
@@ -162,12 +165,13 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
             const storage = getPersistenceStorage();
             if (draft !== null) storage.set(next, encode(draft));
             storage.delete(key);
+            destination.key = next;
         } catch {
             writeFailed.current = key;
             setWriteFailedKey(key);
         }
         return next;
-    }, [account, key]);
+    }, [account, destination, key]);
     return {
         key,
         moveTo,
