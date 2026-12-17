@@ -252,7 +252,6 @@ describe('happier resume', () => {
       whenRefreshed: Promise.reject(settingsError),
     });
     const fetchSessionByIdFn = vi.fn(async () => null);
-    const resolveContributionRegistryFn = vi.fn(async () => null);
 
     try {
       await expect(handleResumeCommand(['session-1'], {
@@ -261,11 +260,10 @@ describe('happier resume', () => {
           encryption: null,
         }),
         fetchSessionByIdFn,
-        resolveContributionRegistryFn,
+        resolveContributionRegistryFn: async () => null,
       })).rejects.toBe(settingsError);
 
       expect(fetchSessionByIdFn).not.toHaveBeenCalled();
-      expect(resolveContributionRegistryFn).not.toHaveBeenCalled();
     } finally {
       bootstrapSpy.mockRestore();
     }

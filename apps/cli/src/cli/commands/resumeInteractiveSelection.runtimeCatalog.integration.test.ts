@@ -7,11 +7,17 @@ import { join } from 'node:path';
 import type { Credentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import {
+  createAccountEncryptionCurrentnessFixture,
+  createCompactSessionListRowFixture,
+  createSessionNotificationContextFixture,
+  createSessionReadBatchResponseFixture,
+  createSessionRecordFixture,
+} from '@/testkit/backends/sessionFixtures';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { reloadConfiguration } from '@/configuration';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
 import { buildContinueSelectionModel, buildResumeSelectionModel, formatResumeSelectionFooter } from './resumeInteractiveSelection';
 import { handleResumeCommand } from './resume';
@@ -20,6 +26,8 @@ const credentials: Credentials = {
   token: 'token-1',
   encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
 };
+
+const plaintextCredentials: Credentials = { token: 'token-plain', encryption: null };
 
 describe('buildContinueSelectionModel', () => {
   it.each([true, false])('reconciles recent active=%s with the active feed without losing older running sessions or stopped eligibility', async (recentActive) => {
@@ -71,30 +79,40 @@ describe('buildContinueSelectionModel', () => {
 
 describe('buildResumeSelectionModel', () => {
   it.each(['empty', 'mixed'] as const)('shows metadata upgrade guidance for an %s resume selection page', async (kind) => {
-    const readable = createSessionRecordFixture({
-      id: 'sid_readable',
-      active: false,
-      encryptionMode: 'plain',
-      metadata: JSON.stringify({
+    const ownerMetadata = createSessionOwnerMetadataV1({
+      metadata: {
         flavor: 'claude',
         path: '/tmp/claude-workspace',
         claudeSessionId: 'claude-vendor-1',
         claudeTranscriptPath: '/tmp/claude-workspace/claude-vendor-1.jsonl',
-      }),
+      },
     });
+    if (!ownerMetadata.ok) throw new Error('Resume fixture owner metadata is invalid');
+    const readable = {
+      ...createSessionNotificationContextFixture('sid_readable'),
+      encryptionMode: 'plain' as const,
+      metadataLayoutVersion: 1,
+      metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
+    };
     const get = vi.spyOn(axios, 'get').mockResolvedValueOnce({
       status: 200,
       data: {
-        sessions: kind === 'mixed' ? [readable] : [],
+        sessions: kind === 'mixed' ? [createCompactSessionListRowFixture(readable)] : [],
         nextCursor: null,
         hasNext: false,
         metadataUpgradeRequiredCount: 1,
       },
     });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, request) => {
+      expect(url).toBe('https://home.example.test/v2/sessions/read-batch');
+      expect(request).toMatchObject({ sessionIds: [readable.id] });
+      return { status: 200, data: createSessionReadBatchResponseFixture({ request, sessions: [readable] }) };
+    });
     try {
       // HTTP is the only substituted boundary; the real parser, row model and footer run.
       const model = await runWithServerHttpBaseUrl('https://home.example.test', () => buildResumeSelectionModel({
-        credentials,
+        credentials: plaintextCredentials,
         accountEncryptionMode: 'plain',
         accountSettings: accountSettingsParse({}),
         contributionRegistry: null,
@@ -102,8 +120,11 @@ describe('buildResumeSelectionModel', () => {
       }));
 
       expect(model.rows.map((row) => row.sessionId)).toEqual(kind === 'mixed' ? ['sid_readable'] : []);
+      if (kind === 'mixed') expect(model.rows[0]?.path).toBe('/tmp/claude-workspace');
+      else expect(post).not.toHaveBeenCalled();
       expect(formatResumeSelectionFooter(model.hint)).toEqual(expect.stringMatching(/incomplete.*owner.*upgrade/i));
     } finally {
+      post.mockRestore();
       get.mockRestore();
     }
   });
@@ -128,7 +149,7 @@ describe('buildResumeSelectionModel', () => {
     try {
       await runWithServerHttpBaseUrl('https://home.example.test', () => handleResumeCommand([], {
         // Credential storage and raw TTY detection are the only non-HTTP adapters.
-        readCredentialsFn: async () => credentials,
+        readCredentialsFn: async () => plaintextCredentials,
         canUseInkSelectorFn: () => true,
       }));
 
