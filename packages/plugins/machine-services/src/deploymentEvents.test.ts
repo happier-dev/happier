@@ -359,7 +359,7 @@ it.each(['running', 'pending'] as const)('settles a %s observation on the saved 
         expect(h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(2);
         expect(h.admissions).toHaveLength(1);
         expect(h.admissions[0]).toMatchObject({ payload: { state: 'failed', phase: 'build', failureCode: 'build_failed' } });
-        expect(h.reads).toEqual(['receipt-a', 'receipt-a']);
+        expect(h.reads).toEqual(['receipt-a']);
         const idleCalls = h.execute.mock.calls.length;
         time += periodMs * 10;
         await new Promise<void>(resolve => setImmediate(resolve));
@@ -390,10 +390,10 @@ it('retries an unavailable incremental observation on an addressed Receipt wake 
     try {
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(sleep).toHaveBeenCalledOnce();
-        expect(h.reads).toEqual(['receipt-a']);
+        expect(h.reads).toEqual([]);
         h.settleOnNextObserve();
         await h.receiptChanged();
-        expect(h.reads).toEqual(['receipt-a', 'receipt-a', 'receipt-a']);
+        expect(h.reads).toEqual(['receipt-a', 'receipt-a']);
         expect(h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.list')).toHaveLength(1);
         expect(h.admissions).toHaveLength(1);
     } finally { h.controller.abort(); await running; }
@@ -676,7 +676,7 @@ it('memoizes deployments.domains.list per environment within one observe pass ac
 });
 
 it.each(['succeeded', 'cancelled', 'outcome_unknown'] as const)(
-    'skips post-observe deployments.receipts.get when observe settles to non-failed terminal state (%s)', async terminalState => {
+    'reads the receipt once at observation admission when a scheduled poll settles as %s', async terminalState => {
         const periodMs = 7300;
         const h = fixture(periodMs);
         let time = 1200;
@@ -697,8 +697,8 @@ it.each(['succeeded', 'cancelled', 'outcome_unknown'] as const)(
             expect(sleep).toHaveBeenCalledOnce();
             expect(h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(2);
             expect(h.admissions).toHaveLength(0);
-            // Only the pre-observe pending read runs on the settle tick; no second post-observe get when state !== 'failed'.
-            expect(h.reads).toEqual(['receipt-a']);
+            // The observe Action owns the current receipt lookup. A timer-only wake needs no separate receipt read.
+            expect(h.reads).toEqual([]);
             const idleCalls = h.execute.mock.calls.length;
             time += periodMs * 10;
             await new Promise<void>(resolve => setImmediate(resolve));

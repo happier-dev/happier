@@ -2000,9 +2000,11 @@ not supply a polling interval. The generic source configuration accepts an expli
 positive `periodMs`. This is the person's pending-receipt observation period,
 editable on the same observation-only trigger through `workflow.trigger.update`;
 it is not inferred from unrelated
-health checks. A read that still reports a pending Receipt schedules the next
-read from the last attempt and the saved period. A progress notification can
-open the Home Receipt immediately. The next provider read remains due at the
+health checks. A pending observation schedules its next attempt from the last
+attempt and the saved period. A timer-only wake uses the pending Receipt identity
+the observer already holds. The observe Action opens the current Receipt at
+admission. A progress notification can open the Home Receipt immediately. The
+next provider read remains due at the
 saved cadence. A retryable transport or offline refusal parks that Receipt until
 a reconnect or an addressed receipt change. A terminal refusal from the
 authorized provider reader ends automatic follow with the typed reason retained

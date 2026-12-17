@@ -131,7 +131,7 @@ type PendingReceipt = { receipt?: Receipt | null; completion?: ReceiptCompletion
     templateEnvironmentId?: string | null; domains?: string };
 type ReceiptObservationFailure = { revision: number; code: string; retryOnWake: boolean };
 type State = { config: DeploymentReceiptEventSourceConfigV1; event: EventId; fullRead: boolean;
-    pending: Map<string, PendingReceipt>; observing: Map<string, number>; failures: Map<string, ReceiptObservationFailure>;
+    pending: Map<string, PendingReceipt>; observing: Map<string, Readonly<{ observedAt: number; receipt: Receipt }>>; failures: Map<string, ReceiptObservationFailure>;
     observations: PluginEventObservationV1[] | null };
 const inProgressStates = new Set(deploymentInProgressStates());
 
@@ -207,7 +207,7 @@ function pendingEligibility(state: State): number | null {
     const periodMs = state.config.periodMs;
     if (periodMs === undefined || state.observing.size === 0) return null;
     let earliest = Number.MAX_SAFE_INTEGER;
-    for (const observedAt of state.observing.values()) earliest = Math.min(earliest, nextObservationAt(observedAt, periodMs));
+    for (const { observedAt } of state.observing.values()) earliest = Math.min(earliest, nextObservationAt(observedAt, periodMs));
     return earliest;
 }
 /** Receipts own durable facts; this adapter holds only the current finite attempt.
@@ -405,7 +405,12 @@ async function mapWithConcurrency<TInput, TOutput>(
                         sibling.fullRead = false;
                     }
                 }
-                for (const id of state.observing.keys()) if (!state.pending.has(id)) state.pending.set(id, {});
+                for (const [id, { receipt }] of state.observing) {
+                    if (!state.pending.has(id)) {
+                        // The timer only schedules the next Action. That Action opens the current receipt at admission.
+                        state.pending.set(id, { environmentId: receipt.environmentId, ...(!fullRead ? { receipt } : {}) });
+                    }
+                }
                 for (const [id, entry] of state.pending) pending.set(id, entry);
                 for (const id of pending.keys()) state.pending.delete(id);
                 const domainFacts = new Map<string, string>();
@@ -467,7 +472,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                         const previous = state.failures.get(receipt.id);
                         if (previous && !previous.retryOnWake && previous.revision === receipt.revision) return;
                         const time = now();
-                        const observedAt = state.observing.get(receipt.id);
+                        const observedAt = state.observing.get(receipt.id)?.observedAt;
                         if (observedAt !== undefined && source.periodMs !== undefined
                             && time < nextObservationAt(observedAt, source.periodMs)) return;
                         let result;
@@ -485,7 +490,6 @@ async function mapWithConcurrency<TInput, TOutput>(
                             return;
                         }
                         state.failures.delete(receipt.id);
-                        state.observing.set(receipt.id, time);
                         if ('state' in result && !inProgressStates.has(result.state)) {
                             state.observing.delete(receipt.id);
                             if (result.state === outcomes[event].state) {
@@ -498,6 +502,10 @@ async function mapWithConcurrency<TInput, TOutput>(
                             } else {
                                 receipts[index] = { ...receipt, revision: result.deploymentRevision, state: result.state };
                             }
+                        } else {
+                            state.observing.set(receipt.id, { observedAt: time, receipt: 'state' in result
+                                ? { ...receipt, revision: result.deploymentRevision, state: result.state }
+                                : receipt });
                         }
                     });
                 }
