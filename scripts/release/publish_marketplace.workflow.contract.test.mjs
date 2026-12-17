@@ -39,7 +39,8 @@ test('the v0.3 catalog workflow builds the website generator without deploy cred
   const { build, deploy } = workflow.jobs;
   assert.ok(build.steps.some((step) => step.run?.includes(`run ${command}`)));
   assert.doesNotMatch(JSON.stringify(build), /CLOUDFLARE_(?:ACCOUNT_ID|API_TOKEN)/);
-  assert.equal(deploy.needs, 'build');
+  assert.ok(deploy.needs.includes('build'));
+  assert.ok(deploy.needs.includes('release_actor_guard'));
   assert.equal(deploy.environment, 'cloudflare-deploy');
   const upload = build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
   const download = deploy.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
