@@ -73,11 +73,6 @@
       "`codex`"
     ]
   },
-  "agents.AGENTS.codex.faq.2.a": {
-    "dnt": [
-      "`codex`"
-    ]
-  },
   "agents.AGENTS.codex.faq.5.a": {
     "dnt": [
       "`In Codex Cloud`",
@@ -150,11 +145,6 @@
       "`cursor-agent`"
     ]
   },
-  "agents.AGENTS.copilot.lead.0": {
-    "dnt": [
-      "`gh auth login`"
-    ]
-  },
   "agents.AGENTS.copilot.lead.1": {
     "dnt": [
       "`COPILOT_GITHUB_TOKEN`",
@@ -162,7 +152,7 @@
       "`GITHUB_TOKEN`"
     ]
   },
-  "agents.AGENTS.copilot.lead.2": {
+  "agents.AGENTS.copilot.lead.3": {
     "dnt": [
       "`.github/skills`",
       "`~/.copilot/skills`",
@@ -183,11 +173,6 @@
       "`@github/copilot`",
       "`~/.happier/`",
       "~/.happier/"
-    ]
-  },
-  "agents.AGENTS.copilot.faq.1.a": {
-    "dnt": [
-      "`gh auth login`"
     ]
   },
   "agents.AGENTS.qwen.lead.1": {
@@ -280,11 +265,6 @@
   "agents.AGENTS.kiro.lead.1": {
     "dnt": [
       "`kiro-cli acp`"
-    ]
-  },
-  "agents.AGENTS.kiro.lead.2": {
-    "dnt": [
-      "`kiro-cli login`"
     ]
   },
   "agents.AGENTS.kiro.whatItDoes.0": {
@@ -452,11 +432,6 @@
     "dnt": [
       "`happier attach`",
       "happier attach"
-    ]
-  },
-  "comparison.RC_SECTION.cases.zdr.happier": {
-    "dnt": [
-      "`happier home create`"
     ]
   },
   "comparison.RC_STRENGTHS.connect.body": {
