@@ -6,6 +6,7 @@ import { Alert, StyleSheet, View } from 'react-native';
 import { invokeTestInstanceHandler, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture as createRunFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -33,6 +34,8 @@ import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoring
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { WORKFLOW_DEVICE_DRAFT_PREFIX } from './useWorkflowDeviceDraft';
 
 const runStart = vi.fn<(request: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>, project: unknown) => Promise<unknown>>();
 let runFailure: Readonly<{ errorCode: string; error: string }> | null = null;
@@ -1013,6 +1016,13 @@ describe('editor workflow composer', () => {
         runStart.mockReset();
         runStart.mockImplementation(async () => { throw new Error('Fixture Machine is offline'); });
         home.answer(appliedHome.serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        const automations = createWorkflowAutomationHttpBoundary();
+        home.answer(appliedHome.serverId, 'POST /v3/automations/query', { select: async input => {
+            const response = await automations.handle(new URL('/v3/automations/query', appliedHome.serverUrl),
+                { method: 'POST', body: JSON.stringify(input) });
+            if (!response) throw new Error('Expected the Automation query HTTP fixture');
+            return { body: await response.json() };
+        } });
         home.answer(appliedHome.serverId, '/v1/account/encryption/currentness', { body: {
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
         } });
@@ -1099,10 +1109,10 @@ describe('editor workflow composer', () => {
         const body = screen.root.findByType(WorkflowEditorBody);
         expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
         await openWhenItRuns(screen);
-        const section = screen.root.findByType(WorkflowTriggerSection);
-        expect(section.props.draft.adds).toMatchObject([{ trigger: { sourceSessionId: session.id, events: ['userActionRequired'] } }]);
+        const readSection = () => body.props.triggersSection;
+        expect(readSection().props.draft.adds).toMatchObject([{ trigger: { sourceSessionId: session.id, events: ['userActionRequired'] } }]);
         await act(async () => screen.update(<AppPaneProvider><WorkflowEditorHostScreen source={{ ...source }} /></AppPaneProvider>));
-        expect(section.props.draft.adds).toHaveLength(1);
+        expect(readSection().props.draft.adds).toHaveLength(1);
         expectNoWorkflowWrites();
     });
 
@@ -1132,16 +1142,58 @@ describe('editor workflow composer', () => {
             sessionTarget: { sessionId: session.id, machineId: 'machine-1' } }));
         expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
         await openWhenItRuns(screen);
-        const section = screen.root.findByType(WorkflowTriggerSection);
-        expect(section.props.draft.adds).toHaveLength(1);
+        const readSection = () => body.props.triggersSection;
+        expect(readSection().props.draft.adds).toHaveLength(1);
         await act(async () => readHistory().undo());
         expect(body.props.draftStore.get()).toEqual(before.draft);
         expect(body.props.projectTarget).toEqual(before.project);
-        expect(section.props.draft.adds).toHaveLength(0);
+        expect(readSection().props.draft.adds).toHaveLength(0);
         await act(async () => readHistory().redo());
         expect(body.props.draftStore.get().blocks).toMatchObject([{ kind: 'action', actionId: 'machines.command.run' }]);
         expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
-        expect(section.props.draft.adds).toHaveLength(1);
+        expect(readSection().props.draft.adds).toHaveLength(1);
+        expectNoWorkflowWrites();
+    });
+
+    it('recovers a trigger-only example insertion after reopening the saved Workflow', async () => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000009';
+        await seedSavedDefinition(definitionId);
+        const source = { kind: 'saved' as const, definitionId };
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={source} /></AppPaneProvider>);
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        await openWhenItRuns(screen);
+        await waitForHomeGovernance(() => {
+            const body = screen.root.findByType(WorkflowEditorBody);
+            expect(body.props.draftStore.get().name).toBe('Saved draft');
+            expect(body.props.triggersSection.props.status).toBe('ready');
+        });
+        const draft = screen.root.findByType(WorkflowEditorBody).props.draftStore.get();
+        const schedule = { kind: 'schedule' as const, enabled: false,
+            schedule: { kind: 'once' as const, scheduledAt: 1800000000000 } };
+        const onUseExample = screen.root.findByType(WorkflowEditorBody).props.onUseExample;
+        if (onUseExample === undefined) throw new Error('Missing starter insertion handler');
+        await act(async () => onUseExample({ before: draft, draft, trigger: schedule }));
+        expect(screen.root.findByType(WorkflowEditorBody).props.triggersSection.props.draft.adds)
+            .toMatchObject([{ trigger: schedule }]);
+        // Observe the actual device-storage handoff before reopening: a clean-baseline
+        // deletion must fail here, rather than timing out waiting for absent recovery.
+        const storage = getPersistenceStorage();
+        const keys = storage.getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX) && key.includes(definitionId));
+        expect(keys).toHaveLength(1);
+        expect(JSON.parse(storage.getString(keys[0])!)).toMatchObject({
+            snapshot: { triggers: { rows: [{ trigger: schedule }] } },
+        });
+        await screen.unmount();
+        const reopened = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={source} /></AppPaneProvider>);
+        await openWhenItRuns(reopened);
+        await waitForHomeGovernance(() => {
+            const body = reopened.root.findByType(WorkflowEditorBody);
+            expect(body.props.draftStore.get().name).toBe(draft.name);
+            expect(body.props.triggersSection.props.status).toBe('ready');
+        });
+        expect(reopened.root.findByType(WorkflowEditorBody).props.triggersSection.props.draft.adds)
+            .toMatchObject([{ trigger: schedule }]);
+        expect(reopened.root.findByType(WorkflowEditorBody).props.draftStore.get()).toMatchObject({ name: draft.name, blocks: draft.blocks });
         expectNoWorkflowWrites();
     });
 

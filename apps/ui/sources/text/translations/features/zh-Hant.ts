@@ -24108,6 +24108,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         storeUpdateAvailableEdited: ({ version }: { version: string }) => `版本 ${version} 已可用。你修改過自己的副本。`,
         storeUpdateReplaceEdits: "更新會用此版本取代你的副本。你的修改將會遺失。",
         storeUpdateKeepCopy: "保留副本",
+        storeUpdateSaveFirst: "更新前請先儲存變更。",
+        storeUpdateTriggers: "已啟用的觸發器所啟動的新執行會使用更新後的工作流。",
         conflictTitle: '已經儲存了一個較新的版本',
         conflictBody: '你的編輯仍然還在。',
         compare: '比較',

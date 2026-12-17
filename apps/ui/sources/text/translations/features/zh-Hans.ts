@@ -24088,6 +24088,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         storeUpdateAvailableEdited: ({ version }: { version: string }) => `版本 ${version} 已可用。你修改过自己的副本。`,
         storeUpdateReplaceEdits: "更新会用此版本替换你的副本。你的修改将会丢失。",
         storeUpdateKeepCopy: "保留副本",
+        storeUpdateSaveFirst: "更新前请先保存更改。",
+        storeUpdateTriggers: "已启用的触发器所启动的新运行会使用更新后的工作流。",
         conflictTitle: '已经保存了一个更新的版本',
         conflictBody: '你的编辑仍然还在。',
         compare: '对比',

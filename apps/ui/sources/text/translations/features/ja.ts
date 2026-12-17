@@ -24148,6 +24148,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         storeUpdateAvailableEdited: ({ version }: { version: string }) => `バージョン ${version} を利用できます。あなたのコピーは変更されています。`,
         storeUpdateReplaceEdits: "更新すると、あなたのコピーがこのバージョンに置き換わり、編集内容は失われます。",
         storeUpdateKeepCopy: "コピーを保持",
+        storeUpdateSaveFirst: "更新する前に変更を保存してください。",
+        storeUpdateTriggers: "有効なトリガーによる新しい実行は、更新されたワークフローを使用します。",
         conflictTitle: 'より新しいバージョンが保存されています',
         conflictBody: 'あなたの編集内容は残っています。',
         compare: '比較',

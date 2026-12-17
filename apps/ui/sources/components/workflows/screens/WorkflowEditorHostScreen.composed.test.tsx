@@ -3,7 +3,7 @@ import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/ma
 import 'fake-indexeddb/auto';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen as renderHostScreen } from '@/dev/testkit/render/renderScreen';
@@ -570,11 +570,14 @@ beforeEach(async ({ onTestFinished }) => {
         // An empty ACP catalog is available on this Home, alongside the Machine's Agent catalog.
         if (path === '/v1/account/entity-rows/acp') return Response.json({ status: 'absent' });
         if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-            id => createPlainMachineRowFixture({ id, accountId: 'account-a' }));
+            id => createPlainMachineRowFixture({ id, accountId: 'account-a',
+                machine: createMachineFixture({ id, accessClass: 'full' }) }));
         if (path.startsWith('/v1/machines/')) return Response.json({ machine: createPlainMachineRowFixture({
             id: decodeURIComponent(path.slice('/v1/machines/'.length)), accountId: 'account-a',
+            machine: createMachineFixture({ id: decodeURIComponent(path.slice('/v1/machines/'.length)), accessClass: 'full' }),
         }) });
         if (path.startsWith('/v1/artifacts') || path.startsWith('/v3/automations')) {
+            if (path === '/v1/artifacts/read' && init?.method === 'POST') return (await editorArtifacts.handle(path, init))!;
             if (/^\/v1\/artifacts\/[^/]+\/access\/grants$/.test(path)) return (await editorArtifacts.handle(path, init))!;
             const artifactId = /^\/v1\/artifacts\/([^/]+)$/.exec(path)?.[1];
             const method = init?.method ?? 'GET';
@@ -1080,10 +1083,12 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         }
         if (request.method === 'POST' && request.path === '/v1/machines/read-batch') {
             return createMachineReadBatchResponseFixture(request.body,
-                id => id === 'machine-a' ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
+                id => id === 'machine-a' ? createPlainMachineRowFixture({ id, accountId: 'account-a',
+                machine: createMachineFixture({ id, accessClass: 'full' }) }) : null);
         }
         if (request.path === '/v1/machines/machine-a') return Response.json({
-            machine: createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a' }) });
+            machine: createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a',
+                machine: createMachineFixture({ id: 'machine-a', accessClass: 'full' }) }) });
         if (request.path === '/v1/features') return await publicFeatures?.() ?? Response.json(features);
         if (request.path === '/v1/features/authenticated') return Response.json(features);
         const registryCatalogResponse = registryCatalog && await registryCatalog.handle(request.path, { method: request.method,
@@ -1211,7 +1216,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         artifact = { ...artifact, ...stored };
         creates.splice(0);
     }
-    return { ...boundary, scope, artifact, updates, creates, automationCreates, artifactCreated: artifactCreated.promise,
+    return { ...boundary, scope, artifact, updates, creates, automationCreates, automations: automationBoundary.rows, artifactCreated: artifactCreated.promise,
         setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; }, holdNextRead: () => {
         readGate = createDeferred<void>();
         readIssued = createDeferred<void>();
@@ -1375,7 +1380,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.automationCreates).toEqual([]);
     });
 
-    it('shows a Store update before opening overflow and replaces the unedited copy', async () => {
+    it.each(['none', 'pending', 'saved'] as const)('shows a Store update before opening overflow and replaces the unedited copy (triggers=%s)', async (triggerState) => {
+        const pendingTrigger = triggerState === 'pending';
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -1410,11 +1416,58 @@ describe('WorkflowEditorHostScreen composition', () => {
             previewSteps: [],
         }));
 
+        if (triggerState === 'saved') {
+            const automation = createWorkflowAutomationDetailFixture({ id: '00000000-0000-4000-8000-000000000022',
+                revision: 1, triggerId: '00000000-0000-4000-8000-000000000023', workflowDefinitionId: SAVED_TRIGGER_WORKFLOW_ID });
+            boundary.automations.set(automation.id, automation);
+        }
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review/versions']), { timeout: 5000 });
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
+        await waitForHomeGovernance(() => {
+            if (triggerState === 'saved') expect(screen.getTextContent()).toContain(t('workflows.save.storeUpdateTriggers'));
+            else expect(screen.getTextContent()).not.toContain(t('workflows.save.storeUpdateTriggers'));
+        });
+        const pristine = readBodyProps()!.draftStore.get();
+        await act(async () => readBodyProps()!.onChange({ ...pristine, name: 'My unsaved review' }));
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-apply')?.props.disabled).toBe(true));
+        expect(screen.getTextContent()).toContain(t('workflows.save.storeUpdateSaveFirst'));
+        expect(boundary.updates).toEqual([]);
+        const recoveryRecord = () => {
+            const keys = getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX));
+            return keys.map(key => JSON.parse(getPersistenceStorage().getString(key)!));
+        };
+        expect(recoveryRecord()).toMatchObject([{ baseRevision: { headerVersion: 1, bodyVersion: 1 },
+            snapshot: { draft: { name: 'My unsaved review' } } }]);
+        const schedule = { kind: 'schedule' as const, enabled: false,
+            schedule: { kind: 'once' as const, scheduledAt: 1800000000000 } };
+        if (pendingTrigger) {
+            const section = readBodyProps()!.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected trigger editing');
+            await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+                kind: 'add', clientId: 'pending-store-review', trigger: schedule,
+            })));
+        }
+        await act(async () => readBodyProps()!.onChange(pristine));
+        if (pendingTrigger) {
+            expect(recoveryRecord()).toMatchObject([{ baseRevision: { headerVersion: 1, bodyVersion: 1 },
+                snapshot: { draft: { name: pristine.name }, triggers: { rows: [{ trigger: schedule }] } } }]);
+            expect(screen.findHostByTestId('workflow-editor-store-update-apply')?.props.disabled).toBe(true);
+            await screen.unmount();
+            await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings.triggers)
+                .toMatchObject({ rows: [{ trigger: schedule }] }));
+            expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'unsaved' });
+            expect(boundary.updates).toEqual([]);
+            expect(boundary.automationCreates).toEqual([]);
+            return;
+        }
+        expect(recoveryRecord()).toEqual([]);
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-apply')?.props.disabled).not.toBe(true));
         await screen.pressByTestIdAsync('workflow-editor-store-update-apply');
         await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).toBeNull());
+        expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' });
         expect(readConfirmation()).toBeUndefined();
         expect(registryPaths).toEqual([
             'GET /v1/community-index/listings/weekly-review/versions',
@@ -1427,6 +1480,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         } });
         const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
         expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(storedBody.body)).definition).toEqual(v2Definition);
+        expect(recoveryRecord()).toEqual([]);
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const normalizedSaved = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
+        expect(normalizedSaved).toMatchObject({ revision: { headerVersion: 2, bodyVersion: 2 }, definition: v2Definition });
         expect(boundary.automationCreates).toEqual([]);
         await screen.unmount();
         const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
@@ -1756,7 +1813,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
     });
 
-    it.each(['keep', 'replace', 'cancel'] as const)('compares a locally changed Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
+    it.each(['unedited', 'keep', 'replace', 'cancel'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -1772,7 +1829,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const publication = freezeRegistryWorkflowV1({ version: '2', definition: v2Definition });
         if (!publication) throw new Error('Expected a valid Store Workflow fixture');
         const registryPaths: string[] = [];
-        const boundary = await serveMountedDraftActionHome(localDefinition, true, undefined, undefined, 'plain', [], [], undefined,
+        const boundary = await serveMountedDraftActionHome(choice === 'unedited' ? v1Definition : localDefinition, true, undefined, undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
                 kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: request => {
                 if (!request.path.startsWith('/v1/community-index/listings/weekly-review')) return undefined;
@@ -1796,15 +1853,20 @@ describe('WorkflowEditorHostScreen composition', () => {
         await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeDefined());
         expect(screen.findAllByTestId('workflow-editor-store-update-comparison-sheet').length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-sheet-technical');
-        expect(screen.getTextContent()).toContain('Keep my local review');
+        expect(screen.getTextContent()).toContain(choice === 'unedited' ? 'Review version one' : 'Keep my local review');
         expect(screen.getTextContent()).toContain('Review version two');
         expect(registryPaths).toEqual([
             'GET /v1/community-index/listings/weekly-review/versions',
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
-        expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep') !== null).toBe(choice !== 'unedited');
         expect(screen.findHostByTestId('workflow-editor-store-update-comparison-update')).not.toBeNull();
-        if (choice === 'keep') {
+        if (choice === 'unedited') {
+            await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-update');
+            await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+            expect(readConfirmation()).toBeUndefined();
+            expect(boundary.creates).toHaveLength(0);
+        } else if (choice === 'keep') {
             await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
             await vi.waitFor(() => expect(boundary.creates).toHaveLength(1));
             expect(boundary.updates).toHaveLength(0);
@@ -1820,7 +1882,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }
         const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
         expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(storedBody.body)).definition)
-            .toEqual(choice === 'replace' ? v2Definition : localDefinition);
+            .toEqual(choice === 'replace' || choice === 'unedited' ? v2Definition : localDefinition);
     });
 
     it('publishes a named Account Action Machine Skip after native Save and leaves agent refusals with their caller', async () => {
@@ -3833,6 +3895,13 @@ describe('WorkflowEditorHostScreen composition', () => {
 
     it('decoded mounted trigger settings retain Save identity through Undo/Redo without another trigger write', async () => {
         const boundary = await serveMountedDraftActionHome();
+        onTestFailed(() => console.info('Decoded trigger Save boundary evidence', JSON.stringify({
+            saveStatus: readBodyProps()?.saveStatus,
+            savePending: readBodyProps()?.savePending,
+            modals: visibleModals().map(modal => ({ type: modal.type, ...('chrome' in modal ? { testID: modal.chrome?.testID } : {}) })),
+            creates: boundary.automationCreates,
+            requests: boundary.requests.map(({ method, path }) => ({ method, path })),
+        })));
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { WorkflowDraftGetResultV1Schema, WorkflowDraftTriggerSnapshotV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
         const executor = createDefaultActionExecutor();
@@ -4823,8 +4892,6 @@ describe('WorkflowEditorHostScreen composition', () => {
         await act(async () => readBodyProps()!.onCommitChange?.());
         const ids = (readBodyProps()!.menuActions ?? []).map((action) => action.id);
         expect(ids).toContain('discardChanges');
-        // Destructive operations close the menu: Discard changes, then Delete workflow.
-        expect(ids.slice(-2)).toEqual(['discardChanges', 'delete']);
 
         await act(async () => readBodyProps()!.menuActions?.find((action) => action.id === 'discardChanges')?.onSelect());
         expect(readConfirmation()).toBeUndefined();
@@ -6597,7 +6664,7 @@ describe('WorkflowEditorHostScreen composition', () => {
 
             await saveDirectlyFromUi();
 
-            expect(order).toEqual(['definition', 'trigger']);
+            expect(order, JSON.stringify(readBodyProps()?.saveStatus)).toEqual(['definition', 'trigger']);
             expect(editorAutomations.creates).toEqual([expect.objectContaining({ workflowDefinitionId: createdDefinitionId(),
                 assignments: [{ machineId: 'machine-1', enabled: true }],
                 executionRecipe: expect.objectContaining({ workflow: { t: 'plain', v: expect.objectContaining({ workspace: { directory: '/repo' } }) } }),

@@ -24251,6 +24251,8 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         storeUpdateAvailableEdited: ({ version }: { version: string }) => `Доступна версия ${version}. Вы изменили свою копию.`,
         storeUpdateReplaceEdits: "Обновление заменит вашу копию этой версией. Ваши изменения будут потеряны.",
         storeUpdateKeepCopy: "Сохранить копию",
+        storeUpdateSaveFirst: "Сохраните изменения перед обновлением.",
+        storeUpdateTriggers: "Новые запуски от включённых триггеров используют обновлённый Workflow.",
         conflictTitle: 'Сохранена более новая версия',
         conflictBody: 'Ваши правки на месте.',
         compare: 'Сравнить',

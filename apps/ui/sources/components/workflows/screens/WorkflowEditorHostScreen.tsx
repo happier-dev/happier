@@ -1004,10 +1004,22 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     const persistSnapshot = useEventCallback((snapshot: WorkflowEditorSnapshot, triggersChanged = false,
         acceptedRevision?: NonNullable<WorkflowDeviceDraft['baseRevision']>) => {
+        // Callers update the trigger draft first; onUseExample must preserve this ordering.
         const current = deviceDraftBasisRef.current;
         const basis = current?.key === deviceDraft.key ? current.draft : undefined;
         const triggerDirty = triggersChanged || isWorkflowTriggerDraftDirty(triggers.readDraft())
             || snapshot.incompleteTriggers.pending.length > 0 || Object.keys(snapshot.incompleteTriggers.edits).length > 0;
+        // Recovery follows unsaved intent. Returning to the accepted baseline
+        // must retire the old revision before a later saved update can advance it.
+        if (!definitionHasChanges(snapshot.draft)
+            && snapshot.description === savedDescriptionRef.current
+            && pluginJsonValuesEqual(snapshot.projectTarget, savedProjectTargetRef.current)
+            && snapshot.executionTarget === savedExecutionTargetRef.current
+            && !isWorkflowTriggerDraftDirty(triggers.readDraft())
+            && snapshot.incompleteTriggers.pending.length === 0 && Object.keys(snapshot.incompleteTriggers.edits).length === 0) {
+            void clearDeviceDraft();
+            return;
+        }
         const triggerBaseRevision = basis?.triggerBaseRevision === undefined && triggerDirty
             ? triggers.set?.revision ?? null : basis?.triggerBaseRevision;
         const next = {
@@ -1032,16 +1044,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setExecutionTarget(snapshot.executionTarget);
         setHighlightedBlockIds(NO_HIGHLIGHTED_BLOCKS);
         setSavedByAgent(false);
-        if (workflowEditorSnapshotsEqual(snapshot.draft, savedDraftRef.current ?? initialDraftBaselineRef.current)
-            && snapshot.description === savedDescriptionRef.current
-            && pluginJsonValuesEqual(snapshot.projectTarget, savedProjectTargetRef.current)
-            && snapshot.executionTarget === savedExecutionTargetRef.current
-            && !isWorkflowTriggerDraftDirty(triggers.readDraft())
-            && snapshot.incompleteTriggers.pending.length === 0 && Object.keys(snapshot.incompleteTriggers.edits).length === 0) {
-            void clearDeviceDraft();
-        } else {
-            persistSnapshot(snapshot);
-        }
+        persistSnapshot(snapshot);
     });
     const changeSnapshot = (patch: Partial<WorkflowEditorSnapshot>, label: string, committed = true) => {
         const before = snapshotRef.current;
@@ -2171,7 +2174,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const update = currentStoreCopyUpdate;
         const lifetime = accountLifetime;
         const lineage = saved?.metadata.storeCopy?.lineage;
-        if (update?.state !== 'needs_choice' || saved === null || lineage === undefined || lifetime === null || routeDraftDirty) return;
+        if ((update?.state !== 'needs_choice' && update?.state !== 'update_available')
+            || saved === null || lineage === undefined || lifetime === null || routeDraftDirty) return;
         storeCopyComparisonFocusReturnRef.current = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
         const sourceIsCurrent = captureSourceGeneration();
         if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
@@ -2192,14 +2196,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
     }, [accountLifetime, captureSourceGeneration, currentStoreCopyUpdate, draftStore, routeDraftDirty, saved]);
     const storeCopyComparisonFooter = React.useMemo(() => <ModalCardFooterActions>
-        <RoundButton display="secondary" title={t('workflows.save.storeUpdateKeepCopy')}
+        {currentStoreCopyUpdate?.state === 'needs_choice' ? <RoundButton display="secondary" title={t('workflows.save.storeUpdateKeepCopy')}
             testID="workflow-editor-store-update-comparison-keep"
             disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending}
-            onPress={() => { void applyStoreCopyUpdate('copy_separate'); }} />
+            onPress={() => { void applyStoreCopyUpdate('copy_separate'); }} /> : null}
         <RoundButton title={t('common.update')} testID="workflow-editor-store-update-comparison-update"
             disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
             onPress={() => { void applyStoreCopyUpdate('replace'); }} />
-    </ModalCardFooterActions>, [applyStoreCopyUpdate, canEditDefinition, routeDraftDirty, storeCopyUpdatePending]);
+    </ModalCardFooterActions>, [applyStoreCopyUpdate, canEditDefinition, currentStoreCopyUpdate?.state, routeDraftDirty, storeCopyUpdatePending]);
     useWorkflowDraftComparison({
         comparison: storeCopyComparison,
         title: t('workflows.save.compare'),
@@ -3133,7 +3137,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 title={t(currentStoreCopyUpdate.state === 'needs_choice'
                     ? 'workflows.save.storeUpdateAvailableEdited' : 'workflows.save.storeUpdateAvailable',
                     { version: currentStoreCopyUpdate.latestVersion })}
+                reason={routeDraftDirty ? t('workflows.save.storeUpdateSaveFirst')
+                    : triggerBodyProps?.triggerDispatch !== undefined ? t('workflows.save.storeUpdateTriggers') : undefined}
                 accessibilitySemantics="status"
+                secondaryAction={currentStoreCopyUpdate.state === 'update_available' ? { label: t('workflows.save.compare'),
+                    testID: 'workflow-editor-store-update-compare',
+                    disabled: routeDraftDirty || storeCopyUpdatePending, busy: storeCopyUpdatePending,
+                    onPress: compareStoreCopyUpdate } : undefined}
                 action={{ label: t(currentStoreCopyUpdate.state === 'needs_choice' ? 'workflows.save.compare' : 'common.update'),
                     testID: currentStoreCopyUpdate.state === 'needs_choice' ? 'workflow-editor-store-update-compare' : 'workflow-editor-store-update-apply',
                     disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
@@ -3238,11 +3248,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     const nextTriggerDraft = insertion.trigger === undefined ? triggers.draft
                         : editWorkflowTriggerDraft(triggers.draft, { kind: 'add', clientId: randomUUID(), trigger: insertion.trigger });
                     const nextProject = insertion.sessionTarget === undefined ? projectTarget : resolveStarterProject(insertion.sessionTarget);
+                    triggers.setDraft(nextTriggerDraft);
                     changeSnapshot({ draft: insertion.draft, projectTarget: nextProject,
                         triggers: triggers.captureSnapshot(nextTriggerDraft) }, t('workflows.editor.history.example'));
                     setDraft(insertion.draft);
                     setProjectTarget(nextProject);
-                    triggers.setDraft(nextTriggerDraft);
                     if (insertion.sessionTarget !== undefined) seededContextualTargetRef.current = true;
                 }}
                 {...(canEditDefinition ? { history: historyControls, onCommitChange: history.commit } : {})}

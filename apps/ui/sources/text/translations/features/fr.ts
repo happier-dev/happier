@@ -24292,6 +24292,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         storeUpdateAvailableEdited: ({ version }: { version: string }) => `La version ${version} est disponible. Tu as modifié ta copie.`,
         storeUpdateReplaceEdits: "La mise à jour remplace ta copie par cette version. Tes modifications seront perdues.",
         storeUpdateKeepCopy: "Garder la copie",
+        storeUpdateSaveFirst: "Enregistre tes modifications avant de mettre à jour.",
+        storeUpdateTriggers: "Les nouvelles exécutions des déclencheurs actifs utilisent le Workflow mis à jour.",
         conflictTitle: 'Une version plus récente a été enregistrée',
         conflictBody: 'Tes modifications sont toujours là.',
         compare: 'Comparer',

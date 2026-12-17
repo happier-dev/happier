@@ -11,7 +11,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { type WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -696,15 +696,20 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expectNoWorkflowWrites();
     });
     it('inserts an example into the current draft as one undoable change without saving or running', async () => {
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />, { wrapper: EditorPaneWrapper });
         await screen.pressByTestIdAsync('workflow-editor-add-root-examples');
         await reportCollectionLayout(screen, 'workflow-examples:cards');
         await screen.pressByTestIdAsync('workflow-examples:morning-digest:use');
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('workflows.examples.morningDigest.title');
-        expect(screen.findByTestId('workflow-editor-step-digest')).not.toBeNull();
+        expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'digest' }),
+        ]));
         await screen.pressByTestIdAsync('workflow-editor-undo');
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('');
-        expect(screen.findByTestId('workflow-editor-step-digest')).toBeNull();
+        expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks).not.toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'digest' }),
+        ]));
         expectNoWorkflowWrites();
     });
     it('opens a catalog example as an unsaved draft and keeps edits across rerenders', async () => {
