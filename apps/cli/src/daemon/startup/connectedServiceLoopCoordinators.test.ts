@@ -1,15 +1,15 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { startDaemonConnectedServiceRuntime } from './startDaemonRuntimeBootstrap';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiClient } from '@/api/api';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import { ConnectedServiceQuotasCoordinator, type QualifiedConnectedAccountQuotaRuntime } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/startConnectedServiceRefreshLoop';
@@ -157,11 +157,12 @@ it('coalesces startup quota wakes until the failed Home admission is due again',
 });
 
 it('does not start quota reads for thirteen requester recoveries without a live quota target', async () => {
+  const qualified = await createBuiltInQualifiedRefreshHarness();
   vi.useFakeTimers();
+  const listScheduledAccounts = vi.fn(async (_service?: unknown, _signal?: AbortSignal) => []);
   const credentials = { token: 'startup-requester-recovery-fixture', encryption: null };
   const api = await ApiClient.create(credentials);
   const registry = new ConnectedServiceRuntimeRegistry();
-  const reads: AbortSignal[] = [];
   const observedErrors: unknown[] = [];
   const active: NonNullable<Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>>['connectedServiceQuotasLoopHandle']>[] = [];
   const release = new AbortController();
@@ -169,14 +170,12 @@ it('does not start quota reads for thirteen requester recoveries without a live 
     features: { connectedServices: { enabled: true, quotas: { enabled: true } } }, capabilities: {},
   })))));
   resetServerFeaturesClientForTests();
-  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
-    if (path !== '/v1/account/encryption') throw new Error(`Unexpected requester quota read: ${path}`);
-    const signal = config?.signal;
-    if (!(signal instanceof AbortSignal)) throw new Error('Scheduled Home read is missing its lifetime');
-    reads.push(signal);
-    await waitForObservation(new Promise<never>(() => {}), AbortSignal.any([signal, release.signal]));
-    throw new Error('Slow Home read unexpectedly settled');
+    if (path !== '/v1/account/encryption/currentness') throw new Error(`Unexpected requester quota read: ${path}`);
+    return { status: 200, data: { mode: 'plain', version: 1, updatedAt: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
   });
   const input = {
     api, credentials, machineId: 'machine', machineIdProvider: () => 'machine',
@@ -192,6 +191,10 @@ it('does not start quota reads for thirteen requester recoveries without a live 
       applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
     },
     logger: { debug: (_message: string, detail?: unknown) => observedErrors.push(detail), info() {}, warn() {} },
+    qualifiedConnectedAccountEstablishedRuntimeOwner: qualified.establishedRuntimeOwner,
+    resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
+    listScheduledQualifiedConnectedAccounts: listScheduledAccounts,
+    quotaStartupSignal: release.signal,
     accountSettingsSnapshot: () => ({ source: 'network' as const, settings: accountSettingsParse({}),
       settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [] }),
   } satisfies Parameters<typeof startDaemonConnectedServiceRuntime>[0];
@@ -199,37 +202,114 @@ it('does not start quota reads for thirteen requester recoveries without a live 
     pid, sessionId, agentId: 'codex', materializationKey: sessionId,
     connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } },
   });
-  const createRequesterLoop = async (sessionId: string) => {
+  const createRequesterLoop = async (readRequesterQuotaStartupSessionId: () => string | null) => {
     // The production requester registry can also see other Sessions on this Account.
     const scopedRegistry = registry.scopeToRequester(() => true);
-    const binding = { requesterQuotaStartupSessionId: sessionId };
-    const runtime = await startDaemonConnectedServiceRuntime({ ...input, ...binding, connectedServiceRuntimeRegistry: scopedRegistry });
+    const runtime = await startDaemonConnectedServiceRuntime({ ...input, readRequesterQuotaStartupSessionId, connectedServiceRuntimeRegistry: scopedRegistry });
     const handle = runtime.connectedServiceQuotasLoopHandle;
     if (!handle) throw new Error('Requester quota loop did not start');
     active.push(handle);
     return handle;
   };
+  const startupReads = () => listScheduledAccounts.mock.calls.filter(([, signal]) => signal === release.signal);
+  const quotaPasses = () => listScheduledAccounts.mock.calls.filter(([, signal]) => signal !== release.signal);
   try {
     registerTarget('other-session-on-the-same-account', 99);
-    const recovered = await Promise.all(Array.from({ length: 13 }, (_, index) => createRequesterLoop(`archived-${index}`)));
+    const recovered = await Promise.all(Array.from({ length: 13 }, (_, index) => createRequesterLoop(() => `archived-${index}`)));
     await vi.advanceTimersByTimeAsync(10);
     await Promise.all(recovered.map(handle => handle.stop()));
-    expect(reads, 'temporary recoveries issue zero whole-pass reads in the first second').toHaveLength(0);
+    expect(listScheduledAccounts, 'cold requester contexts must not hydrate another Session’s quota inventory').not.toHaveBeenCalled();
     expect(observedErrors.filter(error => typeof error === 'object' && error !== null && 'wakeReason' in error)).toEqual([]);
 
-    await createRequesterLoop('live');
-    registerTarget('live', 100);
+    let boundSessionId: string | null = null;
+    await createRequesterLoop(() => boundSessionId);
+    boundSessionId = 'live';
+    registerTarget(boundSessionId, 100);
     await vi.advanceTimersByTimeAsync(0);
-    expect(reads, 'an actual requester registration immediately admits its quota pass').toHaveLength(1);
+    expect(startupReads(), 'own Session registration admits startup hydration').toHaveLength(1);
+    expect(quotaPasses(), 'an actual requester registration immediately admits its quota pass').toHaveLength(1);
 
-    await createRequesterLoop('other-session-on-the-same-account');
+    await createRequesterLoop(() => 'other-session-on-the-same-account');
     await vi.advanceTimersByTimeAsync(0);
-    expect(reads, 'a requester with an already registered target reads immediately').toHaveLength(2);
+    expect(startupReads()).toHaveLength(2);
+    expect(quotaPasses(), 'a requester with an already registered target reads immediately').toHaveLength(2);
   } finally {
     release.abort();
     await Promise.all(active.map(handle => handle.stop()));
     vi.unstubAllGlobals();
     resetServerFeaturesClientForTests();
     vi.useRealTimers();
+    await qualified.dispose();
+  }
+});
+
+
+it('keeps bound credential refresh runnable while quota hydration waits for reconnect', async () => {
+  const qualified = await createBuiltInQualifiedRefreshHarness();
+  const credentials = { token: 'startup-quota-timeout-refresh-fixture', encryption: null };
+  const api = await ApiClient.create(credentials);
+  const registry = new ConnectedServiceRuntimeRegistry();
+  const lifetime = new AbortController();
+  const listScheduledAccounts = vi.fn(async (_service?: unknown, _signal?: AbortSignal) => []);
+  listScheduledAccounts.mockRejectedValueOnce(new AxiosError('timeout of 30000ms exceeded', AxiosError.ECONNABORTED));
+  const readBoundCredential = vi.fn();
+  const warn = vi.fn();
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+    features: { connectedServices: { enabled: true, quotas: { enabled: true } } }, capabilities: {},
+  })))));
+  resetServerFeaturesClientForTests();
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+    if (path === '/v4/connect/qualified/credential') {
+      readBoundCredential();
+      return { status: 404, data: { error: 'connect_credential_not_found' } };
+    }
+    throw new Error(`Unexpected connected account read: ${path}`);
+  });
+  registry.registerTarget({ pid: 101, sessionId: 'live', agentId: 'codex', materializationKey: 'live',
+    connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } } });
+  const runtime = await startDaemonConnectedServiceRuntime({
+    api, credentials, machineId: 'machine', machineIdProvider: () => 'machine',
+    runtimeId: 'startup-quota-timeout-refresh', activeServerDir: '/fixture/active', happyHomeDir: '/fixture/home',
+    processEnv: {}, trackedSessionsByKey: new Map(), connectedServiceRuntimeRegistry: registry,
+    providerAccountUsageStore: createProviderAccountUsageStore(),
+    connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+    connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+      credentialHealthSwitchLeases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
+      applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
+      applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
+    },
+    logger: { debug() {}, info() {}, warn },
+    qualifiedConnectedAccountEstablishedRuntimeOwner: qualified.establishedRuntimeOwner,
+    resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
+    // The injected peer supports the credential read but leaves this bound
+    // health operation on the independent refresh path.
+    resolveQualifiedConnectedAccountPeerOperationTransport: ({ operation }) => operation === 'credential_health'
+      ? { kind: 'legacy', peerClass: 'revisioned_v2_v3', serviceId: 'openai-codex' }
+      : { kind: 'v4' },
+    listScheduledQualifiedConnectedAccounts: listScheduledAccounts,
+    quotaStartupSignal: lifetime.signal,
+    nativeAccountSettingsReady: Promise.resolve(true),
+  });
+  try {
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(runtime.connectedServiceQuotasCoordinator).toBeNull();
+    await vi.waitFor(() => expect(readBoundCredential, 'bound refresh must run while quota waits').toHaveBeenCalledOnce());
+    expect(listScheduledAccounts.mock.calls.map(([, signal]) => signal)).toEqual([lifetime.signal]);
+    runtime.setDaemonServerWorkOnline(false);
+    runtime.setDaemonServerWorkOnline(true);
+    expect(await runtime.quotaAutomationStatus).toBeNull();
+    expect(runtime.connectedServiceQuotasCoordinator).toBe(runtime.connectedServiceQuotaRuntime);
+    expect(listScheduledAccounts.mock.calls.filter(([, signal]) => signal === lifetime.signal)).toHaveLength(2);
+  } finally {
+    lifetime.abort();
+    await runtime.connectedServiceRefreshLoopHandle?.stop();
+    await runtime.connectedServiceQuotasLoopHandle?.stop();
+    await runtime.connectedServiceQuotaRuntime?.disposeInBandQuotaPersistence();
+    vi.unstubAllGlobals();
+    resetServerFeaturesClientForTests();
+    await qualified.dispose();
   }
 });

@@ -646,6 +646,13 @@ do not change the target-based continuation identity. A late in-band report
 against an already-adopted successor returns superseded without authoring,
 including when the report omits its generation. Only an admitted scheduler
 recovery can continue that interrupted work on the current group.
+
+The daemon starts quota hydration once at startup. A Home read timeout leaves
+that activation pending until Machine reconnect or a live inventory change.
+Requester background hydration starts when the requester's bound Session has a
+live quota target. Bound credential refresh continues while quota hydrates.
+In-band work and manual recovery keep their own admission.
+
 Quota observations retain their source's `staleAfterMs` through Pool selection
 and lifecycle projection. The daemon polls a qualified account every freshness
 interval (`DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS`) and publishes each polled

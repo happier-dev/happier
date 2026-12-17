@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ConnectedServiceCurrentSourceHydrationConflictError, hydrateProviderAccountUsageStoreFromConnectedServiceInventory } from './currentSourceHydration';
@@ -74,6 +75,44 @@ describe('provider-account usage startup activation', () => {
       [{ accounts: [{ service, accountId: 'current' }] }],
     ]);
     expect(inventoryChanged).toBeUndefined();
+  });
+
+  it('waits for a live inventory change after a Home listing timeout with no timer retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const abort = new AbortController();
+    try {
+      const listStatusReadAccounts = vi.fn()
+        .mockRejectedValueOnce(new AxiosError('timeout of 30000ms exceeded', AxiosError.ECONNABORTED))
+        .mockResolvedValue([]);
+      const startLoop = vi.fn();
+      let inventoryChanged: (() => void) | undefined;
+      const activation = activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+        enabled: true,
+        signal: abort.signal,
+        awaitReadiness: async () => {},
+        subscribeInventoryChanges: (_coordinator, listener) => {
+          inventoryChanged = listener;
+          return () => { inventoryChanged = undefined; };
+        },
+        retryIntervalMs: 30_000,
+        hydrate: async () => ({}),
+        createCoordinator: () => ({ listStatusReadAccounts }),
+        startLoop,
+        onActivationError: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(listStatusReadAccounts).toHaveBeenCalledOnce();
+      expect(startLoop).not.toHaveBeenCalled();
+      expect(inventoryChanged, 'timeout must leave activation subscribed for recovery').toBeTypeOf('function');
+      inventoryChanged?.();
+      await expect(activation).resolves.toMatchObject({ status: 'active' });
+      expect(listStatusReadAccounts).toHaveBeenCalledTimes(2);
+      expect(startLoop).toHaveBeenCalledOnce();
+      expect(inventoryChanged).toBeUndefined();
+    } finally {
+      abort.abort();
+      vi.useRealTimers();
+    }
   });
 
   it('recovers a source-link conflict on the quota cadence without an inventory push', async () => {

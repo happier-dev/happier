@@ -2,6 +2,8 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { MachinePublishedQuotaAutomationStatusV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+
 import { ConnectedServiceCurrentSourceHydrationConflictError } from './currentSourceHydration';
 
 type PartialQuotaAutomationStatus = Extract<MachinePublishedQuotaAutomationStatusV1, { status: 'partial' }>;
@@ -19,6 +21,7 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
   isCurrent?: () => boolean;
   awaitReadiness: () => Promise<void>;
   subscribeInventoryChanges?: (coordinator: TCoordinator, listener: () => void) => () => void;
+  hasStartupDemand?: () => boolean;
   retryIntervalMs?: number;
   hydrate: (input: Readonly<{ accounts: readonly QualifiedConnectedAccountRef[] }>) => Promise<Readonly<{
     skippedSourceReason?: PartialQuotaAutomationStatus['reason'];
@@ -26,6 +29,7 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
   createCoordinator: () => TCoordinator;
   onCoordinatorReady?: (coordinator: TCoordinator) => void;
   startLoop: (coordinator: TCoordinator) => TLoopHandle;
+  onHydrationTimeout?: (error: unknown) => void;
   onActivationError: (error: unknown) => void;
 }>): Promise<
   | Readonly<{ status: 'disabled' }>
@@ -50,25 +54,38 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
     let hydration: Awaited<ReturnType<typeof input.hydrate>> | undefined;
     let inventoryChange = Promise.withResolvers<void>();
     const unsubscribe = input.subscribeInventoryChanges?.(coordinator, () => inventoryChange.resolve());
+    const waitForChange = async (conflictRetryMs?: number) => {
+      const fallback = conflictRetryMs === undefined ? undefined : setTimeout(inventoryChange.resolve, conflictRetryMs);
+      try {
+        await raceWithAbort(inventoryChange.promise, input.signal);
+      } finally {
+        clearTimeout(fallback);
+      }
+      inventoryChange = Promise.withResolvers<void>();
+    };
     try {
       while (!hydration) {
         assertCurrent();
-        const accounts = await coordinator.listStatusReadAccounts(input.signal);
-        assertCurrent();
+        if (input.hasStartupDemand?.() === false) {
+          await waitForChange();
+          continue;
+        }
         try {
+          const accounts = await coordinator.listStatusReadAccounts(input.signal);
+          assertCurrent();
           hydration = await input.hydrate({ accounts });
         } catch (error) {
-          if (!(error instanceof ConnectedServiceCurrentSourceHydrationConflictError)) throw error;
           assertCurrent();
-          if (!unsubscribe && input.retryIntervalMs === undefined) throw error;
-          // A source link can settle without an inventory push. Use the quota loop's cadence.
-          const fallback = input.retryIntervalMs === undefined ? undefined : setTimeout(inventoryChange.resolve, input.retryIntervalMs);
-          try {
-            await raceWithAbort(inventoryChange.promise, input.signal);
-          } finally {
-            clearTimeout(fallback);
+          if (error instanceof ConnectedServiceCurrentSourceHydrationConflictError
+            && (unsubscribe || input.retryIntervalMs !== undefined)) {
+            // A source link can settle without an inventory push. Use the quota loop's cadence.
+            await waitForChange(input.retryIntervalMs);
+          } else if (unsubscribe && classifyServerEndpointError(error, { allowMessageHeuristics: false }).kind === 'timeout') {
+            input.onHydrationTimeout?.(error);
+            await waitForChange();
+          } else {
+            throw error;
           }
-          inventoryChange = Promise.withResolvers<void>();
         }
       }
     } finally {

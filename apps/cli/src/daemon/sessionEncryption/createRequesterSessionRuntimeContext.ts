@@ -48,7 +48,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   providerAccountUsageStore: ProviderAccountUsageStore;
   signal?: AbortSignal;
   coordinatorInput: Omit<CoordinatorInput, 'publishConnectedServiceObservation' | 'api' | 'credentials' | 'accountSettingsSnapshot' | 'subscribeAccountSettingsSnapshot'
-    | 'requesterQuotaStartupSessionId' | 'quotaStartupSignal'
+    | 'readRequesterQuotaStartupSessionId' | 'quotaStartupSignal'
     | 'activeServerDir' | 'providerAccountUsageStore' | 'connectedServiceRuntimeQuotaSnapshots'
     | 'qualifiedConnectedAccountEstablishedRuntimeOwner' | 'listScheduledQualifiedConnectedAccounts'
     | 'listQualifiedConnectedAccountGroupQuotaTargets' | 'onQualifiedConnectedAccountCredentialUpdated'
@@ -206,7 +206,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     profileProjection = null;
     if (input.bootstrapOwnership !== 'borrowed') savedSecrets.withdrawCatalog();
     providerAccountUsagePersistence.dispose();
-    coordinators?.connectedServiceQuotasCoordinator?.disposeInBandQuotaPersistence();
+    coordinators?.connectedServiceQuotaRuntime?.disposeInBandQuotaPersistence();
     stopRequesterSessionBackgroundLoops({
       loops: [coordinators?.connectedServiceRefreshLoopHandle, coordinators?.connectedServiceQuotasLoopHandle],
       onError: () => input.coordinatorInput.logger.warn('[DAEMON RUN] Requester background observation retirement failed'),
@@ -221,8 +221,8 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   try {
     coordinators = await withHome(() => startDaemonConnectedServiceRuntime({ ...input.coordinatorInput,
     activeServerDir, api, credentials: bootstrap.credentials, accountSettingsSnapshot: () => savedSecrets.readSnapshot(),
-    requesterQuotaStartupSessionId: bootstrap.getBoundSessionId(),
-    quotaStartupSignal: input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal,
+    readRequesterQuotaStartupSessionId: input.bootstrapOwnership === 'borrowed' ? () => null : bootstrap.getBoundSessionId,
+    quotaStartupSignal: lifetime.signal,
     savedSecretOperationContext: savedSecrets,
     connectedServiceRuntimeRegistry,
     connectedServicesMaterializationBaseDir, runAccountOperation: withHome,
@@ -275,7 +275,8 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     providerAccountUsageStore, providerAccountUsagePersistence, connectedServiceRuntimeQuotaSnapshots,
     connectedServiceRuntimeRegistry,
     connectedServiceRefreshCoordinator: coordinators.connectedServiceRefreshCoordinator,
-    connectedServiceQuotasCoordinator: coordinators.connectedServiceQuotasCoordinator,
+    // In-band work and manual recovery admit on their own request. Only the scheduled loop waits for startup hydration.
+    connectedServiceQuotasCoordinator: coordinators.connectedServiceQuotaRuntime,
     authGroupSwitchCoordinator: input.coordinatorInput.connectedServiceAuthGroupPreTurnSwitchCoordinator,
     predictiveSwitchGuard: input.coordinatorInput.connectedServicePredictiveSwitchGuard ?? undefined,
     resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
