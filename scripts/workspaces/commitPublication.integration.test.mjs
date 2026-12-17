@@ -337,8 +337,9 @@ for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fail
   });
 }
 
-for (const sdkChanged of [false, true]) {
-  test('rolling API publication checks the newer catalog and ' + (sdkChanged ? 'rebuilds changed SDK inputs' : 'retains unchanged SDK inputs'), async t => {
+for (const change of ['keyboard', 'keyboard with pending catalog edits', 'keyboard and Protocol tests', 'keyboard and SDK']) {
+  test('rolling API publication checks the newer catalog and renders only changed SDK inputs after edits to ' + change, async t => {
+    const sdkChanged = change === 'keyboard and SDK';
     allowFixtureCapture(t);
     const projection = 'packages/plugin-sdk/API.md';
     const source = 'packages/plugin-sdk/src/example.ts';
@@ -348,7 +349,7 @@ for (const sdkChanged of [false, true]) {
       [projection]: 'before',
       [source]: 'export type Example = true;',
       [keyboard]: 'export default "before";',
-      [catalog]: 'export default "before";',
+      [catalog]: change === 'keyboard with pending catalog edits' ? 'export default "outdated";' : 'export default "before";',
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
       'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
@@ -374,6 +375,7 @@ for (const sdkChanged of [false, true]) {
     git('init', '--bare', '-qb', 'v0.3', origin);
     git('remote', 'add', 'origin', origin);
     git('push', '-q', 'origin', 'HEAD');
+    if (change === 'keyboard and Protocol tests') commit('packages/protocol/src/actions/example.test.ts', 'export {};');
     if (sdkChanged) commit(source, 'export type Example = false;');
     const winner = commit(keyboard, 'export default "new";');
     const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');

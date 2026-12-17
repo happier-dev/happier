@@ -3899,23 +3899,23 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
             onFailure(error);
           }
         }
+        let parent = revision;
+        if (tree !== sourceTree && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length) {
+          const current = head();
+          if (current !== revision && pathsBetween(sourceTree, tree).every(path => path === SDK_API_CENSUS)
+            && !rollingApiInputsChanged(repo, sourceTree, pathsBetween(revision, current))) {
+            // Carry the census before rendering the catalog. That writer must
+            // read the new keyboard and manifest inputs, even with pending edits.
+            parent = current;
+            tree = treeWithGeneratedOutputs(git, current, sdk.filter(([path]) => path === SDK_API_CENSUS));
+          }
+        }
         const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths });
         const renderedTree = catalog?.length ? treeWithGeneratedOutputs(git, tree, catalog) : tree;
         let landed;
         let checked = revision;
         if (renderedTree !== sourceTree) {
-          let parent = revision;
-          let outputTree = renderedTree;
-          const current = head();
-          if (current !== revision && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length
-            && pathsBetween(sourceTree, renderedTree).every(path => path === SDK_API_CENSUS)
-            && !rollingApiInputsChanged(repo, sourceTree, pathsBetween(revision, current))) {
-            // Only the API document changed. Publish it on the newer source,
-            // then check intervening changes before advancing the checkpoint.
-            parent = current;
-            outputTree = treeWithGeneratedOutputs(git, current, sdk.filter(([path]) => path === SDK_API_CENSUS));
-          }
-          const candidate = generatedFollowupCommit(git, parent, outputTree);
+          const candidate = generatedFollowupCommit(git, parent, renderedTree);
           let gate;
           const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling, publication) => {
             gate = loaded;

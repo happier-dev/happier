@@ -1460,7 +1460,8 @@ export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs,
 export function rollingApiInputsChanged(repo, tree, paths) {
   return sdkApiPathsTouched(paths) || paths.some(path => path.endsWith('/package.json') || /^[^/]+\.(?:json|d\.[cm]?ts)$/u.test(path))
     || recordedGeneratedInputsChanged(
-      [...generatedOutputInputs(gitAt(repo), tree, { api: true }), 'pnpm-lock.yaml', 'patches', '.npmrc'], paths);
+      [...generatedOutputInputs(gitAt(repo), tree, { api: true }), 'pnpm-lock.yaml', 'patches', '.npmrc'],
+      paths.filter(path => !path.startsWith('packages/protocol/src/') || !TEST_FILE_RE.test(path)));
 }
 
 const isActionDeclaration = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
