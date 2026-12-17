@@ -43,7 +43,7 @@ async function pairedHome(home: string) {
     rowReads: null as null | ((artifactId: string) => { status: number; data: unknown }),
     createdIds: [] as string[],
   };
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
     expect(new URL(String(input)).pathname).toBe('/v1/features/authenticated');
     return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: boundary.servedHome } } });
   }));
