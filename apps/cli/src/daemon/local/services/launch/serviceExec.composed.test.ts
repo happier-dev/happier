@@ -908,6 +908,45 @@ describe('admitted finite Compose command', () => {
             ...(direct === 'withdrawn' ? { withdrawnResourceIds: ['finite-direct_url'] } : {}) });
     });
 
+    it('passes a literal override to the admitted running Compose service without exposing its value in argv', async () => {
+        await withFiniteComposeFixture(async ({ project, docker, source, io }) => {
+            const render = await project.render();
+            const activated = await machineNativeEffectAdmission.run({
+                operation: { operationId: 'exec-override-deploy', kind: 'deploy' }, keys: render.keys,
+                settleNative: project.settleNative,
+            }, context => project.activate({ render, context }));
+            try {
+                await source.commit();
+                const service = 'worker';
+                const lifecycle = nativeCompose.createNativeComposeLifecycle({ args: activated.composeArgs, io,
+                    engineId: render.engineId, retainLaunch: () => activated.authorizeServiceObserver(),
+                    environment: { composeService: service, containerIds: activated.nativeIdsForService(service),
+                        facts: activated.nativeFactsForService(service) } });
+                const launch = activated.authorizeServiceObserver();
+                try {
+                    lifecycle.bindLaunch(launch);
+                    const admit = lifecycle.lifecycle.admitServiceCommand;
+                    if (!admit) throw new Error('Expected the mounted Compose command owner');
+                    const override = 'fixture-command-only-value';
+                    await docker.setCommandOutcome({ environmentKey: 'TOKEN', expectedEnvironmentValue: override });
+                    await machineNativeEffectAdmission.run({
+                        operation: { operationId: 'exec-override', kind: 'restore' }, keys: render.keys,
+                        settleNative: project.settleNative,
+                    }, async context => {
+                        const command = await admit({ mode: 'exec', argv: ['read-token'] }, {
+                            context, keys: render.keys, environmentOverrides: { TOKEN: override }, assertCurrent: source.assertCurrent,
+                        });
+                        expect(await nativeCompose.executeAdmittedServiceCommand(command)).toMatchObject({
+                            kind: 'completed', exitCode: 0, stdout: JSON.stringify({ matchesExpected: true, present: true }),
+                        });
+                    });
+                    const invocation = (await docker.readInvocations()).find(row => row.args.includes('exec'));
+                    expect(invocation?.args.join(' ')).not.toContain(override);
+                } finally { await launch.release(); }
+            } finally { await activated.dispose(); }
+        });
+    });
+
     it('keeps the admitted Docker endpoint when an ordinary runtime binding is named DOCKER_HOST', async () => {
         await withFiniteComposeFixture(async ({ project, docker }) => {
             // This reaches the current source/phase/Exec wiring without
@@ -921,13 +960,30 @@ describe('admitted finite Compose command', () => {
 
     it('keeps runtime bindings out of the prebuilt image planning Compose process', async () => {
         await withFiniteComposeFixture(async ({ project, docker }) => {
-            // Runtime discovery uses the local image. Builder-only planOnly
-            // would instead demand registry authority before this assertion.
-            const { images } = await project.prepareImages({ platforms: ['linux/amd64'] });
-            expect(images).toHaveLength(1);
-            const config = (await docker.readInvocations()).filter(row => row.args.includes('config'));
-            expect(config.length).toBeGreaterThan(1);
-            expect(config.every(row => !row.environmentKeys.includes('TOKEN'))).toBe(true);
+            const planningProcesses: { containsRuntimeSecret: boolean }[] = [];
+            const originalSpawn = childProcessBoundary.spawn;
+            // Observe the real Docker OS boundary; name discovery may supply
+            // placeholders, but planning must never receive the saved secret.
+            const spawn = vi.spyOn(childProcessBoundary, 'spawn').mockImplementation((...args) => {
+                if (args[0] === docker.executablePath && Array.isArray(args[1]) && args[1].includes('config')) {
+                    planningProcesses.push({ containsRuntimeSecret: Object.values(args[2]?.env ?? {})
+                        .some(value => value?.includes('finite-native-secret-sentinel') === true) });
+                }
+                return Reflect.apply(originalSpawn, childProcessBoundary, args);
+            });
+            syncBuiltinESMExports();
+            const restoreSpawn = () => { spawn.mockRestore(); syncBuiltinESMExports(); };
+            onTestFinished(restoreSpawn);
+            try {
+                // Runtime discovery uses the local image. Builder-only planOnly
+                // would instead demand registry authority before this assertion.
+                const { images } = await project.prepareImages({ platforms: ['linux/amd64'] });
+                expect(images).toHaveLength(1);
+                const config = (await docker.readInvocations()).filter(row => row.args.includes('config'));
+                expect(config.length).toBeGreaterThan(1);
+                expect(planningProcesses).toHaveLength(config.length);
+                expect(planningProcesses.every(row => !row.containsRuntimeSecret)).toBe(true);
+            } finally { restoreSpawn(); }
         }, { recordedImages: false });
     });
 

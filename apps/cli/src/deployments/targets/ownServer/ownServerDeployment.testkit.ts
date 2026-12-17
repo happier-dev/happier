@@ -845,11 +845,16 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             || args[args.indexOf('--pull') + 1] !== 'never'))) throw new Error('fixture_unsafe_finite_command');
     const outcome = state.commandOutcome || {};
     const runModel = mode === 'run' ? loadNativeModel(files[0]) : undefined;
-    let runServiceIndex = args.indexOf('--no-deps') + 1;
-    while (mode === 'run' && args[runServiceIndex] === '--env') runServiceIndex += 2;
-    const runService = mode === 'run' ? args[runServiceIndex] : undefined;
+    let serviceIndex = mode === 'run' ? args.indexOf('--no-deps') + 1 : offset + 2;
+    const environmentOverrides = new Map();
+    while (args[serviceIndex] === '--env') {
+        const name = args[serviceIndex + 1];
+        environmentOverrides.set(name, process.env[name]);
+        serviceIndex += 2;
+    }
+    const runService = mode === 'run' ? args[serviceIndex] : undefined;
     const commandService = runService ? runModel?.services?.[runService] : undefined;
-    const argv = args.slice((mode === 'run' ? runServiceIndex : offset + 2) + 1);
+    const argv = args.slice(serviceIndex + 1);
     state.commands = [...(state.commands || []), { mode, argv, running: !!outcome.hold,
         ...(commandService ? { imageConfigDigest: imageFor(commandService.image)?.image.configDigest,
             environmentMatchesExpected: Object.entries(outcome.expectedServiceValues?.environment || {})
@@ -878,11 +883,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     }
     if (outcome.environmentKey) {
         const project = args[args.indexOf('--project-name') + 1];
-        const service = mode === 'exec' ? args[offset + 2] : runService;
+        const service = args[serviceIndex];
         const container = state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
             && row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running');
-        const value = mode === 'exec' ? container?.Config.Env.find(entry => entry.startsWith(outcome.environmentKey + '='))
-            ?.slice(outcome.environmentKey.length + 1) : runModel?.services?.[service]?.environment?.[outcome.environmentKey];
+        const value = environmentOverrides.has(outcome.environmentKey) ? environmentOverrides.get(outcome.environmentKey)
+            : mode === 'exec' ? container?.Config.Env.find(entry => entry.startsWith(outcome.environmentKey + '='))
+                ?.slice(outcome.environmentKey.length + 1) : runModel?.services?.[service]?.environment?.[outcome.environmentKey];
         write(outcome.expectedEnvironmentValue === undefined ? value || '' : JSON.stringify({
             matchesExpected: (value ?? '') === outcome.expectedEnvironmentValue, present: value !== undefined }));
     }

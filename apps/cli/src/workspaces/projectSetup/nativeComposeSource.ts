@@ -172,6 +172,7 @@ export async function reviewComposeCopyStorage(document: string, review: Deploym
         }
     }
     if (notices.length) review.storageNotices = notices;
+    return undefined;
 }
 
 /** Preserve document-only pins while binding declared sidecar bytes to the same approval. */

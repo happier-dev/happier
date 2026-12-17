@@ -2153,7 +2153,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                         nativeImageCleanupWarning = 'image_removal_failed';
                                     }
                                 }
-                                if (nativeImageCleanupWarning) input.stageOutput.appendRedacted('stderr',
+                                if (nativeImageCleanupWarning) input.stageOutput?.appendRedacted('stderr',
                                     Buffer.from(`\nCandidate image cleanup failed (${nativeImageCleanupWarning}).\n`));
                             }
                             throw new PluginError({ ...error.data, details: { ...error.details,

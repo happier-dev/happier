@@ -12,7 +12,7 @@ import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/o
 import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 
-it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
+it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'happier-first-deploy-'));
     const captures = new Set<ProjectNativeEffectCaptureForHost>();
     try {
@@ -60,6 +60,9 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                 request.output?.onChunk?.('stderr', Buffer.from(`${log}\n`));
                 return { exitCode: 0, stdout: '', stderr: '' };
             }
+            if (mode === 'imageCleanupWarning' && request.args[0] === 'image' && request.args[1] === 'rm') {
+                return { exitCode: 1, stdout: '', stderr: 'fixture image removal refused' };
+            }
             const output = await realIo.run(request);
             if (cancelAfterUp && request.args.includes('up')) candidateController.abort();
             if (mode === 'unprovedRemoval' && request.args[0] === 'container' && request.args[1] === 'rm') removalUnproved = true;
@@ -99,7 +102,8 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
             await docker.seedVolume('source-postgres-data', 'source-project');
             if (mode === 'previewExisting') await docker.seedVolume(appVolume, rendered.projectName);
             const activation = machineNativeEffectAdmission.run({ operation: { operationId: 'first', kind: 'deployments.deploy', signal: candidateSignal }, keys: rendered.keys },
-                context => project.activate({ render: rendered, context, cleanupOnFailure: 'retain-images', signal: candidateSignal }));
+                context => project.activate({ render: rendered, context, signal: candidateSignal,
+                    cleanupOnFailure: mode === 'imageCleanupWarning' ? 'abandon-images' : 'retain-images' }));
             if (mode === 'missingVariable') {
                 const error = await activation.catch((failure: unknown) => failure);
                 const failure = projectDeploymentReceiptFailure(projectDeploymentException(error), 'activate');
@@ -128,7 +132,12 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                 expect(error).toMatchObject({ details: { firstDeployCleanup: 'removed' } });
             } else if (mode === 'proven' || mode.startsWith('preview')) await expect(activation).rejects.toMatchObject({ code: 'native_failed',
                 details: { reason: 'deployment_health_check_failed', firstDeployCleanup: 'removed' } });
-            else if (mode === 'unprovedRemoval') {
+            else if (mode === 'imageCleanupWarning') {
+                await expect(activation).rejects.toMatchObject({ code: 'native_failed', details: {
+                    reason: 'deployment_health_check_failed', firstDeployCleanup: 'removed',
+                    nativeImageCleanupWarning: 'image_removal_failed',
+                } });
+            } else if (mode === 'unprovedRemoval') {
                 await expect(activation).rejects.toMatchObject({ code: 'native_failed', details: { reason: 'deployment_health_check_failed' } });
                 await expect(activation).rejects.not.toMatchObject({ details: { firstDeployCleanup: 'removed' } });
             } else await expect(activation).rejects.toBeDefined();
