@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { BaseNavigationContainer, CommonActions, createNavigatorFactory, NavigationIndependentTree, StackRouter, TabRouter, useNavigationBuilder, useRoute } from 'expo-router/build/react-navigation/core/index';
+import { CommonActions, createNavigatorFactory, useNavigationBuilder, useRoute } from 'expo-router/build/react-navigation/core/index';
+import { StackRouter } from 'expo-router/build/layouts/stack-router';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { getMockContext } from 'expo-router/build/testing-library/mock-config';
@@ -10,7 +12,17 @@ import { useNavigationContainerRef } from 'expo-router/build/hooks/useNavigation
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
 import { createSessionRouteHomesFixture, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
+
+vi.unmock('@react-navigation/native');
+// Keep the cockpit's real router and descriptors while replacing the native tab view.
+vi.mock('@react-navigation/bottom-tabs', () => ({
+    BottomTabView: (props: Readonly<{
+        state: Readonly<{ index: number; routes: readonly Readonly<{ key: string }>[] }>;
+        descriptors: Readonly<Record<string, Readonly<{ render: () => React.ReactNode }>>>;
+    }>) => <>{props.descriptors[props.state.routes[props.state.index]!.key]!.render()}</>,
+}));
 
 // A phone's native stack: the one Session screen keeps its route key while another Session opens in it
 // (Expo's singular navigation moves the route's params). The real layout and index route run under a real
@@ -96,16 +108,19 @@ vi.mock('@/components/sessions/shell/SessionDestinationBody', async () => {
             bodies.pathnameBy.set(String(id), pathname);
             if (id !== CHAT_ONLY_SESSION) return React.createElement('SessionBody', { id, visible });
             return React.createElement('View', { testID: 'session-cockpit-swipe-content' },
-                <NavigationIndependentTree>
-                    <BaseNavigationContainer>
-                        <Cockpit.Navigator><Cockpit.Screen name="chat">{() => React.createElement('View', {
-                            testID: 'session-cockpit-scene:chat',
-                        }, React.createElement('View', { testID: `session-view-retained-surface:${id}` }, <Chat />))}</Cockpit.Screen></Cockpit.Navigator>
-                    </BaseNavigationContainer>
-                </NavigationIndependentTree>);
+                <SessionCockpitNavigationTree>
+                    <Cockpit.Navigator tabBar={() => null}>
+                        <Cockpit.Screen name="chat" component={ChatScene} />
+                    </Cockpit.Navigator>
+                </SessionCockpitNavigationTree>);
         },
     };
 });
+
+function ChatScene() {
+    return React.createElement('View', { testID: 'session-cockpit-scene:chat' },
+        React.createElement('View', { testID: `session-view-retained-surface:${CHAT_ONLY_SESSION}` }, <Chat />));
+}
 
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
@@ -131,11 +146,9 @@ function Navigator(props: Readonly<{ children: React.ReactNode }>) {
         <React.Fragment key={route.key}>{descriptors[route.key].render()}</React.Fragment>)}</NavigationContent>;
 }
 const Root = withLayoutContext(createNavigatorFactory(Navigator)().Navigator);
-function CockpitNavigator(props: Readonly<{ children: React.ReactNode }>) {
-    const { state, descriptors, NavigationContent } = useNavigationBuilder(TabRouter, { children: props.children });
-    return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
-}
-const Cockpit = createNavigatorFactory(CockpitNavigator)();
+const { SessionCockpitNavigationTree } = await import('@/components/workspaceCockpit/session/SessionCockpitNavigationTree');
+const { createSessionCockpitTabNavigator } = await import('@/components/workspaceCockpit/session/sessionCockpitTabs');
+const Cockpit = createSessionCockpitTabNavigator<{ chat: undefined }>();
 
 const { WorkspaceRouteEntry } = await import('@/components/appShell/workspace/createWorkspaceRouteEntry');
 const { useLayoutPresentationActive } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
@@ -148,7 +161,7 @@ let currentStack: ReturnType<typeof useNavigationContainerRef>;
 const expoRouter = {
     canGoBack: () => currentStack.canGoBack(),
     back: () => installedRouter.back(),
-    replace: installedRouter.replace,
+    replace: (...args: Parameters<typeof installedRouter.replace>) => installedRouter.replace(...args),
 };
 
 const tab = (id: string, sessionId: string) => ({ id, target: { kind: 'session', params: { id: sessionId, serverId: 'home-b' } }, pinned: false, preview: false });
@@ -197,9 +210,9 @@ async function renderPhoneSessionScreen(options: Readonly<{ fromHome?: boolean; 
     const open = async (sessionId: string, options?: Readonly<{ leafFirst?: boolean }>) => {
         const params = { id: sessionId, serverId: 'home-b' };
         if (options?.leafFirst) await act(async () => { leafRoute.set(params); });
-        const state = navigation.getRootState()!;
-        const route = state.routes[state.index ?? 0];
-        await act(async () => { navigation.dispatch({ ...CommonActions.setParams(params), source: route.key }); });
+        await act(async () => {
+            installedRouter.navigate(`/session/${sessionId}?serverId=home-b`, { dangerouslySingular: sessionScreenSingular });
+        });
     };
     /** Moves the one Session screen to another leaf of the route (what Expo's `screen` param names before its Slot). */
     const showLeaf = async (screen: string) => {
