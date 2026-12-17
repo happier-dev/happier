@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, posix, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
@@ -21,6 +21,23 @@ const options = {
 function relativePath(path) {
   return path && !isAbsolute(path) && !path.includes('\\') &&
     path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function assertServerUnitTestSelection(git, tree, tests) {
+  // Read the same static exclusions that the Server unit config imports.
+  // Older trees without this file still get Vitest's worker-side execution check.
+  const path = 'apps/server/vitest.unit.excludes.json';
+  const object = git(['ls-tree', '--object-only', tree, '--', path]);
+  if (!object) return;
+  const excludes = JSON.parse(git(['cat-file', 'blob', object]));
+  if (!Array.isArray(excludes) || !excludes.every(pattern => typeof pattern === 'string')) {
+    throw new Error(`Invalid Server unit exclusions in ${tree}`);
+  }
+  const excluded = tests.find(file => excludes.some(pattern => posix.matchesGlob(file, pattern)));
+  if (excluded) {
+    throw Object.assign(new Error(`Server unit config excludes ${excluded} in ${tree}. Select its Vitest config with -- command args.`),
+      { code: 'exact-tree-test-file-excluded' });
+  }
 }
 
 // The raw source recipe uses env assignments ahead of the Vitest runner.
@@ -87,14 +104,18 @@ export function prepareExactTreeInput(cwd, argv) {
   } finally {
     if (scratch) removeRegisteredScratch(scratch);
   }
-  for (const tree of new Set([red, green].filter(Boolean))) {
-    if (component !== '.') {
+  if (component !== '.') {
+    for (const tree of new Set([red, green].filter(Boolean))) {
+      let componentType;
       try {
-        if (git(['cat-file', '-t', `${tree}:${component}`]) === 'tree') continue;
+        componentType = git(['cat-file', '-t', `${tree}:${component}`]);
       } catch (error) {
         if (typeof error.status !== 'number') throw error;
       }
-      throw Object.assign(new Error(`Component ${component} is missing from tree ${tree}`), { code: 'exact-tree-invalid-component' });
+      if (componentType !== 'tree') {
+        throw Object.assign(new Error(`Component ${component} is missing from tree ${tree}`), { code: 'exact-tree-invalid-component' });
+      }
+      if (component === 'apps/server' && tests.length) assertServerUnitTestSelection(git, tree, tests);
     }
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;

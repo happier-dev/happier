@@ -1,0 +1,6 @@
+[
+  "**/*.dbcontract.spec.ts",
+  "**/*.integration.spec.ts",
+  "**/*.integration.test.ts",
+  "**/*.real.integration.test.ts"
+]

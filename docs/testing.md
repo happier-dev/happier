@@ -2436,6 +2436,11 @@ as unrelated. For a custom command that wraps several steps, its exit status
 supplies the verdict. Use a direct Vitest command when you need the runner to
 verify assertion evidence.
 
+In 0.3 development, named `--test` files with `--component apps/server` are
+checked against the judged trees' static Server unit exclusions before worker
+admission. For a Server integration file, pass `-- pnpm exec vitest run --config vitest.integration.config.ts "$test"`
+with `$test` relative to `apps/server`.
+
 For a UI test that imports Server sources, such as a test using the real SQLite
 harness, add `--server-source` before `--test` or the command separator `--`.
 The runner prepares Prisma clients alongside the usual UI assets in each

@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
+import unitExcludes from './vitest.unit.excludes.json' with { type: 'json' };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -21,10 +22,7 @@ export default defineConfig({
     hookTimeout: 20_000,
     include: ['sources/**/*.test.ts', 'sources/**/*.spec.ts', 'scripts/**/*.test.ts', 'scripts/**/*.spec.ts'],
     exclude: [
-      '**/*.dbcontract.spec.ts',
-      '**/*.integration.spec.ts',
-      '**/*.integration.test.ts',
-      '**/*.real.integration.test.ts',
+      ...unitExcludes,
       ...resolveVitestFeatureTestExcludeGlobs(),
     ],
     // Prevent hoisted module mocks from leaking across test files.

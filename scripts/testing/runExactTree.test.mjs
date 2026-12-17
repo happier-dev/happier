@@ -240,6 +240,33 @@ test('rejects a patch that cannot apply exactly and a component outside the tree
   assert.equal(git('write-tree'), inheritedIndex);
 });
 
+test('packet preflight refuses a Server integration spec excluded by the selected unit config', t => {
+  const component = 'apps/server';
+  const integration = 'sources/pending.integration.spec.ts';
+  const unit = 'sources/pending.spec.ts';
+  const { repo, base } = fixture(t, { component, setupSource(repo) {
+    const cwd = join(repo, component);
+    mkdirSync(join(cwd, 'sources'));
+    writeFileSync(join(cwd, unit), 'test("loads pending work", () => {});');
+    writeFileSync(join(cwd, integration), 'test("delivers pending work", () => {});');
+    writeFileSync(join(cwd, 'vitest.unit.excludes.json'), JSON.stringify(['**/*.integration.spec.ts']));
+    writeFileSync(join(cwd, 'vitest.config.ts'), `
+      import exclude from './vitest.unit.excludes.json';
+      export default { test: { include: ['sources/**/*.spec.ts'], exclude } };
+    `);
+    writeFileSync(join(cwd, 'vitest.integration.config.ts'), `
+      export default { test: { include: ['sources/**/*.integration.spec.ts'] } };
+    `);
+  } });
+  writeFileSync(join(repo, component, 'vitest.unit.excludes.json'), '[]');
+  const argv = ['--base', base, '--component', component];
+  assert.doesNotThrow(() => prepareExactTreeInput(repo, [...argv, '--test', unit]));
+  assert.doesNotThrow(() => prepareExactTreeInput(repo, [...argv, '--', 'pnpm', 'exec', 'vitest', 'run',
+    '--config', 'vitest.integration.config.ts', integration]));
+  assert.throws(() => prepareExactTreeInput(repo, [...argv, '--test', integration]),
+    { code: 'exact-tree-test-file-excluded' });
+});
+
 function prepareCliWorkerFixture(repo) {
   writeFileSync(join(repo, 'apps/cli/package.json'), '{"name":"cli-fixture"}');
   prepareServerProviderFixture(repo);
