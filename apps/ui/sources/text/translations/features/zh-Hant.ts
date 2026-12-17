@@ -22411,6 +22411,7 @@ const zhHant: WorkflowTriggersCopy = {
     activity: {
         create: "根據此事件建立觸發條件",
         test: "測試此觸發條件",
+        testRetainedFilter: "使用此事件測試篩選條件",
         testSample: "使用範例測試",
         testSampleDescription: "使用範例事件檢查篩選條件。",
         matched: "此事件相符",
@@ -22798,6 +22799,7 @@ const zhHant: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `獨立審查 ${subject} 的修復。回報實際執行的驗證命令、結束代碼、結果，以及未執行的檢查和原因。區分已建立 PR、測試通過、已部署的變更，以及權威健康狀態來源觀察到的復原；缺少證據時保持未知。不要自動合併或重新部署。`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `${subject} 上的自動化已完成。結果在你的收件匣中。`,
+        starterState: '尚未設定',
         starter: {
             addCheck: "新增檢查",
             healthFailed: "健康檢查失敗時調查",

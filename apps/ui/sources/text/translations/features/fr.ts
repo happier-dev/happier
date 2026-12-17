@@ -22595,6 +22595,7 @@ const fr: WorkflowTriggersCopy = {
     activity: {
         create: "Créer un déclencheur à partir de cet événement",
         test: "Tester ce déclencheur",
+        testRetainedFilter: "Tester le filtre avec cet événement",
         testSample: "Tester avec un exemple",
         testSampleDescription: "Vérifie le filtre avec un événement d’exemple.",
         matched: "Cet événement correspond",
@@ -22982,6 +22983,7 @@ const fr: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Examine indépendamment la correction pour ${subject}. Indique les commandes de validation réellement exécutées, leurs codes de sortie et résultats, ainsi que les vérifications ignorées et leurs raisons. Distingue PR créée, tests réussis, effet déployé et rétablissement observé par la source de santé faisant autorité ; toute preuve absente reste inconnue. Ne fusionne pas et ne redéploie pas automatiquement.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Une automatisation sur ${subject} est terminée. Le résultat est dans ta boîte de réception.`,
+        starterState: 'Pas encore configurée',
         starter: {
             addCheck: "Ajouter une vérification",
             healthFailed: "Enquêter quand la santé échoue",

@@ -22533,6 +22533,7 @@ const ca: WorkflowTriggersCopy = {
     activity: {
         create: "Crea un activador a partir d’aquest esdeveniment",
         test: "Prova aquest activador",
+        testRetainedFilter: "Prova el filtre amb aquest esdeveniment",
         testSample: "Prova amb un exemple",
         testSampleDescription: "Comprova el filtre amb un esdeveniment d’exemple.",
         matched: "Aquest esdeveniment coincideix",
@@ -22920,6 +22921,7 @@ const ca: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Revisa de manera independent la correcció de ${subject}. Informa de les ordres de validació executades, els codis de sortida, els resultats i les comprovacions omeses amb els motius. Distingeix entre una PR creada, proves superades, un efecte desplegat i una recuperació observada per la font de salut autoritativa; les proves absents continuen sent desconegudes. No fusionis ni tornis a desplegar automàticament.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Una automatització a ${subject} ha acabat. El resultat és a la teva safata d’entrada.`,
+        starterState: 'Sense configurar',
         starter: {
             addCheck: "Afegeix una comprovació",
             healthFailed: "Investigar quan falli la salut",

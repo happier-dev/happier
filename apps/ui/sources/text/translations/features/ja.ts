@@ -22451,6 +22451,7 @@ const ja: WorkflowTriggersCopy = {
     activity: {
         create: "このイベントからトリガーを作成",
         test: "このトリガーをテスト",
+        testRetainedFilter: "このイベントでフィルターをテスト",
         testSample: "サンプルでテスト",
         testSampleDescription: "サンプルイベントでフィルターを確認します。",
         matched: "このイベントは一致します",
@@ -22838,6 +22839,7 @@ const ja: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `${subject} の修正を独立してレビューしてください。実際に実行した検証コマンド、終了コード、結果、および未実行の確認と理由を報告してください。PRの作成、テストの成功、デプロイされた変更、正規のヘルス情報で観測された復旧を区別し、証拠がなければ不明のままにしてください。自動的にマージや再デプロイをしないでください。`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `${subject} の自動化が完了しました。結果は受信トレイにあります。`,
+        starterState: '未設定',
         starter: {
             addCheck: "チェックを追加",
             healthFailed: "ヘルス失敗時に調査",

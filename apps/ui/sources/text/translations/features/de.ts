@@ -22017,6 +22017,7 @@ const de: WorkflowTriggersCopy = {
     activity: {
         create: "Aus diesem Ereignis einen Auslöser erstellen",
         test: "Diesen Auslöser testen",
+        testRetainedFilter: "Filter mit diesem Ereignis testen",
         testSample: "Mit einem Beispiel testen",
         testSampleDescription: "Prüft den Filter mit einem Beispielereignis.",
         matched: "Dieses Ereignis passt",
@@ -22404,6 +22405,7 @@ const de: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Prüfe die Korrektur für ${subject} unabhängig. Berichte tatsächlich ausgeführte Prüfkommandos, Exitcodes und Ergebnisse sowie ausgelassene Prüfungen mit Gründen. Unterscheide zwischen erstellter PR, bestandenen Tests, bereitgestellter Wirkung und durch die maßgebliche Zustandsquelle beobachteter Erholung; fehlende Belege bleiben unbekannt. Führe kein automatisches Zusammenführen oder erneutes Bereitstellen aus.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Eine Automatisierung auf ${subject} ist fertig. Das Ergebnis ist in deinem Posteingang.`,
+        starterState: 'Noch nicht eingerichtet',
         starter: {
             addCheck: "Prüfung hinzufügen",
             healthFailed: "Untersuchen, wenn Health fehlschlägt",

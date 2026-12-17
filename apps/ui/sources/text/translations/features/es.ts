@@ -22455,6 +22455,7 @@ const es: WorkflowTriggersCopy = {
     activity: {
         create: "Crear un activador a partir de este evento",
         test: "Probar este activador",
+        testRetainedFilter: "Probar el filtro con este evento",
         testSample: "Probar con un ejemplo",
         testSampleDescription: "Comprueba el filtro con un evento de ejemplo.",
         matched: "Este evento coincide",
@@ -22842,6 +22843,7 @@ const es: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Revisa de forma independiente la corrección de ${subject}. Informa de los comandos de validación ejecutados, códigos de salida y resultados, y de las comprobaciones omitidas con sus motivos. Distingue entre una PR creada, pruebas superadas, un efecto desplegado y una recuperación observada por la fuente de salud autoritativa; las pruebas ausentes siguen siendo desconocidas. No fusiones ni vuelvas a desplegar automáticamente.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Una automatización en ${subject} ha terminado. El resultado está en tu bandeja de entrada.`,
+        starterState: 'Sin configurar',
         starter: {
             addCheck: "Añadir una comprobación",
             healthFailed: "Investigar cuando falle la salud",

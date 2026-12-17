@@ -22501,6 +22501,7 @@ const pt: WorkflowTriggersCopy = {
     activity: {
         create: "Criar um gatilho a partir deste evento",
         test: "Testar este gatilho",
+        testRetainedFilter: "Testar o filtro com este evento",
         testSample: "Testar com um exemplo",
         testSampleDescription: "Verifica o filtro usando um evento de exemplo.",
         matched: "Este evento corresponde",
@@ -22888,6 +22889,7 @@ const pt: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Revise de forma independente a correção de ${subject}. Relate os comandos de validação realmente executados, códigos de saída e resultados, e as verificações não executadas com seus motivos. Diferencie PR criada, testes aprovados, efeito implantado e recuperação observada pela fonte de saúde autoritativa; evidências ausentes continuam desconhecidas. Não faça merge nem reimplante automaticamente.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Uma automação em ${subject} terminou. O resultado está na sua caixa de entrada.`,
+        starterState: 'Não configurada',
         starter: {
             addCheck: "Adicionar uma verificação",
             healthFailed: "Investigar quando a saúde falhar",

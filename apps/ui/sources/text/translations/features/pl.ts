@@ -22543,6 +22543,7 @@ const pl: WorkflowTriggersCopy = {
     activity: {
         create: "Utwórz wyzwalacz z tego zdarzenia",
         test: "Przetestuj ten wyzwalacz",
+        testRetainedFilter: "Przetestuj filtr na tym zdarzeniu",
         testSample: "Przetestuj na przykładzie",
         testSampleDescription: "Sprawdza filtr na przykładowym zdarzeniu.",
         matched: "To zdarzenie pasuje",
@@ -22930,6 +22931,7 @@ const pl: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Niezależnie sprawdź poprawkę dla ${subject}. Podaj rzeczywiście wykonane polecenia weryfikacji, kody wyjścia i wyniki oraz pominięte sprawdzenia z powodami. Rozróżniaj utworzenie PR, zaliczenie testów, wdrożony efekt i odzyskanie sprawności zaobserwowane przez autorytatywne źródło stanu; brakujące dowody pozostają nieznane. Nie scalaj ani nie wdrażaj ponownie automatycznie.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Automatyzacja na ${subject} zakończyła się. Wynik jest w twojej skrzynce.`,
+        starterState: 'Nie skonfigurowano',
         starter: {
             addCheck: "Dodaj sprawdzenie",
             healthFailed: "Zbadaj, gdy kontrola stanu zawiedzie",

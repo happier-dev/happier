@@ -22391,6 +22391,7 @@ const zhHans: WorkflowTriggersCopy = {
     activity: {
         create: "根据此事件创建触发器",
         test: "测试此触发器",
+        testRetainedFilter: "使用此事件测试筛选条件",
         testSample: "使用示例测试",
         testSampleDescription: "使用示例事件检查筛选条件。",
         matched: "此事件匹配",
@@ -22778,6 +22779,7 @@ const zhHans: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `独立审查 ${subject} 的修复。报告实际执行的验证命令、退出码、结果，以及未执行的检查和原因。区分已创建 PR、测试通过、已部署的变更，以及权威健康状态来源观察到的恢复；缺少证据时保持未知。不要自动合并或重新部署。`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `${subject} 上的自动化已完成。结果在你的收件箱中。`,
+        starterState: '尚未设置',
         starter: {
             addCheck: "添加检查",
             healthFailed: "健康检查失败时调查",
