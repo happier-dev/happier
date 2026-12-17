@@ -16,6 +16,7 @@ import { projectNativeVendorPluginCatalog } from '@/session/catalogControls/nati
 import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
 import { createHmac, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import { nativeIdleCompactionOpenPreference, resolveSessionIdleCompactionSeed } from '@/settings/agents/idleCompactionSeed';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { AsyncLock } from '@/utils/lock';
@@ -1652,6 +1653,8 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
     };
 }
 
+type NativeTranscriptSource = NonNullable<ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>>;
+
 type NativeAgentSessionDirectFacets = Readonly<{
     cloudTranscriptProjection?: Omit<Parameters<typeof createCloudTranscriptObservation>[0],
         'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'>;
@@ -1680,7 +1683,7 @@ type NativeAgentSessionDirectFacets = Readonly<{
     configuration: NativeAgentSessionConfiguration;
     compaction: NativeAgentSessionCompaction;
     /** Host observer of every native session id the runtime reports. */
-    observeProviderSessionId?: (providerSessionId: string) => void;
+    observeProviderSessionId?: (providerSessionId: string, nativeSessionLogPath: string | null) => void;
     observeProviderSessionIdOnStartup?: boolean;
 }>;
 
@@ -2983,7 +2986,7 @@ export function createNativeAgentSessionOperations(
         }
         if (event.kind === 'provider-session-id') {
             lastProviderSessionEvent = event;
-            directFacets?.observeProviderSessionId?.(event.providerSessionId);
+            directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null);
         }
         if (firstAssistantTextTiming
             && isForegroundTurnRuntimeTranscriptEvent(event)
@@ -5151,7 +5154,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 readServerId: () => hostRuntimeParams.session.getServerBinding().serverId, machineId: hostRuntimeParams.machineId,
                 signal, isCurrent: identity.isCurrent, resolveSourceKey: nativeSessionId => resolveAccountingSourceKey?.(nativeSessionId),
             });
-            let observeProviderSessionId: ((providerSessionId: string) => void) | undefined;
+            let observeProviderSessionId: ((providerSessionId: string, nativeSessionLogPath: string | null) => void) | undefined;
             const hasDeclaredInstances = params.agent.richDefinition?.definition.surfaces?.externalSession.sources.some(
                 (source) => (source.instances?.length ?? 0) > 0,
             ) === true;
@@ -6070,6 +6073,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     providerSessionId?: string;
                     openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
                     awaitProviderSessionIdPersistence?: true;
+                    nativeExternalTranscriptSource?: NativeTranscriptSource;
                     ownerRuntimeFacts?: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts;
                 }>,
             ) => {
@@ -6282,21 +6286,30 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             };
             if (daemonOpenIdentityPublication === 'create') {
                 const observeExternalIdentity = observeProviderSessionId;
-                const attestProviderIdentity = async (providerSessionId: string) => {
+                const describeAddress = session.describeExternalTranscriptSource?.bind(session);
+                type ReportedIdentity = Readonly<{ providerSessionId: string; nativeExternalTranscriptSource?: NativeTranscriptSource }>;
+                const attestProviderIdentity = async (identity: ReportedIdentity) => {
                     assertGenerationCurrent();
-                    await attestOpenOutcome('commit', { providerSessionId, awaitProviderSessionIdPersistence: true });
+                    await attestOpenOutcome('commit', { ...identity, awaitProviderSessionIdPersistence: true });
                 };
-                let reportedIdentity = false;
-                observeProviderSessionId = (providerSessionId) => {
-                    observeExternalIdentity?.(providerSessionId);
-                    if (reportedIdentity) return;
-                    reportedIdentity = true;
+                let reportedIdentity: ReportedIdentity | null = null;
+                observeProviderSessionId = (providerSessionId, nativeSessionLogPath) => {
+                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
+                    if (reportedIdentity && reportedIdentity.providerSessionId !== providerSessionId) return;
+                    const nativeExternalTranscriptSource = describeAddress?.({ providerSessionId, nativeSessionLogPath });
+                    // Some Agents learn the conversation's address only after its ID.
+                    if (reportedIdentity && (!nativeExternalTranscriptSource
+                        || isDeepStrictEqual(reportedIdentity.nativeExternalTranscriptSource, nativeExternalTranscriptSource))) return;
+                    const previous = reportedIdentity;
+                    const next: ReportedIdentity = { providerSessionId,
+                        ...(nativeExternalTranscriptSource ? { nativeExternalTranscriptSource } : {}) };
+                    reportedIdentity = next;
                     // The native runtime can announce its identity after open.
                     // Give the daemon that fact under the existing runner attestation.
-                    const result = attestProviderIdentity(providerSessionId).then(() => ({ ok: true as const }));
+                    const result = attestProviderIdentity(next).then(() => ({ ok: true as const }));
                     hostRuntimeParams.observeDaemonIdentityPublication?.({ providerSessionId, result });
                     void result.catch(() => {
-                        reportedIdentity = false;
+                        if (reportedIdentity === next) reportedIdentity = previous;
                         logger.warn('[NativeAgentSession] Protected native identity attestation failed', { sessionId });
                     });
                 };

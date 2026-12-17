@@ -28,6 +28,7 @@ import { ActionExecuteResultSchema as CanonicalActionExecuteResultSchema, Action
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamCredentialRouteV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
@@ -282,6 +283,7 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   providerSessionId: z.nullable(OpaqueIdSchema),
   openedRuntimeDescriptor: z.optional(RuntimeDescriptorV1Schema),
   awaitProviderSessionIdPersistence: z.optional(z.literal(true)),
+  nativeExternalTranscriptSource: z.optional(ExternalSessionsSourceSchema),
   ownerRuntimeFacts: z.optional(SessionOwnerRuntimeFactsSchema),
 }).check(z.refine((operation) => !operation.openedRuntimeDescriptor || operation.phase === 'commit', {
   path: ['openedRuntimeDescriptor'],
@@ -291,6 +293,9 @@ const SessionOpenAttestOperationSchema = z.strictObject({
 ), {
   path: ['awaitProviderSessionIdPersistence'],
   message: 'Provider Session identity persistence requires a committed create with a provider Session ID',
+}), z.refine((operation) => !operation.nativeExternalTranscriptSource || operation.awaitProviderSessionIdPersistence === true, {
+  path: ['nativeExternalTranscriptSource'],
+  message: 'A native conversation address requires its provider Session ID',
 }), z.refine((operation) => !operation.ownerRuntimeFacts || (
   operation.phase === 'commit' && !operation.failure && !operation.openedRuntimeDescriptor
     && !operation.awaitProviderSessionIdPersistence

@@ -158,6 +158,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         providerSessionId: string | null;
         openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
         awaitProviderSessionIdPersistence?: true;
+        nativeExternalTranscriptSource?: import('@happier-dev/protocol/sessions/external/sourceCatalog').ExternalSessionsSource;
         ownerRuntimeFacts?: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts;
         signal: AbortSignal;
     }>): Promise<import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFactsReceipt | void>;

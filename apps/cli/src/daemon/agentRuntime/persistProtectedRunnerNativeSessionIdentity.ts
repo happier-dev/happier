@@ -1,11 +1,12 @@
 import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectRuntimeDescriptorForAgentSurface } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { applySessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { getAgentNativeSessionLogPathMetadataKey, readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
 import {
@@ -28,7 +29,11 @@ import { matchesRetainedSessionAgentId } from './runnerAgentSessionOpenAttestati
 type ProtectedRunnerOwnerPublication =
   | Readonly<{
       kind: 'open';
-      identity?: Readonly<{ providerSessionId: string | null; openedRuntimeDescriptor?: RuntimeDescriptorV1 }>;
+      identity?: Readonly<{
+        providerSessionId: string | null;
+        openedRuntimeDescriptor?: RuntimeDescriptorV1;
+        nativeExternalTranscriptSource?: ExternalSessionsSource;
+      }>;
       start?: SessionRunnerStart;
       providerBinding?: SessionProviderBindingMetadataV1;
     }>
@@ -82,7 +87,9 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
       updater: record => {
         const metadata = record as Metadata;
         const providerSessionId = identity?.providerSessionId ?? null;
-        const needsProviderIdentity = providerSessionId !== null && readProviderSessionIdSessionState(metadata).value === null;
+        const storedProviderSessionId = providerSessionId !== null ? readProviderSessionIdSessionState(metadata).value : null;
+        const needsProviderIdentity = providerSessionId !== null && (storedProviderSessionId === null
+          || (identity?.nativeExternalTranscriptSource !== undefined && storedProviderSessionId === providerSessionId));
         if (opened && !(isOwner && (opened.start || opened.providerBinding))
           && !identity?.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
         const agentId = resolveAgentIdFromSessionMetadata(metadata);
@@ -113,12 +120,17 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         const updated = identity?.openedRuntimeDescriptor
           ? applyRuntimeDescriptorSessionMetadata(withBinding, projectRuntimeDescriptorForAgentSurface(identity.openedRuntimeDescriptor))
           : withBinding;
-        return needsProviderIdentity
-          ? writeProviderSessionIdSessionState(updated, {
-            metadataKey: getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null,
-            value: providerSessionId,
-          })
-          : updated;
+        if (!needsProviderIdentity) return updated;
+        const metadataKey = getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null;
+        // A late address for the same provider ID keeps the log path associated with that ID.
+        const logPathKey = storedProviderSessionId !== null && metadataKey ? getAgentNativeSessionLogPathMetadataKey(metadataKey) : null;
+        const storedLogPath = logPathKey ? record[logPathKey] : undefined;
+        return writeProviderSessionIdSessionState(updated, {
+          metadataKey,
+          value: providerSessionId,
+          ...(typeof storedLogPath === 'string' ? { nativeSessionLogPath: storedLogPath } : {}),
+          nativeExternalTranscriptSource: identity?.nativeExternalTranscriptSource,
+        });
       },
     });
     if (modelIntent) {

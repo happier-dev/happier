@@ -14343,7 +14343,12 @@ export async function startDaemonSessionControlRuntime(
                       } : undefined;
                     const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
                     const identity = tracked.hostedSession && (openedRuntimeDescriptor || providerSessionId !== null)
-                      ? { providerSessionId, ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}) } : undefined;
+                      ? {
+                        providerSessionId,
+                        ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
+                        ...(operation.nativeExternalTranscriptSource
+                          ? { nativeExternalTranscriptSource: operation.nativeExternalTranscriptSource } : {}),
+                      } : undefined;
                     if (start || identity || admittedBinding) {
                       openPublication = enqueueOwnerPublication({ kind: 'open', start, identity, providerBinding: admittedBinding });
                     }

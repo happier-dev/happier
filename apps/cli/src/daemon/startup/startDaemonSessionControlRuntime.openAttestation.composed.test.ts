@@ -1,3 +1,18 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
+  createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { AgentRuntimeDaemonSessionOpenRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { join } from 'node:path';
 import { ChildProcess } from 'node:child_process';
@@ -618,4 +633,275 @@ it('keeps catalog facts process-local for a scoped guest without owner metadata 
     async publishToDaemon() { daemonWrites++; },
   });
   expect({ disposition, localWrites, daemonWrites }).toEqual({ disposition: 'not_kept', localWrites: 0, daemonWrites: 0 });
+});
+
+async function createProtectedExternalReplayFixture(
+  metadata: NonNullable<Parameters<typeof createTestMetadata>[0]>,
+) {
+  const sessionId = 'project-session';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+  const machine = nacl.box.keyPair();
+  const signing = nacl.sign.keyPair();
+  const target = { kind: 'machine' as const, machineId: 'machine' };
+  const actionId = 'session.continue_with_replay';
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-replay-root', binding: {
+    accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: 'srv_installed_project_fixture',
+    machineId: target.machineId, installationId: 'replay-machine-installation', actionId,
+    authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+    requestId: 'protected-external-replay', requestEnvelopeDigest: 'a'.repeat(43), target,
+  } });
+  let signedReadAccepted = false;
+  const contentRoot = nacl.randomBytes(32);
+  const credentials = { token, encryption: {
+    type: 'dataKey' as const, machineKey: machine.secretKey, publicKey: machine.publicKey, contentRoot,
+  } };
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+  const currentness = createAccountEncryptionCurrentnessFixture({
+    mode: 'e2ee', accountScopedWriteV2At: 1, settingsVersion: 1,
+    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(machine.publicKey),
+  });
+  const settings = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+    writePolicy, kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+    payload: {}, randomBytes: nacl.randomBytes,
+  }) };
+  let row: ReturnType<typeof createSessionRecordFixture> | undefined;
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0],
+    'codex', true, undefined, undefined, {
+      requesterCredentials: credentials,
+      machineAccess: { custodianAccountId: 'requester', role: 'manage', admitted: true },
+      freshRequesterCustody: true,
+      readAdditionalHttpResponse: async (url, request) => {
+        const { pathname: path, search } = new URL(url);
+        const headers = request?.headers;
+        if (path === `/v2/sessions/${sessionId}` && headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== undefined) {
+          signedReadAccepted = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === root.token
+            && headers.Authorization === undefined
+            && verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId, target,
+              installationId: root.binding.installationId, requestId: root.binding.requestId, method: 'GET', path: path + search,
+              signature: String(headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: signing.publicKey });
+          return signedReadAccepted && row
+            ? { status: 200, data: { session: { ...row } } }
+            : { status: 403, data: { error: 'action_forbidden' } };
+        }
+        if (headers?.Authorization !== `Bearer ${token}`) return undefined;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
+        if (row && path === `/v2/sessions/${sessionId}`) {
+          return { status: 200, data: { session: { ...row } } };
+        }
+        return undefined;
+      },
+    });
+  const { tracked, runner, retainedAgent } = fixture;
+  expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(true);
+  const authorityPath = join(fixture.f.directory, 'owner-publication-authority.json');
+  tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+    startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+    runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
+
+  const admission = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+  if (admission.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
+  const sealMetadata = (metadata: ReturnType<typeof createTestMetadata>) => buildSessionMetadataEnvelopeFields({
+    credentials, writePolicy, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+    encryptionKey: admission.dataKey, encryptionVariant: 'dataKey', metadata, agentState: null,
+  });
+  const fields = sealMetadata(createTestMetadata({ flavor: 'codex', machineId: 'machine', ...metadata }));
+  row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+    metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+    agentState: fields.agentState, dataEncryptionKey: admission.dataEncryptionKey, share: null });
+  vi.spyOn(axios, 'patch').mockImplementation(async (url, body, request) => {
+    expect(new URL(url).pathname).toBe(`/v2/sessions/${sessionId}`);
+    expect(request?.headers?.Authorization).toBe(`Bearer ${token}`);
+    const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+    if (!row || patch.mode !== 'owner') throw new Error('Expected a layout-1 owner update');
+    expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+    expect(patch.agentState.expectedVersion).toBe(row.agentStateVersion);
+    row.ownerMetadata = patch.ownerMetadata;
+    row.metadata = patch.sharedMetadata.ciphertext;
+    row.metadataVersion += 1;
+    row.agentState = patch.agentState.ciphertext;
+    return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
+      success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+      agentState: { version: row.agentStateVersion },
+    }) };
+  });
+  return { fixture, credentials, readSharedMetadata() {
+    if (typeof row?.metadata !== 'string') throw new Error('Expected sealed shared Session metadata');
+    return decryptStoredSessionPayload({
+      mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey },
+      value: row.metadata,
+    });
+  }, async readForReplay() {
+    const rawSession = await fetchSessionByIdCompat({ token, sessionId, serverUrl: 'https://session-home.test',
+      reason: 'session-replay', resolveAuthorizationHeaders: ({ method, path }) => createExternalActionAuthorizedRequestHeaders({
+        authorization: root, effectActionId: actionId, target, installationId: root.binding.installationId,
+        method, path, privateKey: signing.secretKey,
+      }) });
+    expect(signedReadAccepted).toBe(true);
+    if (!rawSession) throw new Error('Expected the signed Session read to return the sealed row');
+    return tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: 'e2ee', rawSession });
+  } };
+}
+
+const replayDescriptor = { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' as const } };
+const replayNativeId = '11111111-1111-1111-1111-111111111111';
+
+async function openNativeReplayFixture(
+  owner: Awaited<ReturnType<typeof createProtectedExternalReplayFixture>>, resume?: string,
+) {
+  const { fixture, credentials } = owner;
+  const { sessionId } = fixture;
+  const listeners = new Set<Parameters<AgentSessionRuntime['watch']>[0]>();
+  const pendingIdentityReports: Promise<unknown>[] = [];
+  let sequence = 0;
+  let requestSequence = 0;
+  const contributions = createExternalContributionFixtures('codex');
+  const codexHome = join(fixture.f.directory, 'codex-replay-home');
+  const pluginId = 'happier.agent.codex';
+  const plan = await createNativeAgentRuntimeSessionPlanFixture({
+    backend: { ...contributions.backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
+    agent: { ...contributions.agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
+    lease: { ...createLease('codex'), pluginId },
+    createSessionHostServiceOwners,
+    runtime: { sessions: { open: async () => ({
+      send: async () => ({ status: 'admitted' as const }),
+      watch: listener => {
+        listeners.add(listener);
+        return { dispose: () => { listeners.delete(listener); } };
+      },
+      describeExternalTranscriptSource: ({ nativeSessionLogPath }) => nativeSessionLogPath
+        ? { kind: 'codexHome', home: 'user', homePath: codexHome, rolloutPath: nativeSessionLogPath }
+        : undefined,
+      runtimeDescriptorV1: replayDescriptor,
+      dispose: () => undefined,
+    }) } },
+    // The test supplies the runner's wire boundary. Dispatch parses and retires
+    // real daemon operations using the fixture's already admitted runner.
+    attestSessionOpen: async ({ signal: _signal, request, ...attestation }) => {
+      const result = await fixture.dispatch({ ...attestation, kind: 'session.open.attest',
+        requestId: `replay-native-open-${++requestSequence}`,
+        request: AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request) });
+      expect(result).toMatchObject({ ok: true, result: { status: attestation.phase === 'prepare' ? 'accepted' : 'recorded' } });
+    },
+    sessionInput: buildPluginSessionBindingInput({
+      credentials: bindRequesterSessionCredentialScope({
+        token: credentials.token,
+        encryption: { type: 'dataKey', machineKey: credentials.encryption.machineKey, publicKey: credentials.encryption.publicKey },
+      }, {
+        serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test',
+        requesterSession: {
+          sessionId, attribution: fixture.f.bootstrap.attribution, homeServerIdentityId: fixture.f.bootstrap.homeServerIdentityId,
+        },
+      }),
+      directory: fixture.cwd,
+      startedBy: 'daemon',
+      backendTarget: { kind: 'backend', backendId: 'codex' },
+      ...(resume ? { resume } : {}),
+    }),
+  });
+  const createRuntime = plan.config.createSessionRuntime;
+  if (!createRuntime) throw new Error('Expected the native runtime factory');
+  const runtime = await createRuntime({
+    directory: fixture.cwd, metadata: {}, machineId: 'machine',
+    session: createNativeSessionClientTestPort(sessionId, { canWriteOwnerMetadata: () => false }),
+    transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
+    setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+    observeDaemonIdentityPublication: ({ result }: { result: Promise<unknown> }) => pendingIdentityReports.push(result),
+  } as never);
+  expect(runtime.daemonOpenIdentityPublication).toBe(resume ? 'descriptor' : 'create');
+  const unsubscribe = runtime.operations.subscribeRuntimeEvents(() => {});
+  return { codexHome, async report(providerSessionId: string, nativeSessionLogPath?: string) {
+    for (const listener of listeners) {
+      listener({ kind: 'provider-session-id', providerSessionId, nativeSessionLogPath,
+        sequence: ++sequence, sessionId, emittedAtMs: sequence });
+    }
+    await Promise.all(pendingIdentityReports.splice(0));
+  }, async dispose() {
+    unsubscribe();
+    await runtime.operations.resetOrDisposeRuntime();
+  } };
+}
+
+it('replays a protected native Start from its signed Session read after the native ID arrives first', async () => {
+  const owner = await createProtectedExternalReplayFixture({});
+  const native = await openNativeReplayFixture(owner);
+  try {
+    const sessions = join(native.codexHome, 'sessions', '2026', '07', '29');
+    const rollout = join(sessions, `rollout-2026-07-29T08-00-00-${replayNativeId}.jsonl`);
+    const message = 'accepted protected native history';
+    await mkdir(sessions, { recursive: true });
+    const stamp = '2026-07-29T08:00:00.000Z';
+    await writeFile(rollout, [
+      { type: 'session_meta', timestamp: stamp, payload: { id: replayNativeId, timestamp: stamp, cwd: owner.fixture.cwd } },
+      { type: 'response_item', timestamp: stamp, payload: {
+        type: 'message', role: 'assistant', content: [{ type: 'output_text', text: message }],
+      } },
+    ].map(row => JSON.stringify(row) + '\n').join(''), 'utf8');
+
+    await native.report(replayNativeId);
+    await native.report(replayNativeId, rollout);
+    const shared = owner.readSharedMetadata();
+    expect(shared).toBeTypeOf('object');
+    expect(shared).not.toBeNull();
+    expect(JSON.stringify(shared)).not.toContain('nativeExternalTranscriptSource');
+    expect(JSON.stringify(shared)).not.toContain('codex-replay-home');
+    const metadata = await owner.readForReplay();
+    expect(metadata).toMatchObject({ codexSessionId: replayNativeId });
+    const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+    expect(exact, 'Protected Start replay has no recorded native source').not.toBeNull();
+    if (!exact) return;
+    const contributionPath = '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution.js';
+    const { createCodexExternalSessionsContribution } = await import(contributionPath) as {
+      createCodexExternalSessionsContribution(options: { env: NodeJS.ProcessEnv }): AgentExternalSessionsContribution;
+    };
+    const external = createCodexExternalSessionsContribution({ env: { CODEX_HOME: native.codexHome } });
+    const result = await external.pageTranscript({
+      source: exact.source, remoteSessionId: exact.remoteSessionId, direction: 'older', maxItems: 10,
+      maxSerializedBytes: 524_288, recordedNativeSource: true, signal: owner.fixture.signal,
+      deadlineAtMs: Date.now() + 30_000, exec: createUnavailablePluginServices().exec,
+      managedEndpointRead: async () => { throw new Error('No managed endpoint in the file-backed fixture'); },
+      ripgrep: { run: async () => { throw new Error('No ripgrep in the exact-file fixture'); } },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.code);
+    expect(JSON.stringify(result.value.items.map(item => item.raw))).toContain(message);
+  } finally {
+    await native.dispose();
+  }
+});
+
+it('preserves the original protected External replay source when a resumed runner reports a different conversation or source', async () => {
+  const source = { kind: 'codexHome', home: 'user', homePath: '/fixture/previous-codex',
+    rolloutPath: '/fixture/previous-codex/sessions/rollout-original.jsonl' };
+  const owner = await createProtectedExternalReplayFixture({
+    codexSessionId: replayNativeId,
+    runtimeDescriptorV1: { ...replayDescriptor,
+      nativeExternalTranscriptSource: { machineId: 'machine', remoteSessionId: replayNativeId, source } },
+  });
+  const native = await openNativeReplayFixture(owner, replayNativeId);
+  try {
+    const otherRollout = join(native.codexHome, 'sessions', 'rollout-unrelated.jsonl');
+    const unrelatedId = '22222222-2222-2222-2222-222222222222';
+    await native.report(unrelatedId, otherRollout);
+    await native.report(replayNativeId, otherRollout);
+
+    // Exercise the daemon's stored-ID guard even if a runner submits a
+    // committed create report directly instead of following the resume path.
+    const rejected = await owner.fixture.dispatch({
+      kind: 'session.open.attest', phase: 'commit', requestId: 'refuse-unrelated-native-source',
+      request: { kind: 'create', sessionId: owner.fixture.sessionId, cwd: owner.fixture.cwd },
+      providerSessionId: unrelatedId, awaitProviderSessionIdPersistence: true,
+      nativeExternalTranscriptSource: { ...source, homePath: native.codexHome, rolloutPath: otherRollout },
+    });
+    expect(rejected).toMatchObject({ ok: false,
+      error: { code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed' } });
+    const exact = deriveLinkFromHostedMetadata(await owner.readForReplay(), { requireExactSource: true });
+    expect(exact).toMatchObject({ remoteSessionId: replayNativeId, source });
+  } finally {
+    await native.dispose();
+  }
 });
