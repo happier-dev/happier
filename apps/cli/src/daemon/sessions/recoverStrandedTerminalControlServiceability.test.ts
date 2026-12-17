@@ -228,8 +228,8 @@ describe('recoverStrandedTerminalControlServiceability', () => {
 
   it.each([
     ['ESRCH', { status: 'stopped' }],
-    ['EPERM', null],
-    [null, null],
+    ['EPERM', { status: 'incomplete', reason: 'tracked_runner_absent' }],
+    [null, { status: 'incomplete', reason: 'tracked_runner_absent' }],
   ])('stops a session whose borrowed terminal was released after its runner was lost (%s)', async (code, expected) => {
     // The person's own terminal outlives an abruptly killed runner. The daemon released the borrowed
     // attachment and retired its serviceability, so only the runner's absence can prove Stop.
@@ -377,7 +377,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
           v: 1, attachmentId: 'attachment-1', state: 'unknown', observedAt: 100, reason: 'attachment_retired', retired: true,
         },
       },
-    }), null],
+    }), { status: 'incomplete', reason: 'tracked_runner_absent' }],
   ])('does not stop a %s session whose replacement runner has started but not yet rewritten hostPid', async (_kind, metadata, expected) => {
     // A resumed runner claims the session runner lock before it connects or writes metadata, so
     // in that window the metadata still names the dead predecessor while the replacement is live.
@@ -418,7 +418,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
           v: 1, attachmentId: 'attachment-1', state: 'unknown', observedAt: 100, reason: 'attachment_retired', retired: true,
         },
       },
-    }), null],
+    }), { status: 'incomplete', reason: 'tracked_runner_absent' }],
   ])('does not stop a %s session whose replacement runner is suspended before rewriting hostPid', async (_kind, metadata, expected) => {
     // A SIGSTOPped replacement still holds the session runner lock and resumes on SIGCONT.
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-stop-recovery-'));

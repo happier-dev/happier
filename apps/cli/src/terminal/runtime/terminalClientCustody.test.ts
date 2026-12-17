@@ -22,7 +22,7 @@ vi.mock('node:child_process', async importOriginal => ({
   }),
 }));
 
-import { proveTerminalClientCustody } from './terminalClientCustody';
+import { proveTerminalClientCustody, retireTerminalClientProcess } from './terminalClientCustody';
 import { logger } from '@/ui/logger';
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -30,6 +30,33 @@ const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 afterEach(() => {
   Object.defineProperty(process, 'platform', originalPlatform);
   vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('native terminal client retirement custody', () => {
+  it('retains the exact client for retry when termination leaves it running', async () => {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
+    vi.useFakeTimers();
+    const pid = 123_456_789;
+    const identity = { pid, processInstanceFingerprint: `win32-cim:${os.creationDate}` };
+    let alive = true;
+    let exitsOnSignal = false;
+    vi.spyOn(process, 'kill').mockImplementation((targetPid, signal) => {
+      if (targetPid !== pid) throw new Error('Unexpected process target');
+      if (!alive) throw Object.assign(new Error('Process exited'), { code: 'ESRCH' });
+      if (signal && exitsOnSignal) alive = false;
+      return true;
+    });
+
+    const first = expect(retireTerminalClientProcess(identity)).rejects.toThrow('terminal_native_client_custody_unknown');
+    await vi.advanceTimersByTimeAsync(1_500);
+    await first;
+    expect(alive).toBe(true);
+
+    exitsOnSignal = true;
+    await expect(retireTerminalClientProcess(identity)).resolves.toBeUndefined();
+    expect(alive).toBe(false);
+  });
 });
 
 describe('native terminal client invocation custody', () => {
