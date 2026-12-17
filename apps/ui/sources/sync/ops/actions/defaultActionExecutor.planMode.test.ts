@@ -3592,10 +3592,8 @@ describe('default Action executor mode and catalog contracts', () => {
     }) }));
   });
 
-  // The inventory owner classifies a known own Machine from its published access (9a9cf421958 -> requesterSessionSpawnPreparation);
-  // only uncertain custody needs one Machine access read.
   it.each((['own', 'unpublished'] as const).flatMap(custody => (['create', 'preview'] as const).map(phase => ({ custody, phase }))))(
-    'sends strict V2 spawn input with one custody read only when uncertain ($phase custody=$custody)', async ({ custody, phase }) => {
+    'sends strict V2 spawn input with signed custody and reads uncertain custody only for preview ($phase custody=$custody)', async ({ custody, phase }) => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { HomeSessionDefaultsProjectionV1Schema } = await import('@happier-dev/protocol/home/governance/projection');
     const { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, createActionAutomationPortV1 } =
@@ -3627,6 +3625,11 @@ describe('default Action executor mode and catalog contracts', () => {
       machineId: executionTarget.machineId, actionId: 'session.spawn_new', tokenEpoch: 0,
       async execute(received, { invocation, authorization, target, signal }) {
         expect(received).toEqual(input);
+        expect(authorization.binding).toMatchObject({
+          accountId: 'alice', custodianAccountId: 'alice', machineId: executionTarget.machineId,
+          serverIdentityId: executionTarget.serverId, actionId: 'session.spawn_new',
+        });
+        expect(target).toMatchObject({ kind: 'machine', machineId: executionTarget.machineId });
         const result = await receiver.execute('session.spawn_new', received, {
           surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller,
           presentUserConfirmation: invocation.presentUserConfirmation, ...(signal ? { signal } : {}),
@@ -3667,7 +3670,7 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(confirm).toHaveBeenCalledOnce();
       expect(spawn).not.toHaveBeenCalled();
     }
-    expect(homes.requestsFor(access.path)).toHaveLength(readsBefore + (custody === 'own' ? 0 : 1));
+    expect(homes.requestsFor(access.path)).toHaveLength(readsBefore + (phase === 'preview' && custody === 'unpublished' ? 1 : 0));
   });
 
   it('clears the terminal composer with the expected state at the Session RPC boundary', async () => {
