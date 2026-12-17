@@ -109,8 +109,14 @@ const nativeSyncFiles = vi.hoisted(() => ({ source: '' }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
-  const { workspaceCheckoutFilesystemBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
-  return workspaceCheckoutFilesystemBoundary(actual);
+  const { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
+  const { readRequesterWorkspaceSyncAccountFile } = await import('@/daemon/startup/requesterWorkspaceSyncFilesystem.testkit');
+  const filesystem = workspaceCheckoutFilesystemBoundary(actual);
+  return { ...filesystem, readFile: (path: unknown, ...args: unknown[]) =>
+    (path === '/etc/nsswitch.conf' && args[0] === 'utf8' && workspaceCheckoutNativeBoundary.accountLookups.size > 0
+      ? Promise.resolve('passwd: files\ngroup: files\n')
+      : readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0]))
+    ?? filesystem.readFile(path, ...args) };
 });
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
@@ -1088,6 +1094,10 @@ describe('Project Open RPC', () => {
   ] as const)('keeps a scoped Use requester Source on member execution without custodian credentials ($mode/$action/$fault)', async ({ mode, action, fault }) => {
     const syncing = action !== 'attach';
     const cloneSource = fault === 'clone_source';
+    if (cloneSource) {
+      // The in-process worker evaluates the selected plugin through Node, outside Vite's aliases.
+      await import('../../../../../../packages/cli-common/registerSourceRuntime.mjs');
+    }
     socketIo.mockImplementation((await vi.importActual<typeof import('socket.io-client')>('socket.io-client')).io);
     let memberPreparation: ReturnType<typeof createAgentIsolationMemberPreparationBoundary> | undefined;
     const installed = await createInstalledFilesystemMachineFixture({ agentIsolation: {
@@ -1121,6 +1131,7 @@ describe('Project Open RPC', () => {
       { path: member.workspaceRoot, backing: backingWorkspace, uid: 2401, gid: 1001, mode: 0o42770 }];
     nativeBoundary.accountLookups.set(JSON.stringify(['--service=files', 'passwd', member.username]),
       `${member.username}:x:2401:2401:${member.ownershipMarker}:${member.home}:/usr/sbin/nologin\n`);
+    nativeBoundary.accountLookups.set(JSON.stringify(['--service=files', 'group', member.primaryGroup]), `${member.primaryGroup}:x:2401:\n`);
     nativeBoundary.accountLookups.set(JSON.stringify(['--service=files', 'group', 'happier']), 'happier:x:1001:\n');
     if (!coldMember) await writeAgentIsolationMemberBinding(configuration.activeServerDir, { ...member, agentUid: 2401, agentGid: 2401 });
     const root = join(member.workspaceRoot, 'bob-checkout');
@@ -1163,8 +1174,8 @@ describe('Project Open RPC', () => {
       requestId: 'requester-open', requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } },
       requesterAccountProjection: { accountId: 'bob', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
         resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }),
-        resolveMachineContentEncryptionContext: machine => {
-          const context = resolvePublishedMachineEncryptionContext({ credentials: { token, encryption: material }, machineId: machine.id,
+        resolveMachineContentEncryptionContext: async machine => {
+          const context = await resolvePublishedMachineEncryptionContext({ credentials: { token, encryption: material }, machineId: machine.id,
             publishedDataEncryptionKey: machine.dataEncryptionKey, access: machine.access,
             expectedAccountMode: machine.access?.resourceMode ?? machine.storageMode ?? mode });
           // The admitted projection declares its mode explicitly; the CLI codec also accepts legacy implicit E2EE contexts.
@@ -1680,7 +1691,7 @@ describe('Project Open RPC', () => {
         finally { nativeBoundary.completed = true; }
       }
     }
-  });
+  }, 120_000); // Includes a cold source-plugin graph load.
 
   it('accepts the requested host folder for browsing despite an unenrolled Devcontainer', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-child-open-'));
