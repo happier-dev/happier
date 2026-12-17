@@ -7,22 +7,17 @@ import { join, resolve } from 'node:path';
 
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
-  buildAutomationConversationOccurrenceEvidenceV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-  deriveAutomationOccurrenceKeyV1,
   encodePlainMachineStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER,
-  sealAutomationConversationReplyContextStoredEnvelopeV1,
-  sealAutomationRunResultStoredEnvelopeV1,
-  serializeAutomationStoredDefinitionExecutionRecipeV1,
 } from '@happier-dev/protocol';
 import {
-  AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE,
   AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1,
   AutomationReplyHandoffDispatchRequestV1Schema,
 } from '@happier-dev/protocol/automations/automationEventV1';
 import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import type { AutomationDurabilityFixture } from '@happier-tests/server-automation-durability';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
@@ -47,8 +42,6 @@ const hasDisposablePostgres = process.env.HAPPIER_E2E_DB_PROVIDER === 'postgres'
   && typeof process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID === 'string';
 
 type JsonRecord = Record<string, unknown>;
-
-type DirectDatabase = Awaited<typeof import('../../../../apps/server/sources/storage/db')>['db'];
 
 function asRecord(value: unknown): JsonRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -157,16 +150,6 @@ async function startConnectionAndRuntimeWorker(params: Readonly<{
   return proc;
 }
 
-async function openDirectDatabase(databaseUrl: string, masterSecret: string): Promise<DirectDatabase> {
-  process.env.DATABASE_URL = databaseUrl;
-  process.env.HAPPIER_DB_PROVIDER = 'postgres';
-  process.env.HANDY_MASTER_SECRET = masterSecret;
-  const { initDbPostgres } = await import('../../../../apps/server/sources/storage/prisma');
-  const { db } = await import('../../../../apps/server/sources/storage/db');
-  initDbPostgres();
-  return db;
-}
-
 async function createScheduleAutomation(params: Readonly<{
   baseUrl: string;
   token: string;
@@ -214,92 +197,26 @@ async function mintVoiceLease(baseUrl: string, token: string): Promise<Readonly<
   });
 }
 
-const replyAction = { pluginId: 'u4.reply', localId: 'deliver' } as const;
-
 async function writeAutomationReply(params: Readonly<{
-  database: DirectDatabase;
+  fixture: AutomationDurabilityFixture;
   baseUrl: string;
   token: string;
   accountId: string;
   machineId: string;
   installation: MachineInstallationIdentityFixture;
 }>) {
-  const { database, accountId, machineId, installation } = params;
-  const { inTx } = await import('../../../../apps/server/sources/storage/inTx');
-  const { admitAutomationRunTx } = await import('../../../../apps/server/sources/app/automations/automationRunAdmissionService');
-  const { encodePlainAutomationOccurrenceEvidence } = await import('../../../../apps/server/sources/app/automations/automationOccurrencePersistence');
-  const { claimAutomationRun, toAutomationV3WorkerClaimResponse } = await import('../../../../apps/server/sources/app/automations/automationClaimService');
-  const { startAutomationRun } = await import('../../../../apps/server/sources/app/automations/automationRunService');
+  const { fixture, accountId, machineId, installation } = params;
   const { signPluginInstallationPublisherHeader } = await import('../../../../apps/cli/src/plugins/installations/publisherProof');
-  const session = await database.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}' }, select: { id: true } });
-  const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
-    v: 1,
-    templateVersion: 1,
-    template: { t: 'plain', v: { v: 1, prompt: 'U4 durable reply fixture' } },
-    triggerEvidence: null,
-    target: { kind: 'existingSession', sessionId: session.id },
+  const { runId, handoffId, body, occurredAt } = await fixture.startReplyRun({
+    accountId, machineId, installationId: installation.installationId,
   });
-  if (recipe.kind !== 'available') throw new Error('Expected a valid reply Automation recipe');
-  const { id: automationId } = await database.automation.create({
-    data: {
-      accountId, name: 'U4 durable reply', enabled: true, targetType: 'existing_session',
-      templateVersion: 1, templateCiphertext: recipe.serialized,
-      assignments: { create: { machineId, enabled: true, priority: 1 } },
-    },
-    select: { id: true },
-  });
-  const now = new Date();
-  const opaqueContext = { conversationId: 'u4-durable', messageId: randomUUID() };
-  const evidence = buildAutomationConversationOccurrenceEvidenceV1({
-    accountMode: 'plain',
-    bindingId: 'u4-binding',
-    occurrenceId: opaqueContext.messageId,
-    occurredAt: now.getTime(),
-    caller: { pluginId: replyAction.pluginId, contributionLocalId: 'ingest', machineId },
-    sender: { id: 'u4-sender' },
-    text: 'Write a durable reply',
-    resultDelivery: { kind: 'finalResult', actionRef: replyAction, opaqueContext },
-  });
-  const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
-  const admitted = await inTx(tx => admitAutomationRunTx({
-    tx, accountId, automationId, now,
-    cause: { kind: 'conversation', occurrenceKey, occurredAt: now.getTime() },
-    triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
-    executionTriggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: { ...evidence, observationReceivedAt: now.getTime() } }),
-    replyHandoff: {
-      contextEnvelope: JSON.stringify(sealAutomationConversationReplyContextStoredEnvelopeV1({
-        mode: 'plain', correspondence: { automationId, occurrenceKey }, opaqueContext,
-      })),
-      actionPluginId: replyAction.pluginId,
-      actionLocalId: replyAction.localId,
-      targetMachineId: machineId,
-      targetMachineInstallationId: installation.installationId,
-      targetMaterializationId: 'u4-durable-materialization',
-    },
-  }));
-  if (admitted.kind !== 'admitted') throw new Error(`Expected reply admission, got ${JSON.stringify(admitted)}`);
-  const claim = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
-  const { run } = toAutomationV3WorkerClaimResponse(claim, accountId);
-  if (!run || run.id !== admitted.run.id || !claim.accountCurrentness || !('resultDelivery' in run) || !run.resultDelivery) {
-    throw new Error('The claimed Automation Run must carry its admitted reply identity');
-  }
-  const { id: runId, attempt, resultDelivery: { handoffId } } = run;
-  const started = await startAutomationRun({ accountId, machineId, runId, attempt, accountCurrentness: claim.accountCurrentness });
-  if (!started) throw new Error('Expected the claimed reply Automation to start');
   const path = `/v3/automations/runs/${encodeURIComponent(runId)}/succeed`;
-  const body = {
-    machineId, attempt, accountCurrentness: started.accountCurrentness,
-    resultEnvelope: JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
-      mode: 'plain', correspondence: { accountId, automationId, runId, handoffId },
-      result: { v: 1, kind: 'text', text: 'U4 durable reply' },
-    })),
-  };
   const response = await requestJson({
     baseUrl: params.baseUrl, token: params.token, path, method: 'POST', body,
     headers: {
       [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
         identity: {
-          version: 1, createdAt: now.getTime(), installationId: installation.installationId,
+          version: 1, createdAt: occurredAt, installationId: installation.installationId,
           publicKey: installation.publicKeyBase64, privateKey: installation.privateKeyBase64,
         },
         machineId, path, body,
@@ -316,7 +233,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
   let apiTwo: StartedServer | null = null;
   let worker: SpawnedProcess | null = null;
   let machineSocket: SocketCollector | null = null;
-  let database: DirectDatabase | null = null;
+  let fixture: AutomationDurabilityFixture | null = null;
   let stopRedis: (() => Promise<boolean>) | null = null;
   let socketDir: string | null = null;
   const changedControllerEnv = new Map<string, string | undefined>();
@@ -332,8 +249,8 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     apiOne = null;
     if (socketDir) await rm(socketDir, { recursive: true, force: true });
     socketDir = null;
-    await database?.$disconnect().catch(() => {});
-    database = null;
+    await fixture?.disconnect().catch(() => {});
+    fixture = null;
     await stopRedis?.().catch(() => {});
     stopRedis = null;
     for (const [key, value] of changedControllerEnv) {
@@ -496,11 +413,13 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     for (const key of ['DATABASE_URL', 'HAPPIER_DB_PROVIDER', 'HANDY_MASTER_SECRET'] as const) {
       changedControllerEnv.set(key, process.env[key]);
     }
-    database = await openDirectDatabase(apiOne.databaseUrl, masterSecret);
+    const { openAutomationDurabilityFixture } = await import('@happier-tests/server-automation-durability');
+    const durability = await openAutomationDurabilityFixture(apiOne.databaseUrl, masterSecret);
+    fixture = durability;
 
-    const { connectAutomationWorkerRuntime } = await import('../../../../apps/server/sources/app/api/socket/workerSocket');
-    const transport = connectAutomationWorkerRuntime([apiOneSocket], AbortSignal.timeout(30_000));
-    const presence = await transport.readMachinePresence({ accountId, machineIds: [registered.machineId] });
+    const presence = await durability.readMachinePresence([apiOneSocket], 30_000, {
+      accountId, machineIds: [registered.machineId],
+    });
     expect(presence).toMatchObject({ state: 'known', machineIds: new Set([registered.machineId]) });
     worker = await startConnectionAndRuntimeWorker({
       testDir,
@@ -537,10 +456,10 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       voiceSocket,
       voiceBridgeInternalPort,
     });
-    const leaseCount = await database.voiceSessionLease.count({ where: { accountId } });
+    const leaseCount = await durability.countVoiceLeases(accountId);
     const missingWorkerSecret = await mintVoiceLease(apiOne.baseUrl, auth.token);
     expect(missingWorkerSecret).toMatchObject({ status: 503, body: { allowed: false, reason: 'misconfigured' } });
-    expect(await database.voiceSessionLease.count({ where: { accountId } })).toBe(leaseCount);
+    expect(await durability.countVoiceLeases(accountId)).toBe(leaseCount);
     await worker.stop();
     worker = null;
     await waitFor(() => !existsSync(voiceSocket), { timeoutMs: 30_000, context: 'unconfigured worker Voice socket removal' });
@@ -556,21 +475,12 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       scheduledAt: Date.now() + 500,
     });
     const { runId: durableReplyRunId, handoffId: durableReplyHandoffId } = await writeAutomationReply({
-      database, baseUrl: apiOne.baseUrl, token: auth.token, accountId, machineId: registered.machineId, installation,
+      fixture: durability, baseUrl: apiOne.baseUrl, token: auth.token, accountId, machineId: registered.machineId, installation,
     });
     await sleep(1_000);
-    expect(await database.automationRun.count({
-      where: {
-        automationId: durableAutomationId,
-        triggerId: durableTriggerId,
-        causeKind: 'trigger',
-        causeTriggerKind: 'schedule',
-      },
-    })).toBe(0);
-    expect(await database.automationRun.findUnique({
-      where: { id: durableReplyRunId },
-      select: { replyHandoffState: true },
-    })).toEqual({ replyHandoffState: 'ready' });
+    const durableSchedule = { automationId: durableAutomationId, triggerId: durableTriggerId };
+    expect(await durability.countScheduleRuns(durableSchedule)).toBe(0);
+    expect(await durability.readReplyHandoff(durableReplyRunId)).toMatchObject({ replyHandoffState: 'ready' });
 
     worker = await startConnectionAndRuntimeWorker({
       testDir,
@@ -585,19 +495,8 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       voiceBridgeInternalSecret,
     });
     await expect.poll(async () => {
-      const scheduleRuns = await database!.automationRun.findMany({
-        where: {
-          automationId: durableAutomationId,
-          triggerId: durableTriggerId,
-          causeKind: 'trigger',
-          causeTriggerKind: 'schedule',
-        },
-        select: { causeKind: true, causeTriggerKind: true },
-      });
-      const reply = await database!.automationRun.findUnique({
-        where: { id: durableReplyRunId },
-        select: { replyHandoffState: true, replyHandoffAttempt: true },
-      });
+      const scheduleRuns = await durability.readScheduleRuns(durableSchedule);
+      const reply = await durability.readReplyHandoff(durableReplyRunId);
       return {
         scheduleRuns,
         reply,
@@ -608,11 +507,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       reply: { replyHandoffState: 'accepted', replyHandoffAttempt: 1 },
       handoffs: [durableReplyHandoffId],
     }).catch(async error => {
-      const blocked = await database!.automationRunEvent.findFirst({
-        where: { runId: durableReplyRunId, type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE },
-        orderBy: { ts: 'desc' },
-        select: { payload: true },
-      });
+      const blocked = await durability.readLatestBlockedReplyEvent(durableReplyRunId);
       if (!blocked) throw error;
       throw new Error(`Durable reply was blocked: ${JSON.stringify(blocked.payload)}`, { cause: error });
     });
@@ -624,17 +519,16 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     // Drain the first API while the worker and the registered Machine stay up.
     await apiOne.stop();
     apiOne = null;
-    expect(await connectAutomationWorkerRuntime([apiOneSocket, apiTwoSocket], AbortSignal.timeout(30_000))
-      .readMachinePresence({ accountId, machineIds: [registered.machineId] })).toMatchObject({
+    expect(await durability.readMachinePresence([apiOneSocket, apiTwoSocket], 30_000, {
+      accountId, machineIds: [registered.machineId],
+    })).toMatchObject({
       state: 'known', machineIds: new Set([registered.machineId]),
     });
 
     const callbackSessionId = randomUUID();
     expect(await callbacks.claimLease({ leaseId, sessionId: callbackSessionId })).toMatchObject({ ok: true, reservedSeconds });
-    expect(await database.voiceSessionLease.findUnique({
-      where: { id: leaseId },
-      select: { claimedAt: true, providerConversationId: true },
-    })).toEqual({ claimedAt: expect.any(Date), providerConversationId: callbackSessionId });
+    expect(await durability.readVoiceClaim(leaseId))
+      .toEqual({ claimedAt: expect.any(Date), providerConversationId: callbackSessionId });
 
     const wakeAutomationId = randomUUID();
     const wakeTriggerId = randomUUID();
@@ -646,14 +540,10 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       triggerId: wakeTriggerId,
       scheduledAt: Date.now() + 500,
     });
-    await waitFor(async () => await database!.automationRun.count({
-      where: {
-        automationId: wakeAutomationId,
-        triggerId: wakeTriggerId,
-        causeKind: 'trigger',
-        causeTriggerKind: 'schedule',
-      },
-    }) === 1, { timeoutMs: 30_000, context: 'Redis schedule wake delivered to replacement worker' });
+    const wakeSchedule = { automationId: wakeAutomationId, triggerId: wakeTriggerId };
+    await waitFor(async () => await durability.countScheduleRuns(wakeSchedule) === 1, {
+      timeoutMs: 30_000, context: 'Redis schedule wake delivered to replacement worker',
+    });
     // The full reset, two API starts and two worker starts took more than five
     // minutes on nl1. Leave both recovery phases their full assertion budgets.
   }, 480_000);
