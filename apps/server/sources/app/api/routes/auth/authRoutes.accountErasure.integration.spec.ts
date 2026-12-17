@@ -46,10 +46,16 @@ function sealFor(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Arra
     });
 }
 
-function createTestApp(): AppFastify {
+function createTestApp(onSerialize?: (httpStatus: string | undefined) => void): AppFastify {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    app.setSerializerCompiler(options => {
+        const serialize = serializerCompiler(options);
+        return value => {
+            onSerialize?.(options.httpStatus);
+            return serialize(value);
+        };
+    });
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     enableAuthentication(typed);
     startSocket(typed);
@@ -84,6 +90,31 @@ describe("authRoutes (Account erasure) (integration)", () => {
     });
 
     afterAll(async () => await harness.close());
+
+    it("returns the declared retryable 503 when Account retirement rolls back", async () => {
+        const account = await createE2eeAccount();
+        const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
+        const serializedStatuses: Array<string | undefined> = [];
+        const app = createTestApp(status => serializedStatuses.push(status));
+        await db.$executeRaw`CREATE TRIGGER "erasure_route_retire_failure" BEFORE UPDATE ON "Account" BEGIN SELECT RAISE(ABORT, 'retire refused'); END`;
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/auth/account/delete",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { confirmation: "DELETE" },
+            });
+            expect({ status: response.statusCode, body: response.json() }).toEqual({
+                status: 503, body: { error: "account_erasure_not_started" },
+            });
+            expect(await db.account.findUnique({ where: { id: account.id }, select: { status: true, tokenEpoch: true } }))
+                .toEqual({ status: "active", tokenEpoch: 0 });
+            expect(serializedStatuses).toContain("503");
+        } finally {
+            await db.$executeRaw`DROP TRIGGER "erasure_route_retire_failure"`;
+            await app.close();
+        }
+    });
 
     it("confirms erasure of a fresh Account with no Teams or Machines", async () => {
         const account = await createE2eeAccount();

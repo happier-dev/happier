@@ -152,55 +152,52 @@ export type HomeGovernanceErrorV1 = z.infer<typeof HomeGovernanceErrorV1Schema>;
  * refusal, missing Account, or state conflict cannot acquire a second category
  * while crossing the Action transport.
  */
-export function homeGovernanceErrorHttpStatusV1(
-  code: HomeGovernanceErrorCodeV1,
-): 400 | 403 | 404 | 409 | 503 {
-  switch (code) {
-    case 'invalid_home_input':
-    case 'home_policy_invalid':
-    case 'managed_default_machine_not_member_usable':
-    case 'invalid_home_cursor':
-    case 'home_billing_invalid_plan':
-    case 'home_billing_invalid_meter':
-    case 'invalid_plan_change':
-    case 'invalid_plan_field':
-    case 'invalid_plan_limit':
-    case 'invalid_effective_at':
-    case 'plan_lowering_notice_required':
-      return 400;
-    case 'home_governance_forbidden':
-    case 'home_claim_refused':
-      return 403;
-    case 'home_account_not_found':
-    case 'home_plans_unavailable':
-      return 404;
-    case 'home_billing_provider_unavailable':
-    case 'account_erasure_not_started':
-      return 503;
-    case 'home_account_inactive':
-    case 'home_billing_provider_managed':
-    case 'home_billing_operation_unsupported':
-    case 'home_billing_batch_conflict':
-    case 'home_billing_credit_conflict':
-    case 'home_billing_quota_unavailable':
-    case 'plans_config_invalid':
-    case 'plans_overrides_deployment_locked':
-    case 'home_governance_setup_required':
-    case 'home_owner_transfer_required':
-    case 'team_owner_transfer_required':
-    case 'home_policy_revision_conflict':
-    case 'home_policy_widening_unconfirmed':
-    case 'home_settings_revision_conflict':
-    case 'operator_cost_rate_version_conflict':
-    case 'retention_sweep_in_progress':
-    case 'home_iroh_not_available':
-    case 'home_iroh_needs_public_address':
-    case 'team_membership_transfer_conflict':
-    case 'account_erasure_incomplete':
-    case 'account_erasure_deployment_cleanup_required':
-    case 'account_erasure_transition_cleanup_pending':
-    case 'account_erasure_upload_pending':
-    case 'account_erasure_managed_resources_review_required':
-      return 409;
-  }
+const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
+  invalid_home_input: 400,
+  home_policy_invalid: 400,
+  managed_default_machine_not_member_usable: 400,
+  invalid_home_cursor: 400,
+  home_billing_invalid_plan: 400,
+  home_billing_invalid_meter: 400,
+  invalid_plan_change: 400,
+  invalid_plan_field: 400,
+  invalid_plan_limit: 400,
+  invalid_effective_at: 400,
+  plan_lowering_notice_required: 400,
+  home_governance_forbidden: 403,
+  home_claim_refused: 403,
+  home_account_not_found: 404,
+  home_plans_unavailable: 404,
+  home_billing_provider_unavailable: 503,
+  account_erasure_not_started: 503,
+  home_account_inactive: 409,
+  home_billing_provider_managed: 409,
+  home_billing_operation_unsupported: 409,
+  home_billing_batch_conflict: 409,
+  home_billing_credit_conflict: 409,
+  home_billing_quota_unavailable: 409,
+  plans_config_invalid: 409,
+  plans_overrides_deployment_locked: 409,
+  home_governance_setup_required: 409,
+  home_owner_transfer_required: 409,
+  team_owner_transfer_required: 409,
+  home_policy_revision_conflict: 409,
+  home_policy_widening_unconfirmed: 409,
+  home_settings_revision_conflict: 409,
+  operator_cost_rate_version_conflict: 409,
+  retention_sweep_in_progress: 409,
+  home_iroh_not_available: 409,
+  home_iroh_needs_public_address: 409,
+  team_membership_transfer_conflict: 409,
+  account_erasure_incomplete: 409,
+  account_erasure_deployment_cleanup_required: 409,
+  account_erasure_transition_cleanup_pending: 409,
+  account_erasure_upload_pending: 409,
+  account_erasure_managed_resources_review_required: 409,
+} as const satisfies Record<HomeGovernanceErrorCodeV1, 400 | 403 | 404 | 409 | 503>;
+
+export function homeGovernanceErrorHttpStatusV1<Code extends HomeGovernanceErrorCodeV1>(
+  code: Code,
+): (typeof HOME_GOVERNANCE_ERROR_HTTP_STATUS)[Code] {
+  return HOME_GOVERNANCE_ERROR_HTTP_STATUS[code];
 }

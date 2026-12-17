@@ -52,6 +52,7 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
                     403: AccountErasureErrorV1Schema,
                     404: AccountErasureErrorV1Schema,
                     409: AccountErasureErrorV1Schema,
+                    503: AccountErasureErrorV1Schema,
                 },
             },
         },
