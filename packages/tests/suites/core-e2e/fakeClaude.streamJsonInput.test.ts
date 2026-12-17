@@ -33,7 +33,7 @@ describe('fake Claude CLI fixture', () => {
         message: { role: 'user', content: prompt } });
       const result = spawnSync(process.execPath, [fixturePath, '--print', '--input-format', 'stream-json',
         '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages'], {
-        cwd: dir, env: { CLAUDE_CONFIG_DIR: configDir }, input: `${input}\n`, encoding: 'utf8',
+        cwd: dir, env: { NODE_ENV: 'test', CLAUDE_CONFIG_DIR: configDir }, input: `${input}\n`, encoding: 'utf8',
       });
       expect(result.status, result.stderr).toBe(0);
       const stdout = parseJsonLines(result.stdout);
