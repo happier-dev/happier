@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Ouvrir pour lire les détails",
   "plugins.triage.surface.session.handoffComposed": "Cette entrée a été ajoutée au brouillon de la session.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier n’a pas pu confirmer le résultat de cette action. Vérifiez dans vos sessions si du travail a déjà commencé.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Cette action ne peut pas démarrer tant que le résultat d’une action précédente reste incertain.",
   "plugins.triage.surface.session.handoffReceipt": "Consultez la session sélectionnée pour connaître le résultat de la transmission de cette action.",
   "plugins.triage.surface.session.handoffRefused": "La session sélectionnée n’a pas pu accepter les données de cette action.",
   "plugins.triage.surface.session.handoffSelection": "Cette action nécessite de choisir une autre session ou un autre espace de travail.",

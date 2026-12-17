@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "選擇一個項目以從中開始工作階段。",
   "plugins.triage.surface.session.openPending": "工作階段已建立並關聯，但 Happier 無法開啟它。",
   "plugins.triage.surface.session.preparationUnsupported": "此來源無法準備審查工作區，因此需要它的操作無法在此啟動。",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "先前動作的結果尚未確認，因此無法開始此動作。",
   "plugins.triage.surface.session.profileMissing": "此動作的啟動設定檔已不存在，因此未啟動任何內容。請在「設定動作」中另選一個。",
   "plugins.triage.surface.session.profileUnavailable": "Happier 無法讀取你的啟動設定檔，因此未啟動任何內容。請稍後再試。",
   "plugins.triage.surface.session.promptInvalid": "此動作的提示詞沒有內容，因此未啟動任何內容。請先編輯提示詞再重試。",

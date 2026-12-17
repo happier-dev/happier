@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Открыть для чтения подробностей",
   "plugins.triage.surface.session.handoffComposed": "Эта запись добавлена в черновик сессии.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier не удалось подтвердить результат этого действия. Проверьте свои сессии: возможно, работа уже началась.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Нельзя начать это действие, пока результат предыдущего действия не подтверждён.",
   "plugins.triage.surface.session.handoffReceipt": "Проверьте результат доставки этого действия в выбранной сессии.",
   "plugins.triage.surface.session.handoffRefused": "Выбранная сессия не смогла принять входные данные этого действия.",
   "plugins.triage.surface.session.handoffSelection": "Для этого действия нужно выбрать другую сессию или рабочее пространство.",

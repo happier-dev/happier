@@ -366,6 +366,9 @@ export function describeTriageEntrySessionPhaseV1(
 
 function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionStartPhaseV1, { kind: 'unavailable' }>['failure']): TriageEntrySessionNoticeV1 {
   switch (reason) {
+    case 'priorHandoffOutcomeUnknown':
+      return notice('warning', 'plugins.triage.surface.session.priorHandoffOutcomeUnknown',
+        'This action cannot start while a previous action’s outcome is unconfirmed.');
     case 'handoffOutcomeUnknown':
       return notice('warning', 'plugins.triage.surface.session.handoffOutcomeUnknown',
         'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.');

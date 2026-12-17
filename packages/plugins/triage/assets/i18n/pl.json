@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Otwórz, aby przeczytać szczegóły",
   "plugins.triage.surface.session.handoffComposed": "Ten wpis dodano do szkicu sesji.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier nie mógł potwierdzić wyniku tej akcji. Sprawdź swoje sesje, aby zobaczyć, czy praca już się rozpoczęła.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Nie można rozpocząć tej akcji, dopóki wynik wcześniejszej akcji nie zostanie potwierdzony.",
   "plugins.triage.surface.session.handoffReceipt": "Sprawdź wynik dostarczenia tej akcji w wybranej sesji.",
   "plugins.triage.surface.session.handoffRefused": "Wybrana sesja nie mogła przyjąć danych wejściowych tej akcji.",
   "plugins.triage.surface.session.handoffSelection": "Ta akcja wymaga wybrania innej sesji lub innego obszaru roboczego.",

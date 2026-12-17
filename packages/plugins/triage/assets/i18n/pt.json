@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Abrir para ler os detalhes",
   "plugins.triage.surface.session.handoffComposed": "Este item foi adicionado ao rascunho da sessão.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "O Happier não conseguiu confirmar o resultado desta ação. Verifique suas sessões para saber se algum trabalho já foi iniciado.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Esta ação não pode ser iniciada enquanto o resultado de uma ação anterior não for confirmado.",
   "plugins.triage.surface.session.handoffReceipt": "Confira a sessão selecionada para ver o resultado do envio desta ação.",
   "plugins.triage.surface.session.handoffRefused": "A sessão selecionada não conseguiu aceitar os dados desta ação.",
   "plugins.triage.surface.session.handoffSelection": "Esta ação exige escolher outra sessão ou outro espaço de trabalho.",

@@ -238,13 +238,20 @@ describe('entry existing Session handoff', () => {
         expect(f.sends[1]?.input).toEqual(f.sends[0]?.input);
     });
 
-    it('does not reuse uncertain recovery for an equal Session id on another Home', async () => {
+    it('refuses another Home with the same Session id and still retries the original Send', async () => {
         const f = fixture('send', false, true);
-        await f.send({ serverId: 'home-a', sessionId: 'same-session' });
-        const session = { serverId: 'home-b', sessionId: 'same-session' };
-        expect((await f.send(session))?.handoff)
-            .toMatchObject({ kind: 'sendResult', session, result: { status: 'accepted' } });
-        expect(f.operands[1]?.resumeStart).toBeUndefined();
+        const original = { serverId: 'home-a', sessionId: 'same-session' };
+        const first = await f.send(original);
+        expect(first?.handoff).toMatchObject({ kind: 'uncertain', phase: 'send', session: original });
+
+        expect(await f.send({ ...original, serverId: 'home-b' })).toBeNull();
+        expect(f.controller.getSnapshot().phase).toMatchObject({ kind: 'unavailable', reason: 'priorHandoffOutcomeUnknown' });
+        expect(f.sends).toHaveLength(1);
+
+        expect((await f.send(original))?.handoff)
+            .toMatchObject({ kind: 'sendResult', session: original, result: { status: 'accepted' } });
+        expect(f.operands[1]?.resumeStart).toEqual(first?.recovery);
+        expect(f.sends[1]?.input).toEqual(f.sends[0]?.input);
     });
 
     it('dispatches profile, prompt, PR entry facts, and project registry reads concurrently on Start a Session (R2-UI-4)', async () => {

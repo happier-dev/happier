@@ -1034,6 +1034,7 @@
   "plugins.triage.surface.row.openToRead": "Open to read details",
   "plugins.triage.surface.session.handoffComposed": "Added this entry to the Session draft.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier could not confirm this action’s outcome. Check your Sessions for any work already started.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "This action cannot start while a previous action’s outcome is unconfirmed.",
   "plugins.triage.surface.session.handoffReceipt": "Check the selected Session for this action’s delivery result.",
   "plugins.triage.surface.session.handoffRefused": "The selected Session could not accept this action’s input.",
   "plugins.triage.surface.session.handoffSelection": "This action needs another Session or workspace choice.",

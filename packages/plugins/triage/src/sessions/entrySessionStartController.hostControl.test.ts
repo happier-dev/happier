@@ -85,6 +85,25 @@ describe('Session start host-control preparation', () => {
             expect(owner.getSnapshot().phase).toMatchObject({ kind: 'unavailable', reason: 'handoffOutcomeUnknown' });
         } finally { owner.dispose(); }
     });
+    it('forgets an uncertain configured request when explicitly reset', async () => {
+        const owner = createTriageEntrySessionStartController({} as TriageStartHostV1);
+        const session = { serverId: 'home-a', sessionId: 'session-a' };
+        const options = { signal: new AbortController().signal };
+        try {
+            expect(await owner.getSnapshot().prepareAction(request, options, session)).not.toBeNull();
+            owner.getSnapshot().settleAction({ status: 'success', result: {
+                v: 1, handoff: { kind: 'uncertain', phase: 'send', session },
+            } });
+            expect(owner.getSnapshot().configuredResult?.handoff.kind).toBe('uncertain');
+
+            owner.getSnapshot().reset();
+            expect(owner.getSnapshot().phase.kind).toBe('idle');
+            expect(await owner.getSnapshot().prepareAction(request, options, session)).not.toBeNull();
+            expect(owner.getSnapshot().configuredResult).toBeNull();
+            owner.getSnapshot().settleAction({ status: 'idle' });
+            expect(owner.dispose(() => {})).toBe(false);
+        } finally { owner.dispose(); }
+    });
     it('reports an aborted prepared gesture as unknown instead of saying nothing started', async () => {
         const owner = createTriageEntrySessionStartController({} as TriageStartHostV1);
         const lifetime = new AbortController();

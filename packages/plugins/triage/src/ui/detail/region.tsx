@@ -589,7 +589,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const notice = describeTriageEntrySessionPhaseV1(controller.phase, { sessionName });
   const sessionFailure = notice?.failure ?? (controller.phase.kind === 'unavailable'
     ? controller.phase.failure : controller.configuredResult?.failure);
-  const retainedNotice = controller.phase.kind === 'unavailable' && controller.phase.reason === 'handoffOutcomeUnknown'
+  const retainedNotice = controller.phase.kind === 'unavailable'
+    && (controller.phase.reason === 'handoffOutcomeUnknown' || controller.phase.reason === 'priorHandoffOutcomeUnknown')
     && controller.configuredResult !== null
     ? describeTriageEntrySessionPhaseV1({ kind: 'handoffSettled', result: controller.configuredResult }) : null;
 

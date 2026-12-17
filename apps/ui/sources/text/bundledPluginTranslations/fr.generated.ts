@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "Sélectionne une entrée pour démarrer une session à partir d’elle.",
   "plugins.triage.surface.session.openPending": "La session a été créée et liée, mais Happier n’a pas pu l’ouvrir.",
   "plugins.triage.surface.session.preparationUnsupported": "Cette source ne peut pas préparer d’espace de relecture, donc les actions qui en ont besoin ne peuvent pas démarrer ici.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Cette action ne peut pas démarrer tant que le résultat d’une action précédente reste incertain.",
   "plugins.triage.surface.session.profileMissing": "Le profil de lancement de cette action n’existe plus, donc rien n’a été démarré. Choisis-en un autre dans Configurer les actions.",
   "plugins.triage.surface.session.profileUnavailable": "Happier n’a pas pu lire tes profils de lancement, donc rien n’a été démarré. Réessaie dans un instant.",
   "plugins.triage.surface.session.promptInvalid": "Le prompt de cette action ne contient aucun texte, donc rien n’a été démarré. Modifie-le avant de réessayer.",

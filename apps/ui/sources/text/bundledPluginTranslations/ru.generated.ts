@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "Выберите запись, чтобы начать с неё сессию.",
   "plugins.triage.surface.session.openPending": "Сессия создана и связана, но Happier не смог её открыть.",
   "plugins.triage.surface.session.preparationUnsupported": "Этот источник не может подготовить рабочую область для проверки, поэтому действия, которым она нужна, здесь не запустятся.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Нельзя начать это действие, пока результат предыдущего действия не подтверждён.",
   "plugins.triage.surface.session.profileMissing": "Профиля запуска для этого действия больше нет, поэтому ничего не запущено. Выберите другой в «Настроить действия».",
   "plugins.triage.surface.session.profileUnavailable": "Happier не смог прочитать профили запуска, поэтому ничего не запущено. Попробуйте ещё раз.",
   "plugins.triage.surface.session.promptInvalid": "Промпт этого действия не содержит текста, поэтому ничего не запущено. Измените промпт и повторите попытку.",

@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Öffnen, um Details zu lesen",
   "plugins.triage.surface.session.handoffComposed": "Dieser Eintrag wurde dem Sitzungsentwurf hinzugefügt.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier konnte das Ergebnis dieser Aktion nicht bestätigen. Prüfe deine Sitzungen auf bereits begonnene Arbeit.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Diese Aktion kann nicht gestartet werden, solange das Ergebnis einer vorherigen Aktion unbestätigt ist.",
   "plugins.triage.surface.session.handoffReceipt": "Prüfe in der ausgewählten Sitzung das Zustellergebnis dieser Aktion.",
   "plugins.triage.surface.session.handoffRefused": "Die ausgewählte Sitzung konnte die Eingabe dieser Aktion nicht annehmen.",
   "plugins.triage.surface.session.handoffSelection": "Für diese Aktion muss eine andere Sitzung oder ein anderer Arbeitsbereich gewählt werden.",

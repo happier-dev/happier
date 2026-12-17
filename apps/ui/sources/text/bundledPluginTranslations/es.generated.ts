@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "Selecciona una entrada para iniciar una sesión desde ella.",
   "plugins.triage.surface.session.openPending": "La sesión se creó y se vinculó, pero Happier no pudo abrirla.",
   "plugins.triage.surface.session.preparationUnsupported": "Esta fuente no puede preparar un espacio de revisión, así que aquí no pueden iniciarse las acciones que lo necesitan.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Esta acción no puede iniciarse mientras no se confirme el resultado de una acción anterior.",
   "plugins.triage.surface.session.profileMissing": "El perfil de lanzamiento de esta acción ya no existe, así que no se inició nada. Elige otro en Configurar acciones.",
   "plugins.triage.surface.session.profileUnavailable": "Happier no pudo leer tus perfiles de lanzamiento, así que no se inició nada. Inténtalo de nuevo en un momento.",
   "plugins.triage.surface.session.promptInvalid": "El prompt de esta acción no contiene texto, así que no se inició nada. Edítalo antes de volver a intentarlo.",

@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "选择一个条目以从中开始会话。",
   "plugins.triage.surface.session.openPending": "会话已创建并关联，但 Happier 无法打开它。",
   "plugins.triage.surface.session.preparationUnsupported": "此来源无法准备审查工作区，因此需要它的操作无法在此启动。",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "先前操作的结果尚未确认，因此无法开始此操作。",
   "plugins.triage.surface.session.profileMissing": "此操作的启动配置文件已不存在，因此未启动任何内容。请在“配置操作”中另选一个。",
   "plugins.triage.surface.session.profileUnavailable": "Happier 无法读取你的启动配置文件，因此未启动任何内容。请稍后重试。",
   "plugins.triage.surface.session.promptInvalid": "此操作的提示词没有内容，因此未启动任何内容。请先编辑提示词再重试。",

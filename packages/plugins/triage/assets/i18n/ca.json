@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Obre per llegir els detalls",
   "plugins.triage.surface.session.handoffComposed": "S’ha afegit aquesta entrada a l’esborrany de la sessió.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "El Happier no ha pogut confirmar el resultat d’aquesta acció. Comprova les teves sessions per si ja s’ha iniciat alguna feina.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Aquesta acció no es pot iniciar mentre el resultat d’una acció anterior no estigui confirmat.",
   "plugins.triage.surface.session.handoffReceipt": "Consulta la sessió seleccionada per veure el resultat de l’enviament d’aquesta acció.",
   "plugins.triage.surface.session.handoffRefused": "La sessió seleccionada no ha pogut acceptar les dades d’aquesta acció.",
   "plugins.triage.surface.session.handoffSelection": "Aquesta acció requereix triar una altra sessió o un altre espai de treball.",

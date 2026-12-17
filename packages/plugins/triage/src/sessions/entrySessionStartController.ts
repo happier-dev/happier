@@ -204,6 +204,7 @@ const mintRandomCreationKey: TriageSessionCreationKeyMintV1 = mintTriageOpaqueId
  */
 export type TriageEntrySessionStartUnavailableReasonV1 =
     | 'handoffOutcomeUnknown'
+    | 'priorHandoffOutcomeUnknown'
     | 'repositoryHostingSignInRequired'
     /** This mount cannot open the host's New Session surface at all. */
     | 'newSessionUnsupported'
@@ -756,15 +757,23 @@ export function createTriageEntrySessionStartController(
         }
     };
 
-    const start = (initialRequest: TriageEntrySessionStartRequestV1) => {
-        let request = initialRequest;
-        if (inFlight.current || retired.current || configuredOutcomeUnknown) return;
+    const clearConfiguredStart = () => {
         releasePreparation?.();
         releasePreparation = undefined;
         preparedAction = null;
         preparedComparison = undefined;
         configuredResult = null;
         configuredOutcomeUnknown = false;
+    };
+
+    const start = (initialRequest: TriageEntrySessionStartRequestV1) => {
+        let request = initialRequest;
+        if (inFlight.current || retired.current) return;
+        if (configuredOutcomeUnknown) {
+            setPhase(unavailable('priorHandoffOutcomeUnknown'));
+            return;
+        }
+        clearConfiguredStart();
         authoringResult = undefined;
         // A Walk requests placement for reading. The reference-only mode is the incumbent
         // no-materialization path; its normal New Session picker still owns machine/Agent choices.
@@ -1201,9 +1210,10 @@ export function createTriageEntrySessionStartController(
     };
 
     const reset = () => {
+        clearConfiguredStart();
         admittedReview = false;
         authoringResult = undefined;
-        setReview(null);
+        review = null;
         setPhase(IDLE);
     };
 
@@ -1263,7 +1273,7 @@ export function createTriageEntrySessionStartController(
                 && JSON.stringify(preparedAction.singleIntent) === JSON.stringify(singleIntent);
             if (configuredOutcomeUnknown && !sameRequest) {
                 inFlight.current = false;
-                setPhase(configuredUnknownPhase());
+                setPhase(unavailable('priorHandoffOutcomeUnknown'));
                 return null;
             }
             // Read only the mounted recipient's presentation. Send owns admission and Stop behavior.

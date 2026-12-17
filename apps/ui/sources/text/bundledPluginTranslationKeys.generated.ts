@@ -5542,6 +5542,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.noSelection'
     | 'plugins.triage.surface.session.openPending'
     | 'plugins.triage.surface.session.preparationUnsupported'
+    | 'plugins.triage.surface.session.priorHandoffOutcomeUnknown'
     | 'plugins.triage.surface.session.profileMissing'
     | 'plugins.triage.surface.session.profileUnavailable'
     | 'plugins.triage.surface.session.promptInvalid'
@@ -11478,6 +11479,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.noSelection",
   "plugins.triage.surface.session.openPending",
   "plugins.triage.surface.session.preparationUnsupported",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown",
   "plugins.triage.surface.session.profileMissing",
   "plugins.triage.surface.session.profileUnavailable",
   "plugins.triage.surface.session.promptInvalid",

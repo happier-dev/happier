@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "Seleziona una voce per avviare una sessione da essa.",
   "plugins.triage.surface.session.openPending": "La sessione è stata creata e collegata, ma Happier non è riuscito ad aprirla.",
   "plugins.triage.surface.session.preparationUnsupported": "Questa sorgente non può preparare uno spazio di revisione, quindi qui non possono avviarsi le azioni che ne hanno bisogno.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Questa azione non può iniziare finché l’esito di un’azione precedente non è confermato.",
   "plugins.triage.surface.session.profileMissing": "Il profilo di avvio di questa azione non esiste più, quindi non è stato avviato nulla. Scegline un altro in Configura azioni.",
   "plugins.triage.surface.session.profileUnavailable": "Happier non è riuscito a leggere i tuoi profili di avvio, quindi non è stato avviato nulla. Riprova tra poco.",
   "plugins.triage.surface.session.promptInvalid": "Il prompt di questa azione non contiene testo, quindi non è stato avviato nulla. Modificalo prima di riprovare.",

@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "セッションを開始する項目を選択してください。",
   "plugins.triage.surface.session.openPending": "セッションは作成され紐づけられましたが、Happier が開けませんでした。",
   "plugins.triage.surface.session.preparationUnsupported": "このソースはレビュー用ワークスペースを準備できないため、それを必要とする操作はここでは開始できません。",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "前のアクションの結果が確認されていないため、このアクションは開始できません。",
   "plugins.triage.surface.session.profileMissing": "このアクションの起動プロファイルは存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",
   "plugins.triage.surface.session.profileUnavailable": "Happier は起動プロファイルを読み取れなかったため、何も開始されませんでした。しばらくしてからもう一度お試しください。",
   "plugins.triage.surface.session.promptInvalid": "このアクションのプロンプトに内容がないため、何も開始されませんでした。プロンプトを編集してから再試行してください。",

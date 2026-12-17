@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "開啟以閱讀詳細資料",
   "plugins.triage.surface.session.handoffComposed": "已將此項目加入工作階段草稿。",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier 無法確認此動作的結果。請檢查你的工作階段，查看是否已有工作開始。",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "先前動作的結果尚未確認，因此無法開始此動作。",
   "plugins.triage.surface.session.handoffReceipt": "請在所選工作階段中查看此動作的傳送結果。",
   "plugins.triage.surface.session.handoffRefused": "所選工作階段無法接受此動作的輸入內容。",
   "plugins.triage.surface.session.handoffSelection": "此動作需要選擇另一個工作階段或工作區。",

@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "Selecciona una entrada per iniciar-hi una sessió.",
   "plugins.triage.surface.session.openPending": "La sessió s’ha creat i vinculat, però Happier no l’ha pogut obrir.",
   "plugins.triage.surface.session.preparationUnsupported": "Aquesta font no pot preparar un espai de revisió, així que aquí no es poden iniciar les accions que en necessiten un.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Aquesta acció no es pot iniciar mentre el resultat d’una acció anterior no estigui confirmat.",
   "plugins.triage.surface.session.profileMissing": "El perfil de llançament d’aquesta acció ja no existeix, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",
   "plugins.triage.surface.session.profileUnavailable": "Happier no ha pogut llegir els teus perfils de llançament, així que no s’ha iniciat res. Torna-ho a provar d’aquí a un moment.",
   "plugins.triage.surface.session.promptInvalid": "El prompt d’aquesta acció no conté text, així que no s’ha iniciat res. Edita’l abans de tornar-ho a provar.",

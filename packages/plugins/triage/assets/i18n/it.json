@@ -1033,6 +1033,7 @@
   "plugins.triage.surface.row.openToRead": "Apri per leggere i dettagli",
   "plugins.triage.surface.session.handoffComposed": "Questa voce è stata aggiunta alla bozza della sessione.",
   "plugins.triage.surface.session.handoffOutcomeUnknown": "Happier non ha potuto confermare l’esito di questa azione. Controlla le tue sessioni per vedere se è già stato avviato del lavoro.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "Questa azione non può iniziare finché l’esito di un’azione precedente non è confermato.",
   "plugins.triage.surface.session.handoffReceipt": "Controlla la sessione selezionata per conoscere l’esito dell’invio di questa azione.",
   "plugins.triage.surface.session.handoffRefused": "La sessione selezionata non ha potuto accettare i dati di questa azione.",
   "plugins.triage.surface.session.handoffSelection": "Questa azione richiede di scegliere un’altra sessione o un altro spazio di lavoro.",

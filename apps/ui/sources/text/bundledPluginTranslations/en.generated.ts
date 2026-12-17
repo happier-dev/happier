@@ -5544,6 +5544,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.noSelection": "Select an entry to start a session from it.",
   "plugins.triage.surface.session.openPending": "The session was created and linked, but Happier could not open it.",
   "plugins.triage.surface.session.preparationUnsupported": "This source cannot prepare a review workspace, so actions that need one cannot start here.",
+  "plugins.triage.surface.session.priorHandoffOutcomeUnknown": "This action cannot start while a previous action’s outcome is unconfirmed.",
   "plugins.triage.surface.session.profileMissing": "This action’s launch profile no longer exists, so nothing was started. Pick another one in Configure actions.",
   "plugins.triage.surface.session.profileUnavailable": "Happier could not read your launch profiles, so nothing was started. Try again in a moment.",
   "plugins.triage.surface.session.promptInvalid": "This action’s prompt resolved to no content, so nothing was started. Edit the prompt before trying again.",

@@ -1708,6 +1708,18 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(document.body.textContent).toContain(resumeNotice);
         expect(harness.configuredRequests).toHaveLength(1);
 
+        const outcomeUnconfirmed = 'This action cannot start while a previous action’s outcome is unconfirmed.';
+        await expect(shell.queryByText(outcomeUnconfirmed)).resolves.toBeUndefined();
+        if (!Array.from(document.querySelectorAll('[role="menuitem"]'))
+            .some(item => item.textContent?.trim() === 'Add instructions…')) {
+            await pressAction(shell, 'Direct fix options');
+        }
+        await pressMenuItem(shell, 'Add instructions…');
+        await expect(shell.getByText(outcomeUnconfirmed)).resolves.toBeDefined();
+        expect(document.body.textContent).toContain(resumeNotice);
+        expect(newSessionSeeds).toEqual([]);
+        expect(harness.startRequests).toEqual([]);
+
         pickedSession = { ...session, sessionId: 'session-other' };
         await pressFix();
         expect(document.body.textContent).toContain(resumeNotice);
