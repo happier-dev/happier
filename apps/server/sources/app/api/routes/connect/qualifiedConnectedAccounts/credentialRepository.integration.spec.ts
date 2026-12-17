@@ -127,6 +127,36 @@ describe("qualified Connected Account credential repository", () => {
         expect(AccountProfileSchema.parse({ id: owner.id, ...held }).connectedAccountsV4).toEqual(accounts);
     });
 
+    it('acknowledges the first unchanged connected status without invalidating the quota write basis', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const ref = { service, accountId: 'already-connected' };
+        const created = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: 'synthetic-token' } }, metadata,
+        });
+        if (created.status !== 'written') throw new Error('Expected credential creation');
+        const readCredentialClock = () => db.serviceAccountToken.findFirstOrThrow({
+            where: { accountId: owner.id }, select: { updatedAt: true },
+        });
+        const readAccountCursor = () => db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+        const before = await readCredentialClock();
+        const cursor = await readAccountCursor();
+        const app = createAuthenticatedTestApp();
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        await app.ready();
+        try {
+            const response = await app.inject({ method: 'PATCH', url: '/v4/connect/qualified/credential/health',
+                headers: { 'x-test-user-id': owner.id }, payload: { ref, expectedCredentialRevision: created.credentialRevision,
+                    expectedConfigurationRevision: created.configurationRevision, health: { v: 1, status: 'connected', reconnectRequired: false } } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ success: true, credentialRevision: created.credentialRevision,
+                configurationRevision: created.configurationRevision });
+            expect(await readCredentialClock()).toEqual(before);
+            expect(await readAccountCursor()).toEqual(cursor);
+            expect(await listQualifiedConnectedAccounts({ accountId: owner.id, service })).toMatchObject([{ ref, status: 'connected' }]);
+        } finally { await app.close(); }
+    });
+
     it('projects the producer auth failure into account status and clears it when connected', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const ref = { service, accountId: 'status-reason' };

@@ -2510,7 +2510,12 @@ async function readQualifiedCredentialHealthMutationInTx(
         exportProjection: canonical.exportProjection,
         assignedCredentialRevision,
     });
-    const unchanged = metadata !== null && sameStrictJsonValue(metadata, current.metadata);
+    // A revisioned V4 credential with no health already presents as connected.
+    const acknowledgesDefaultHealth = projection.format === "v4" && projection.health == null
+        && canonical.exportProjection === undefined
+        && sameStrictJsonValue(canonical.health, { v: 1, status: "connected", reconnectRequired: false });
+    const unchanged = metadata !== null
+        && (acknowledgesDefaultHealth || sameStrictJsonValue(metadata, current.metadata));
     // A changed observation only requests fenced admission. Validate its stored
     // envelopes there once; equal acknowledgements and refusals still validate
     // this read snapshot, and legacy CAS still needs its ciphertext comparison.
