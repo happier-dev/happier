@@ -54,7 +54,9 @@ export type ProcessInfoByPid = {
   daemonOwnershipEnvironmentVariables?: DaemonOwnershipEnvironmentVariables;
 };
 
-type RawProcessInfo = ProcessInfoByPid;
+type RawProcessInfo = ProcessInfoByPid & {
+  windowsCreationDateUtc?: string;
+};
 
 function parseEnvironmentEntries(entries: readonly string[]): Array<readonly [string, string]> {
   return entries.flatMap((entry) => {
@@ -193,7 +195,20 @@ function parseWindowsProcessInfoOutput(output: string): Map<number, RawProcessIn
     const commandLine = typeof (row as { CommandLine?: unknown }).CommandLine === 'string'
       ? (row as { CommandLine?: string }).CommandLine?.trim()
       : undefined;
-    result.set(pid, { pid, ppid, ...(name ? { name } : {}), ...(commandLine ? { cmd: commandLine } : {}) });
+    const creationDate = (row as { CreationDateUtc?: unknown }).CreationDateUtc;
+    // The fixed-width UTC format sorts chronologically at full CIM precision.
+    const windowsCreationDateUtc = typeof creationDate === 'string'
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(creationDate)
+      && Number.isFinite(Date.parse(creationDate))
+      ? creationDate
+      : undefined;
+    result.set(pid, {
+      pid,
+      ppid,
+      ...(name ? { name } : {}),
+      ...(commandLine ? { cmd: commandLine } : {}),
+      ...(windowsCreationDateUtc ? { windowsCreationDateUtc } : {}),
+    });
   }
   return result;
 }
@@ -244,7 +259,7 @@ async function getAllProcessInfosWindows(): Promise<Map<number, RawProcessInfo>>
   if (process.platform !== 'win32') return new Map();
 
   const script = [
-    '$rows = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, CommandLine',
+    '$rows = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, CommandLine, @{Name="CreationDateUtc"; Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString("O") } }}',
     'if ($null -eq $rows) { return }',
     '$rows | ConvertTo-Json -Compress',
   ].join('; ');
@@ -258,13 +273,17 @@ export async function findWindowsHappyProcessAncestors(): Promise<HappyProcessIn
   if (processes.size === 0) throw new Error('Windows process inventory is unavailable');
   const ancestors: HappyProcessInfo[] = [];
   const visited = new Set<number>([process.pid]);
+  let childCreationDate = processes.get(process.pid)?.windowsCreationDateUtc;
   let pid = process.ppid;
   while (pid > 0) {
-    if (visited.has(pid)) throw new Error('Windows process ancestry contains a cycle');
-    visited.add(pid);
     const proc = processes.get(pid);
+    // A newer occupant of that PID is unrelated. Check this before classification
+    // or cycle detection so stale parent links cannot implicate a live process.
+    if (childCreationDate && proc?.windowsCreationDateUtc && proc.windowsCreationDateUtc > childCreationDate) break;
+    if (visited.has(pid)) throw new Error('Windows process ancestry contains a cycle');
     // A parent may already have exited; Windows retains its PID on surviving children.
     if (!proc) break;
+    visited.add(pid);
     // Windows can omit command lines for system/service ancestors. Only a potential
     // Happier host needs one for classification; still walk through every parent.
     if (proc.ppid === undefined || !proc.name || (!proc.cmd && isWindowsHappyHostProcessCandidate(proc.name))) {
@@ -272,6 +291,7 @@ export async function findWindowsHappyProcessAncestors(): Promise<HappyProcessIn
     }
     const classified = classifyHappyProcess(proc);
     if (classified) ancestors.push(classified);
+    childCreationDate = proc.windowsCreationDateUtc;
     pid = proc.ppid;
   }
   return ancestors;
