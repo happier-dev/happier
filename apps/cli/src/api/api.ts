@@ -129,7 +129,7 @@ import {
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { logServerEndpointFailure } from './client/serverEndpointFailureLog';
 import { classifyServerEndpointError } from './client/classifyServerEndpointError';
-import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, readVerifiedServerHttpRuntimeHomeIdentityId, resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { hashCommittedLaunchBearer } from '@/agent/runtime/sessionAttachPayload';
 import { createDiscussionAutonomousCheckInReader } from '@/discussions/discussionActionDeps';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -2037,12 +2037,16 @@ export class ApiClient {
     const capturedHomeIdentity = resolveServerProfileHomeIdentityId(serverId);
     const restrictedRuntime = readRestrictedSessionRuntime(session);
     const token = restrictedRuntime?.machineBearer ?? this.credential.token;
-    if (restrictedRuntime && (restrictedRuntime.serverId !== serverId
-      || normalizeServerHttpBaseUrl(restrictedRuntime.serverUrl) !== serverHttpBaseUrl
-      || restrictedRuntime.machineId !== this.localMachineId || restrictedRuntime.sessionId !== session.id)) {
-      throw new Error('restricted_session_transport_scope_mismatch');
-    }
     if (restrictedRuntime) {
+      const verifiedHomeIdentityId = readVerifiedServerHttpRuntimeHomeIdentityId(serverId, serverHttpBaseUrl);
+      // A released URL-only runner can still use the exact route on which its birth was authorized.
+      const matchesHome = verifiedHomeIdentityId === undefined
+        ? normalizeServerHttpBaseUrl(restrictedRuntime.serverUrl) === serverHttpBaseUrl
+        : restrictedRuntime.serverIdentityId === verifiedHomeIdentityId;
+      if (!matchesHome || restrictedRuntime.serverId !== serverId
+        || restrictedRuntime.machineId !== this.localMachineId || restrictedRuntime.sessionId !== session.id) {
+        throw new Error('restricted_session_transport_scope_mismatch');
+      }
       addRestrictedSessionRuntimeCallProof({ sessionId: session.id, serverUrl: serverHttpBaseUrl, token, proof: restrictedRuntime.proof });
     }
     const transport: SessionClientTransport = restrictedRuntime ? {

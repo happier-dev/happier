@@ -53,6 +53,7 @@ const RestrictedSessionRuntimeSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   accountId: z.string().check(z.minLength(1)),
   serverId: z.string().check(z.minLength(1)),
+  serverIdentityId: z.string().check(z.minLength(1)),
   serverUrl: z.string().check(z.minLength(1)),
   /**
    * The Home admits this Session's connection only from its Machine, so the process holds that one bearer

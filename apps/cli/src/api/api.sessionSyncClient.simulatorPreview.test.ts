@@ -8,6 +8,13 @@ import {
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 
+import type { RestrictedSessionSocketProof } from '@/agent/runtime/sessionAttachPayload';
+import type { Session } from '@/api/types';
+import type { SessionClientTransport } from './session/client/transport/sessionClientTransport';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import type { Credentials } from '@/persistence';
 import { createDaemonPeerMediationObservabilityStore } from '../daemon/peer/mediation/observability/store';
 import { createPluginInvocationActionsService } from '../plugins/runtime/invocation/services/actions';
@@ -17,6 +24,15 @@ import { createBrowserAutomationReverseDispatcher } from '../daemon/browser/auto
 import { createBrowserDaemonControlBroker } from '../daemon/browser/control/broker';
 import { createBrowserDaemonControlRoutes } from '../daemon/browser/control/routes';
 import type { BrowserDaemonControlAdapter } from '../daemon/browser/control/types';
+
+const createSocketAtBoundary = vi.hoisted(() => vi.fn());
+vi.mock('socket.io-client', async (importOriginal) => {
+  const { io, ...actual } = await importOriginal<typeof import('socket.io-client')>();
+  return { ...actual, io: (endpoint: string, options: Parameters<typeof io>[1]) => {
+    createSocketAtBoundary(endpoint, options);
+    return io(endpoint, options);
+  } };
+});
 
 const apiSessionClientConstructorMock = vi.hoisted(() => vi.fn());
 
@@ -149,7 +165,8 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
       [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' } as const;
     const detailProof = { ...proof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'detail-proof' };
     const session = bindRestrictedSessionRuntime({ id: 'session_1' }, { accountId: 'another-person', sessionId: 'session_1', machineId: 'machine',
-      serverId: configuration.activeServerId, serverUrl: resolveServerHttpBaseUrl(), machineBearer: 'machine-bearer',
+      serverId: configuration.activeServerId, serverIdentityId: 'srv_legacy_route',
+      serverUrl: resolveServerHttpBaseUrl(), machineBearer: 'machine-bearer',
       proof, detailProof });
     await api.sessionSyncClient(session as never);
 
@@ -179,6 +196,104 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
       transport: { sessionDetailProof: detailProof } });
     expect(options.authenticatedAccountId).toBeUndefined();
   }, 60_000);
+
+  it.each(['same Home', 'different Home', 'different Machine', 'different Session'] as const)(
+    'fences protected encrypted runner attachment for %s before the socket or scoped HTTP proof',
+    async (scope) => {
+      const { ApiClient } = await import('./api');
+      const { bindRestrictedSessionRuntime } = await import('@/agent/runtime/sessionAttachPayload');
+      const { WITHHELD_SESSION_CREDENTIALS } = await import('@/agent/runtime/lifecycle/withheldSessionAccount');
+      const { runWithRunnerHomeTransport } = await import('./connection/runWithRunnerHomeTransport');
+      const { resolveServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
+      const { default: axios, AxiosHeaders } = await import('axios');
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_HOME_CARRIER_POLICY']);
+      const homeDir = await createTempDir('protected-guest-runner-');
+      const serverId = 'guest-runner-profile';
+      const homeIdentity = 'srv_guest_shared_home';
+      const birthOrigin = 'https://birth.example.test';
+      const runnerOrigin = 'https://runner.example.test';
+      const machineId = 'shared-full-machine';
+      const sessionId = `guest-session-${scope.replaceAll(' ', '-')}`;
+      const machineBearer = 'fixture-scoped-machine-bearer';
+      const proof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'fixture-root',
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'fixture-proof',
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'fixture-target' } satisfies RestrictedSessionSocketProof;
+      const detailProof = { ...proof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'fixture-detail-proof' };
+      const features = vi.fn<typeof fetch>(async (url, init) => {
+        expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+        expect([birthOrigin, runnerOrigin].map(origin => `${origin}/v1/features`)).toContain(String(url));
+        return new Response(JSON.stringify({ features: {},
+          capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } }),
+        { headers: { 'content-type': 'application/json' } });
+      });
+      vi.stubGlobal('fetch', features);
+      createSocketAtBoundary.mockClear();
+      try {
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: serverId,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
+        reloadConfiguration();
+        await seedTestServerProfile({ id: serverId, homeId: homeIdentity, serverUrl: runnerOrigin });
+        reloadConfiguration();
+        const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } =
+          await import('@/features/serverFeaturesClient');
+        expect(readServerIdentityIdFromFeaturesSnapshot(await observeServerFeaturesSnapshot({ serverUrl: birthOrigin })))
+          .toBe(homeIdentity);
+        const api = await ApiClient.create(WITHHELD_SESSION_CREDENTIALS);
+        api.setLocalMachineId(machineId);
+        const binding = {
+          accountId: 'encrypted-guest', sessionId: scope === 'different Session' ? 'another-session' : sessionId,
+          machineId: scope === 'different Machine' ? 'another-machine' : machineId,
+          serverId: configuration.activeServerId,
+          serverIdentityId: scope === 'different Home' ? 'srv_another_home' : homeIdentity,
+          // Leave only the named fence mismatched on each denied case.
+          serverUrl: scope === 'same Home' ? birthOrigin : runnerOrigin,
+          machineBearer, proof, detailProof,
+        };
+        const session: Session = { id: sessionId, seq: 0, metadata: { path: homeDir, host: 'fixture' },
+          metadataVersion: 0, agentState: null, agentStateVersion: 0, encryptionMode: 'e2ee',
+          encryptionVariant: 'dataKey', encryptionKey: new Uint8Array(32) };
+        bindRestrictedSessionRuntime(session, binding);
+        await runWithRunnerHomeTransport(async () => {
+          expect(resolveServerHttpBaseUrl()).toBe(runnerOrigin);
+          const attach = api.sessionSyncClient(session);
+          if (scope === 'same Home') {
+            await attach;
+            const options: { transport: SessionClientTransport } = apiSessionClientConstructorMock.mock.calls[0]?.[2];
+            const connection = options.transport.createSessionSocketTransport({ sessionId, machineId });
+            expect(connection).toBeDefined();
+            expect(createSocketAtBoundary).toHaveBeenCalledOnce();
+            const [endpoint, socketOptions] = createSocketAtBoundary.mock.calls[0];
+            expect(endpoint).toBe(`${runnerOrigin}/`);
+            expect(socketOptions.auth).toMatchObject({ token: machineBearer, sessionId, machineId,
+              restrictedSessionExecution: proof });
+            await expect(options.transport.resolveToken?.()).resolves.toBeNull();
+            connection.socket.disconnect();
+          } else {
+            await expect(attach).rejects.toThrow('restricted_session_transport_scope_mismatch');
+            expect(apiSessionClientConstructorMock).not.toHaveBeenCalled();
+            expect(createSocketAtBoundary).not.toHaveBeenCalled();
+          }
+          await axios.get(`${runnerOrigin}/v2/sessions/${sessionId}/pending`, {
+            headers: { Authorization: `Bearer ${machineBearer}` },
+            adapter: async config => {
+              const headers = AxiosHeaders.from(config.headers);
+              expect(headers.has(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)).toBe(scope === 'same Home');
+              return { data: {}, status: 200, statusText: 'OK', headers: {}, config };
+            },
+          });
+        });
+        expect(features.mock.calls.some(([url]) => String(url) === `${runnerOrigin}/v1/features`)).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+        env.restore();
+        reloadConfiguration();
+        await removeTempDir(homeDir);
+      }
+    },
+  );
 
   it('dispatches plugin browser actions through the current daemon route owner', async () => {
     const { ApiClient } = await import('./api');

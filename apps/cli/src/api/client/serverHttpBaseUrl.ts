@@ -16,6 +16,7 @@ type ServerHttpRuntimePublication = Readonly<{
   origin: string;
   serverId: string;
   carrier: 'iroh' | 'https';
+  verifiedHomeIdentityId?: string;
   homeTunnelOwner?: PublishedHomeTunnelOwner;
 }>;
 
@@ -63,11 +64,13 @@ export function publishServerHttpRuntimeOrigin(
   carrier: 'iroh' | 'https',
   homeTunnelOwner?: PublishedHomeTunnelOwner,
   serverId: string = configuration.activeServerId,
+  verifiedHomeIdentityId?: string,
 ): () => void {
   const publication = {
     origin: normalizeServerHttpBaseUrl(runtimeOrigin),
     serverId,
     carrier,
+    verifiedHomeIdentityId,
     ...(homeTunnelOwner ? {
       homeTunnelOwner: {
         descriptor: structuredClone(homeTunnelOwner.descriptor),
@@ -79,6 +82,14 @@ export function publishServerHttpRuntimeOrigin(
   return () => {
     if (runtimePublication === publication) runtimePublication = null;
   };
+}
+
+/** Only the currently verified route can speak for this Home. */
+export function readVerifiedServerHttpRuntimeHomeIdentityId(serverId: string, origin: string): string | undefined {
+  const publication = runtimePublication;
+  return publication?.serverId === serverId && publication.origin === origin
+    ? publication.verifiedHomeIdentityId
+    : undefined;
 }
 
 /** Borrows only a lease from the daemon's exact verified Home publication. */
