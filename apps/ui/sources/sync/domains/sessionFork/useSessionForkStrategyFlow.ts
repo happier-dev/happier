@@ -34,7 +34,6 @@ export type SessionForkStrategyRequest = Readonly<{
     replaySummaryRunner?: LlmTaskRunnerConfigV1;
     restoredDraftText?: string | null;
     sourceMessageId?: string | null;
-    writeForkInitialPrompt?: boolean;
 }>;
 
 export type SessionForkStrategyFailure = Readonly<{
@@ -44,6 +43,8 @@ export type SessionForkStrategyFailure = Readonly<{
     errorDetail?: SpawnSessionErrorDetail;
     actionFailure?: ActionExecuteFailure;
 }>;
+
+type AcknowledgedDraftFallback = Parameters<typeof completeSessionForkNavigation>[0]['acknowledgedDraftFallback'];
 
 /**
  * Presentation phases derived from the request promise and real child
@@ -57,7 +58,13 @@ export type SessionForkStrategyFlowPhase =
     /** Admission created an approval; no fork mutation has been issued. */
     | Readonly<{ type: 'awaiting_approval'; route: SessionForkOperationRoute; artifactId: string }>
     /** The daemon named the child; it is not visible/navigable here yet. */
-    | Readonly<{ type: 'opening'; route: SessionForkOperationRoute; childSessionId: string; stalled: boolean }>
+    | Readonly<{
+        type: 'opening';
+        route: SessionForkOperationRoute;
+        childSessionId: string;
+        stalled: boolean;
+        acknowledgedDraftFallback?: AcknowledgedDraftFallback;
+    }>
     /** The request was emitted and its outcome cannot be established. */
     | Readonly<{
         type: 'unknown';
@@ -162,10 +169,11 @@ export function useSessionForkStrategyFlow(params: Readonly<{
     const openChild = React.useCallback(async (
         route: SessionForkOperationRoute,
         childSessionId: string,
+        acknowledgedDraftFallback?: AcknowledgedDraftFallback,
     ): Promise<void> => {
         if (!mountedRef.current) return;
-        applyPhase({ type: 'opening', route, childSessionId, stalled: false });
-        let navigated = false;
+        const opening = { type: 'opening', route, childSessionId, stalled: false, acknowledgedDraftFallback } as const;
+        applyPhase(opening);
         try {
             await completeSessionForkNavigation({
                 childSessionId,
@@ -173,23 +181,14 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                 serverId: request.serverId,
                 navigate: async (targetSessionId, options) => {
                     if (!mountedRef.current) return;
-                    navigated = true;
                     await navigate(targetSessionId, options);
                 },
-                restoredDraftText: request.restoredDraftText ?? null,
-                sourceMessageId: request.sourceMessageId ?? null,
-                writeForkInitialPrompt: request.writeForkInitialPrompt === true,
+                acknowledgedDraftFallback,
             });
         } catch {
             if (!mountedRef.current) return;
-            // Anything that fails AFTER navigation is best-effort follow-up: the
-            // fork exists and the user is already looking at it, and the restored
-            // draft was written only after the child lineage was proven. Only a
-            // failure that never reached navigation leaves the child unopened.
-            if (!navigated) {
-                applyPhase({ type: 'opening', route, childSessionId, stalled: true });
-                return;
-            }
+            applyPhase({ ...opening, stalled: true });
+            return;
         }
         if (!mountedRef.current) return;
         applyPhase({ type: 'navigated' });
@@ -252,7 +251,9 @@ export function useSessionForkStrategyFlow(params: Readonly<{
             }
             const outcome = classifySessionForkRpcOutcome(result.data);
             if (outcome.type === 'created') {
-                await openChild(route, outcome.childSessionId);
+                await openChild(route, outcome.childSessionId, request.restoredDraftText
+                    ? { forkPoint: request.forkPoint, text: request.restoredDraftText, sourceMessageId: request.sourceMessageId }
+                    : undefined);
                 return;
             }
             if (outcome.type === 'unknown') {
@@ -322,7 +323,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         if (phase.type !== 'opening') return;
         inFlightRef.current = true;
         try {
-            await openChild(phase.route, phase.childSessionId);
+            await openChild(phase.route, phase.childSessionId, phase.acknowledgedDraftFallback);
         } finally {
             inFlightRef.current = false;
         }

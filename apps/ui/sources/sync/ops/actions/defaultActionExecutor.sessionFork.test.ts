@@ -13,6 +13,7 @@ import {
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { SessionCreationCorrespondenceV1Schema} from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionForkRpcParamsSchema} from '@happier-dev/protocol/sessions/fork';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import {
   normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
 import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
@@ -26,7 +27,7 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import type { SettingsWriteDelta } from '@/sync/domains/settings/settings';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -78,7 +79,8 @@ const { createScmDiffSummaryOperations } = await import('../scmDiffSummary/gener
 const { resolveSessionComposerSend } = await import('@/sync/domains/input/slashCommands/resolveSessionComposerSend');
 const { executeSessionComposerResolution } = await import('@/sync/domains/input/slashCommands/executeSessionComposerResolution');
 const { useSessionForkStrategyFlow } = await import('@/sync/domains/sessionFork/useSessionForkStrategyFlow');
-const { getExistingSessionDraftProjection, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { getExistingSessionDraftProjection, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
+  await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { startSessionHandoff } = await import('@/sync/ops/sessionHandoffs');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
@@ -118,9 +120,9 @@ async function installForkRequestIdentityMachine() {
   const currentMachine = createMachineFixture({ ...machine, daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', cliVersion: MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION }),
     daemonStateVersion: machine.daemonStateVersion + 1 });
   machineCensus = machineCensus.map(row => row.id === currentMachine.id ? currentMachine : row);
-  await sync.refreshMachines({ serverId });
-  await vi.waitFor(() => expect(readMachineDaemonCliVersionForServerScope({ state: storage.getState(), machineId: currentMachine.id,
-    serverId, activeServerId: storage.getState().profileScope?.serverId })).toBe(MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION));
+  await sync.refreshMachines({ serverId, machineId: currentMachine.id });
+  expect(readMachineDaemonCliVersionForServerScope({ state: storage.getState(), machineId: currentMachine.id,
+    serverId, activeServerId: storage.getState().profileScope?.serverId })).toBe(MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION);
 }
 function setSettings(delta: SettingsWriteDelta) {
   storage.getState().applySettingsLocal(delta);
@@ -132,8 +134,9 @@ function installOwnerMetadataUnavailableSession() {
   storage.setState({ sessions: { [session.id]: { ...session, metadataLayoutVersion: 1,
     metadata, ownerMetadataView: null } } });
 }
-function answerFork() {
+function answerFork(forkInitialPromptV1?: NonNullable<Session['metadata']>['forkInitialPromptV1']) {
   installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
+    ...(forkInitialPromptV1 ? { forkInitialPromptV1 } : {}),
     flavor: 'codex', forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay', parentCutoffSeqInclusive: 1 } } });
   daemonAnswer = () => ({ ok: true, childSessionId: 'sess_child' });
 }
@@ -351,7 +354,7 @@ describe('default Action executor Session lifecycle contracts', () => {
 
   it('forks through the chooser with the selected cutoff and restores the draft before navigating once', async () => {
     installSession();
-    answerFork();
+    answerFork({ v: 1, text: 'owner-selected draft', sourceMessageId: 'selected-message', createdAtMs: 1 });
     const { harness, navigate, onNavigated } = await mountForkFlow();
     expect(harness.getCurrent().phase).toEqual({ type: 'choosing' });
     expect(outgoing).toEqual([]);
@@ -364,7 +367,7 @@ describe('default Action executor Session lifecycle contracts', () => {
       kind: 'session.write', sessionId: forkParams.parentSessionId,
     });
     expect(getExistingSessionDraftProjection({ serverId, accountId: 'alice' }, 'sess_child'))
-      .toMatchObject({ text: 'restored draft' });
+      .toMatchObject({ text: 'owner-selected draft' });
     expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
     expect(onNavigated).toHaveBeenCalledTimes(1);
     expect(harness.getCurrent().phase).toEqual({ type: 'navigated' });
@@ -427,8 +430,8 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(attempts[2]?.requestId).not.toBe(attempts[0]?.requestId);
   });
 
-  it('keeps an ambiguous fork pending and adopts a subsequently visible child without reissuing the mutation', async () => {
-    installSession();
+  it('recovers the committed child without reissuing the fork or replacing its retained draft after seed consumption', async () => {
+    const parent = installSession();
     await installForkRequestIdentityMachine();
     daemonAnswer = () => ({ ok: false, errorCode: 'SESSION_WEBHOOK_TIMEOUT', errorMessage: 'pending' });
     const { harness, navigate } = await mountForkFlow();
@@ -438,10 +441,15 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
     const attempt = SessionForkRpcParamsSchema.parse(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params);
     if (!attempt.requestId) throw new Error('Expected exact emitted fork attempt identity');
-    installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
+    const child = installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
       forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay',
         parentCutoffSeqInclusive: 11, requestId: attempt.requestId } } });
+    homes.answer(serverId, '/v2/sessions/active', { body: { sessions: [parent, child].map(
+      session => createPlainSessionByIdResponseFixture(session).session), hasNext: false, nextCursor: null } });
+    const scope = { serverId, accountId: 'alice' };
+    writeExistingSessionDraft({ scope, sessionId: 'sess_child', patch: { text: 'held child draft' } });
     await act(async () => { await harness.getCurrent().checkForFork(); });
+    expect(getExistingSessionDraftProjection(scope, 'sess_child')).toMatchObject({ text: 'held child draft' });
     expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
     expect(harness.getCurrent().phase).toEqual({ type: 'navigated' });
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
@@ -464,7 +472,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('allows child navigation to be retried without another fork mutation', async () => {
+  it('recovers the acknowledged legacy draft if the first child open fails without issuing another fork', async () => {
     installSession();
     daemonAnswer = () => ({ ok: true, childSessionId: 'sess_child' });
     homes.answer(serverId, '/v2/sessions/sess_child?accessProjectionVersion=1', { status: 404, body: { error: 'not_found' } });
@@ -473,9 +481,21 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(harness.getCurrent().phase).toMatchObject({ type: 'opening', childSessionId: 'sess_child', stalled: true });
     expect(onNavigated).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
-    answerFork();
+    const child = createSessionFixture({ id: 'sess_child', serverId, metadata: {
+      path: '/repo', host: 'tester.local', machineId: 'machine_1',
+      forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay', parentCutoffSeqInclusive: 11 },
+    } });
+    const { ownerMetadata: _ownerMetadata, ...wire } = createPlainSessionByIdResponseFixture(child).session;
+    homes.answer(serverId, '/v2/sessions/sess_child?accessProjectionVersion=1', {
+      body: V2SessionByIdResponseSchema.parse({ session: {
+        ...wire, metadataLayoutVersion: 0, metadata: JSON.stringify(child.metadata),
+      } }),
+    });
     await act(async () => { await harness.getCurrent().retryOpen(); });
     expect(harness.getCurrent().phase).toEqual({ type: 'navigated' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
+    expect(getExistingSessionDraftProjection({ serverId, accountId: 'alice' }, 'sess_child'))
+      .toMatchObject({ text: 'restored draft' });
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
   });
 

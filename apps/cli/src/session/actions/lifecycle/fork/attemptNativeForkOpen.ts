@@ -18,6 +18,7 @@ import {
 } from '@/session/shared/spawnSessionContract';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 
+import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { persistNativeForkChildLineage, recoverFailedNativeForkChild } from './finalizeNativeForkChild';
 import { isForkRequestCancellation } from './forkCancellation';
 import type {
@@ -89,6 +90,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
     directory: string;
     forkPoint: ForkPoint;
     effectiveCutoffSeqInclusive: number;
+    draftPrompt?: SelectedForkDraft;
     signal?: AbortSignal;
     requestId?: string | null;
     spawnNonce: string;
@@ -267,6 +269,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
             sessionId: childSessionId,
             parentSessionId: params.parentSessionId,
             cutoffSeqInclusive,
+            draftPrompt: params.draftPrompt,
             strategy: 'provider_native',
             requestId: params.requestId,
             signal: params.signal,

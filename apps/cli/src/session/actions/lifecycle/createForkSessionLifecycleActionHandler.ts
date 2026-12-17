@@ -3,7 +3,7 @@ import { HttpStatusError, isAuthenticationError } from '@/api/client/httpStatusE
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readStoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
-import { resolveForkCutoffSeqInclusive, type FirstForkPrompt } from '@/session/fork/resolveForkCutoffSeqInclusive';
+import { resolveForkCutoffSeqInclusive, type SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
@@ -177,10 +177,11 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 },
             );
             let effectiveCutoffSeqInclusive: number;
-            let firstPrompt: FirstForkPrompt | undefined;
+            let firstPrompt: SelectedForkDraft | undefined;
+            let draftPrompt: SelectedForkDraft | undefined;
             if (forkPoint.type === 'seq') {
                 try {
-                    ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt } = await resolveForkCutoffSeqInclusive({
+                    ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt, draftPrompt } = await resolveForkCutoffSeqInclusive({
                         credentials, parentSessionId, parentRawSession: parentSession,
                         targetSeqInclusive: forkPoint.upToSeqInclusive, history,
                     }));
@@ -272,6 +273,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                         directory,
                         forkPoint,
                         effectiveCutoffSeqInclusive,
+                        draftPrompt,
                         ...(context?.signal ? { signal: context.signal } : {}),
                         requestId: forkRequestId,
                         spawnNonce: `${spawnNonce}:native-open`,
@@ -311,6 +313,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                         directory,
                         forkPoint: surfaceRoute === 'acp_latest' ? { type: 'latest' } : forkPoint,
                         effectiveCutoffSeqInclusive,
+                        draftPrompt,
                         ...(context?.signal ? { signal: context.signal } : {}),
                         requestId: forkRequestId,
                         spawnNonce: `${spawnNonce}:${surfaceRoute === 'acp_latest' ? 'acp_fork_latest' : 'native'}`,
@@ -350,6 +353,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     parentMetadata,
                     directory,
                     effectiveCutoffSeqInclusive,
+                    draftPrompt,
                     requestId: forkRequestId,
                     spawnNonce: `${spawnNonce}:replay`,
                     forkPointType: forkPoint.type,

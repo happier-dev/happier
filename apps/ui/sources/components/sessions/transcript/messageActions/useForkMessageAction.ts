@@ -53,7 +53,6 @@ export function useForkMessageAction(props: Readonly<{
             restoredDraftText: props.restoredDraftText,
             sourceMessageId: props.messageId,
             sourcePreview: props.restoredDraftText,
-            writeForkInitialPrompt: true,
             navigateToSession: (sessionId, options) => source.navigate?.(buildScopedSessionRouteHref({
                 sessionId, serverId: options?.serverId ?? serverId,
             })),

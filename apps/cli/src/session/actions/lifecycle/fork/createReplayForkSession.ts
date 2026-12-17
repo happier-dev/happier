@@ -14,7 +14,7 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { buildForkSessionMetadata } from '@/session/fork/providerNativeForkDispatch';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
-import type { FirstForkPrompt } from '@/session/fork/resolveForkCutoffSeqInclusive';
+import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 
 import type {
     ForkBackendResolution,
@@ -47,7 +47,8 @@ export async function createReplayForkSession(params: Readonly<{
     forkSurface: ForkBridgeSurface;
     spawnSession: ForkSpawnSession;
     deps?: SessionLifecycleMachineDeps;
-    firstPrompt?: FirstForkPrompt;
+    firstPrompt?: SelectedForkDraft;
+    draftPrompt?: SelectedForkDraft;
     /** The fork's history lease; it reads the parent chain only, never the child. */
     history?: Parameters<typeof resolveReplaySeedDraft>[0]['history'];
 }>): Promise<ForkLifecycleResult> {
@@ -75,13 +76,15 @@ export async function createReplayForkSession(params: Readonly<{
         inherited: params.inheritedForkOverrides,
     });
     const inheritedForkOverrides = connectedServiceForkLaunchContext.inherited;
+    const createdAtMs = Date.now();
+    const initialPrompt = params.firstPrompt ?? params.draftPrompt;
     const extraMetadata = {
         ...inheritedForkOverrides.metadata,
         ...params.forkBackendResolution.metadataOverlay,
         ...replayLaunchMetadata,
         ...(managedForkDirectory ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+        ...(initialPrompt ? { forkInitialPromptV1: { v: 1, createdAtMs, ...initialPrompt } } : {}),
     };
-    const createdAtMs = Date.now();
     const recipeResult = params.firstPrompt ? { ok: true as const, recipe: { metadata: {
         ...extraMetadata,
         forkV1: {
@@ -91,7 +94,6 @@ export async function createReplayForkSession(params: Readonly<{
             agentHint: { agentId: params.forkBackendResolution.agentHintAgentId },
             visualCopies: [],
         },
-        forkInitialPromptV1: { v: 1, createdAtMs, ...params.firstPrompt },
     } } } : await buildReplaySeededSpawnRecipe({
         credentials: params.credentials,
         ...(params.history ? { history: params.history } : {}),

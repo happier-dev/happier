@@ -659,7 +659,6 @@ describe('MessageView historical fork', () => {
       restoredDraftText: 'hi',
       sourcePreview: 'hi',
       sourceMessageId: 'm1',
-      writeForkInitialPrompt: true,
     }));
   });
 

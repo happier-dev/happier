@@ -48,7 +48,6 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
     restoredDraftText?: string | null;
     sourceMessageId?: string | null;
     sourcePreview?: string | null;
-    writeForkInitialPrompt?: boolean;
     navigateToSession: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
     navigation: Pick<ImperativeRouter, 'push'>;
     navigateToNewSession: (
@@ -95,7 +94,6 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
             forkPoint: params.forkPoint,
             restoredDraftText: params.restoredDraftText ?? null,
             sourceMessageId: params.sourceMessageId ?? null,
-            writeForkInitialPrompt: params.writeForkInitialPrompt === true,
             ...replayOptions,
         },
         navigate: params.navigateToSession,

@@ -26,7 +26,7 @@ type RawTranscriptRow = Readonly<{
   content?: unknown;
 }>;
 
-export type FirstForkPrompt = Readonly<{ text: string; sourceMessageId?: string }>;
+export type SelectedForkDraft = Readonly<{ text: string; sourceMessageId?: string }>;
 
 export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   credentials: StoredCredentials;
@@ -35,7 +35,7 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   targetSeqInclusive: number;
   /** The fork's history lease, for a parent written before a recovery-key replacement. */
   history?: ResourceDataKeyHistory;
-}>): Promise<Readonly<{ cutoffSeqInclusive: number; firstPrompt?: FirstForkPrompt }>> {
+}>): Promise<Readonly<{ cutoffSeqInclusive: number; firstPrompt?: SelectedForkDraft; draftPrompt?: SelectedForkDraft }>> {
   const { targetSeqInclusive } = params;
 
   const serverUrl = resolveServerHttpBaseUrl();
@@ -97,16 +97,16 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
     firstUserSequence = first.seq;
   }
   const boundary = resolveSelectedForkMessageBoundary({ sequence: targetSeqInclusive, role: decrypted.role, firstUserSequence });
-  if (boundary.firstPrompt) {
-    const body = decrypted.content;
-    const meta = decrypted.meta;
-    const text = readMessageDisplayText({
-      text: body && typeof body === 'object' && 'text' in body ? body.text : undefined,
-      displayText: meta && typeof meta === 'object' && 'displayText' in meta ? meta.displayText : undefined,
-    });
-    return { cutoffSeqInclusive: boundary.cutoffSeqInclusive, firstPrompt: {
-      text, ...(typeof row.id === 'string' ? { sourceMessageId: row.id } : {}),
-    } };
-  }
-  return { cutoffSeqInclusive: boundary.cutoffSeqInclusive };
+  const { cutoffSeqInclusive } = boundary;
+  if (decrypted.role !== 'user') return { cutoffSeqInclusive };
+
+  const body = decrypted.content;
+  const meta = decrypted.meta;
+  const text = readMessageDisplayText({
+    text: body && typeof body === 'object' && 'text' in body ? body.text : undefined,
+    displayText: meta && typeof meta === 'object' && 'displayText' in meta ? meta.displayText : undefined,
+  });
+  const selectedDraft = { text, ...(typeof row.id === 'string' ? { sourceMessageId: row.id } : {}) };
+  if (boundary.firstPrompt) return { cutoffSeqInclusive, firstPrompt: selectedDraft };
+  return text.trim() ? { cutoffSeqInclusive, draftPrompt: selectedDraft } : { cutoffSeqInclusive };
 }

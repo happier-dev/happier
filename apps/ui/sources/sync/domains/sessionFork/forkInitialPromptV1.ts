@@ -13,7 +13,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function readForkInitialPromptV1(metadata: Metadata | null | undefined): ForkInitialPromptV1 | null {
-  const candidate = (metadata as any)?.forkInitialPromptV1;
+  const candidate = metadata?.forkInitialPromptV1;
   if (!isRecord(candidate)) return null;
   const text = typeof candidate.text === 'string' ? candidate.text : '';
   if (!text.trim()) return null;
@@ -27,33 +27,12 @@ export function readForkInitialPromptV1(metadata: Metadata | null | undefined): 
   };
 }
 
-export function writeForkInitialPromptV1(params: Readonly<{
-  metadata: Metadata;
-  text: string;
-  createdAtMs: number;
-  sourceMessageId?: string | null;
-}>): Metadata {
-  const text = typeof params.text === 'string' ? params.text : String(params.text ?? '');
-  if (!text.trim()) return params.metadata;
-  return {
-    ...params.metadata,
-    forkInitialPromptV1: {
-      v: 1,
-      text,
-      createdAtMs: params.createdAtMs,
-      ...(typeof params.sourceMessageId === 'string' && params.sourceMessageId.trim().length > 0
-        ? { sourceMessageId: params.sourceMessageId.trim() }
-        : null),
-    },
-  } as Metadata;
-}
-
 export function clearForkInitialPromptV1(params: Readonly<{
   metadata: Metadata;
 }>): Metadata {
   const current = readForkInitialPromptV1(params.metadata);
   if (!current) return params.metadata;
-  const next = { ...(params.metadata as any) };
+  const next = { ...params.metadata };
   delete next.forkInitialPromptV1;
   return next;
 }

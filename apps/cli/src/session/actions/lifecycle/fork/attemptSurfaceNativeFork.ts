@@ -1,5 +1,6 @@
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { dispatchProviderNativeFork } from '@/session/fork/providerNativeForkDispatch';
 
 import { spawnForkResultChild } from './finalizeNativeForkChild';
@@ -24,6 +25,7 @@ export async function attemptSurfaceNativeFork(params: Readonly<{
     directory: string;
     forkPoint: ForkPoint;
     effectiveCutoffSeqInclusive: number;
+    draftPrompt?: SelectedForkDraft;
     signal?: AbortSignal;
     requestId?: string | null;
     spawnNonce: string;

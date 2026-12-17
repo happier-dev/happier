@@ -3,37 +3,35 @@ import { describe, expect, it } from 'vitest';
 import {
   clearForkInitialPromptV1,
   readForkInitialPromptV1,
-  writeForkInitialPromptV1,
 } from './forkInitialPromptV1';
 
 describe('forkInitialPromptV1', () => {
   it('preserves exact prompt text while still rejecting blank prompts', () => {
-    const metadata = writeForkInitialPromptV1({
-      metadata: {} as any,
+    const prompt = {
+      v: 1 as const,
       text: '  first line\nsecond line  ',
       createdAtMs: 1,
       sourceMessageId: 'm1',
-    });
-
-    expect(readForkInitialPromptV1(metadata as any)).toEqual({
-      v: 1,
-      text: '  first line\nsecond line  ',
-      createdAtMs: 1,
-      sourceMessageId: 'm1',
-    });
-    expect(writeForkInitialPromptV1({ metadata: {} as any, text: '   \n\t  ', createdAtMs: 1 })).toEqual({});
+    };
+    const metadata = { path: '/repo', host: 'test', forkInitialPromptV1: prompt };
+    expect(readForkInitialPromptV1(metadata)).toEqual(prompt);
+    expect(readForkInitialPromptV1({
+      ...metadata,
+      forkInitialPromptV1: { ...prompt, text: '   \n\t  ' },
+    })).toBeNull();
   });
 
   it('clears the stored prompt marker without disturbing other metadata', () => {
     const metadata = {
-      other: 'value',
+      path: '/repo',
+      host: 'test',
       forkInitialPromptV1: {
-        v: 1,
+        v: 1 as const,
         text: 'hello',
         createdAtMs: 1,
       },
     };
 
-    expect(clearForkInitialPromptV1({ metadata: metadata as any })).toEqual({ other: 'value' });
+    expect(clearForkInitialPromptV1({ metadata })).toEqual({ path: '/repo', host: 'test' });
   });
 });

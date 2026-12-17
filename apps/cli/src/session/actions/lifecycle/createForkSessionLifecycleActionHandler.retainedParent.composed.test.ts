@@ -168,19 +168,20 @@ describe('forking a Session written before two recovery-key replacements, throug
     await withTempDir('rotated-fork-', async dir => {
       const f = await pairedMachine(dir);
       await f.store({ id: 'retained', writer: f.original, title: 'Retained title',
-        turns: [['user', 'RETAINED_QUESTION'], ['agent', 'RETAINED_ANSWER'], ['user', 'AFTER_FORK_POINT']] });
+        turns: [['user', 'RETAINED_QUESTION'], ['agent', 'RETAINED_ANSWER'], ['user', 'RETAINED_SELECTED_DRAFT']] });
       await f.store({ id: 'retained-v0', writer: f.original, title: 'Layout zero title', layout0: true,
         turns: [['user', 'LAYOUT_ZERO_QUESTION'], ['agent', 'LAYOUT_ZERO_ANSWER']] });
 
       // Parent owner metadata, cutoff and replay seed share one lazy history read; the child opens on current custody.
-      const first = await f.fork('retained', 2);
+      const first = await f.fork('retained', 3);
       expect(first).toMatchObject({ outcome: refusedAtCreation, historyReads: 1, child: { opened: { history: {
         forkV1: { parentSessionId: 'retained', parentCutoffSeqInclusive: 2 },
+        forkInitialPromptV1: { v: 1, text: 'RETAINED_SELECTED_DRAFT' },
         replaySeedV1: { sourceSessionId: 'retained' } } } } });
       const seedText = first.child?.opened?.history?.replaySeedV1?.seedText ?? '';
       expect(seedText).toContain('RETAINED_QUESTION');
       expect(seedText).toContain('RETAINED_ANSWER');
-      expect(seedText).not.toContain('AFTER_FORK_POINT');
+      expect(seedText).not.toContain('RETAINED_SELECTED_DRAFT');
 
       // Reads are per fork: a second fork of the same parent takes its own lease and reads history once.
       expect(await f.fork('retained', 2)).toMatchObject({ outcome: refusedAtCreation, historyReads: 1 });

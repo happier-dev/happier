@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createPlainSessionCurrentProjectionRecordFixture, requireComposerDraftDocument } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -9,6 +8,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createReducer } from '@happier-dev/session-core/reducer';
 import { MessageMetaSchema, type UserTextMessage } from '@happier-dev/session-core/messages';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { V2SessionByIdResponseSchema, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { ForkInitialPromptV1 } from './forkInitialPromptV1';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -31,8 +31,7 @@ describe('completeSessionForkNavigation', () => {
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
     let accountId: string;
     let accountNumber = 0;
-    let row: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>;
-    let failMetadata: boolean;
+    let row: V2SessionRecord;
     const events: string[] = [];
     const address = { kind: 'session', sessionId: 'child' } as const;
     const scope = () => ({ serverId, accountId });
@@ -49,22 +48,14 @@ describe('completeSessionForkNavigation', () => {
             path: '/repo', host: 'test',
             forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 0, createdAtMs: 1, strategy: 'replay' },
         } });
-        failMetadata = false;
         events.length = 0;
         homes.answer(serverId, 'GET /v2/sessions/child', { select: () => {
             if (!events.includes('hydrate')) events.push('hydrate');
             return { body: { session: row } };
         } });
-        homes.answer(serverId, 'PATCH /v2/sessions/child', { select: input => {
+        homes.answer(serverId, 'PATCH /v2/sessions/child', { select: () => {
             events.push('persist');
-            if (failMetadata) return { status: 403, body: { error: 'Forbidden' } };
-            const patch = SessionMetadataTuplePatchV1Schema.parse(input);
-            if (patch.mode !== 'owner') throw new Error('Expected the fork owner metadata patch');
-            row = { ...row, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
-                metadataVersion: patch.sharedMetadata.expectedVersion + 1,
-                agentState: patch.agentState.ciphertext, agentStateVersion: patch.agentState.expectedVersion + 1 };
-            return { body: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
-                sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } }) };
+            return { status: 403, body: { error: 'Forbidden' } };
         } });
         connection = await restoreServerAccountForTest({ serverUrl: 'https://fork-navigation.test', accountId,
             request: createSessionReadBatchFetchBoundary(homes.request), configureSocket: configureConnectedServerSocketBoundary });
@@ -80,24 +71,34 @@ describe('completeSessionForkNavigation', () => {
         resetSessionDraftRepositoryForTests();
     });
 
-    it('proves the expected child before restoring its draft, navigating, and persisting prompt metadata', async () => {
+    it.each([
+        { layout: 'legacy', forkPoint: { type: 'seq', upToSeqInclusive: 7 }, restores: true },
+        { layout: 'current', forkPoint: { type: 'latest' }, restores: true },
+        { layout: 'current', forkPoint: { type: 'seq', upToSeqInclusive: 7 }, restores: false },
+    ] as const)('uses the acknowledged draft fallback only for legacy or Latest ($layout/$forkPoint.type)', async ({ layout, forkPoint, restores }) => {
+        if (layout === 'legacy') {
+            const { ownerMetadata: _ownerMetadata, ...wire } = row;
+            row = V2SessionByIdResponseSchema.parse({ session: {
+                ...wire,
+                metadataLayoutVersion: 0,
+                metadata: JSON.stringify({ path: '/repo', host: 'test',
+                    forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 6, createdAtMs: 1, strategy: 'replay' } }),
+            } }).session;
+        }
         const unsubscribe = subscribeSessionDraft(scope(), address, () => {
             if (draftText() === '  retry this  ' && !events.includes('draft')) events.push('draft');
         });
         const navigate = vi.fn(async () => {
-            expect(draftText()).toBe('  retry this  ');
+            expect(draftText()).toBe(restores ? '  retry this  ' : undefined);
             expect(storage.getState().sessions.child).toBeDefined();
             events.push('navigate');
         });
         try {
             await completeSessionForkNavigation({ childSessionId: 'child', parentSessionId: 'parent', serverId,
-                navigate, restoredDraftText: '  retry this  ', sourceMessageId: 'm1', writeForkInitialPrompt: true });
+                navigate, acknowledgedDraftFallback: { forkPoint, text: '  retry this  ', sourceMessageId: 'm1' } });
 
             expect(navigate).toHaveBeenCalledWith('child', { serverId });
-            expect(readSessionOwnerMetadataView(storage.getState().sessions.child!)?.forkInitialPromptV1).toMatchObject({
-                v: 1, text: '  retry this  ', sourceMessageId: 'm1',
-            });
-            expect(events).toEqual(['hydrate', 'draft', 'navigate', 'persist']);
+            expect(events).toEqual(restores ? ['hydrate', 'draft', 'navigate'] : ['hydrate', 'navigate']);
         } finally { unsubscribe(); }
     });
 
@@ -115,15 +116,15 @@ describe('completeSessionForkNavigation', () => {
             messagesById, messagesMap: messagesById, messageIdsOldestFirst: [message.id], messagesVersion: 1,
             reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null, isLoaded: true,
         } } }));
-        const firstPrompt = strategy === FIRST_PROMPT_FORK_STRATEGY;
         const ownerPrompt: ForkInitialPromptV1 = { v: 1, text: message.text, createdAtMs: 1, sourceMessageId: message.id };
-        if (firstPrompt) row = createPlainSessionCurrentProjectionRecordFixture({ id: 'child', metadata: {
+        row = createPlainSessionCurrentProjectionRecordFixture({ id: 'child', metadata: {
             path: '/repo', host: 'test', forkInitialPromptV1: ownerPrompt,
             forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 0, createdAtMs: 1, strategy },
         } });
         await completeSessionForkNavigation({ childSessionId: 'child', parentSessionId: 'parent', serverId,
-            navigate: () => {}, restoredDraftText: firstPrompt ? 'stale local preview' : message.text,
-            sourceMessageId: message.id, writeForkInitialPrompt: true });
+            navigate: () => {}, acknowledgedDraftFallback: {
+                forkPoint: { type: 'latest' }, text: 'stale local preview', sourceMessageId: 'stale-message',
+            } });
         const snapshot = getSessionDraftSnapshot(scope(), address);
         if (!snapshot) throw new Error('Expected the restored fork draft');
         const composer = requireComposerDraftDocument(snapshot.document).composer;
@@ -134,11 +135,9 @@ describe('completeSessionForkNavigation', () => {
                 end: 15 + token.length * 2 + attachmentToken.length }),
         ]);
         expect(composer.attachments?.value).toEqual([attachment]);
-        if (firstPrompt) {
-            expect(draftText()).toBe(message.text);
-            expect(readSessionOwnerMetadataView(storage.getState().sessions.child!)?.forkInitialPromptV1).toEqual(ownerPrompt);
-            expect(events).not.toContain('persist');
-        }
+        expect(draftText()).toBe(message.text);
+        expect(readSessionOwnerMetadataView(storage.getState().sessions.child!)?.forkInitialPromptV1).toEqual(ownerPrompt);
+        expect(events).not.toContain('persist');
     });
 
     it('does not write a restored draft, navigate, or persist prompt metadata for a wrong child', async () => {
@@ -148,7 +147,7 @@ describe('completeSessionForkNavigation', () => {
         } });
         const navigate = vi.fn();
         await expect(completeSessionForkNavigation({ childSessionId: 'child', parentSessionId: 'parent', serverId,
-            navigate, restoredDraftText: 'retry this', writeForkInitialPrompt: true }))
+            navigate, acknowledgedDraftFallback: { forkPoint: { type: 'latest' }, text: 'retry this' } }))
             .rejects.toThrow(CREATED_SESSION_NOT_AVAILABLE_LOCALLY_ERROR);
 
         expect(getSessionDraftSnapshot(scope(), address)).toBeNull();
@@ -156,8 +155,12 @@ describe('completeSessionForkNavigation', () => {
         expect(events).toEqual(['hydrate']);
     });
 
-    it('propagates required metadata persistence failure after navigation even when local draft storage fails', async () => {
-        failMetadata = true;
+    it('opens the child with its owner prompt intact when local draft storage fails', async () => {
+        const ownerPrompt = { v: 1 as const, text: '  retry this  ', createdAtMs: 1, sourceMessageId: 'm1' };
+        row = createPlainSessionCurrentProjectionRecordFixture({ id: 'child', metadata: {
+            path: '/repo', host: 'test', forkInitialPromptV1: ownerPrompt,
+            forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 6, createdAtMs: 1, strategy: 'replay' },
+        } });
         // Device persistence is the genuine boundary; draft mutation and navigation remain real.
         const persistence: { set(key: string, value: string): void } = getSessionDraftPersistenceStorage();
         const set = persistence.set.bind(persistence);
@@ -167,10 +170,9 @@ describe('completeSessionForkNavigation', () => {
         });
         const navigate = vi.fn(async () => { events.push('navigate'); });
 
-        await expect(completeSessionForkNavigation({ childSessionId: 'child', parentSessionId: 'parent', serverId,
-            navigate, restoredDraftText: 'retry this', writeForkInitialPrompt: true }))
-            .rejects.toMatchObject({ code: 'forbidden' });
+        await completeSessionForkNavigation({ childSessionId: 'child', parentSessionId: 'parent', serverId, navigate });
         expect(navigate).toHaveBeenCalledWith('child', { serverId });
-        expect(events).toEqual(['hydrate', 'navigate', 'persist']);
+        expect(readSessionOwnerMetadataView(storage.getState().sessions.child!)?.forkInitialPromptV1).toEqual(ownerPrompt);
+        expect(events).toEqual(['hydrate', 'navigate']);
     });
 });

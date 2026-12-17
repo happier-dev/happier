@@ -170,7 +170,6 @@ vi.mock('@/sync/domains/sessionFork/forkFromMessageSemantics', () => ({
 }));
 
 vi.mock('@/sync/domains/sessionFork/forkInitialPromptV1', () => ({
-    writeForkInitialPromptV1: () => ({}),
 }));
 
 vi.mock('@/sync/ops', () => ({

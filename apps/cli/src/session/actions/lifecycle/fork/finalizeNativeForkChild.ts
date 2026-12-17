@@ -9,6 +9,7 @@ import { isAmbiguousSpawnSessionFailure } from '@/session/shared/spawnNonce';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
+import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
@@ -39,6 +40,7 @@ export async function persistNativeForkChildLineage(params: Readonly<{
     strategy: 'provider_native' | 'acp_fork_latest';
     requestId?: string | null;
     metadataOverlay: ForkLifecycleMetadata;
+    draftPrompt?: SelectedForkDraft;
     agentHint: { agentId: string; backendMode?: string; agentSessionId?: string };
     signal?: AbortSignal;
 }>): Promise<void> {
@@ -53,27 +55,34 @@ export async function persistNativeForkChildLineage(params: Readonly<{
         ...(params.signal ? { currentness: { signal: params.signal } } : {}),
         sessionId: params.sessionId,
         rawSession,
-        updater: (metadata) => ({
-            ...metadata,
-            ...params.metadataOverlay,
-            forkV1: {
-                ...(typeof metadata.forkV1 === 'object' && metadata.forkV1 !== null
-                    && 'parentSessionId' in metadata.forkV1
-                    && metadata.forkV1.parentSessionId === params.parentSessionId ? metadata.forkV1 : {}),
-                v: 1,
-                parentSessionId: params.parentSessionId,
-                parentCutoffSeqInclusive: resolveEstablishedForkLineageCutoff({
-                    metadata,
+        updater: (metadata) => {
+            const previousFork = typeof metadata.forkV1 === 'object' && metadata.forkV1 !== null
+                && 'parentSessionId' in metadata.forkV1 && metadata.forkV1.parentSessionId === params.parentSessionId
+                ? metadata.forkV1 : null;
+            const createdAtMs = Date.now();
+            return {
+                ...metadata,
+                ...params.metadataOverlay,
+                // A rejoined child may already have consumed its draft.
+                ...(!previousFork && params.draftPrompt
+                    ? { forkInitialPromptV1: { v: 1, createdAtMs, ...params.draftPrompt } } : {}),
+                forkV1: {
+                    ...previousFork,
+                    v: 1,
                     parentSessionId: params.parentSessionId,
-                    requestId,
-                    fallbackCutoffSeqInclusive: params.cutoffSeqInclusive,
-                }),
-                createdAtMs: Date.now(),
-                strategy: params.strategy,
-                ...(requestId ? { requestId } : {}),
-                agentHint: params.agentHint,
-            },
-        }),
+                    parentCutoffSeqInclusive: resolveEstablishedForkLineageCutoff({
+                        metadata,
+                        parentSessionId: params.parentSessionId,
+                        requestId,
+                        fallbackCutoffSeqInclusive: params.cutoffSeqInclusive,
+                    }),
+                    createdAtMs,
+                    strategy: params.strategy,
+                    ...(requestId ? { requestId } : {}),
+                    agentHint: params.agentHint,
+                },
+            };
+        },
     });
 }
 
@@ -106,6 +115,7 @@ export async function spawnForkResultChild(params: Readonly<{
     parentMetadata: ForkLifecycleMetadata;
     directory: string;
     effectiveCutoffSeqInclusive: number;
+    draftPrompt?: SelectedForkDraft;
     signal?: AbortSignal;
     requestId?: string | null;
     spawnNonce: string;
@@ -184,6 +194,7 @@ export async function spawnForkResultChild(params: Readonly<{
             sessionId: childSessionId,
             parentSessionId: params.parentSessionId,
             cutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
+            draftPrompt: params.draftPrompt,
             strategy: params.strategy,
             requestId: params.requestId,
             signal: params.signal,

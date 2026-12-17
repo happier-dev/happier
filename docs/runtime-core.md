@@ -991,6 +991,11 @@ requested transcript sequence to a completed turn and its persisted native
 checkpoint. Selecting the final assistant reply selects the entire turn. The
 native SDK open receives that checkpoint, and the Action checks the exact open
 receipt before publishing the turn-end cutoff in child lineage.
+When the caller selects a later committed user message, the shared Fork Action
+cuts history immediately before that message and stores its text and source
+message ID as an unsent draft in the child's owner metadata. Replay stores the
+draft at child creation. A native fork saves it with the attested child lineage.
+The draft is available when the child first opens, including after a headless fork.
 An attested refusal carries its captured runner witness into that same cleanup
 scope. Cleanup uses local exact-runner Stop even when the child has a Machine;
 incomplete or throwing Stop preserves the refusal without Session-wide fallback.

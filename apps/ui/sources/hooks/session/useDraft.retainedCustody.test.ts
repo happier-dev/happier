@@ -138,7 +138,7 @@ describe('useDraft retained custody', () => {
         const base = owners.createSessionFixture({ id: address.sessionId, serverId: scope.serverId });
         if (!base.metadata) throw new Error('Expected Session fixture metadata');
         const metadata = seed === 'fork'
-            ? (await import('@/sync/domains/sessionFork/forkInitialPromptV1')).writeForkInitialPromptV1({ metadata: base.metadata, text: 'Pending seed', createdAtMs: 1 })
+            ? { ...base.metadata, forkInitialPromptV1: { v: 1 as const, text: 'Pending seed', createdAtMs: 1 } }
             : { ...base.metadata, sessionInitialPromptV1: { v: 1, text: 'Pending seed', mode: 'append', createdAtMs: 1 } as const };
         const target = { ...base, metadata };
         const previous = owners.createSessionFixture({ id: 'previous-session', serverId: scope.serverId });
