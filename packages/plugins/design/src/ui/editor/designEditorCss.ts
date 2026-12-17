@@ -18,6 +18,8 @@ import {
   HAPPIER_TYPE_WEIGHT,
 } from '@happier-dev/plugin-ui';
 
+import { DESIGN_FRAME_PAPER } from '../../render/renderDesignFrame.js';
+
 const type = (role: keyof typeof HAPPIER_TYPE_SCALE) =>
   `--dce-${role}-size:${HAPPIER_TYPE_SCALE[role].fontSize}px;--dce-${role}-line:${HAPPIER_TYPE_SCALE[role].lineHeight}px;`;
 const seg = HAPPIER_SEGMENTED_GEOMETRY;
@@ -174,7 +176,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-canvas-empty span{color:var(--dce-text2);margin-bottom:8px}
 .dce-world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
 .dce-fr{position:absolute}
-.dce-frb{position:absolute;inset:0;border-radius:3px;overflow:hidden;background:#fff;box-shadow:0 0 0 calc(1px / var(--z,1)) color-mix(in srgb,var(--dce-text) 9%,transparent),0 calc(1px / var(--z,1)) calc(3px / var(--z,1)) rgba(0,0,0,.05)}
+.dce-frb{position:absolute;inset:0;border-radius:3px;overflow:hidden;background:${DESIGN_FRAME_PAPER};box-shadow:0 0 0 calc(1px / var(--z,1)) color-mix(in srgb,var(--dce-text) 9%,transparent),0 calc(1px / var(--z,1)) calc(3px / var(--z,1)) rgba(0,0,0,.05)}
 .dce-fr.pulse .dce-frb{box-shadow:0 0 0 calc(1.5px / var(--z,1)) color-mix(in srgb,var(--dce-text) 45%,transparent),0 0 0 calc(7px / var(--z,1)) color-mix(in srgb,var(--dce-text) 7%,transparent);animation:dce-breathe 1.6s var(--dce-ease) infinite alternate}
 @keyframes dce-breathe{to{box-shadow:0 0 0 calc(1.5px / var(--z,1)) color-mix(in srgb,var(--dce-text) 30%,transparent),0 0 0 calc(11px / var(--z,1)) color-mix(in srgb,var(--dce-text) 3%,transparent)}}
 /* A frame label is as wide as its frame is on screen: the name ellipsizes, then "X is editing" folds to its dot. */

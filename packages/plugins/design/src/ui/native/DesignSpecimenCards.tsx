@@ -39,6 +39,7 @@ import {
   type DesignWorkCoverMedia,
 } from './designCatalog.js';
 import { designExecute } from './designNativeActions.js';
+import { DESIGN_FRAME_PAPER } from '../../render/renderDesignFrame.js';
 import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 
 export type DesignSystemFace = Readonly<{
@@ -356,21 +357,26 @@ export function DesignSystemSpecimen(
 
 const BLOCK_HEIGHT = { heading: 5, text: 3, action: 7, media: 16 } as const;
 
-/** One cover frame drawn live by the Studio's frame renderer. */
+/**
+ * One cover frame drawn live by the Studio's frame renderer. It is a picture of the design: `inert` lets a press reach
+ * the card under it (the frame's shadow root resets `pointer-events`) and keeps the design's own controls out of focus.
+ */
 function LiveCoverFrame(
   props: Readonly<{ work: DesignWorkV1; frameId: string; media: DesignWorkCoverMedia | undefined }>,
 ) {
   const { media } = props;
   const resolveAsset = useMemo(() => designImageResolver(() => media?.assets), [media]);
   return (
-    <DesignFramePreview
-      work={props.work}
-      frameId={props.frameId}
-      modeId={null}
-      height="100%"
-      resolveAsset={resolveAsset}
-      {...(media ? { fonts: media.fontFaces } : {})}
-    />
+    <div inert style={{ height: '100%' }}>
+      <DesignFramePreview
+        work={props.work}
+        frameId={props.frameId}
+        modeId={null}
+        height="100%"
+        resolveAsset={resolveAsset}
+        {...(media ? { fonts: media.fontFaces } : {})}
+      />
+    </div>
   );
 }
 
@@ -418,7 +424,7 @@ export function DesignWorkCoverView(
             width: `${scale * frame.aspect}%`,
             aspectRatio: frame.aspect,
             overflow: 'hidden',
-            backgroundColor: paint.bg,
+            backgroundColor: work ? DESIGN_FRAME_PAPER : paint.bg,
             borderRadius: mini ? 2 : 4,
             borderWidth: 1,
             borderColor: theme.colors.border,

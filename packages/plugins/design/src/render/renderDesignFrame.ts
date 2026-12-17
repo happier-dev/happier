@@ -149,6 +149,9 @@ type RegisteredDesignFont = { face: FontFace; users: number };
 // FontFaceSet is document-scoped. The same font can serve several viewport renderers.
 const registeredFonts = new WeakMap<DesignFontRegistry['set'], Map<string, RegisteredDesignFont>>();
 
+/** The paper every frame is drawn on, in either appearance: a design's own tokens decide the rest. */
+export const DESIGN_FRAME_PAPER = '#fff';
+
 export function attachDesignFrameRenderer(
   host: HTMLElement,
   options: DesignFrameRendererOptions = {},

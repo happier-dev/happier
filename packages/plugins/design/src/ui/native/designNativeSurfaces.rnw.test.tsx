@@ -62,6 +62,7 @@ async function mount(
   surfaceContext: Partial<SurfaceContext> = {},
   launchInput?: JsonValue,
   selectActionInput?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['selectActionInput'],
+  presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure'],
 ) {
   const calls: Call[] = [];
   const opened: Opened[] = [];
@@ -81,6 +82,7 @@ async function mount(
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         ...(selectActionInput ? { selectActionInput } : {}),
+        ...(presentActionFailure ? { presentActionFailure } : {}),
         executeAction: async ({ action, input }) => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push({ id, input });
@@ -129,7 +131,7 @@ async function mount(
       await settle();
     },
     /** Press the first control of this role whose accessible name starts with `prefix` (a card adds its facts). */
-    pressStarting: async (prefix: string, role: 'button' | 'menuitem' | 'radio' | 'switch' = 'button') => {
+    pressStarting: async (prefix: string, role: 'button' | 'menuitem' | 'menuitemradio' | 'radio' | 'switch' = 'button') => {
       const targets = await page!.getAllByRole(role);
       const target = targets.find((candidate) => candidate.name?.startsWith(prefix));
       if (!target) throw new Error(`No ${role} named ${prefix}…: ${targets.map((candidate) => candidate.name).join(' | ')}`);
@@ -184,10 +186,7 @@ const studio = (subPath: string, input?: JsonValue): Opened => ({
   ...(input === undefined ? {} : { input }),
   subPath,
 });
-const list = (items: readonly unknown[], nextCursor?: string) => ({
-  items,
-  ...(nextCursor ? { nextCursor } : {}),
-});
+const list = (items: readonly unknown[]) => ({ items });
 /** An `artifact.folders.list` answer: the person's folder tree and where each asked-for Artifact is filed. */
 const folderList = (
   items: readonly (readonly [id: string, name: string, parentId: string | null])[],
@@ -446,11 +445,17 @@ describe('Design Home (native)', () => {
   });
 
   it('draws a Work cover live from its own markup and tokens on web, and as its token lines on a phone', async () => {
-    await mount(renderHome, catalog);
+    await mount(renderHome, catalog, { colorScheme: 'dark' });
     const live = [...document.querySelectorAll('[data-testid="design.home.cover.pricing.frame"] .dpc-host')];
     expect(live).toHaveLength(3);
     // The first frame's own headline, drawn from the Work's markup (testkit/pricingWork.ts).
     expect(live[0]?.shadowRoot?.textContent).toContain('Plans that grow with your agents');
+    for (const host of live) {
+      // Studio's white paper whatever the reader's appearance, and a press on the picture reaches the card.
+      const frame = host.closest<HTMLElement>('[data-testid="design.home.cover.pricing.frame"]')!;
+      expect(getComputedStyle(frame).backgroundColor).toBe('rgb(255, 255, 255)');
+      expect(host.closest('[inert]')).not.toBeNull();
+    }
     for (const page of mounted.splice(0)) await act(async () => page.dispose());
     document.body.replaceChildren();
     await mount(renderHome, catalog, { platform: 'ios' });
@@ -702,6 +707,50 @@ describe('Design Home (native)', () => {
     expect(view.text()).not.toContain('Scratch');
   });
 
+  /** Report a phone's width to the catalog, the way the platform's layout pass does. */
+  const fold = async (view: Awaited<ReturnType<typeof mount>>) => {
+    for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
+      const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
+      if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
+    }
+    await view.settle();
+  };
+  const order = () => testIds('design.home.')
+    .filter((id) => /^design\.home\.(work|system)\.[a-z]+$/u.test(id)).map((id) => id.split('.').at(-1));
+
+  it('sorts from the folded toolbar’s More, with New folder beside it', async () => {
+    const edited: Record<string, number> = { pricing: 1, scratch: 3, northstar: 2 };
+    const view = await mount(renderHome, (id, input) => {
+      const answer = catalog(id, input);
+      return id === 'artifact.list'
+        ? list((answer as { items: { artifactId: string }[] }).items.map((item) => ({ ...item, updatedAt: edited[item.artifactId] })))
+        : answer;
+    });
+    await fold(view);
+    expect(order()).toEqual(['scratch', 'northstar', 'pricing']);
+    expect(await view.page.queryByRole('button', { name: 'Sort designs' })).toBeUndefined();
+    expect(await view.page.queryByRole('button', { name: 'More' })).toBeDefined();
+    await view.press('More');
+    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
+    await view.pressStarting('Name', 'menuitemradio');
+    expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
+  });
+
+  it('says why a design could not be made in the host’s words for its typed refusal', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === DESIGN_ACTION_IDS.create) throw new PluginError({ code: 'target_unavailable' });
+      return catalog(id, input);
+    }, {}, undefined, undefined, ({ failure }) => ({
+      reason: `Host words for ${failure.errorCode}.`, nextStep: 'What to do next.', technicalDetails: [],
+    }));
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.press('Create design');
+    expect(view.text()).toContain('Host words for target_unavailable.');
+    expect(view.text()).toContain('What to do next.');
+    expect(view.text()).not.toContain('Design work could not be created.');
+  });
+
   it('offers the first-run invitation and the three starters on an empty Home, each through an existing owner', async () => {
     const view = await mount(renderHome, (id, input) => {
       if (id === 'artifact.list') return list([]);
@@ -727,50 +776,6 @@ describe('Design Home (native)', () => {
       'Redesign https://example.com/pricing as frames in a new Design work.',
     );
     expect(view.text()).toContain('Opened for you to finish and send.');
-  });
-
-  it('lists every design in one Designs group whose one Show more reads the next page of each kind', async () => {
-    const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
-        return input.cursor === 'works-2'
-          ? list([header('later', DESIGN_WORK_ARTIFACT_KIND_V1, 'Later work')])
-          : { ...(catalog(id, input) as object), nextCursor: 'works-2' };
-      if (id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
-        return input.cursor === 'systems-2'
-          ? list([header('older', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Older system')])
-          : { ...(catalog(id, input) as object), nextCursor: 'systems-2' };
-      return catalog(id, input);
-    });
-    expect(testIds('design.home:shelf:')).toEqual(['design.home:shelf:designs']);
-    expect((await view.page.getAllByRole('button')).filter((button) => button.name?.startsWith('Show more'))).toHaveLength(1);
-    await view.pressStarting('Show more');
-    expect(view.calls.filter((call) => call.id === 'artifact.list').map((call) => (call.input as { cursor?: string }).cursor ?? null).sort())
-      .toEqual([null, null, 'systems-2', 'works-2']);
-    expect(view.text()).toContain('Later work');
-    expect(view.text()).toContain('Older system');
-    expect((await view.page.getAllByRole('button')).some((button) => button.name?.startsWith('Show more'))).toBe(false);
-  });
-
-  it('keeps unread pages reachable when a search matches nothing listed so far', async () => {
-    const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
-        return input.cursor === 'works-2'
-          ? list([header('later', DESIGN_WORK_ARTIFACT_KIND_V1, 'Launch story')])
-          : { ...(catalog(id, input) as object), nextCursor: 'works-2' };
-      return catalog(id, input);
-    });
-    await view.type('design.home.search', 'launch');
-    await view.settle();
-    // Only the first page is read, so the empty line says what it searched and keeps Show more.
-    expect(view.text()).toContain('No matching designs among those listed so far.');
-    expect(view.text()).not.toContain('No matching designs.');
-    await view.pressStarting('Show more');
-    expect(view.text()).toContain('Launch story');
-    // Every page is read: a search that still matches nothing says so plainly.
-    await view.type('design.home.search', 'zebra');
-    await view.settle();
-    expect(view.text()).toContain('No matching designs.');
-    expect((await view.page.getAllByRole('button')).some((button) => button.name?.startsWith('Show more'))).toBe(false);
   });
 
   it('reports a sent Redesign in its sheet and opens that Session from it', async () => {
@@ -852,7 +857,9 @@ describe('Design Home (native)', () => {
       });
 
       await view.pressStarting('Open folder Marketing');
-      await view.press('New folder');
+      expect(await view.page.queryByRole('button', { name: 'More' })).toBeDefined();
+      await view.press('More');
+      await view.pressStarting('New folder', 'menuitem');
       await view.type('design.home.folder.new.name', 'Brand');
       await view.press('Create folder');
 
@@ -936,17 +943,33 @@ describe('Design Home (native)', () => {
       expect(folderReads(view)).toHaveLength(1);
     });
 
-    it('asks only for the designs a new page brings when Show more lists them', async () => {
-      const view = await mount(renderHome, (id, input) => {
-        if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
-          return input.cursor === 'next'
-            ? list([header('later', DESIGN_WORK_ARTIFACT_KIND_V1, 'Later')])
-            : { ...(catalog(id, input) as object), nextCursor: 'next' };
-        return filed(id, input);
-      });
-      await view.pressStarting('Show more');
-      expect(folderReads(view)).toEqual([['northstar', 'pricing', 'scratch'], ['later']]);
-      expect(textOf('design.home.folders.all')).toContain('4');
+    /** Works are listed only when asked again, so their designs reach Home after the design systems'. */
+    const worksOnRetry = (respond: Respond): Respond => {
+      let failures = 1;
+      return (id, input) => {
+        if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1 && failures-- > 0)
+          throw new PluginError({ code: 'home_unreachable', message: 'Your Home is offline.' });
+        return respond(id, input);
+      };
+    };
+
+    it('asks only for the designs a listing read again brings', async () => {
+      const view = await mount(renderHome, worksOnRetry(filed));
+      expect(textOf('design.home.folders.all')).toContain('1');
+      await view.press('Try again');
+      expect(folderReads(view)).toEqual([['northstar'], ['pricing', 'scratch']]);
+      expect(textOf('design.home.folders.all')).toContain('3');
+    });
+
+    it('keeps the folded More named, with Sort alone, while the folders cannot be read', async () => {
+      const view = await mount(renderHome, (id, input) =>
+        id === 'artifact.folders.list' ? { status: 'unavailable', reason: 'catalog_unavailable' } : filed(id, input));
+      await fold(view);
+      expect(await view.page.queryByRole('button', { name: 'More' })).toBeDefined();
+      await view.press('More');
+      expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeUndefined();
+      await view.pressStarting('Name', 'menuitemradio');
+      expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
     });
 
     it('keeps every design listed when the folders cannot be read, and reads them again on Try again', async () => {
@@ -967,62 +990,39 @@ describe('Design Home (native)', () => {
       ]);
     });
 
-    it('keeps the folder rail retryable when a Show more placement read fails', async () => {
-      let pageTwoFailures = 1;
-      const view = await mount(renderHome, (id, input) => {
-        if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
-          return input.cursor === 'next'
-            ? list([header('later', DESIGN_WORK_ARTIFACT_KIND_V1, 'Later')])
-            : { ...(catalog(id, input) as object), nextCursor: 'next' };
-        if (id === 'artifact.folders.list') {
-          const ids = input.artifactIds as string[];
-          if (ids.includes('later') && pageTwoFailures-- > 0)
-            return { status: 'unavailable', reason: 'catalog_unavailable' };
-          return folderList(
-            FOLDERS,
-            ids.map((artifactId) => [
-              artifactId,
-              ({ pricing: 'launches', northstar: 'marketing', later: 'archive' } as Record<string, string>)[artifactId] ?? null,
-            ]),
-          );
-        }
-        return catalog(id, input);
-      });
-      expect(textOf('design.home.folders.tree:row:archive')).toContain('0');
-      await view.pressStarting('Show more');
+    it('keeps the folder rail retryable when the placement read of a listing read again fails', async () => {
+      let failures = 1;
+      const view = await mount(renderHome, worksOnRetry((id, input) =>
+        id === 'artifact.folders.list' && (input.artifactIds as string[]).includes('pricing') && failures-- > 0
+          ? { status: 'unavailable', reason: 'catalog_unavailable' }
+          : filed(id, input)));
+      expect(textOf('design.home.folders.tree:row:launches')).toContain('0');
+      await view.press('Try again');
       expect(view.text()).toContain('Your folders could not be read.');
       // The already-loaded tree stays visible alongside the retry action.
-      expect(textOf('design.home.folders.tree:row:marketing')).toContain('2');
+      expect(textOf('design.home.folders.tree:row:marketing')).toContain('1');
       await view.press('Try again');
       expect(view.text()).not.toContain('Your folders could not be read.');
-      expect(textOf('design.home.folders.tree:row:archive')).toContain('1');
-      expect(folderReads(view)).toEqual([
-        ['northstar', 'pricing', 'scratch'],
-        ['later'],
-        ['later'],
-      ]);
+      expect(textOf('design.home.folders.tree:row:launches')).toContain('1');
+      expect(folderReads(view)).toEqual([['northstar'], ['pricing', 'scratch'], ['pricing', 'scratch']]);
     });
 
-    it('reads covers only for currently visible cards and skips filtered-out Show more rows until shown', async () => {
-      const view = await mount(renderHome, (id, input) => {
+    it('reads covers only for currently visible cards: a design a later listing brings waits until the search shows it', async () => {
+      const view = await mount(renderHome, worksOnRetry((id, input) => {
         if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
-          return input.cursor === 'next'
-            ? list([header('hidden-work', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hidden Work')])
-            : { ...(catalog(id, input) as object), nextCursor: 'next' };
+          return list([header('hidden-work', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hidden Work')]);
         if (id === 'artifact.get' && input.artifactId === 'hidden-work')
           return artifactDoc('hidden-work', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hidden Work', createPricingWork());
         return filed(id, input);
-      });
+      }));
       const coverReads = () =>
         view.calls
           .filter((call) => call.id === 'artifact.get')
           .map((call) => (call.input as { artifactId: string }).artifactId);
-      // Narrow via search so the Works group stays visible (with Show more) while 'Hidden Work' will not match.
-      await view.type('design.home.search', 'Pricing');
+      await view.type('design.home.search', 'Northstar');
       await view.settle();
-      expect(coverReads()).not.toContain('hidden-work');
-      await view.pressStarting('Show more');
-      // 'Hidden Work' does not match search 'Pricing', so its cover must not be fetched.
+      await view.press('Try again');
+      // 'Hidden Work' does not match the search, so its cover must not be fetched.
       expect(coverReads()).not.toContain('hidden-work');
       // Clearing search makes 'Hidden Work' visible, triggering exactly one cover read.
       await view.type('design.home.search', '');

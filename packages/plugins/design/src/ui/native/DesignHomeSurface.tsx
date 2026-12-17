@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Action,
   Badge,
   Banner,
   Button,
@@ -17,6 +18,7 @@ import {
   Divider,
   EmptyState,
   FlowSheet,
+  HAPPIER_COLLECTION_LIST_METRICS,
   HappierBreadcrumb,
   Icon,
   Item,
@@ -33,14 +35,17 @@ import {
   TextField,
   Tree,
   defineUiSurface,
+  projectPluginActionRejectionV1,
   useHappierCollection,
   useHappierCollectionLayout,
+  usePluginTranslation,
   useSurfaceContext,
   type CollectionAnatomy,
   type CollectionProps,
   type CollectionRowActions,
   type IconName,
   type MenuGroup,
+  type PluginActionExecution,
   type TreeItem,
 } from '@happier-dev/plugin-ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -74,7 +79,6 @@ import {
   matchesDesignCatalogSearch,
   readDesignCatalogPage,
   type DesignCatalogKind,
-  type DesignCatalogPage,
   type DesignCatalogRow,
   type DesignCatalogScope,
   type DesignCatalogSort,
@@ -108,11 +112,11 @@ import {
 } from './designNativeActions.js';
 
 type Catalog = Readonly<{
-  page: DesignCatalogPage;
+  rows: readonly DesignCatalogRow[];
   pending: boolean;
   error?: string;
 }>;
-const EMPTY_CATALOG: Catalog = { page: { rows: [] }, pending: true };
+const EMPTY_CATALOG: Catalog = { rows: [], pending: true };
 const KIND_ARTIFACT: Readonly<Record<DesignCatalogKind, string>> = {
   work: DESIGN_WORK_ARTIFACT_KIND_V1,
   system: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -128,7 +132,9 @@ const GROUPS = {
 };
 const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
 /** The library lab's cover band: width ÷ height of a card's picture. */
-const COVER_ASPECT = 1.6;
+const COVER_ASPECT = 1.25;
+/** The toolbar's sort, as the radio group that ends its folded ⋯. */
+const SORT_GROUP_ID = 'sort';
 
 /** A card's picture: the Work's frames or the system's specimen, or the quiet canvas while it is read. */
 function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover | undefined; onInView(coverKey: string): void }>) {
@@ -146,11 +152,11 @@ function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover |
   );
 }
 
-/** One page per catalog when Home opens, then a page per "Show more"; a failure keeps the rows already read. */
+/** Every Work, or every design system, the person can open: one listing when Home opens, read again on Try again. */
 function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG);
   const load = useCallback(
-    async (after?: string, signal?: AbortSignal) => {
+    async (signal?: AbortSignal) => {
       setCatalog((current) => ({
         ...current,
         pending: true,
@@ -160,22 +166,16 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         const result = await listDesignArtifacts(
           designExecute(hostApi),
           KIND_ARTIFACT[kind],
-          after ? { cursor: after } : {},
+          {},
           signal ? { signal } : { signal: new AbortController().signal },
         );
-        const page = readDesignCatalogPage(
+        const { rows } = readDesignCatalogPage(
           kind,
           result,
           `${KIND_TITLE[kind]} could not be listed.`,
         );
         if (signal?.aborted) return;
-        setCatalog((current) => ({
-          pending: false,
-          page: {
-            rows: after ? [...current.page.rows, ...page.rows] : page.rows,
-            ...(page.cursor ? { cursor: page.cursor } : {}),
-          },
-        }));
+        setCatalog({ rows, pending: false });
       } catch (error) {
         if (!signal?.aborted)
           setCatalog((current) => ({
@@ -189,7 +189,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
   );
   useEffect(() => {
     const request = new AbortController();
-    void load(undefined, request.signal);
+    void load(request.signal);
     return () => request.abort();
   }, [load]);
   return { catalog, load };
@@ -245,8 +245,8 @@ type FolderIndex = Readonly<{
 
 /**
  * The person's folders and where each listed design is filed: one `artifact.folders.list` for the designs Home has
- * listed, once both listings have answered, then one more for only the designs each "Show more" adds. Never one read
- * per card, and moving between folders reads nothing.
+ * listed, once both listings have answered, then one more for only the designs a listing read again brings. Never one
+ * read per card, and moving between folders reads nothing.
  */
 function useDesignFolders(
   hostApi: PluginUiHostApi,
@@ -271,7 +271,7 @@ function useDesignFolders(
           return { folders: answer.folders, revision: answer.revision, placements };
         });
       } catch (error) {
-        // Asked again on Try again, or with the next page's designs.
+        // Asked again on Try again, or with the designs a listing read again brings.
         for (const id of ids) asked.current.delete(id);
         setIndex((current) => ({ ...current, error: errorText(error, FOLDERS_FAILURE) }));
       }
@@ -311,6 +311,12 @@ function useDesignFolders(
     },
   };
 }
+
+/** The rail's closing note: a group's gap under the folders, on the text edge its rows and labels start from. */
+const RAIL_NOTE_STYLE = {
+  marginTop: HAPPIER_COLLECTION_LIST_METRICS.groupGap,
+  paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
+} as const;
 
 /** The rail (lab Home): All designs, then the person's folders as a tree with what each holds, then whose filing it is. */
 function HomeFolderRail(props: Readonly<{
@@ -398,7 +404,7 @@ function HomeFolderRail(props: Readonly<{
         )}
       </NavigationList.Group>
       {/* The lock leads the note's first line, not the middle of its wrapped lines. */}
-      <Row gap="small" align="flex-start">
+      <Row gap="small" align="flex-start" style={RAIL_NOTE_STYLE}>
         <Icon name="locked" size="small" tone="secondary" />
         <Text
           variant="meta"
@@ -464,11 +470,10 @@ function HomeFolderCards(props: Readonly<{
   );
 }
 
-type Notice = Readonly<{
-  tone: 'danger' | 'info';
-  text: string;
-  retry?: () => void;
-}>;
+/** What the last thing the person started came to: a wait for approval, or the refusal in the host's own words. */
+type Notice =
+  | Readonly<{ kind: 'waiting'; text: string }>
+  | Readonly<{ kind: 'failed'; execution: PluginActionExecution; retry?: () => void }>;
 
 type DesignHomeStarterId = 'blank' | 'redesign' | 'figma' | 'designmd' | 'extract' | 'registry' | 'assets';
 type DesignHomeStarterSpec = Readonly<{
@@ -733,9 +738,10 @@ export function DesignHomePage({
   const [createWorkOpen, setCreateWorkOpen] = useState(false);
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [notice, setNotice] = useState<Notice>();
+  const translate = usePluginTranslation();
   const rows = useMemo(
-    () => [...works.catalog.page.rows, ...systems.catalog.page.rows],
-    [works.catalog.page.rows, systems.catalog.page.rows],
+    () => [...works.catalog.rows, ...systems.catalog.rows],
+    [works.catalog.rows, systems.catalog.rows],
   );
   const labels = useProjectLabels(
     hostApi,
@@ -789,11 +795,7 @@ export function DesignHomePage({
   );
   const { covers, onInView } = useDesignCovers(hostApi, visibleRows);
 
-  const run = async (
-    task: () => Promise<void>,
-    failure: string,
-    retry?: () => void,
-  ) => {
+  const run = async (task: () => Promise<void>, retry?: () => void) => {
     if (busy) return;
     setBusy(true);
     setNotice(undefined);
@@ -801,8 +803,8 @@ export function DesignHomePage({
       await task();
     } catch (error) {
       setNotice({
-        tone: 'danger',
-        text: errorText(error, failure),
+        kind: 'failed',
+        execution: projectPluginActionRejectionV1(error, translate),
         ...(retry ? { retry } : {}),
       });
     } finally {
@@ -826,11 +828,10 @@ export function DesignHomePage({
         );
         if (created.kind === 'approval')
           setNotice({
-            tone: 'info',
+            kind: 'waiting',
             text: 'Approve the request to finish creating your design.',
           });
       },
-      'Design work could not be created.',
       () => createWork(options),
     );
   const openImport = (starter?: DesignStudioLaunch['starter']) =>
@@ -841,7 +842,6 @@ export function DesignHomePage({
           DESIGN_STUDIO_IMPORT_PATH,
           studioLaunch(starter ? { starter } : undefined),
         ),
-      'Design could not be opened.',
     );
   const openSystemFlow = (flow: 'create' | 'registry') =>
     void run(
@@ -851,12 +851,11 @@ export function DesignHomePage({
           designStudioSystemsPath(flow),
           studioLaunch(),
         ),
-      'Design could not be opened.',
     );
   const openDesign = (kind: DesignCatalogKind, artifactId: string) =>
     openDesignStudio(hostApi, kind === 'work' ? designStudioWorkPath(artifactId) : designStudioSystemPath(artifactId), studioLaunch());
   const openRow = (row: DesignCatalogRow) =>
-    void run(() => openDesign(row.kind, row.id), 'Design could not be opened.');
+    void run(() => openDesign(row.kind, row.id));
   const rowActions = (row: DesignCatalogRow): CollectionRowActions => ({
     secondaryActions: [
       { id: 'open', label: 'Open in Studio', disabled: busy },
@@ -872,11 +871,11 @@ export function DesignHomePage({
             title: `${row.title} copy`,
           }, { signal: new AbortController().signal });
           if (outcome.kind === 'approval') {
-            setNotice({ tone: 'info', text: 'Approve the request to finish duplicating this design.' });
+            setNotice({ kind: 'waiting', text: 'Approve the request to finish duplicating this design.' });
             return;
           }
           await openDesign(row.kind, outcome.artifactId);
-        }, 'Design could not be duplicated.');
+        });
       }
     },
   });
@@ -989,27 +988,12 @@ export function DesignHomePage({
     !works.catalog.error &&
     !systems.catalog.error &&
     rows.length === 0;
-  const noticeBanner = notice ? (
-    <Banner
-      tone={notice.tone}
-      presentation="strip"
-      title={notice.text}
-      testID="design.home.notice"
-      {...(notice.retry
-        ? {
-            action: (
-              <Button
-                title="Retry"
-                variant="secondary"
-                size="small"
-                disabled={busy}
-                onPress={notice.retry}
-              />
-            ),
-          }
-        : {})}
-    />
-  ) : null;
+  const noticeBanner =
+    notice?.kind === 'failed' ? (
+      <Action.Failure execution={notice.execution} onRetry={notice.retry} />
+    ) : notice ? (
+      <Banner tone="info" presentation="strip" title={notice.text} testID="design.home.notice" />
+    ) : null;
   const failures = (['work', 'system'] as const).flatMap((kind) => {
     const { catalog, load } = kind === 'work' ? works : systems;
     return catalog.error
@@ -1024,7 +1008,7 @@ export function DesignHomePage({
                 title="Try again"
                 variant="secondary"
                 size="small"
-                onPress={() => void load(catalog.page.cursor)}
+                onPress={() => void load()}
               />
             }
           />,
@@ -1108,14 +1092,6 @@ export function DesignHomePage({
       onChange={(value) => setScope(value as DesignCatalogScope)}
     />
   );
-  // One Show more reads the next page of every kind that has one; nothing pages again while a read is in flight.
-  const unread = [works, systems].filter(({ catalog }) => catalog.page.cursor && !catalog.error);
-  const showMore =
-    unread.length > 0 && !works.catalog.pending && !systems.catalog.pending
-      ? () => {
-          for (const { catalog, load } of unread) void load(catalog.page.cursor);
-        }
-      : undefined;
   const emptyTitle =
     openFolder !== null && !search && scope === 'all'
       ? 'No designs in this folder'
@@ -1143,21 +1119,7 @@ export function DesignHomePage({
         onValueChange: setQuery,
         testID: 'design.home.search',
       }}
-      groupAction={() => (showMore ? { label: 'Show more', onPress: showMore } : null)}
-      empty={
-        // Pages not read yet may hold a match: say what was looked through and keep the way to the rest.
-        unread.length > 0 ? (
-          <EmptyState
-            layout="line"
-            title={`${emptyTitle} among those listed so far.`}
-            action={
-              <Button title="Show more" variant="secondary" size="small" disabled={!showMore} onPress={() => showMore?.()} />
-            }
-          />
-        ) : (
-          <EmptyState layout="line" title={`${emptyTitle}.`} />
-        )
-      }
+      empty={<EmptyState layout="line" title={`${emptyTitle}.`} />}
       header={(slots) => (
         <>
           {noticeBanner}
@@ -1166,18 +1128,47 @@ export function DesignHomePage({
             slots={slots}
             // The scope chips stand at every width (lab library-all): a short scope is the whole filter.
             scope={scopeControl}
-            accessory={
-              <Select
-                presentation="menu"
-                label="Sort designs"
-                value={sort}
-                options={DESIGN_CATALOG_SORTS.map(({ id, label }) => ({
-                  value: id,
-                  label,
-                }))}
-                onChange={(value) => setSort(value as DesignCatalogSort)}
-              />
-            }
+            refine={{
+              label: 'Sort designs',
+              render: () => (
+                <Select
+                  presentation="menu"
+                  label="Sort designs"
+                  value={sort}
+                  options={DESIGN_CATALOG_SORTS.map(({ id, label }) => ({
+                    value: id,
+                    label,
+                  }))}
+                  onChange={(value) => setSort(value as DesignCatalogSort)}
+                />
+              ),
+              foldedChoices: {
+                groups: [
+                  {
+                    id: SORT_GROUP_ID,
+                    accessibilityLabel: 'Sort designs',
+                    items: DESIGN_CATALOG_SORTS.map(({ id, label }) => ({
+                      id,
+                      label,
+                      kind: 'radio' as const,
+                      radioGroupId: SORT_GROUP_ID,
+                    })),
+                  },
+                ],
+                radioGroups: [{ id: SORT_GROUP_ID, accessibilityLabel: 'Sort designs', selectedId: sort }],
+                onSelect: (id) => setSort(id as DesignCatalogSort),
+              },
+            }}
+            // Folded, this menu holds Sort as well, so it keeps its name while the folders are unread or unavailable.
+            more={{
+              label: 'More',
+              items: folders.create ? [{ id: 'new-folder', label: 'New folder', icon: 'folder' }] : [],
+              onSelect: () => {
+                // Folders show under All only, so the new one is in view once it is made.
+                setScope('all');
+                setCreateFolderOpen(true);
+              },
+            }}
             views={{
               label: 'View',
               value: view,
@@ -1197,15 +1188,7 @@ export function DesignHomePage({
               },
             }}
           />
-          {/* The folder path and its New folder share one line: the action ends it rather than floating mid-page. */}
-          {folderPath !== null || (scope === 'all' && folders.create) ? (
-            <Row gap="small" align="center" justify={folderPath === null ? 'flex-end' : 'space-between'}>
-              {folderPath}
-              {scope === 'all' && folders.create ? (
-                <Button title="New folder" size="small" variant="plain" onPress={() => setCreateFolderOpen(true)} />
-              ) : null}
-            </Row>
-          ) : null}
+          {folderPath}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder} />
         </>
       )}
