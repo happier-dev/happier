@@ -159,7 +159,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
       }
     >
       <Stack gap="medium">
-        <TextField label="Site URL" value={url} onChange={setUrl} keyboardType="url" placeholder="example.com"
+        <TextField label="Site URL" value={url} onChange={setUrl} keyboardType="url" placeholder="https://example.com"
           autoCapitalize="none" autoCorrect={false} required />
         <TextField label="Site name" value={name} onChange={setName} placeholder="Example" required />
         {!site && (machines.kind === 'loading' ? <LoadingState title="Reading Machines" rows={1} />
