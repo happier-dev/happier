@@ -91,7 +91,8 @@ describe('ApiMachine live Account settings change catalog fan-out cost contract'
       daemonStateVersion: 0,
     };
     const client = new ApiMachineClient(credentials.token, machine);
-    client.onAccountSettingsVersionHint(({ settingsVersion }) => {
+    client.onAccountSettingsVersionHint((hint) => {
+      const settingsVersion = hint.settingsVersion ?? currentSettingsVersion;
       commitActiveAccountSettingsSnapshot({
         source: 'network',
         scopeKey,
