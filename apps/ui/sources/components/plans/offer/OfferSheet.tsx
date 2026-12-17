@@ -315,7 +315,7 @@ export function OfferSheet(props: OfferSheetProps) {
     );
 
     if (step === 'pending') {
-        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
+        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
     }
 
     return (
@@ -391,7 +391,7 @@ export function OfferSheet(props: OfferSheetProps) {
                         </View>
                     )
                 ) : null}
-                {error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}
+                {error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}
                 {phoneSheet ? purchaseNote(billingNote) : null}
             </View>
         </View>

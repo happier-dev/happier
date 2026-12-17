@@ -782,7 +782,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
             {inlineError ? (
-                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError}>{inlineError}</Text></BareSectionContent></ItemGroup>
+                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineError}</Text></BareSectionContent></ItemGroup>
             ) : null}
 
             {props.supporter && (isMember || isSupporter) ? (

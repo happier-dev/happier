@@ -1829,6 +1829,10 @@ describe('PlanSupporterScreen', () => {
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 503, body: { error: 'provider_unavailable' } });
             await screen.pressByTestIdAsync('plan-manage');
             await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageOpenFailed')));
+            expect(screen.findHostByTestId('plan-inline-error')?.props).toMatchObject({
+                accessibilityRole: 'alert',
+                accessibilityLiveRegion: 'polite',
+            });
             expect(modal.confirm).not.toHaveBeenCalled();
 
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 404, body: { error: 'customer_not_found' } });

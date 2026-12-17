@@ -295,6 +295,39 @@ describe('OfferSheet', () => {
         }
     });
 
+    it.each(['checkout', 'receipt'] as const)('announces a %s failure while keeping the Offer open', async (failure) => {
+        const accountOffer = { ...offer, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: true, once: true } };
+        const { serverId, checkouts } = await openCheckoutFixture(accountOffer);
+        if (failure === 'checkout') {
+            homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'store_subscription_active' } });
+        } else {
+            homes.answer(serverId, 'POST /v1/billing/refresh', { status: 502, body: { error: 'provider_unavailable' } });
+        }
+        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={accountOffer} accountId="acct-1" onClose={() => {}}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        try {
+            const checkout = screen.root.find(node => node.props.testID === 'supporter-checkout-cta' && typeof node.props.onPress === 'function');
+            await act(async () => checkout.props.onPress());
+            if (failure === 'receipt') {
+                await vi.waitFor(() => expect(opened).toEqual(['https://buy.example.test/account-checkout']));
+                expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:monthly' })]);
+                const checkAgain = screen.root.find(node => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
+                await act(async () => checkAgain.props.action());
+            }
+            const alert = await vi.waitFor(() => {
+                const host = screen.findHostByTestId('supporter-offer-error');
+                expect(host).toBeTruthy();
+                return host!;
+            });
+            expect(screen.findHostByTestId(failure === 'checkout' ? 'supporter-choose' : 'supporter-pending')).toBeTruthy();
+            expect(alert.props).toMatchObject({ accessibilityRole: 'alert', accessibilityLiveRegion: 'polite' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens the Account checkout for an available one-time offer without a public link', async () => {
         const accountOffer = { ...offer, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: false, once: true } };
         const { checkouts } = await openCheckoutFixture(accountOffer);
