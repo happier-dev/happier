@@ -62,7 +62,7 @@ import {
     type DeploymentEnvironmentUpdateStorageInputV1,
 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import type { DeploymentDomainAddAdmissionInputV1 } from '@happier-dev/protocol';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -1606,7 +1606,14 @@ async function readConfigurationDefaultsEnvironmentInTx(tx: Tx, binding: Externa
 export function isDeploymentWorkspaceListHttpPurpose(serverId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
 ): boolean {
-    if (proof.method.toUpperCase() !== 'POST' || proof.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return false;
+    if (proof.method.toUpperCase() !== 'POST') return false;
+    if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+        const read = ProjectAccountRowReadRequestV1Schema.safeParse(proof.body);
+        return read.success && read.data.key.kind === 'workspace-ref'
+            && read.data.key.serverId === serverId && read.data.includeAuthoringSession === undefined
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, proof.body));
+    }
+    if (proof.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return false;
     const body = readBodyRecord(proof.body);
     return body !== null && body.serverId === serverId
         && Array.isArray(body.kinds) && body.kinds.length === 1 && body.kinds[0] === 'workspace-ref'

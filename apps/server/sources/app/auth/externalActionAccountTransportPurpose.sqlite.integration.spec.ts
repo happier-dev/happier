@@ -1626,6 +1626,67 @@ describe('signed Account Action transport purpose', () => {
     expect(await verify('POST', '/v1/account/project-rows/mutate', {}, actionId)).toBe(false);
   });
 
+  it('admits single workspace-ref project-rows/read under deployments.deploy and refuses broader keys, authoring sessions, wrong serverId, and deployments.teardown', async () => {
+    const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id,
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
+      metadataVersion: 1, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(),
+      installationPublicKey: new Uint8Array(keys.publicKey),
+    } });
+    const homeId = await getOrCreateServerIdentityId();
+    const workspaceId = crypto.randomUUID();
+    const sourceId = crypto.randomUUID();
+    await db.projectSource.create({ data: { id: sourceId, name: 'Deploy Source', createdByAccountId: account.id,
+      owner: { kind: 'account', accountId: account.id }, audience: [], attachments: [] } });
+    const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: account.id,
+      header: new Uint8Array(), body: new Uint8Array(), headerVersion: 1, bodyVersion: 1,
+      dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+    const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: sourceId,
+      createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      controllerMachineId: machine.id, contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+    const target = { kind: 'machine' as const, machineId: machine.id };
+    const mintDeploymentRoot = (actionId: 'deployments.deploy' | 'deployments.teardown') =>
+      auth.mintExternalActionExecutionAuthorization({
+        accountId: account.id, serverIdentityId: homeId,
+        authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, actionId,
+        machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+      }, { input: { environmentId: environment.id } });
+    const makeVerifier = (root: Awaited<ReturnType<typeof mintDeploymentRoot>>, effectActionId: string) =>
+      async (method: string, path: string, body: unknown, routeInput = body) =>
+        (await verifyExternalActionDomainExecutionRequest({
+          authorizationToken: root.token, effectActionId,
+          encodedTarget: encodeExternalActionResolvedTargetV1(root.binding.target), method, path, body, routeInput,
+          machineSignature: signExternalActionMachineRequestV1({
+            authorizationToken: root.token, effectActionId, target: root.binding.target,
+            installationId: machine.installationId!, requestId: root.binding.requestId,
+            method, path, body, privateKey: keys.secretKey,
+          }),
+        })) !== null;
+
+    const deployRoot = await mintDeploymentRoot('deployments.deploy');
+    const verifyDeploy = makeVerifier(deployRoot, 'deployments.deploy');
+    const validKey = { kind: 'workspace-ref', serverId: homeId, id: workspaceId } as const;
+    expect(await verifyDeploy('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { key: validKey })).toBe(true);
+    expect(await verifyDeploy('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { serverId: homeId, kinds: ['workspace-ref'] })).toBe(true);
+    expect(await verifyDeploy('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { key: { ...validKey, serverId: 'other-home' } })).toBe(false);
+    expect(await verifyDeploy('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+      key: { kind: 'project-session-defaults', serverId: homeId, projectKey: 'private' },
+    })).toBe(false);
+    expect(await verifyDeploy('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { key: validKey, includeAuthoringSession: true })).toBe(false);
+    expect(await verifyDeploy('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { key: validKey }, {
+      key: { ...validKey, id: crypto.randomUUID() },
+    })).toBe(false);
+
+    const teardownRoot = await mintDeploymentRoot('deployments.teardown');
+    const verifyTeardown = makeVerifier(teardownRoot, 'deployments.teardown');
+    expect(await verifyTeardown('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { key: validKey })).toBe(false);
+    expect(await verifyTeardown('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { serverId: homeId, kinds: ['workspace-ref'] })).toBe(false);
+  });
+
   it.each(['teams.groups.create', 'teams.credentials.update', 'teams.credentials.externalKeys.create'] as const)(
     'prepares an authored label under the signed %s purpose', async actionId => {
       const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });

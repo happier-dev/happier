@@ -2282,7 +2282,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     // A reviewed provider child spends its admitted root's finite workspace
     // preparation purpose. The native owner still decides the exact selection.
     const deploymentWorkspaceRead = proof.reviewedChild?.actionId === effectActionId
-        && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+        && (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)
         && isDeploymentNativeHttpPurpose({ binding, effectActionId: binding.actionId }, proof);
     const reviewedMachineSetupChild = binding.admittedMachineRole === 'manage'
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
@@ -4520,7 +4520,9 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
             select: { id: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, actionOperationId: true } });
         if (verified.effectActionId !== verified.binding.actionId) continue;
         if (proof.method.toUpperCase() === 'POST') {
-            if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof) ? {} : false;
+            if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                return isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof) ? {} : false;
+            }
             const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
             if (!secret.success) continue;
             const body = secret.data, materialization = secret.data.materialization;
@@ -4649,7 +4651,7 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
         // by the existing preparation owner, never by Account/kind ownership.
         return false;
     }
-    if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+    if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
         return !recoveryEnvironment && root !== 'deployments.teardown' && isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof);
     }
     const admission = schema.safeParse(proof.body);
