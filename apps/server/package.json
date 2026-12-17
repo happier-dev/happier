@@ -118,7 +118,6 @@
     "@happier-dev/plugins-deploy-railway": "0.0.0",
     "@happier-dev/plugins-deploy-vercel": "0.0.0",
     "@happier-dev/plugins-design": "0.0.0",
-    "@happier-dev/plugins-kiro": "0.0.0",
     "@happier-dev/plugins-machine-agent37": "0.0.0",
     "@happier-dev/plugins-machine-daytona": "0.0.0",
     "@happier-dev/plugins-machine-e2b": "0.0.0",

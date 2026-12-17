@@ -2949,14 +2949,17 @@ during Settings History restore. Catalog reads for Session startup use the
 destination rows and skip source maintenance. Restore still validates historical
 values against current destination authority before it can apply them.
 
-The UI's Profile and prompt catalog readers publish checked destination rows
-before retained Settings/history cleanup settles. The existing scoped snapshot
-loader owns that cleanup under its captured Account lifetime. Wakes still withdraw
+The UI's Profile catalog reader publishes checked destination rows before
+retained Settings/history cleanup settles. The existing scoped snapshot loader
+owns that cleanup under its captured Account lifetime. Wakes still withdraw
 current authority and coalesce a fresh foreground read; a read that defers cleanup
 to the incumbent also schedules a cleanup-resuming read after it settles. Account
-retirement prevents obsolete publication or reuse of the retired cleanup. Role
-override mutation reads still await their canonical source/history cleanup before
-returning; rendering readiness does not relax mutation admission.
+retirement prevents obsolete publication or reuse of the retired cleanup.
+
+The UI's prompt catalog reader, including the read behind a Role override change,
+runs no Settings/history cleanup (`maintainSource: false`): it reads destination
+rows only, and cleanup happens at the admitted legacy source cutover or a Settings
+History restore.
 
 The existing `folders` catalog is the single personal folder tree for library
 Artifacts, including prompts, documents and memory documents. Its

@@ -23,8 +23,8 @@ describe('server source validation', () => {
         for (const config of [unitConfig, integrationConfig, externalSessionMaterializeConfig]) {
             const plugin = workspaceSourcesPlugin(config);
             expect(plugin?.resolveId?.('@happier-dev/protocol')).toContain('/packages/protocol/src/index.ts');
-            expect(plugin?.resolveId?.('@happier-dev/plugins-kiro/agent/acp/transport'))
-                .toContain('/packages/plugins/kiro/src/agent/acp/transport.ts');
+            expect(plugin?.resolveId?.('@happier-dev/plugins-social/scheduled-posts'))
+                .toContain('/packages/plugins/social/src/scheduledPostsHosted.ts');
             expect(plugin?.resolveId?.('@happier-dev/sync-client'))
                 .toContain('/packages/sync-client/src/index.ts');
             expect(plugin?.resolveId?.('@happier-dev/sdk'))

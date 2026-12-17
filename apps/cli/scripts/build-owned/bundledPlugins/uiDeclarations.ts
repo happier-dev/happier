@@ -8,7 +8,7 @@ import type { BundledPluginPackage, JsonObject } from './projectionFacts.ts';
 
 export function renderBundledUiDeclarationImportsTs(): string {
   return [
-    "import type { PluginAgentAcpDefinitionV2, PluginAgentCliMetadata, PluginAgentContributionV2, PluginContributionIdentityV1 } from '@happier-dev/protocol';",
+    "import type { PluginAgentCliMetadata, PluginAgentContributionV2, PluginContributionIdentityV1 } from '@happier-dev/protocol';",
     "import type { PluginSettingsContributionV2 } from '@happier-dev/protocol/plugins/contributions/settings';",
     "import type { ProviderContributionV1 } from '@happier-dev/protocol/providers/contributions';",
     "import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';",
@@ -21,7 +21,6 @@ export function renderBundledAgentDeclarationTypeTs(): string {
   return [
     'export type BundledAgentDeclaration = Readonly<{',
     '    identity: PluginContributionIdentityV1;',
-    "    acpStderrRules: PluginAgentAcpDefinitionV2['stderrRules'] | null;",
     '    cli: PluginAgentCliMetadata | null;',
     "    capabilities: PluginAgentContributionV2['capabilities'];",
     '    acpRegistryIds?: readonly string[];',
@@ -77,7 +76,6 @@ export function renderBundledAgentDeclarationsTs(pluginPackages: readonly Bundle
     const accountSettings = (entry.manifest.contributes.settings ?? []).filter(definition => definition.scope === 'account');
     const declaration = {
       identity,
-      acpStderrRules: agent.runtime.kind === 'acp' ? agent.runtime.definition?.stderrRules ?? null : null,
       cli: agent.cli ?? null,
       capabilities: agent.capabilities,
       ...(agent.runtime.cloud === true ? { cloudSession: true } : {}),

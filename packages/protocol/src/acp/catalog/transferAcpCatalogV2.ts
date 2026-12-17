@@ -4,7 +4,6 @@ import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '.
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { PluginAgentAcpStderrRulesV2 } from '../../plugins/contributions/agentAcpStderrRules.js';
-import type { PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { AcpBackendAuthConfigV1Schema, AcpBackendDefinitionV1Schema, foldStoredAcpBackendLaunchV1, type AcpBackendDefinitionV1 } from './settingsV1.js';
 import { AcpCatalogRecordV1Schema, listAcpCatalogSavedSecretRefsV1, type AcpCatalogDiagnosticV1, type AcpCatalogRecordV1 } from './catalogRowsV1.js';
 
@@ -30,7 +29,7 @@ const predecessorInventory = createStoredReadSchema(lazyZodSchema(() => z.object
 export type AcpCatalogTransferV2Result = Readonly<{ status: 'ready'; record: AcpCatalogRecordV1; sourceSettingsVersion: number }>
   | Readonly<{ status: 'partial'; record: AcpCatalogRecordV1; sourceSettingsVersion: number; reason: 'incomplete-inventory'; diagnostics: readonly AcpCatalogDiagnosticV1[] }>
   | Readonly<{ status: 'not-required' }>
-  | Readonly<{ status: 'unavailable'; reason: 'invalid-stored-content' | 'unsupported-source-version' | 'saved-secret-unavailable' | 'transport-contribution-unavailable' }>;
+  | Readonly<{ status: 'unavailable'; reason: 'invalid-stored-content' | 'unsupported-source-version' | 'saved-secret-unavailable' }>;
 
 export type AcpCatalogTransferSourceDefinitionV2 = z.infer<typeof predecessorDefinition>;
 type AcpCatalogTransferSourceInventoryV2 = Readonly<{
@@ -42,12 +41,6 @@ export type AcpCatalogTransferSourceV2Result = (AcpCatalogTransferSourceInventor
   | (AcpCatalogTransferSourceInventoryV2 & Readonly<{ status: 'partial'; reason: 'incomplete-inventory'; diagnostics: readonly AcpCatalogDiagnosticV1[] }>)
   | Readonly<{ status: 'not-required' }>
   | Readonly<{ status: 'unavailable'; reason: 'invalid-stored-content' | 'unsupported-source-version' | 'saved-secret-unavailable' }>;
-
-/** No longer read: the transfer owns the predecessor's profile rules. Callers stop passing it in a follow-up. */
-export type AcpCatalogTransferAgentDeclarationV2 = Readonly<{
-  identity: PluginContributionIdentityV1;
-  acpStderrRules?: PluginAgentAcpStderrRulesV2 | null;
-}>;
 
 /** Original source inventory for the Secret owner, not executable catalog authority or a promotion. */
 export function readAcpCatalogTransferSourceV2(input: Readonly<{
@@ -110,7 +103,6 @@ export function readAcpCatalogTransferSourceV2(input: Readonly<{
 /** Read-only projection. Only complete ready results may transfer authority; mappings come from the Secret owner. */
 export function prepareAcpCatalogTransferV2(input: Readonly<{
   rawSettings: unknown; sourceSettingsVersion: number; savedSecretRefs?: ReadonlyMap<string, string>;
-  agentDeclarations?: readonly AcpCatalogTransferAgentDeclarationV2[];
 }>): AcpCatalogTransferV2Result {
   const source = readAcpCatalogTransferSourceV2(input);
   if (source.status !== 'ready' && source.status !== 'partial') return source;

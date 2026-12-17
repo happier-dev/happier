@@ -7,7 +7,6 @@ import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, ACP_CATALOG_ROWS_ROUTE_V1, AcpCatal
   openAcpCatalogContentV1, sealAcpCatalogContentV1, listAcpCatalogSavedSecretRefsV1,
   type AcpCatalogRecordV1, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
-import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -113,13 +112,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
       if (fresh.status === 'ready') catalog = { status: 'ready', record: fresh.record, revision: 'absent', source: 'fresh',
         sourceSettingsVersion: source.version };
       else {
-        const transferred = prepareAcpCatalogTransferV2({ rawSettings: source.raw, sourceSettingsVersion: source.version,
-          agentDeclarations: [...readAgentCatalogSnapshot().agentDefinitionsById.values()].flatMap(agent => {
-            const definition = agent.richDefinition?.definition;
-            return agent.identity ? [{ identity: agent.identity,
-              acpStderrRules: definition && 'runtime' in definition && definition.runtime.kind === 'acp'
-                ? definition.runtime.definition?.stderrRules ?? null : null }] : [];
-          }) });
+        const transferred = prepareAcpCatalogTransferV2({ rawSettings: source.raw, sourceSettingsVersion: source.version });
         catalog = transferred.status === 'ready' ? { status: 'ready', record: transferred.record, revision: 'absent', source: 'predecessor',
           sourceSettingsVersion: source.version } : transferred.status === 'not-required' ? fresh : transferred;
       }

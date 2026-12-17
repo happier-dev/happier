@@ -8,7 +8,6 @@ import {
 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import type { AccountSettingsCleanupV1 } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
-import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { isDeepStrictEqual } from 'node:util';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -121,8 +120,7 @@ async function applyConfiguredAgentCatalogMutationInTx(tx: Tx, input: MutationIn
                     if (!isFreshAcpCatalogSourceV1(raw)) return { status: 'source-transfer-required' };
                 } else {
                     const prepared = prepareAcpCatalogTransferV2({ rawSettings: raw, sourceSettingsVersion: fence.account.settingsVersion,
-                        savedSecretRefs, agentDeclarations: [{ identity: { pluginId: 'happier.agent.kiro', localId: 'kiro' },
-                            acpStderrRules: KIRO_ACP_STDERR_RULES }] });
+                        savedSecretRefs });
                     if (prepared.status !== 'ready' || mutation.content.t !== 'plain'
                         || !isDeepStrictEqual(prepared.record, mutation.content.v)) return { status: 'source-transfer-required' };
                 }

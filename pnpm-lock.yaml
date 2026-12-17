@@ -1157,9 +1157,6 @@ importers:
       '@happier-dev/plugins-design':
         specifier: 0.0.0
         version: link:../../packages/plugins/design
-      '@happier-dev/plugins-kiro':
-        specifier: 0.0.0
-        version: link:../../packages/plugins/kiro
       '@happier-dev/plugins-machine-agent37':
         specifier: 0.0.0
         version: link:../../packages/plugins/machine-agent37

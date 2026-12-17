@@ -45,7 +45,6 @@ import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendPr
 import { mutateProfileTransferInTx, readProfileTransferControlInTx } from '@/app/account/profiles/profileTransferRows';
 import { mutateProfileRowsInTx, readProfileReferenceGuardInTx } from '@/app/account/profiles/profileRows';
 import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
-import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { mutateRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remoteHostRows';
 import { sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -561,10 +560,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 source: { kind: 'personal-saved-secret', secretId: 'old-token' } });
             const ref = formatSharedSavedSecretRefV1(resourceId);
             const prepared = prepareAcpCatalogTransferV2({ rawSettings: raw, sourceSettingsVersion: 7,
-                savedSecretRefs: new Map([['old-token', ref]]), agentDeclarations: [{
-                    identity: { pluginId: 'happier.agent.kiro', localId: 'kiro' },
-                    acpStderrRules: KIRO_ACP_STDERR_RULES,
-                }] });
+                savedSecretRefs: new Map([['old-token', ref]]) });
             expect(prepared.status).toBe('ready');
             if (prepared.status !== 'ready') throw new Error('The pinned predecessor source must prepare completely');
             const input = { accountId: owner.id, resourceId, displayName: 'Token', kind: 'token' as const,

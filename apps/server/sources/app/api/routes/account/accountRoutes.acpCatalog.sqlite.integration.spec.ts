@@ -8,7 +8,6 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
-import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAccountPqMigrationRecipient, createSignedAccountContentBinding, signAccountPqModeConversion } from '@/testkit/accountEncryption';
 import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1, ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AccountEncryptionMigrateAcpCatalogDirectiveV1Schema,
@@ -166,11 +165,12 @@ describe('Account configured ACP catalog (SQLite)', () => {
             v: 2, backends: predecessorDefinitions.map(definition => ({ ...definition, transportProfile })),
         }, unrelatedPreference: 'retained' };
         const settings = JSON.stringify({ t: 'plain', v: rawSettings });
-        const transfer = prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: 11,
-            agentDeclarations: [{ identity: { pluginId: 'happier.agent.kiro', localId: 'kiro' }, acpStderrRules: KIRO_ACP_STDERR_RULES }] });
+        const transfer = prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: 11 });
         if (transfer.status !== 'ready') throw new Error('Expected complete predecessor transfer');
         const transferredRecord = transfer.record;
-        if (transportProfile === 'kiro') expect(transferredRecord.definitions[0]?.runtime?.stderrRules).toEqual(KIRO_ACP_STDERR_RULES);
+        // What 0.2's `kiro` profile hid, whatever today's Kiro Agent declares.
+        if (transportProfile === 'kiro') expect(transferredRecord.definitions[0]?.runtime?.stderrRules)
+            .toEqual({ suppress: [{ includes: ['error handling notification', '_kiro.dev/', 'method not found'] }] });
         const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 11, settings } });
         const changedRecord = { ...transferredRecord, definitions: transferredRecord.definitions.map(definition => ({ ...definition, defaultModel: 'new-intent' })) };
         const initial = { expectedRevision: 'absent', source: 'predecessor', sourceSettingsVersion: 11,

@@ -5,7 +5,6 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema, AcpCatalo
 import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
-import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
@@ -99,8 +98,7 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
                 const source = readFreshAcpCatalogSourceV1(rawSettings);
                 if (source.status === 'ready') catalog = { status: 'ready', record: source.record, revision: 'absent', source: 'fresh', sourceSettingsVersion: baseline.version };
                 else {
-                    const transfer = prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: baseline.version,
-                        agentDeclarations: Object.values(BUNDLED_CANONICAL_AGENT_DECLARATIONS) });
+                    const transfer = prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: baseline.version });
                     catalog = transfer.status === 'ready' ? { status: 'ready', record: transfer.record, revision: 'absent', source: 'predecessor', sourceSettingsVersion: transfer.sourceSettingsVersion }
                         : transfer.status === 'partial' ? { status: 'partial', record: transfer.record, reason: transfer.reason,
                             diagnostics: transfer.diagnostics, revision: 'absent' }
