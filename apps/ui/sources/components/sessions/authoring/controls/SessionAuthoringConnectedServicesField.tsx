@@ -38,6 +38,7 @@ import type { SessionAuthoringConnectedServicesContext } from './sessionAuthorin
 export type SessionAuthoringConnectedServicesChipParams = Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
+    nativeAgentTargetKey?: string;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     unavailableNativeSignInServiceIds?: readonly string[];
     context: SessionAuthoringConnectedServicesContext;
@@ -124,6 +125,7 @@ export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoring
         agentCore,
         defaultAuthAgentId: props.agentId,
         defaultAuthConsumer: props.agentIdentity,
+        nativeAgentTargetKey: props.nativeAgentTargetKey,
         connectedAccounts: props.connectedAccounts,
         unavailableNativeSignInServiceIds: props.unavailableNativeSignInServiceIds,
         agentOptionState,
@@ -159,6 +161,7 @@ export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoring
 export function SessionAuthoringConnectedServicesField(props: Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
+    nativeAgentTargetKey?: string;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     context: SessionAuthoringConnectedServicesContext;
     value: ConnectedServiceBindingsV2 | null | undefined;

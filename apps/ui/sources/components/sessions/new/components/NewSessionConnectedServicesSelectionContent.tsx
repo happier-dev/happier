@@ -187,16 +187,21 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
     const setBindingForService = React.useCallback((serviceId: string, binding: ConnectedServicesServiceBinding) => {
         handlersRef.current.setBindingForService(serviceId, binding);
     }, []);
-    const nativeRoute = React.useMemo(() => nativeAgentTargetKey ? {
-        agentTargetKey: nativeAgentTargetKey,
-        active: props.appliedRoute?.kind === 'native',
-        onBrowse: sourceBrowse ? () => sourceBrowse(nativeAgentTargetKey, {
-            connectionId: null,
-            label: t('connectedServices.authModal.nativeAuthTitle'),
-        }, () => {
+    const nativeRoute = React.useMemo(() => {
+        if (!nativeAgentTargetKey) return undefined;
+        const selectNative = () => {
             for (const serviceId of props.supportedServiceIds) setBindingForService(serviceId, { source: 'native' });
-        }) : undefined,
-    } : undefined, [nativeAgentTargetKey, props.appliedRoute?.kind, props.bindingsByServiceId, props.supportedServiceIds, setBindingForService, sourceBrowse]);
+        };
+        return {
+            agentTargetKey: nativeAgentTargetKey,
+            active: props.appliedRoute?.kind === 'native',
+            onSelect: selectNative,
+            onBrowse: sourceBrowse ? () => sourceBrowse(nativeAgentTargetKey, {
+                connectionId: null,
+                label: t('connectedServices.authModal.nativeAuthTitle'),
+            }, selectNative) : undefined,
+        };
+    }, [nativeAgentTargetKey, props.appliedRoute?.kind, props.supportedServiceIds, setBindingForService, sourceBrowse]);
     const openSettings = React.useCallback((serviceId: string, anchor?: PopoverAnchor) => {
         handlersRef.current.onOpenSettings(serviceId, anchor);
     }, []);

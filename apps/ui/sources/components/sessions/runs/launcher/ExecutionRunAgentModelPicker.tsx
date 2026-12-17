@@ -124,7 +124,8 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     }, [setSelection]);
     return <>
     {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
-        connectedAccounts={catalog.connectedAccounts} context={{ serverId: props.serverId }} value={connectedServices}
+        nativeAgentTargetKey={props.choice.targetKey} connectedAccounts={catalog.connectedAccounts}
+        context={{ serverId: props.serverId }} value={connectedServices}
         onChange={selectAccount} chipRenderContext={chipRenderContext} trigger="select" testID="execution-run-native-account" /> : null}
     {props.signInNeeded ? <SurfaceStateCard testID="execution-run-sign-in-needed" size="line" kind="warning" title={props.signInNeeded} /> : null}
     <ExactModelChoicePicker

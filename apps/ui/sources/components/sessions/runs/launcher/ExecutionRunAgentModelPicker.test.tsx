@@ -9,7 +9,7 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
-import { SelectionList } from '@/components/ui/selectionList';
+import { SelectionList, type SelectionListOption, type SelectionListProps } from '@/components/ui/selectionList';
 import { t } from '@/text';
 
 // Home HTTP, daemon delivery and native UI are the only substituted boundaries.
@@ -69,7 +69,7 @@ it('authors a native runner account through the same controlled account picker a
     if (!choice) throw new Error('Expected the canonical Codex reviewer choice');
     let current: Record<string, unknown> = {};
     function Host() {
-        const [input, setInput] = React.useState<Record<string, unknown>>({});
+        const [input, setInput] = React.useState<Record<string, unknown>>({ connectedServices: null });
         current = input;
         return <ExecutionRunAgentModelPicker choice={choice} sessionId={null} serverId={serverId} machineId={machineId}
             providerProtocols={[]} actionInput={input} selected={null} inheritedTeamCredentialModel={null}
@@ -86,22 +86,43 @@ it('authors a native runner account through the same controlled account picker a
     </ModalProvider></InjectedAuthProvider>);
     expect(restricted.findByTestId('execution-run-native-account')).toBeNull();
     await restricted.unmount();
-    const popover = screen.findAllByType(AgentInputContentPopover)[0];
-    if (!popover) throw new Error('Expected the existing native account picker');
-    const content = popover.props.content;
-    if (typeof content !== 'function') throw new Error('Expected native account content');
-    const picker = await renderScreen(<InjectedAuthProvider credentials={{ token }}>{content({ maxHeight: 420, requestClose() {} })}</InjectedAuthProvider>);
+    const renderPickerContent = () => {
+        const content = screen.findAllByType(AgentInputContentPopover)[0]?.props.content;
+        if (typeof content !== 'function') throw new Error('Expected native account content');
+        return <InjectedAuthProvider credentials={{ token }}>{content({ maxHeight: 420, requestClose() {} })}</InjectedAuthProvider>;
+    };
+    const picker = await renderScreen(renderPickerContent());
+    const readOptions = (content = picker) => {
+        const { rootStep }: SelectionListProps = content.findByType(SelectionList).props;
+        return rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+    };
+    const isNative = (option: SelectionListOption) => option.label === t('connectedServices.authModal.nativeAuthTitle');
     try {
-        const options = picker.findByType(SelectionList).props.rootStep.sections
-            .flatMap((section: { options: readonly { id: string; onSelect?: () => void }[] }) => section.options);
-        const work = options.find((option: { id: string }) => option.id.endsWith(':profile:work'));
+        const nativeId = `route-source:native:${encodeURIComponent(choice.targetKey)}`;
+        expect(readOptions().filter(isNative)).toEqual([expect.objectContaining({ id: nativeId, selected: true })]);
+        const work = readOptions().find(option => option.id.endsWith(':profile:work'));
         if (!work?.onSelect) throw new Error('Expected the enrolled Work account');
         await act(async () => { await work.onSelect(); });
         expect(current.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
         } });
         expect(current.modelSelection).toBeUndefined();
+
+        await picker.update(renderPickerContent());
+        const nativeOptions = readOptions().filter(isNative);
+        expect(nativeOptions).toEqual([expect.objectContaining({ selected: false })]);
+        const ownSignIn = nativeOptions[0];
+        if (!ownSignIn?.onSelect) throw new Error('Expected native sign-in to be selectable');
+        await act(async () => { await ownSignIn.onSelect(); });
+        expect(current.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'native' },
+        } });
+
     } finally { await picker.unmount(); }
+    const reopened = await renderScreen(renderPickerContent());
+    try {
+        expect(readOptions(reopened).filter(isNative)).toEqual([expect.objectContaining({ selected: true })]);
+    } finally { await reopened.unmount(); }
 });
 
 

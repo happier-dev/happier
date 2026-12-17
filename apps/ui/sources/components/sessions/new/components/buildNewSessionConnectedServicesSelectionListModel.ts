@@ -113,7 +113,7 @@ export type BuildNewSessionConnectedServicesSelectionListModelParams = Readonly<
     includeNativeAuthOption?: boolean;
     unavailableNativeSignInServiceIds?: readonly string[];
     /** Runs through browses one native model source for the exact selected Agent. */
-    nativeRoute?: Readonly<{ agentTargetKey: string; active: boolean; onBrowse?: () => void }>;
+    nativeRoute?: Readonly<{ agentTargetKey: string; active: boolean; onBrowse?: () => void; onSelect?: () => void }>;
     /** The Team source the Session's applied route runs through; it follows the model selection, so the Session may carry no binding for it. */
     appliedTeamRoute?: Readonly<{ teamId: string; resourceId: string; deliveryMode: TeamCredentialRouteV1 }>;
     /** Exact-binding consumers can prevent stale selections from visually adopting a different default profile. */
@@ -567,6 +567,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
 
     if (params.nativeRoute && params.includeNativeAuthOption !== false) {
         const route = params.nativeRoute;
+        const activateNative = route.onBrowse ?? route.onSelect;
         // A member leaving a shared credential needs their own connection before browsing its models.
         // Keep ordinary Machine-native browsing unchanged; it does not require a Connected Account.
         const connectServiceId = params.supportedServiceIds.find(serviceId => (
@@ -597,10 +598,10 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 icon: params.renderRowIcon({ kind: 'native' }),
                 selected,
                 ...(route.onBrowse ? { rightAccessory: params.renderBrowseMark() } : {}),
-                disabled: (!connectServiceId && !route.onBrowse) || unavailable?.disabled === true,
+                disabled: (!connectServiceId && !activateNative) || unavailable?.disabled === true,
                 onSelect: connectServiceId
                     ? event => params.onOpenSettings(connectServiceId, resolvePressTriggerAnchor(event))
-                    : route.onBrowse,
+                    : activateNative,
             }],
         });
     }
