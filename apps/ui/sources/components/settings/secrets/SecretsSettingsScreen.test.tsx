@@ -630,6 +630,50 @@ describe('Saved Secrets request budget (G1)', () => {
         }
     });
 
+    it('defers one exact Secrets catalog refresh until the retained page is presented again', async () => {
+        const path = '/v1/account/saved-secrets/resources';
+        const { screen: initial, scope, entries } = await mount(false, true, async scope => {
+            harness.answer(scope.serverId, path, { body: { resources: [entry('secret-a'), entry('secret-b')] } });
+        });
+        await initial.unmount();
+        const { SecretsSettingsScreen } = await import('./SecretsSettingsScreen');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const view = (presented: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+                <SecretsSettingsScreen />
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+        const screen = await renderScreen(view(true));
+        const countReads = () => harness.requestsFor(path).filter(request => request.method === 'GET').length;
+        const publishRename = async (name: string, revision: number) => {
+            harness.answer(scope.serverId, path, { body: { resources: [{ ...entries[0], name, revision }, entries[1]] } });
+            await act(async () => publishHomeAccountChange(scope.serverId, ['secret-a'],
+                { source: 'socket', changeKinds: ['savedSecretResource'] }));
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('secret-a'));
+            const initialReads = countReads();
+            await publishRename('Visible rename', 4);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible rename'));
+            const afterVisible = countReads();
+            await screen.update(view(false));
+            await publishRename('Hidden rename', 5);
+            await act(async () => {});
+            const afterHidden = countReads();
+
+            await screen.update(view(true));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Hidden rename'));
+            expect(screen.getTextContent()).toContain('secret-b');
+            expect({
+                visible: afterVisible - initialReads,
+                hidden: afterHidden - afterVisible,
+                onReturn: countReads() - afterHidden,
+            }).toEqual({ visible: 1, hidden: 0, onReturn: 1 });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens and returns to Saved Secrets on a current catalog with no catalog read', async () => {
         let start = 0;
         // Restore the plaintext Account before measuring after the E2EE repair case.

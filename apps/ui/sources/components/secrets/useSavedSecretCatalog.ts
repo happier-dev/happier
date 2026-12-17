@@ -13,6 +13,7 @@ import type { SavedSecret, SavedSecretName } from '@/sync/domains/settings/saved
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { Modal } from '@/modal';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
@@ -154,15 +155,15 @@ function useSavedSecretCatalogSource(
   const accountId = scope?.accountId;
   const includeMaterial = options?.includeMaterial === true;
   const demanded = options?.demanded !== false;
+  const presentation = useLayoutPresentationSignal();
   React.useEffect(() => {
     if (!serverId || !accountId || !catalogEnabled || !demanded) return;
     // The loader owns credential/currentness transitions. Equivalent
     // Settings scope objects must not retire its admitted material read.
-    return observeSavedSecretCatalog(
-      { serverId, accountId },
-      { includeMaterial },
-    );
-  }, [serverId, accountId, catalogEnabled, includeMaterial, demanded]);
+    return followSignal(presentation, presented => {
+      if (presented) return observeSavedSecretCatalog({ serverId, accountId }, { includeMaterial });
+    });
+  }, [serverId, accountId, catalogEnabled, includeMaterial, demanded, presentation]);
 
   return { scope, scopeIsActive, catalogEnabled, serverId, accountId, demanded };
 }
