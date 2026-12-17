@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import {
   canExecuteRequesterWorkspaceOnDaemonForHost,
+  canPreviewInstalledMachineEnvironmentForHost,
   isHostRequesterUnrestrictedOwner,
   resolveHostRequesterAgentPlacementForHost,
   selectHostRequesterExecutionIdentity,
@@ -1442,9 +1443,14 @@ function selectRequesterWorkspacePlacement(
   identity: HostRequesterExecutionIdentity,
   method: string,
   admission: 'machine' | 'owned_session' | 'editable_session' | 'member_folder' | 'owner_only',
+  custodianAccountId: string | null,
   readPolicy: MachineRpcAdmissionBoundary['readAgentIsolation'],
   admittedMachineRole?: SocketRpcMachineAdmissionContextV1['role'],
-): 'owner' | 'daemon' | 'member' | 'unavailable' {
+): 'owner' | 'daemon' | 'member' | 'custodian_only' | 'unavailable' {
+  if (method === RPC_METHODS.PREVIEW_ENV) {
+    return canPreviewInstalledMachineEnvironmentForHost(identity, custodianAccountId)
+      ? 'owner' : 'custodian_only';
+  }
   if (isHostRequesterUnrestrictedOwner(identity)) return 'owner';
   if (identity.kind !== 'isolated' || admission === 'owner_only') return 'unavailable';
   const personOrAccountAutomation = identity.presentPerson === true || identity.accountAutomation === true;
@@ -2017,7 +2023,8 @@ export async function authorizeMachineRpcRequest(
         if (identity.kind === 'unknown') return forbidden('machine_admission');
         const placement = selectRequesterWorkspacePlacement(identity, method, ownedCapture ? 'owned_session'
           : role === 'use' && localRepositoryRead ? session ? 'editable_session' : 'member_folder'
-          : 'owner_only', machine.readAgentIsolation);
+          : 'owner_only', custodianAccountId, machine.readAgentIsolation);
+        if (placement === 'custodian_only') return forbidden('machine_custodian');
         if (placement === 'unavailable') return forbidden('machine_admission');
         if (request.signal?.aborted || (retainedRequester && !await retainedRequester.isCurrent())) return forbidden('request_cancelled');
         authorized = {
@@ -2355,7 +2362,10 @@ export async function authorizeMachineRpcRequest(
         if (request.signal?.aborted) return forbidden('request_cancelled');
         if (installationId !== machine.resolveInstallationId())
           return forbidden('machine_installation');
-        const placement = selectRequesterWorkspacePlacement(identity, rpcMethod, 'machine', machine.readAgentIsolation, context.role);
+        const placement = selectRequesterWorkspacePlacement(
+          identity, rpcMethod, 'machine', physicalCustodianAccountId, machine.readAgentIsolation, context.role,
+        );
+        if (placement === 'custodian_only') return forbidden('machine_custodian');
         if (placement === 'daemon' && identity.kind === 'isolated') {
           // Placement never substitutes for the method's remaining authorization checks.
           authorized = { ok: true, directWorkspaceRequester: identity };

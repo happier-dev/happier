@@ -314,6 +314,16 @@ export function isHostRequesterUnrestrictedOwner(identity: HostRequesterExecutio
         && !identity.separationRequired && identity.accountAutomation === true;
 }
 
+// The installed process environment belongs to its Account. Machine Manage
+// grants host operations separately from access to the custodian's credentials.
+export function canPreviewInstalledMachineEnvironmentForHost(
+    identity: HostRequesterExecutionIdentity,
+    custodianAccountId: string | null | undefined,
+): boolean {
+    return identity.kind !== 'unknown' && identity.requester.accountId === custodianAccountId
+        && isHostRequesterUnrestrictedOwner(identity);
+}
+
 /** Agent folder reads use Agent execution, even when the person can administer
  * the Machine's filesystem. This does not grant person break-glass to an Agent. */
 export function resolveHostRequesterAgentExecutionIdentity(

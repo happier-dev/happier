@@ -1,6 +1,10 @@
 import type { RpcHandlerConfig } from '@/api/rpc/types';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import {
+    canPreviewInstalledMachineEnvironmentForHost, isHostRequesterUnrestrictedOwner,
+    selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
+} from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { createCurrentMachineExecutionOriginContextResolver, type CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
@@ -9,7 +13,7 @@ import type { SessionAttachmentRequester } from '@/rpc/handlers/fileSystem/sessi
 import { SessionTransferRpcMethodV1Schema } from '@happier-dev/protocol/socketRpc';
 
 type SessionRpcAuthorizationRefusal = 'closed' | 'aborted' | 'installation_missing' | 'origin_unavailable'
-    | 'installation_mismatch' | 'machine_mismatch' | 'home_mismatch' | 'currentness_rejected';
+    | 'installation_mismatch' | 'machine_mismatch' | 'home_mismatch' | 'currentness_rejected' | 'machine_custodian';
 type SessionRpcExecutionUnavailableReason = SessionRpcAuthorizationRefusal
     | Extract<HostRequesterExecutionIdentity, { kind: 'unknown' }>['reason']
     | 'unrestricted_owner_required' | 'home_unavailable' | 'home_changed' | 'machine_missing'
@@ -100,8 +104,14 @@ export function createSessionRpcAuthorization(input: Readonly<{
                             localActionContext: request.localActionContext, inheritedLocalActionContext: request.inheritedLocalActionContext,
                             requesterSessionBootstrap: request.requesterSessionBootstrap,
                             verifyMachineAdmissionCurrent: verifyCurrent, signal } });
-                    if (!isHostRequesterUnrestrictedOwner(identity)) return executionUnavailable(identity.kind === 'unknown'
-                        ? identity.reason : 'unrestricted_owner_required');
+                    if (identity.kind === 'unknown') return executionUnavailable(identity.reason);
+                    if (method === RPC_METHODS.PREVIEW_ENV) {
+                        if (!canPreviewInstalledMachineEnvironmentForHost(identity, receipt?.custodianAccountId)) {
+                            return forbidden('machine_custodian');
+                        }
+                    } else if (!isHostRequesterUnrestrictedOwner(identity)) {
+                        return executionUnavailable('unrestricted_owner_required');
+                    }
                     if (!await verifyCurrent()) return executionUnavailable(currentnessRefusal);
                 }
                 verifiedRawOrigin = { machineId: input.localMachineId!, serverIdentityId: home! };

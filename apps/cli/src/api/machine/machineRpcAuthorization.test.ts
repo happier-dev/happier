@@ -33,6 +33,7 @@ import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerBashHandler } from '@/rpc/handlers/bash';
+import { registerPreviewEnvHandler } from '@/rpc/handlers/previewEnv';
 import { registerReadFileHandler } from '@/rpc/handlers/fileSystem/readFileHandler';
 import { createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerPathMutationHandlers } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
@@ -61,6 +62,84 @@ import { createBeforeShutdownDrain } from '@/daemon/lifecycle/createBeforeShutdo
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 
 describe('authorizeMachineRpcRequest', () => {
+  describe('installed environment preview with daemon placement', () => {
+    const ownerAdmission = {
+      actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+      installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const,
+    };
+    const admission: MachineRpcAdmissionBoundary = {
+      machineId: 'machine',
+      resolveInstallationId: () => 'installation',
+      resolveHomeServerIdentityId: async () => 'home',
+      resolveCustodianAccountId: async () => 'owner',
+      verifyMachineAdmission: async () => true,
+      readAgentIsolation: () => ({ enabled: false }),
+    };
+    const sessionActionOrigin = {
+      v: 1 as const,
+      caller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+      sourceTurnId: 'turn',
+      callerPermissionMode: 'default' as const,
+      requestId: 'preview-from-agent',
+    };
+    const request = {
+      method: `machine:${RPC_METHODS.PREVIEW_ENV}`,
+      callerAuthority: 'present_user' as const,
+      params: {
+        keys: ['PROFILE_PREVIEW_TEST_PUBLIC', 'PROFILE_PREVIEW_TEST_SECRET'],
+        sensitiveKeys: ['PROFILE_PREVIEW_TEST_SECRET'],
+        extraEnv: { PROFILE_PREVIEW_TEST_PUBLIC: '${PROFILE_PREVIEW_TEST_SECRET}' },
+      },
+    };
+    const rpc = new RpcHandlerManager({
+      scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: (incoming, source) => authorizeMachineRpcRequest(incoming, admission, source),
+    });
+    registerPreviewEnvHandler(rpc);
+
+    it.each(['present_user', 'account_automation'] as const)(
+      'previews installed environment for the custodian (%s)', async callerAuthority => {
+        vi.stubEnv('PROFILE_PREVIEW_TEST_SECRET', 'synthetic-installed-value');
+        try {
+          const result = await rpc.handleRequest({ ...request, callerAuthority, machineAdmission: ownerAdmission },
+            undefined, 'authenticated_home_socket');
+          expect(result).toMatchObject({
+            values: {
+              PROFILE_PREVIEW_TEST_PUBLIC: { value: 'synthetic-installed-value' },
+              PROFILE_PREVIEW_TEST_SECRET: { isSet: true },
+            },
+          });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
+
+    it.each([
+      { requester: 'Use guest', role: 'use', actorAccountId: 'guest', origin: undefined },
+      { requester: 'Manage guest Person', role: 'manage', actorAccountId: 'guest', origin: undefined },
+      { requester: 'Manage guest automation', role: 'manage', actorAccountId: 'guest', origin: undefined, authority: 'account_automation' },
+      { requester: 'Use guest Agent', role: 'use', actorAccountId: 'guest', origin: sessionActionOrigin },
+      { requester: 'custodian Agent', role: 'manage', actorAccountId: 'owner', origin: sessionActionOrigin },
+    ] as const)('refuses installed environment preview for the $requester', async row => {
+      const { role, actorAccountId, origin } = row;
+      vi.stubEnv('PROFILE_PREVIEW_TEST_SECRET', 'synthetic-installed-value');
+      try {
+        const response = await rpc.handleRequest({
+          ...request,
+          callerAuthority: 'authority' in row ? row.authority : request.callerAuthority,
+          machineAdmission: { ...ownerAdmission, actorAccountId, role },
+          ...(origin ? { sessionActionOrigin: origin } : {}),
+        }, undefined, 'authenticated_home_socket');
+        expect(response).toMatchObject({
+          errorCode: RPC_ERROR_CODES.FORBIDDEN,
+          effectAttempted: false,
+        });
+        expect(response).not.toHaveProperty('values');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
   it('resolves independent local-root host identities together before selecting SCM custody', async () => {
     let custodianReadStarted = false;
     const boundary: MachineRpcAdmissionBoundary = {
@@ -666,7 +745,8 @@ describe('authorizeMachineRpcRequest', () => {
       // Member terminal placement and isolation are decided by the registered
       // terminal owner (rpcHandlers.terminal.test.ts member Use refusals).
       const memberRefusal = method === RPC_METHODS.DAEMON_TERMINAL_ENSURE
-        ? { ok: true } : { ok: false, errorCode: 'agent_isolation_unavailable' };
+        ? { ok: true }
+        : { ok: false, errorCode: method === RPC_METHODS.PREVIEW_ENV ? RPC_ERROR_CODES.FORBIDDEN : 'agent_isolation_unavailable' };
       // A person's local repository read reaches the SCM owner, which runs it whole in their
       // member process; other source control needs Manage (MEMBER-SCM-READ-1114, SEC-FORKC-1115F).
       const memberUse = method === RPC_METHODS.SCM_STATUS_SNAPSHOT || method === RPC_METHODS.SCM_WORKSPACE_WATCH ? { ok: true }
@@ -678,7 +758,7 @@ describe('authorizeMachineRpcRequest', () => {
       // Coordination's D1 ruling admits only the owner's native terminal open;
       // the installed receiver still owns placement and all control custody.
       expect(ownerAgent, method).toMatchObject(method === RPC_METHODS.DAEMON_TERMINAL_ENSURE
-        ? { ok: true } : { ok: false, errorCode: 'agent_isolation_unavailable' });
+        ? { ok: true } : memberRefusal);
       expect(await authorizeMachineRpcRequest({ ...request,
         machineAdmission: { ...machineAdmission, actorAccountId: 'member' }, localActionContext: { actionCaller: caller } }, boundary), method)
         .toMatchObject(memberRefusal);

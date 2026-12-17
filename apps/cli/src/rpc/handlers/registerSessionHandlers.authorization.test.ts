@@ -25,7 +25,10 @@ import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1S
 describe('Session RPC registration authorization coverage', () => {
   it('preserves admitted owner person and Account automation while local cancellation closes the actual Session receiver', async () => {
     await withTempDir('session-owner-receipt-', async directory => {
-      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+      const env = createEnvKeyScope([
+        'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'MI1_SESSION_INSTALLED_SECRET',
+      ]);
+      env.patch({ MI1_SESSION_INSTALLED_SECRET: 'synthetic-installed-value' });
       env.patch({ HAPPIER_HOME_DIR: directory, HAPPIER_ACTIVE_SERVER_ID: 'session-owner-profile' });
       reloadConfiguration();
       const installation = await readOrCreateInstallationIdentity();
@@ -63,20 +66,31 @@ describe('Session RPC registration authorization coverage', () => {
       const client = await api.sessionSyncClient(createPlainSessionFixture({ id: 'session-owner' }), { durableMutationDeliveryInitiallyActive: false });
       const admission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
         installationId: installation.installationId, role: 'manage' as const, encryptionMode: 'plain' as const };
-      const call = (callerAuthority: 'present_user' | 'account_automation') => client.rpcHandlerManager.handleRequest({
-        method: `session-owner:${RPC_METHODS.PREVIEW_ENV}`, callerAuthority, machineAdmission: admission,
-        params: { keys: ['MI1_SESSION_OWNER'], extraEnv: { MI1_SESSION_OWNER: 'owner-operation' } },
-      });
+      const call = (callerAuthority: 'present_user' | 'account_automation', actorAccountId = 'owner') =>
+        client.rpcHandlerManager.handleRequest({
+          method: `session-owner:${RPC_METHODS.PREVIEW_ENV}`, callerAuthority,
+          machineAdmission: { ...admission, actorAccountId },
+          params: {
+            keys: ['MI1_SESSION_OWNER', 'MI1_SESSION_INSTALLED_SECRET'],
+            extraEnv: { MI1_SESSION_OWNER: 'owner-operation' },
+            sensitiveKeys: ['MI1_SESSION_INSTALLED_SECRET'],
+          },
+        }, undefined, 'authenticated_home_socket');
       try {
         for (const authority of ['present_user', 'account_automation'] as const) {
-          expect(await call(authority)).toMatchObject({ values: { MI1_SESSION_OWNER: { value: 'owner-operation' } } });
+          expect(await call(authority)).toMatchObject({
+            values: { MI1_SESSION_OWNER: { value: 'owner-operation' }, MI1_SESSION_INSTALLED_SECRET: { isSet: true } },
+          });
+          const guest = await call(authority, 'guest');
+          expect.soft(guest, authority).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+          expect.soft(guest, authority).not.toHaveProperty('values');
         }
         const readsBeforeAgent = verifications;
         const params = { keys: ['MI1_SESSION_OWNER'], extraEnv: { MI1_SESSION_OWNER: 'owner-operation' } };
         expect(await client.rpcHandlerManager.invokeLocal(RPC_METHODS.PREVIEW_ENV, params, {
           rpcContext: { callerAuthority: 'account_automation', machineAdmission: admission },
           localActionContext: { actionCaller: { kind: 'session', sessionId: 'owner-agent', starterDepth: 0, turnDepth: 0 } },
-        })).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+        })).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
         expect(verifications).toBe(readsBeforeAgent);
         expect(await client.rpcHandlerManager.handleRequest({ method: `session-owner:${RPC_METHODS.BASH}`,
           params: { argv: [process.execPath, '-e', 'process.stdout.write("owner-command")'], cwd: directory },
