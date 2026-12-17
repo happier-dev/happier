@@ -607,12 +607,14 @@ async function finalizeAdmittedCommit({
   scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
-    const finalize = run => {
-      if (dry) return run();
+    const finalize = (head, run) => {
+      // A dry result describes the checked parent. Only a writer needs to catch up with the ref.
+      if (dry) return run(head);
       const requested = performance.now();
       return withPublicationLock({ repo, lane }, () => {
         reportCommitPublicationSegment('lock-acquired', { candidate, waitMs: Math.round(performance.now() - requested) });
-        return run();
+        reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'read current ref' });
+        return run(readHead());
       });
     };
     const waitForRenderDependencies = async () => {
@@ -661,9 +663,7 @@ async function finalizeAdmittedCommit({
       }
       if (prepared.value?.requiresFullPreparation) return prepared.value;
       let indexInterrupted = false;
-      result = await finalize(async () => {
-        reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'read current ref' });
-        const currentHead = readHead();
+      result = await finalize(head, async currentHead => {
         if (currentHead !== head) {
           if (workerFree && prepared.value?.commit) {
             const started = performance.now();

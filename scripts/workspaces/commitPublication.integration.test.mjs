@@ -2521,6 +2521,25 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
 protectedRenderTest('renders outside the ref lock and publishes on the newest parent', false);
 protectedRenderTest('returns its renderer refusal for the newest parent', true);
 
+test('a dry publication reports the rendered candidate on the checked parent when the ref moves', async t => {
+  let moved = false;
+  const { repo, git, base, commit, candidate, ref, dto, expected } = protectedRenderFixture(t, false, () => {
+    if (!moved) {
+      git('update-ref', ref, competing, base);
+      moved = true;
+    }
+    return 67108864;
+  });
+  git('read-tree', base);
+  const competing = commit('packages/protocol/src/actions/specs/competing.ts', 'export type Competing = true;\n');
+
+  const result = await finalizeFrozenCommit({ repo, candidate, ref, dry: true });
+  assert.equal(git('rev-parse', ref), competing);
+  assert.equal(result.head, base);
+  assert.equal(git('rev-parse', result.commit + '^'), base);
+  assert.equal(git('show', result.commit + ':' + dto), expected);
+});
+
 test('a dry publication reports low disk without waiting or moving the ref', async t => {
   const { repo, git, base, candidate, ref } = protectedRenderFixture(t, false, () => 1);
   const { gate } = await finalizeFrozenCommit({ repo, candidate, ref, dry: true });
