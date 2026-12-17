@@ -62,14 +62,21 @@ function usesAuthoredTranslations(repoDir, component, config) {
 // focused test run placed on this machine starts without the shared admission
 // queue (owner ruling 2026-11-16), so its preparation runs the same producers
 // in this process: they reuse current outputs and compile only what changed.
-async function prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets, includeLocaleBundles = true }) {
+async function prepareUiSourceAssets({
+  repoDir, env, signal, focusedTest, pairedUiAssets, includeLocaleBundles = true, uiAssetPreparation,
+}) {
   const uiPackageDir = resolve(repoDir, 'apps/ui');
   const outputDir = resolve(uiPackageDir, '.expo/hstack/source-assets');
   // [module, export, options]: one producer list for both execution forms.
   const steps = [
-    [resolve(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'), 'prepareUiBrowserBundles', { uiPackageDir }],
-    [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets',
-      { uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME), pairedPreparation: pairedUiAssets, includeLocaleBundles }],
+    ...(uiAssetPreparation === 'payload-bundles' ? [] : [
+      [resolve(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'), 'prepareUiBrowserBundles', { uiPackageDir }],
+    ]),
+    [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets', {
+      uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME),
+      pairedPreparation: pairedUiAssets, includeLocaleBundles,
+      includePublicBrowserWorkers: uiAssetPreparation !== 'source-modules',
+    }],
   ].filter(([module]) => existsSync(module));
   if (!steps.length) return;
   if (focusedTest) {
@@ -127,6 +134,7 @@ export async function prepareRemoteValidationWorkspace({
   focusedTest = false,
   pairedUiAssets,
   vitestConfig,
+  uiAssetPreparation,
   defaultBuildMode = validationKind === 'runtime' ? 'source-dev' : 'strict',
   env = process.env,
   signal,
@@ -150,7 +158,8 @@ export async function prepareRemoteValidationWorkspace({
     if (nativeCustody) await prepareCliSourceNativeCustody(repoDir, env, nativeCustody);
     if (componentLoadsUiSource(repoDir, normalizedComponentPath)) {
       const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig);
-      await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets, includeLocaleBundles: !authored });
+      await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
+        includeLocaleBundles: !authored, uiAssetPreparation });
     }
     const rendererPrep = join(componentDir, 'scripts/preparePublicRendererAssets.mjs');
     if (normalizedComponentPath === 'apps/server' && existsSync(rendererPrep)) {
@@ -283,6 +292,7 @@ export async function runRemoteValidationPreparationCli() {
       preparationScope,
       focusedTest: process.argv.includes('--focused-test'),
       vitestConfig: process.argv.slice(2).find(value => value.startsWith('--vitest-config='))?.slice('--vitest-config='.length),
+      uiAssetPreparation: process.argv.slice(2).find(value => value.startsWith('--ui-asset-preparation='))?.slice('--ui-asset-preparation='.length),
       requiredTools: process.argv.slice(2).find(value => value.startsWith('--required-tools='))?.slice('--required-tools='.length) ?? '',
       env,
     });

@@ -1027,6 +1027,13 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
     }
     if (HEAVYWEIGHT_COMPILE_CLASSES.includes(policy.heavyClass)) policy.localCompile = '1';
   }
+  if (facts.component === 'apps/ui' && !facts.managerCwd && !facts.workspace && !facts.binaryContext?.workspace) {
+    const directNode = ['node', 'nodejs'].includes(facts.command) && facts.nativeTest === '1'
+      && facts.nativeTestPaths.length > 0;
+    const directNodeVitest = directVitestFacts(commandArgs, cwd) && facts.resolverOverride === '0'
+      && facts.config === 'vitest.config.ts';
+    if (directNode || directNodeVitest) policy.uiAssetPreparation = 'source-modules';
+  }
   return { policy: { ...policy, component: normalizeCommandPath(facts.component) }, facts, skipCompilerSetup };
 }
 
@@ -1168,6 +1175,7 @@ async function resolveWorkspacePackageScriptPolicy({ packageJson, cwd = process.
     }
   };
   const visiting = visitingScripts ?? new Set();
+  let preparesUiBrowserBundles = false;
   const visit = async (name, packageDir, metadata, forwardedArguments = [], preparingValidation = false) => {
     const scripts = metadata?.scripts ?? {};
     let payloadPolicy;
@@ -1188,6 +1196,10 @@ async function resolveWorkspacePackageScriptPolicy({ packageJson, cwd = process.
         const args = hook === name && index === commands.length - 1 ? [...command, ...forwardedArguments] : command;
         const directPayload = !hasLifecycleHooks && hook === name && commands.length === 1;
         const facts = normalizeCommandArguments(args, packageDir, repoRoot);
+        if (['node', 'nodejs'].includes(facts.command)
+          && facts.entryRepositoryPath === 'apps/ui/scripts/prepareUiBrowserBundles.mjs') {
+          preparesUiBrowserBundles = true;
+        }
         const policy = await resolveComposedCommandPolicy(args, { cwd: packageDir, repoRoot, env, visitingScripts: visiting,
           manifestContext: { packageDir, packageJson: metadata } });
         if (policy.placement === 'primary-only' && !(preparationOnly && policy.generator === '1')) {
@@ -1247,6 +1259,7 @@ async function resolveWorkspacePackageScriptPolicy({ packageJson, cwd = process.
   };
   const payloadPolicy = await visit(scriptName, resolve(cwd), packageJson, scriptArguments, preparingValidation);
   return { placement, commandClass, admissionClass, knownAdmissionClass, placementHeavyClass, selfPublisher: selfPublisher && sawPublisher,
+    preparesUiBrowserBundles,
     requiredTools: [...requiredTools].join(' '), payloadPolicy };
 }
 
@@ -1529,7 +1542,8 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     placementHeavyClass = largestHeavyweightClass(placementHeavyClass, resolved.placementHeavyClass);
     heavyClass = resolved.admissionClass || 'compilation';
   }
-  const result = { ...policy, selfPublisher, heavyClass, requiredTools: [...requiredTools].join(' ') };
+  const result = { ...policy, selfPublisher, heavyClass, requiredTools: [...requiredTools].join(' '),
+    ...(resolved?.preparesUiBrowserBundles ? { uiAssetPreparation: 'payload-bundles' } : {}) };
   if (await shellBatchRunsTests(commandArgs, options)) result.testRunner = '1';
   placementHeavyClass = largestHeavyweightClass(placementHeavyClass,
     await resolveShellPrefixPlacementClass(commandArgs, options), await resolveRemoteValidationPlacementClass(result, {
@@ -2178,6 +2192,7 @@ export function buildRemoteExecCommand(
         `--validation-kind=${preparation.validationKind}`,
         `--preparation-scope=${policy.preparationScope}`, `--repo-dir=${repoDir}`);
       if (policy.requiredTools) preparationArgs.push(`--required-tools=${policy.requiredTools.replaceAll(' ', ',')}`);
+      if (policy.uiAssetPreparation) preparationArgs.push(`--ui-asset-preparation=${policy.uiAssetPreparation}`);
       const setupArgs = [...preparationArgs, `--default-build-mode=${defaultBuildMode}`];
       if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass)) {
         setupArgs.push('--focused-test');

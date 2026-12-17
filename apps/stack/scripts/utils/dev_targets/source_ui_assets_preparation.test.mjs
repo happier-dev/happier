@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
-import { resolveDirectVitestConfig, resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { resolveDirectVitestConfig, resolvePackageCommandPolicy, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 
@@ -54,10 +54,16 @@ test('UI suite preparation publishes usable source assets on cold, warm and miss
     { cwd: ui, repoRoot: fixture.root });
   assert.equal(policy.kind, 'source-test');
   const prepare = () => prepareRemoteValidationWorkspace({ repoDir: fixture.root,
-    componentRelativeDir: policy.component, validationKind: policy.kind });
+    componentRelativeDir: policy.component, validationKind: policy.kind, uiAssetPreparation: policy.uiAssetPreparation });
   const output = join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.locales);
   await prepareRemoteValidationWorkspace({ repoDir: fixture.root, componentRelativeDir: 'apps/cli', validationKind: 'source-test' });
   assert.equal(existsSync(output), false, 'non-UI tests do not publish UI assets');
+  const nodePolicy = resolveRemoteCommandPolicy(['pnpm', 'exec', 'vitest', 'run', 'sources/sessionHost.test.tsx'],
+    { cwd: ui, repoRoot: fixture.root });
+  await prepareRemoteValidationWorkspace({ repoDir: fixture.root, componentRelativeDir: nodePolicy.component,
+    validationKind: nodePolicy.kind, uiAssetPreparation: nodePolicy.uiAssetPreparation });
+  assert.ok(existsSync(output), 'Node tests still import the generated locale map');
+  assert.deepEqual(Object.keys(workerEntries).filter(path => existsSync(join(ui, path))), []);
   await prepare();
   const contents = readFileSync(output, 'utf8');
   const bundle = join(dirname(output), /require\("([^"\n]+)"\)/u.exec(contents)[1]);
@@ -81,6 +87,30 @@ test('UI suite preparation publishes usable source assets on cold, warm and miss
   await prepare();
   const updatedBundle = join(dirname(output), /require\("([^"\n]+)"\)/u.exec(readFileSync(output, 'utf8'))[1]);
   assert.match(readFileSync(updatedBundle, 'utf8'), /salut/);
+});
+
+test('ordinary UI unit preparation leaves browser bundles to the package script', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ui-test-bundle-' });
+  const ui = fixture.path('apps/ui');
+  const bundles = join(ui, 'scripts/prepareUiBrowserBundles.mjs');
+  mkdirSync(dirname(bundles), { recursive: true });
+  for (const file of ['package.json', 'vitest.config.ts']) {
+    cpSync(fileURLToPath(new URL(`../../../../ui/${file}`, import.meta.url)), join(ui, file));
+  }
+  writeFileSync(bundles, `
+    import { appendFileSync } from 'node:fs';
+    import { fileURLToPath } from 'node:url';
+    export function prepareUiBrowserBundles() {
+      appendFileSync(new URL('../bundles-built', import.meta.url), 'once\n');
+    }
+    if (process.argv[1] === fileURLToPath(import.meta.url)) prepareUiBrowserBundles();
+  `.replace("'once\n'", "'once\\n'"));
+  const policy = await resolvePackageCommandPolicy(['pnpm', 'run', 'test:unit:local'],
+    { cwd: ui, repoRoot: fixture.root });
+  await prepareRemoteValidationWorkspace({ repoDir: fixture.root, componentRelativeDir: policy.component,
+    validationKind: policy.kind, uiAssetPreparation: policy.uiAssetPreparation, focusedTest: true });
+  execFileSync(process.execPath, [bundles], { cwd: ui });
+  assert.equal(readFileSync(join(ui, 'bundles-built'), 'utf8'), 'once\n');
 });
 
 test('source sync preserves usable worker-local UI assets while updating their authored inputs', async t => {

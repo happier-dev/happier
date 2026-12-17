@@ -178,6 +178,7 @@ score_load_sample() {
 
 resolve_command_policy() {
   policy_vitestConfig=
+  policy_uiAssetPreparation=
   policy_admissionScript=
   policy_placementHeavyClass=
   if [ "${native_policy_loaded-0}" != 1 ]; then
@@ -549,7 +550,8 @@ run_local_command() {
       "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
       "--required-tools=$policy_requiredTools" "--preparation-scope=$policy_preparationScope" \
       "--repo-dir=$local_preparation_repo" ${local_focused_preparation:+"$local_focused_preparation"} \
-      ${local_vitest_config:+"--vitest-config=$local_vitest_config"} "$@"
+      ${local_vitest_config:+"--vitest-config=$local_vitest_config"} \
+      ${policy_uiAssetPreparation:+"--ui-asset-preparation=$policy_uiAssetPreparation"} "$@"
   fi
   if [ -n "$local_test_lender" ]; then
     set -- node "$script_dir/../scripts/utils/dev_targets/remote_validation_dependency_view.mjs" \
@@ -3029,6 +3031,9 @@ if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
     remote_validation_preparation_options="$remote_validation_preparation_options $(quote_remote "--required-tools=$(printf '%s' "$policy_requiredTools" | tr ' ' ',')")"
   fi
   remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
+  if [ -n "$policy_uiAssetPreparation" ]; then
+    remote_setup_script="${remote_setup_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
+  fi
   # A focused test run's preparation does not queue either (owner ruling 2026-11-16).
   if heavyweight_focused_test_class "$policy_heavyClass"; then
     remote_setup_script="${remote_setup_script%;} --focused-test"

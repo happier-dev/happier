@@ -185,10 +185,19 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
+      const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+      let uiAssetPreparation;
+      if (preparationComponent === 'apps/ui' && component === preparationComponent
+        && groups.length === 1 && existsSync(commandPolicy)) {
+        const { argv, environment } = readExactTreeCommand(groups[0].args);
+        const { resolvePackageCommandPolicy } = await import(pathToFileURL(commandPolicy).href);
+        const policy = await resolvePackageCommandPolicy(argv, { repoRoot: source, cwd, env: { ...env, ...environment } });
+        uiAssetPreparation = policy.uiAssetPreparation;
+      }
       if (validationKind === 'typecheck') {
         // A raw UI compiler still needs the generated TypeScript browser modules.
         const browserBundles = join(source, 'apps/ui/scripts/prepareUiBrowserBundles.mjs');
-        if (prepareUiCompilerBundles && existsSync(browserBundles)) {
+        if (prepareUiCompilerBundles && uiAssetPreparation !== 'payload-bundles' && existsSync(browserBundles)) {
           const { prepareUiBrowserBundles } = await import(pathToFileURL(browserBundles).href);
           await prepareUiBrowserBundles({ uiPackageDir: join(source, 'apps/ui') });
         }
@@ -199,7 +208,6 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
         let preparationScope = admittedPreparationScope ?? requestedPreparationScope;
         if (cli && !tests.length) {
           const { argv, environment } = readExactTreeCommand(command);
-          const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
           if (isDirectVitestCommand(argv, cwd) && existsSync(commandPolicy)) {
             // Inspect the selected tree's installed Vitest and target consumers.
             const { resolvePackageCommandPolicy } = await import(pathToFileURL(commandPolicy).href);
@@ -221,7 +229,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
           ? resolveDirectVitestConfig(readExactTreeCommand(groups[0].args).argv, component) : undefined;
         await prepareRemoteValidationWorkspace({ repoDir: source, componentRelativeDir: preparationComponent,
           validationKind: 'source-test', focusedTest: true, requiredTools, vitestConfig,
-          preparationScope, pairedUiAssets, env, signal });
+          preparationScope, pairedUiAssets, uiAssetPreparation, env, signal });
       }
       try {
         await runTest({ phase: name, expected: Number(expected), cwd, scratch, tests, command, component, groups,
