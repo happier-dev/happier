@@ -4576,26 +4576,37 @@ test('broker restart recovers live kernel slots and closes release them without 
 });
 
 test('a killed holder releases its slot and leaves no slot socket file behind', linux, async t => {
+  let availableMemoryKiB = 100;
   const { root, broker } = await fixture(t, {
-    readProcesses: () => new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB: 41 }]]),
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }),
+    readProcesses: () => new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB: 41, pssKiB: 41 }]]),
   });
   const client = await acquire(root, 60, t);
   const reserved = await client.next();
   assert.equal(reserved.kind, 'reserved');
   // OS boundary: a SIGKILLed holder never closes (or unlinks) its listener.
   const holder = spawn(process.execPath, ['--input-type=module', '-e',
-    'import { createServer } from "node:net"; createServer().listen(process.argv[1], () => process.stdout.write("listening\\n")); setInterval(() => {}, 1 << 30);',
-    reserved.slotAddress], { stdio: ['ignore', 'pipe', 'ignore'] });
-  t.after(() => holder.kill('SIGKILL'));
+    `import { createServer } from 'node:net';
+    createServer(socket => {
+      process.stdin.once('data', () => socket.write('{"kind":"slot-started"}\\n'));
+    }).listen(process.argv[1], () => process.stdout.write('listening\\n'));`,
+    reserved.slotAddress], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const exited = once(holder, 'exit');
+  t.after(async () => { holder.kill('SIGKILL'); await exited; });
   await once(holder.stdout, 'data');
-  client.socket.write(JSON.stringify({ kind: 'ready' }) + '\n');
+  client.socket.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true }) + '\n');
   const admitted = await client.next();
   assert.equal(admitted.kind, 'admitted');
+  // The observer can only fit once the broker samples the started holder.
+  availableMemoryKiB = 25;
+  holder.stdin.end('start');
   const observer = await acquire(root, 1, t, { pid: 999999 });
-  assert.equal((await observer.next()).kind, 'reserved');
+  const observed = await observer.next('reserved');
+  assert.equal(observed.kind, 'reserved');
+  assert.equal(observed.creditedResidentMemoryKiB, 41);
   observer.socket.destroy();
   holder.kill('SIGKILL');
-  await once(holder, 'exit');
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
   while (broker.status().activeCount !== 0) await new Promise(resolve => setImmediate(resolve));
   assert.equal(broker.status().reservedMemoryKiB, 0);
   await assert.rejects(lstat(reserved.slotAddress), { code: 'ENOENT' },
