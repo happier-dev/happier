@@ -62,6 +62,7 @@ import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/mach
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { installMachineActionBootstrapBatchFixture } from '@/testkit/apiMachineTransport';
 
 const {
   createSpawnedSession,
@@ -2411,6 +2412,11 @@ describe('createCliActionDeps hook dispatch', () => {
   });
 
   it('delegates a sourceContext spawn to the canonical creator as a replay-seeded creation', async () => {
+    installMachineActionBootstrapBatchFixture({
+      id: 'machine-exact',
+      operationProtocolCapabilities: machineOperationProtocolCapabilities.capabilities,
+      operationProtocolCapabilitiesRevision: machineOperationProtocolCapabilities.revision,
+    });
     const v2Input = {
       creationKey: SessionCreationKeyV1Schema.parse('configure-from-source'),
       executionTarget: {
@@ -2499,6 +2505,11 @@ describe('createCliActionDeps hook dispatch', () => {
   });
 
   it('rejoins a latest sourceContext attempt without resolving latest a second time', async () => {
+    installMachineActionBootstrapBatchFixture({
+      id: 'machine-exact',
+      operationProtocolCapabilities: machineOperationProtocolCapabilities.capabilities,
+      operationProtocolCapabilitiesRevision: machineOperationProtocolCapabilities.revision,
+    });
     const sourceContext = {
       v: 1 as const,
       kind: 'session_replay' as const,
@@ -2566,6 +2577,11 @@ describe('createCliActionDeps hook dispatch', () => {
   });
 
   it('refuses a shared sourceContext before it creates a child Session', async () => {
+    installMachineActionBootstrapBatchFixture({
+      id: 'machine-exact',
+      operationProtocolCapabilities: machineOperationProtocolCapabilities.capabilities,
+      operationProtocolCapabilitiesRevision: machineOperationProtocolCapabilities.revision,
+    });
     const v2Input = {
       creationKey: SessionCreationKeyV1Schema.parse('shared-source-context'),
       executionTarget: {

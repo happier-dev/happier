@@ -1,10 +1,37 @@
+import axios from 'axios';
 import { vi } from 'vitest';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import {
+    MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+    MachineReadBatchRequestV1Schema,
+    MachineReadBatchResponseV1Schema,
+} from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerConfig } from '@/api/rpc/types';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { createApiSessionSocketStub } from './backends/apiSessionSocketHarness';
+
+/** Publishes one exact Machine through Home's body-free action bootstrap projection. */
+export function installMachineActionBootstrapBatchFixture(machine: Readonly<Pick<MachinePublishedRowV1,
+    'id' | 'operationProtocolCapabilities' | 'operationProtocolCapabilitiesRevision'>>): void {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        const path = new URL(String(url)).pathname;
+        if (path !== '/v1/machines/read-batch' || config?.headers?.Accept !== MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1) {
+            throw new Error(`Unexpected Machine action bootstrap POST ${path}`);
+        }
+        const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
+        return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: [...new Set(machineIds)].map(machineId =>
+            machineId === machine.id ? { machineId, status: 'found', machine: {
+                ...machine, managedMachineRef: null, metadata: null, metadataVersion: 1,
+                daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
+                storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            } } : { machineId, status: 'not_found' },
+        ) }) };
+    });
+}
 
 /** Installed local Machine RPC boundary beside an in-process Session transport. */
 export function createLocalMachineActionTransportFixture(machineId: string): MachineActionDirectTargetTransport {
