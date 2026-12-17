@@ -1,7 +1,13 @@
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { createUnreadTerminalArtifactsCleanup, writeTerminalLaunchSpec, type TerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
+import {
+  createNativeSpawnReceiptReader,
+  createUnreadTerminalArtifactsCleanup,
+  removeNativeSpawnResult,
+  writeTerminalLaunchSpec,
+  type TerminalSpawn,
+} from '@/terminal/runtime/terminalLaunchSpec';
 
 import type { CommandInvocation } from '@happier-dev/cli-common/process';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
@@ -112,6 +118,7 @@ type ClaudeUnifiedTerminalSpawnDeps = Readonly<{
 
 type ClaudeUnifiedTerminalSpawnInput<Mode extends EnhancedMode = EnhancedMode> = Readonly<{
   path: string;
+  reportNativeSpawn?: boolean;
   happySessionId?: string | null | undefined;
   first: Readonly<{ message: string; mode: Mode }>;
   claudeArgs?: readonly string[] | undefined;
@@ -493,16 +500,16 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       ...(materializedMcpConfig.cleanupPaths.length > 0
         ? { cleanupPaths: materializedMcpConfig.cleanupPaths }
         : {}),
-      ...(happySessionId.length > 0
+      ...(happySessionId.length > 0 || input.reportNativeSpawn
         ? {
             diagnostics: {
-              sessionId: happySessionId,
+              ...(happySessionId.length > 0 ? { sessionId: happySessionId } : {}),
               logsDir: join(configuration.logsDir, 'terminal-runner'),
               sessionExitDir: join(configuration.logsDir, 'session-exit'),
             },
           }
         : {}),
-    });
+    }, input.reportNativeSpawn ? { reportNativeSpawn: true } : undefined);
 
     return {
       spawnArgv: [nodeExecutable, deps.terminalLaunchSpecRunnerPath, specPath],
@@ -516,9 +523,17 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
         ...splitEnv.passthroughEnv,
       },
       launchSpecPath: specPath,
+      ...(input.reportNativeSpawn ? { awaitNativeSpawnReceipt: createNativeSpawnReceiptReader(specPath) } : {}),
       cleanupUnreadArtifacts: createUnreadTerminalArtifactsCleanup({
         launchSpecPath: specPath,
-        cleanup: materializedMcpConfig.cleanup,
+        cleanup: async () => {
+          const results = await Promise.allSettled([
+            materializedMcpConfig.cleanup(),
+            ...(input.reportNativeSpawn ? [removeNativeSpawnResult(specPath)] : []),
+          ]);
+          const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+          if (failures.length > 0) throw new AggregateError(failures, 'Claude terminal launch cleanup failed');
+        },
       }),
     };
   } catch (error) {

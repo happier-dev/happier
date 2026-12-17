@@ -231,7 +231,7 @@ describe('createPythonPtyRelayProvider', () => {
         stdio: 'pipe',
       },
     );
-    expect(fakeChild.stdin.write).toHaveBeenCalledWith('hello');
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith('["write","aGVsbG8="]\n');
     expect(onData).toHaveBeenNthCalledWith(1, 'out');
     expect(onData).toHaveBeenNthCalledWith(2, 'err');
     expect(onData).toHaveBeenNthCalledWith(3, 'tail');

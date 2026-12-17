@@ -91,7 +91,7 @@ async function resolveInheritedTerminalRuntime(
   startedBy: StartedByArg,
 ): Promise<TerminalRuntimeFlags | null> {
   const herdr = await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env });
-  return startedBy.present && startedBy.value === null
+  return (startedBy.present && startedBy.value === null) || !process.stdin.isTTY || !process.stdout.isTTY
     ? herdr
     : await resolveInheritedHerdrCoreRuntime({ terminalRuntime: herdr, env: process.env, startedBy: startedBy.value });
 }

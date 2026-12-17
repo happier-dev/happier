@@ -1,5 +1,5 @@
 import { configuration } from '@/configuration';
-import { adoptedHerdrCoreSessionName } from '@/integrations/herdrCore/adapter';
+import { adoptedHerdrCoreSessionName } from '@/integrations/herdrCore/sessionIdentity';
 import { createHerdrCoreClient } from '@/integrations/herdrCore/client';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
@@ -11,7 +11,7 @@ import type { TerminalRuntimeFlags } from './terminalRuntimeFlags';
  * Adopt the herdr-core (`hc`) terminal a terminal-started session runs in, as Herdr panes are adopted.
  * herdr-core puts `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal's environment, and
  * programs it did not start (tmux panes, nested sessions) can inherit them. So the terminal is adopted
- * only when the core still runs it, and its program is an ancestor with the same controlling TTY.
+ * only when the runner is the foreground job in the Core program's controlling terminal.
  */
 export async function resolveInheritedHerdrCoreRuntime(params: Readonly<{
   terminalRuntime: TerminalRuntimeFlags | null;

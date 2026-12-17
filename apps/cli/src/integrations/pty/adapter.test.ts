@@ -93,10 +93,9 @@ it('relays the current terminal and app controls through the same private PTY', 
   const adapter = createPtyTerminalHostAdapter({ ptyProvider: provider });
   const handle = await adapter.createOrAttachHost({ sessionName: 'private', workingDirectory: '/work',
     spawnArgv: ['provider'], spawnEnv: {}, isolatedEnv: true });
-  expect(adapter).toHaveProperty('attachForeground', expect.any(Function));
-  const view: Disposable = Reflect.apply(Reflect.get(adapter, 'attachForeground'), adapter, [
-    handle, { input, output, processGroup: process.pid },
-  ]);
+  const suspend = vi.fn();
+  const isForeground = vi.fn(async () => true);
+  const view = adapter.attachForeground(handle, { input, output, job: { isForeground, suspend } });
   try {
     input.emit('data', Buffer.from('local input'));
     await adapter.createControlPort(handle)!.sendSpecialKey('Escape');
@@ -109,11 +108,28 @@ it('relays the current terminal and app controls through the same private PTY', 
       status: 'captured', capture: { text: expect.stringContaining('Claude output') },
     });
 
+    processes[0]?.emitData('\u001b[?1049h\u001b[?1006h\u001b[?25l');
+    input.emit('data', Buffer.from([0x1a]));
+    expect(suspend).toHaveBeenCalledOnce();
+    expect(input.setRawMode).toHaveBeenLastCalledWith(false);
+    expect(output.write).toHaveBeenLastCalledWith('\u001b[?1049l\u001b[?1006l\u001b[?25h\u001b[0m');
+    const writesAtSuspension = output.write.mock.calls.length;
+    processes[0]?.emitData('private background output');
+    input.emit('data', Buffer.from('shell input'));
+    expect(output.write).toHaveBeenCalledTimes(writesAtSuspension);
+    expect(processes[0]?.writes).toEqual(['local input', '\u001b']);
+    process.emit('SIGCONT', 'SIGCONT');
+    await vi.waitFor(() => expect(output.write).toHaveBeenLastCalledWith('\u001b[?1049h\u001b[?1006h\u001b[?25l'));
+    const utf8 = Buffer.from('é');
+    input.emit('data', utf8.subarray(0, 1));
+    input.emit('data', utf8.subarray(1));
+    expect(processes[0]?.writes).toEqual(['local input', '\u001b', 'é']);
+
     await adapter.dispose(handle);
     const writesAtExit = output.write.mock.calls.length;
     input.emit('data', Buffer.from('shell input'));
     processes[0]?.emitData('late output');
-    expect(processes[0]?.writes).toEqual(['local input', '\u001b']);
+    expect(processes[0]?.writes).toEqual(['local input', '\u001b', 'é']);
     expect(output.write).toHaveBeenCalledTimes(writesAtExit);
     expect(input.setRawMode).toHaveBeenLastCalledWith(false);
   } finally {

@@ -7,23 +7,25 @@ import psList from 'ps-list';
 export type ProcessAncestry = Readonly<{
   descendsFrom(pid: number, ancestor: number): boolean;
   processGroupInAncestorTerminal(pid: number, ancestor: number): number | null;
+  isForegroundProcessGroup(pid: number, group: number): boolean;
 }>;
 
 type ProcessTopology = Readonly<{
   pid: number;
   ppid: number;
   group?: number;
+  foregroundGroup?: number;
   tty?: string;
 }>;
 
 async function readPosixProcessTopology(): Promise<readonly ProcessTopology[]> {
   // Only process topology is needed. Reading full command lines can exceed the
   // process listing buffer and needlessly collects other processes' arguments.
-  const { stdout } = await promisify(execFile)('ps', ['-ax', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tty=']);
+  const { stdout } = await promisify(execFile)('ps', ['-ax', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tpgid=', '-o', 'tty=']);
   return stdout.trim().split('\n').flatMap((line) => {
-    const [pid, ppid, group, tty] = line.trim().split(/\s+/);
+    const [pid, ppid, group, foregroundGroup, tty] = line.trim().split(/\s+/);
     if (!pid || !ppid) return [];
-    return [{ pid: Number(pid), ppid: Number(ppid), group: Number(group), tty }];
+    return [{ pid: Number(pid), ppid: Number(ppid), group: Number(group), foregroundGroup: Number(foregroundGroup), tty }];
   });
 }
 
@@ -41,11 +43,19 @@ export async function readProcessAncestry(): Promise<ProcessAncestry> {
   };
   return {
     descendsFrom,
+    isForegroundProcessGroup(pid, group) {
+      const current = byPid.get(pid);
+      return group > 0 && current?.group === group && current.foregroundGroup === group;
+    },
     processGroupInAncestorTerminal(pid, ancestor) {
       const current = byPid.get(pid);
-      if (!current?.tty || /^[?-]+$/.test(current.tty) || current.tty !== byPid.get(ancestor)?.tty) return null;
+      const root = byPid.get(ancestor);
+      if (!current?.tty || /^[?-]+$/.test(current.tty) || current.tty !== root?.tty) return null;
       const { group } = current;
-      return group && Number.isSafeInteger(group) && group > 0 && descendsFrom(pid, ancestor) ? group : null;
+      if (!group || !Number.isSafeInteger(group) || group < 1 || group !== current.foregroundGroup) return null;
+      // When launched from a shell, suspend/resume applies only to the runner's own job.
+      if (pid !== ancestor && group === root.group) return null;
+      return descendsFrom(pid, ancestor) ? group : null;
     },
   };
 }

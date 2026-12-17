@@ -4,7 +4,11 @@ export type VirtualTerminalScreen = Readonly<{
   write(data: string): void;
   capture(): Readonly<{ text: string; cursor: Readonly<{ x: number; y: number }> }>;
   resize(cols: number, rows: number): void;
+  displayModes(): ReadonlyMap<string, boolean>;
 }>;
+
+// These DEC private modes change the local viewer's input or visible shell state.
+const VIEWER_MODES = new Set(['1', '25', '1000', '1002', '1003', '1004', '1005', '1006', '1015', '1047', '1049', '2004']);
 
 type ParserState =
   | { kind: 'normal' }
@@ -48,6 +52,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   let cursorCol = 0;
   let state: ParserState = { kind: 'normal' };
   let savedCursor: { row: number; col: number } | null = null;
+  const displayModes = new Map<string, boolean>();
   // Main screen kept while the alternate screen (1047/1049) is active; Claude's
   // fullscreen renderer enters it at startup and leaves it on exit.
   let mainScreen: { lines: string[][]; cursorRow: number; cursorCol: number } | null = null;
@@ -209,8 +214,12 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         break;
       case 'h':
       case 'l':
-        if (parsed.privateMarker.includes('?') && parsed.params.some((param) => param === '1049' || param === '1047')) {
-          setAlternateScreen(parsed.final === 'h');
+        if (parsed.privateMarker.includes('?')) {
+          const enabled = parsed.final === 'h';
+          for (const mode of parsed.params) {
+            if (VIEWER_MODES.has(mode)) displayModes.set(mode, enabled);
+            if (mode === '1049' || mode === '1047') setAlternateScreen(enabled);
+          }
         }
         break;
     }
@@ -259,6 +268,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
           } else if (char === ']') {
             state = { kind: 'osc', buffer: '', sawEscape: false };
           } else if (char === 'c') {
+            displayModes.clear();
             mainScreen = null;
             savedCursor = null;
             clearAll();
@@ -305,6 +315,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         cursor: { x: cursorCol, y: cursorRow },
       };
     },
+    displayModes: () => displayModes,
     resize(nextCols: number, nextRows: number): void {
       const safeCols = Math.max(2, Math.trunc(nextCols));
       const safeRows = Math.max(2, Math.trunc(nextRows));

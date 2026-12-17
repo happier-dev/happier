@@ -1,4 +1,4 @@
-import { isPidAliveBySignal } from '@/daemon/processRunState';
+import { isPidAliveBySignal, readProcessRunState } from '@/daemon/processRunState';
 import type { Metadata } from '@/api/types';
 import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
 import { evaluateTerminalHostLivenessForRecovery } from '@/integrations/terminalHost/livenessPolicy';
@@ -8,6 +8,7 @@ import { resolveZellijSocketDir } from '@/integrations/zellij/socketDir';
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol';
+import { terminalMetadataMatchesHostHandle, type TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 
 function readNonEmptyString(value: unknown): string | null {
@@ -16,32 +17,49 @@ function readNonEmptyString(value: unknown): string | null {
   return normalized ? normalized : null;
 }
 
-export async function recoverStrandedTerminalControlServiceability(params: Readonly<{
+type LocalSessionIdentity = Readonly<{
   credentials: Credentials;
   currentMachineId: string;
-  happyHomeDir: string;
   sessionId: string;
+  fetchSession?: (input: Readonly<{ token: string; sessionId: string }>) => Promise<RawSessionRecord | null>;
+}>;
+
+async function readLocalSessionMetadata(params: LocalSessionIdentity): Promise<Record<string, unknown> | null> {
+  const currentMachineId = params.currentMachineId.trim();
+  if (!currentMachineId) return null;
+  const fetchSession = params.fetchSession ?? fetchSessionByIdCompat;
+  const rawSession = await fetchSession({ token: params.credentials.token, sessionId: params.sessionId });
+  if (!rawSession) return null;
+  const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession });
+  return metadata && readNonEmptyString(metadata.machineId) === currentMachineId ? metadata : null;
+}
+
+export async function proveStrandedBorrowedRunnerExit(params: LocalSessionIdentity & Readonly<{
+  attachmentInfo: Extract<TerminalAttachmentInfo, { version: 3 }>;
+}>): Promise<boolean> {
+  const metadata = await readLocalSessionMetadata(params);
+  if (!metadata) return false;
+  const terminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
+  if (!terminal.success || terminal.data.controlServiceabilityV1?.attachmentId !== params.attachmentInfo.attachmentId
+    || !terminalMetadataMatchesHostHandle(terminal.data, params.attachmentInfo.handle)) return false;
+  const pid = metadata.hostPid;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1) return false;
+  const state = await readProcessRunState(pid);
+  return state === 'dead' || state === 'zombie';
+}
+
+export async function recoverStrandedTerminalControlServiceability(params: LocalSessionIdentity & Readonly<{
+  happyHomeDir: string;
   expectedAttachmentId?: string;
   loadTerminalHostAdapters: () => Promise<TerminalHostRegistry>;
-  fetchSession?: (input: Readonly<{ token: string; sessionId: string }>) => Promise<RawSessionRecord | null>;
   retireExactTerminalControlServiceability: (input: Readonly<{
     sessionId: string;
     attachmentId: string;
     terminalMode: NonNullable<Metadata['terminal']>['mode'];
   }>) => Promise<'retired' | 'superseded'>;
 }>): Promise<StopSessionResult | null> {
-  const currentMachineId = params.currentMachineId.trim();
-  if (!currentMachineId) return null;
-
-  const fetchSession = params.fetchSession ?? fetchSessionByIdCompat;
-  const rawSession = await fetchSession({
-    token: params.credentials.token,
-    sessionId: params.sessionId,
-  });
-  if (!rawSession) return null;
-
-  const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession });
-  if (!metadata || readNonEmptyString(metadata.machineId) !== currentMachineId) return null;
+  const metadata = await readLocalSessionMetadata(params);
+  if (!metadata) return null;
 
   const parsedTerminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
   // createSessionMetadata omits terminal when no terminal runtime was requested.

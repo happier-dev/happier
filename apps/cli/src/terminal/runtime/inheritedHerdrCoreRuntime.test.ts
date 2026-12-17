@@ -22,9 +22,9 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 const processGroup = process.pid;
 
-function observeControllingTerminal(tty: string, runnerGroup = processGroup) {
+function observeControllingTerminal(tty: string, runnerGroup = processGroup, foregroundGroup = runnerGroup) {
   observeTerminalProcesses.mockResolvedValue({
-    stdout: `${process.ppid} 1 ${process.ppid} pts/3\n${process.pid} ${process.ppid} ${runnerGroup} ${tty}\n`, stderr: '',
+    stdout: `${process.ppid} 1 ${process.ppid} ${foregroundGroup} pts/3\n${process.pid} ${process.ppid} ${runnerGroup} ${foregroundGroup} ${tty}\n`, stderr: '',
   });
 }
 
@@ -72,6 +72,24 @@ describe.skipIf(process.platform === 'win32')('resolveInheritedHerdrCoreRuntime'
     await withHerdrCoreApi(async (api) => {
       api.addTerminal({ address: 't7', pid: process.ppid, argv: ['bash', '-l'] });
       observeControllingTerminal('pts/3', process.ppid);
+
+      await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) })).resolves.toBeNull();
+    });
+  });
+
+  it('adopts a directly launched foreground runner as the terminal root', async () => {
+    await withHerdrCoreApi(async (api) => {
+      api.addTerminal({ address: 't7', pid: process.pid, argv: ['happier', 'claude'] });
+
+      await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) }))
+        .resolves.toMatchObject({ mode: 'herdr_core', herdrCore: { terminalId: 't7' } });
+    });
+  });
+
+  it('leaves a background runner detached from the controlling terminal', async () => {
+    await withHerdrCoreApi(async (api) => {
+      api.addTerminal({ address: 't7', pid: process.ppid, argv: ['bash', '-l'] });
+      observeControllingTerminal('pts/3', processGroup, process.ppid);
 
       await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) })).resolves.toBeNull();
     });

@@ -146,13 +146,15 @@ import { buildLegacyTerminalAttachmentHostHandle } from '@/terminal/attachment/l
 import {
   evaluateTerminalHostLivenessForRecovery,
   isTerminalHostConfirmedDeadForRelaunch,
-  type TerminalHostConfirmedDeadProbeResult,
 } from '@/integrations/terminalHost/livenessPolicy';
 import { TerminalHostCreationError, TerminalHostStartupError, resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
 import { createDefaultTerminalHostRegistry, usesDefaultTerminalHostDiscovery } from '@/integrations/terminalHost/defaultRegistry';
 import { resolveTerminalHost } from '@/integrations/terminalHost/resolveTerminalHost';
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { createPtyTerminalHostAdapter } from '@/integrations/pty';
+import { HERDR_CORE_TERMINAL_ENV_KEYS, parseAdoptedSessionName } from '@/integrations/herdrCore/sessionIdentity';
+import { launchForegroundPtyProcess } from '@/terminal/runtime/launchForegroundPtyProcess';
+import { readTerminalClientProcessState } from '@/terminal/runtime/terminalClientCustody';
 import { createWindowsTerminalZellijForegroundClientLauncher } from '@/integrations/zellij/windowsForegroundClient';
 import { configuration } from '@/configuration';
 import {
@@ -162,6 +164,7 @@ import {
 import {
   launchOwnedTerminalProcess,
   type OwnedTerminalProcess,
+  type OwnedTerminalProcessIdentity,
 } from '@/terminal/runtime/ownedTerminalProcess';
 import { resolveZellijWindowsGuard } from '@/integrations/zellij/zellijWindowsGuards';
 import { resolveZellijRuntimeBinary } from '@/integrations/zellij/runtimeBinary';
@@ -296,6 +299,7 @@ export type ClaudeUnifiedTerminalSessionOptions<Mode extends EnhancedMode = Enha
     systemPromptText?: string | null | undefined;
     statuslineForwarder?: Readonly<{ port: number; secret: string }> | undefined;
     terminalEnvKeys?: readonly string[] | undefined;
+    reportNativeSpawn?: boolean;
   }>) => Promise<ClaudeUnifiedTerminalSpawn>) | undefined;
   readTerminalHostAttachmentInfo?: typeof readTerminalAttachmentInfo | undefined;
   createSessionName?: (() => string) | undefined;
@@ -499,6 +503,7 @@ export type ClaudeUnifiedTerminalSessionOptions<Mode extends EnhancedMode = Enha
     handle: TerminalHostHandle;
     lifecycle: 'owned' | 'borrowed';
     terminal: NonNullable<Metadata['terminal']>;
+    nativeClientProcess?: OwnedTerminalProcessIdentity;
   }>) => void | Promise<void>) | undefined;
   removeTerminalHostAttachmentInfo?: ((params: Readonly<{
     sessionId: string;
@@ -718,6 +723,7 @@ async function buildDefaultSpawn(params: Readonly<{
   systemPromptText?: string | null | undefined;
   statuslineForwarder?: Readonly<{ port: number; secret: string }> | undefined;
   terminalEnvKeys?: readonly string[] | undefined;
+  reportNativeSpawn?: boolean;
 }>): Promise<ClaudeUnifiedTerminalSpawn> {
   return buildClaudeUnifiedTerminalSpawn(params);
 }
@@ -894,6 +900,7 @@ async function persistTerminalHostAttachmentInfoIfAvailable(params: Readonly<{
   sessionId: string | null | undefined;
   handle: TerminalHostHandle;
   lifecycle: 'owned' | 'borrowed';
+  nativeClientProcess?: OwnedTerminalProcessIdentity;
   persist: NonNullable<ClaudeUnifiedTerminalSessionOptions['persistTerminalHostAttachmentInfo']>;
 }>): Promise<NonNullable<Metadata['terminal']> | null> {
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
@@ -903,7 +910,8 @@ async function persistTerminalHostAttachmentInfoIfAvailable(params: Readonly<{
   const attachmentId = params.handle.attachmentId;
   if (!terminal || !attachmentId) return null;
 
-  await params.persist({ sessionId, attachmentId, handle: params.handle, lifecycle: params.lifecycle, terminal });
+  await params.persist({ sessionId, attachmentId, handle: params.handle, lifecycle: params.lifecycle, terminal,
+    ...(params.nativeClientProcess ? { nativeClientProcess: params.nativeClientProcess } : {}) });
   return terminal;
 }
 
@@ -913,6 +921,7 @@ async function persistDefaultTerminalHostAttachmentInfo(params: Readonly<{
   handle: TerminalHostHandle;
   lifecycle: 'owned' | 'borrowed';
   terminal: NonNullable<Metadata['terminal']>;
+  nativeClientProcess?: OwnedTerminalProcessIdentity;
 }>): Promise<void> {
   await writeTerminalAttachmentInfo({
     happyHomeDir: configuration.happyHomeDir,
@@ -1098,7 +1107,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
   const discardExistingTerminalHost = async (
     existing: ExistingTerminalHostAttachment,
     reason: string,
-    proof: TerminalHostConfirmedDeadProbeResult,
+    probeCount: number,
   ): Promise<void> => {
     const sessionId = typeof opts.happySessionId === 'string' ? opts.happySessionId.trim() : '';
     if (!sessionId) {
@@ -1106,7 +1115,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         hostKind: existing.handle.kind,
         reason: 'recovery_probe_inconclusive',
         message: 'Terminal attachment has no bound Happier session identity; retaining it for manual recovery',
-        diagnostics: { reason, sessionName: existing.handle.sessionName, probeCount: proof.probeCount },
+        diagnostics: { reason, sessionName: existing.handle.sessionName, probeCount },
       });
     }
     const disposition = await executeConfirmedDeadTerminalAttachmentRetirement({
@@ -1141,7 +1150,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         hostKind: existing.handle.kind,
         reason: 'startup_action_failed',
         message: 'Failed to retire the confirmed-dead terminal attachment; retaining it for retry',
-        diagnostics: { reason, sessionName: existing.handle.sessionName, probeCount: proof.probeCount },
+        diagnostics: { reason, sessionName: existing.handle.sessionName, probeCount },
       });
     }
     if (existing.attachmentId) {
@@ -1166,10 +1175,22 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       }
     }
   };
+  if (existingTerminalHost?.handle.kind === 'herdr_core' && parseAdoptedSessionName(existingTerminalHost.handle.sessionName)) {
+    const savedClient = existingTerminalHost.attachmentInfo.version === 3 ? existingTerminalHost.attachmentInfo.nativeClientProcess : undefined;
+    if (!savedClient || await readTerminalClientProcessState(savedClient) !== 'dead') {
+      throw new TerminalHostStartupError({
+        hostKind: 'herdr_core',
+        reason: 'recovery_probe_inconclusive',
+        message: 'The saved private terminal client has no confirmed exit; retaining its attachment',
+      });
+    }
+    await discardExistingTerminalHost(existingTerminalHost, 'saved_client_confirmed_dead', 1);
+    existingTerminalHost = null;
+  }
   if (existingTerminalHost) {
     const liveness = await evaluateTerminalHostLivenessForRecovery(hostResolution.adapter, existingTerminalHost.handle);
     if (isTerminalHostConfirmedDeadForRelaunch(liveness)) {
-      await discardExistingTerminalHost(existingTerminalHost, 'saved_host_confirmed_dead', liveness);
+      await discardExistingTerminalHost(existingTerminalHost, 'saved_host_confirmed_dead', liveness.probeCount);
       existingTerminalHost = null;
     } else if (liveness.status === 'inconclusive') {
       throw new TerminalHostStartupError({
@@ -1186,8 +1207,9 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
   let spawn: ClaudeUnifiedTerminalSpawn | null = null;
   let spawnArtifactsHandedOff = false;
   let spawnEnvForRuntimeControl: Readonly<Record<string, string>> | null = null;
+  let nativeClientProcess: OwnedTerminalProcessIdentity | undefined;
   const readProviderInvocation = () => spawn?.providerInvocation;
-  const ensureSpawn = async (): Promise<ClaudeUnifiedTerminalSpawn> => {
+  const ensureSpawn = async (reportNativeSpawn = false): Promise<ClaudeUnifiedTerminalSpawn> => {
     if (spawn) return spawn;
     spawn = await (opts.buildSpawn ?? buildDefaultSpawn)({
       first: startupInput,
@@ -1200,6 +1222,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       systemPromptText: opts.systemPromptText,
       statuslineForwarder: opts.statuslineForwarder,
       terminalEnvKeys: hostResolution.status === 'resolved' ? hostResolution.adapter.providerTerminalEnvKeys : undefined,
+      ...(reportNativeSpawn ? { reportNativeSpawn } : {}),
     });
     spawnEnvForRuntimeControl = spawn.spawnEnv;
     return spawn;
@@ -1377,17 +1400,38 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
           diagnostics: { resolvedHostKind: hostResolution.adapter.kind },
         });
       }
-      const launchSpawn = await ensureSpawn();
-      ensureHookSubscription();
-      explicitResumeIdentityRequired = expectedProviderResumeSessionId !== null;
-      await notifyProviderLaunchStarting();
       handle = currentTerminalHost.handle.attachmentId
         ? currentTerminalHost.handle
         : { ...currentTerminalHost.handle, attachmentId: createTerminalAttachmentId() };
-      currentTerminalProcess = await (opts.launchCurrentTerminalProcess ?? launchOwnedTerminalProcess)({
-        spawn: launchSpawn,
-        cwd: opts.path,
-      });
+      const borrowedCore = currentTerminalHost.lifecycle === 'borrowed' && handle.kind === 'herdr_core';
+      const placement = borrowedCore ? parseAdoptedSessionName(handle.sessionName) : null;
+      if (borrowedCore && !placement) {
+        throw new TerminalHostStartupError({ hostKind: 'herdr_core', reason: 'startup_action_failed',
+          message: 'The current Core terminal has no verified foreground process identity' });
+      }
+      const launchSpawn = await ensureSpawn(placement !== null);
+      ensureHookSubscription();
+      explicitResumeIdentityRequired = expectedProviderResumeSessionId !== null;
+      await notifyProviderLaunchStarting();
+      if (placement) {
+        const adapter = createPtyTerminalHostAdapter({ presentation: handle,
+          providerTerminalEnvKeys: HERDR_CORE_TERMINAL_ENV_KEYS,
+          promptSubmitVerification: createClaudePromptSubmitVerificationPolicy() });
+        const pty = await launchForegroundPtyProcess({ adapter, handle, spawn: launchSpawn, cwd: opts.path,
+          terminalRootPid: placement.pid,
+          processGroup: placement.processGroup,
+          deadline: Date.now() + configuration.claudeUnifiedTerminalStartupReadinessTimeoutMs,
+          signal: terminalSubmissionSignal,
+        });
+        hostResolution = { ...hostResolution, adapter };
+        currentTerminalProcess = pty;
+        nativeClientProcess = pty.nativeClientProcess;
+      } else {
+        currentTerminalProcess = await (opts.launchCurrentTerminalProcess ?? launchOwnedTerminalProcess)({
+          spawn: launchSpawn,
+          cwd: opts.path,
+        });
+      }
       terminalHostLifecycle = currentTerminalHost.lifecycle;
       spawnArtifactsHandedOff = true;
       const ownedProcess = currentTerminalProcess;
@@ -1415,7 +1459,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         if (!isTerminalHostConfirmedDeadForRelaunch(liveness)) {
           throw error;
         }
-        await discardExistingTerminalHost(existingTerminalHost, 'adopt_failed_host_confirmed_dead', liveness);
+        await discardExistingTerminalHost(existingTerminalHost, 'adopt_failed_host_confirmed_dead', liveness.probeCount);
         const fallbackSpawn = await ensureSpawn();
         ensureHookSubscription();
         explicitResumeIdentityRequired = expectedProviderResumeSessionId !== null;
@@ -1457,9 +1501,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
     }
   } catch (error) {
     const launchFailure = resolveTerminalHostLaunchFailure(error);
-    if (launchFailure && launchFailure.launchDisposition !== 'unconfirmed') {
-      spawnArtifactsHandedOff = false;
-    }
+    if (launchFailure) spawnArtifactsHandedOff = launchFailure.launchDisposition === 'unconfirmed';
     removeProcessSignalCleanup?.();
     removeProcessSignalCleanup = null;
     disposeReplayableHookSubscription(hookSubscription);
@@ -1622,6 +1664,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       sessionId: opts.happySessionId,
       handle: activeHandle,
       lifecycle: terminalHostLifecycle,
+      ...(nativeClientProcess ? { nativeClientProcess } : {}),
       persist: opts.persistTerminalHostAttachmentInfo ?? persistDefaultTerminalHostAttachmentInfo,
     });
     if (terminalAttachment) {

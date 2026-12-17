@@ -24,10 +24,16 @@ import {
   resolveTerminalHostLaunchFailure,
 } from '@/integrations/terminalHost/errors';
 import { createTerminalHostLaunchSpec } from '@/integrations/terminalHost/launchSpec';
-import { isTerminalLaunchSpecRunnerArgv } from '@/terminal/runtime/terminalLaunchSpec';
 import { logger } from '@/ui/logger';
 
 import { createHerdrCoreClient, HerdrCoreApiError, type HerdrCoreClient, type HerdrCoreTerminal } from './client';
+import {
+  HAPPIER_SESSION_LABEL,
+  HERDR_CORE_TERMINAL_ENV_KEYS,
+  launchedSessionTerminal,
+  parseAdoptedSessionName,
+  runsManagedSession,
+} from './sessionIdentity';
 
 /** herdr-core's own key names (`hc keys`), encoded by the core for the program's keyboard modes. */
 const SPECIAL_KEYS: Readonly<Record<TerminalSpecialKey, string>> = {
@@ -46,12 +52,6 @@ const SPECIAL_KEYS: Readonly<Record<TerminalSpecialKey, string>> = {
  * (herdr-app SKILL.md: "A terminal started with hc opts into the window with `herdr.space=<id>`").
  */
 export const HERDR_SPACE_LABEL = 'herdr.space';
-/** Which Happier terminal-host session a terminal belongs to; herdr-core never interprets labels. */
-export const HAPPIER_SESSION_LABEL = 'happier.session';
-
-/** Variables herdr-core sets in every terminal; the provider keeps its own terminal identity. */
-const HERDR_CORE_TERMINAL_ENV_KEYS = ['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE'] as const;
-
 const ATTACH_METADATA = {
   attachStrategy: 'terminal_host',
   topology: 'shared',
@@ -84,47 +84,6 @@ export function resolveHerdrSpaceForDirectory(
     if (!best || terminal.cwd.length > best.cwd.length) best = { cwd: terminal.cwd, space };
   }
   return best?.space ?? null;
-}
-
-/** Core can retain the address and labels after losing the runner, then start a shell there. */
-function launchedSessionTerminal(terminal: HerdrCoreTerminal, sessionName: string): boolean {
-  return terminal.labels[HAPPIER_SESSION_LABEL] === sessionName
-    && isTerminalLaunchSpecRunnerArgv(terminal.argv);
-}
-
-/**
- * The session name of a person's own terminal that a terminal-started session runs in. It names the
- * terminal's program, not just its address, so a program Core starts there later is not the session's,
- * and the session's process group, which must hold the terminal's foreground for anything to reach it.
- * Happier never labels, ends or removes such a terminal.
- */
-export function adoptedHerdrCoreSessionName(adopted: Readonly<{ address: string; pid: number; processGroup: number }>): string {
-  return `adopted-${adopted.address}-${adopted.pid}-${adopted.processGroup}`;
-}
-
-function parseAdoptedSessionName(sessionName: string): Readonly<{ address: string; pid: number; processGroup: number }> | null {
-  const match = /^adopted-(.+)-(\d+)-(\d+)$/.exec(sessionName);
-  return match ? { address: match[1]!, pid: Number(match[2]), processGroup: Number(match[3]) } : null;
-}
-
-export function runsSession(
-  terminal: HerdrCoreTerminal | null,
-  sessionName: string,
-): terminal is HerdrCoreTerminal & { state: 'live'; pid: number } {
-  if (terminal === null || terminal.state !== 'live' || terminal.pid === null) return false;
-  if (launchedSessionTerminal(terminal, sessionName)) return true;
-  const adopted = parseAdoptedSessionName(sessionName);
-  return adopted !== null && adopted.address === terminal.address && adopted.pid === terminal.pid;
-}
-
-/**
- * Whether input and screen reads reach the session's program. A terminal Happier launched runs only the
- * session; in an adopted one the person's shell takes the foreground back when the session is
- * suspended (Ctrl+Z), and a prompt must never be typed into that shell.
- */
-function sessionHoldsForeground(terminal: HerdrCoreTerminal, sessionName: string): boolean {
-  const adopted = parseAdoptedSessionName(sessionName);
-  return adopted === null || terminal.foreground?.pid === adopted.processGroup;
 }
 
 function terminalGone(error: unknown): boolean {
@@ -194,32 +153,16 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
     return clientAt(socketPath);
   };
 
-  /** The handle's terminal while its program still runs there; null once it is gone. */
+  /** Core I/O is available only for terminals in which Core launched this session. */
   async function resolveLiveTerminal(handle: TerminalHostHandle): Promise<HerdrCoreTerminal | null> {
     const address = handle.terminalId?.trim();
-    if (!address) return null;
+    if (!address || parseAdoptedSessionName(handle.sessionName)) return null;
     const terminal = await clientFor(handle).get(address);
-    return runsSession(terminal, handle.sessionName) ? terminal : null;
+    return runsManagedSession(terminal, handle.sessionName) ? terminal : null;
   }
 
-  /**
-   * The live terminal when the session's program holds its foreground: `null` once the terminal is
-   * gone, `'not_foreground'` while the person's own program is in front.
-   */
-  async function resolveDeliveryTerminal(handle: TerminalHostHandle): Promise<HerdrCoreTerminal | null | 'not_foreground'> {
+  async function readSessionScreen(handle: TerminalHostHandle): Promise<string> {
     const terminal = await resolveLiveTerminal(handle);
-    if (!terminal) return null;
-    return sessionHoldsForeground(terminal, handle.sessionName) ? terminal : 'not_foreground';
-  }
-
-  /**
-   * The session program's screen, or null while the person's own program is in front: each read
-   * re-checks the foreground, so a suspension between requests never passes off the shell's screen
-   * as the session's.
-   */
-  async function readSessionScreen(handle: TerminalHostHandle): Promise<string | null> {
-    const terminal = await resolveDeliveryTerminal(handle);
-    if (terminal === 'not_foreground') return null;
     if (!terminal) throw new HerdrCoreApiError('not_found', 'The session terminal is gone.');
     return await clientFor(handle).read(terminal.address);
   }
@@ -227,42 +170,40 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
   /** Remove a finished runner record or stop the managed runner if it is still running. */
   async function closeOwnTerminal(handle: TerminalHostHandle, options: Readonly<{ onlyFinished: boolean }>): Promise<void> {
     const address = handle.terminalId?.trim();
-    if (!address) return;
+    if (!address || parseAdoptedSessionName(handle.sessionName)) return;
     const client = clientFor(handle);
     const terminal = await client.get(address);
     // Only a terminal Happier launched is ended or removed; an adopted one belongs to its person.
     if (!terminal || !launchedSessionTerminal(terminal, handle.sessionName)) return;
     if (terminal.state === 'finished') {
       await client.remove(address);
-    } else if (!options.onlyFinished && runsSession(terminal, handle.sessionName)) {
+    } else if (!options.onlyFinished && runsManagedSession(terminal, handle.sessionName)) {
       await client.close(address);
     }
   }
 
   async function captureInputState(handle: TerminalHostHandle): Promise<TerminalInputState> {
     try {
-      const terminal = await resolveDeliveryTerminal(handle);
-      if (!terminal || terminal === 'not_foreground') return { stable: false, currentInput: '', observedAt: Date.now() };
+      const terminal = await resolveLiveTerminal(handle);
+      if (!terminal) return { stable: false, currentInput: '', observedAt: Date.now() };
       const first = await clientFor(handle).read(terminal.address);
       await new Promise((resolve) => setTimeout(resolve, 50));
       const currentInput = await readSessionScreen(handle);
-      if (currentInput === null) return { stable: false, currentInput: '', observedAt: Date.now() };
       return { stable: first === currentInput, currentInput, observedAt: Date.now() };
     } catch {
       return { stable: false, currentInput: '', observedAt: Date.now() };
     }
   }
 
-  function createControlPort(handle: TerminalHostHandle): TerminalControlPort {
-    const notForeground = { status: 'unsupported' as const, reason: 'no_target' as const };
+  function createControlPort(handle: TerminalHostHandle): TerminalControlPort | null {
+    if (parseAdoptedSessionName(handle.sessionName)) return null;
     const failure = (error: unknown) => (terminalGone(error)
       ? { status: 'host_dead' as const, recoverable: false }
       : { status: 'failed' as const, reason: transportFailure(error) });
     const send = async (effect: (terminal: HerdrCoreTerminal) => Promise<void>) => {
       try {
-        const terminal = await resolveDeliveryTerminal(handle);
+        const terminal = await resolveLiveTerminal(handle);
         if (!terminal) return { status: 'host_dead' as const, recoverable: false };
-        if (terminal === 'not_foreground') return notForeground;
         await effect(terminal);
         return { status: 'sent' as const, at: Date.now() };
       } catch (error) {
@@ -276,9 +217,8 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
       sendSpecialKey: (key) => send((terminal) => clientFor(handle).keys(terminal.address, [SPECIAL_KEYS[key]])),
       async captureScreen() {
         try {
-          const terminal = await resolveDeliveryTerminal(handle);
+          const terminal = await resolveLiveTerminal(handle);
           if (!terminal) return { status: 'host_dead' as const, recoverable: false };
-          if (terminal === 'not_foreground') return notForeground;
           const rawText = await clientFor(handle).read(terminal.address);
           return {
             status: 'captured' as const,
@@ -374,6 +314,7 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
       };
     },
     async adoptExistingHost(handle) {
+      if (parseAdoptedSessionName(handle.sessionName)) throw new HerdrCoreApiError('not_found');
       await clientFor(handle).assertSupportedCore();
       const terminal = await resolveLiveTerminal(handle);
       if (!terminal) throw new HerdrCoreApiError('not_found');
@@ -382,10 +323,11 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
     async evaluateLiveness(handle) {
       const observedAt = Date.now();
       const address = handle.terminalId?.trim();
+      if (parseAdoptedSessionName(handle.sessionName)) return { paneAlive: false, probeInconclusive: true, observedAt };
       if (!address) return { paneAlive: false, paneDead: true, observedAt };
       try {
         const terminal = await clientFor(handle).get(address);
-        if (!runsSession(terminal, handle.sessionName)) {
+        if (!runsManagedSession(terminal, handle.sessionName)) {
           return {
             paneAlive: false, paneDead: true, observedAt,
             ...(terminal && terminal.exitCode !== null ? { paneExitStatus: terminal.exitCode } : {}),
@@ -416,15 +358,13 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
           ...(input.scheduling.retryAfterMs !== undefined ? { retryAfterMs: input.scheduling.retryAfterMs } : {}),
         };
       }
-      let terminal: HerdrCoreTerminal | null | 'not_foreground';
+      let terminal: HerdrCoreTerminal | null;
       try {
-        terminal = await resolveDeliveryTerminal(handle);
+        terminal = await resolveLiveTerminal(handle);
       } catch (error) {
         return failedInjection(transportFailure(error), 'liveness', 'none');
       }
       if (!terminal) return failedInjection('pane_dead', 'liveness', 'none');
-      // The person suspended the session to their shell; the prompt waits until it is back in front.
-      if (terminal === 'not_foreground') return { status: 'deferred', reason: 'terminal_busy' };
       const address = terminal.address;
       if (input.scheduling.deferredUntilQuietMs && !(await captureInputState(handle)).stable) {
         return { status: 'deferred', reason: 'user_typing', retryAfterMs: input.scheduling.deferredUntilQuietMs };
@@ -450,9 +390,6 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
           ? {
             verifyAfterSubmit: async ({ promptText }) => {
               const screenText = await readSessionScreen(handle);
-              // The person's shell is in front: its screen says nothing about the composer, so the
-              // prompt stays pending and is re-observed once the session is back.
-              if (screenText === null) return true;
               return policy.isPromptStillPendingAfterSubmit({ promptText, screenText });
             },
           }
@@ -488,9 +425,8 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
       );
     },
     async interruptTurn(handle) {
-      const terminal = await resolveDeliveryTerminal(handle);
+      const terminal = await resolveLiveTerminal(handle);
       if (!terminal) throw new HerdrCoreApiError('not_found');
-      if (terminal === 'not_foreground') throw new Error('The session is not in the foreground of its herdr-core terminal');
       await clientFor(handle).keys(terminal.address, ['esc']);
     },
     // Live or finished, only this session's own terminal is ended and removed.
