@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { link, lstat, mkdtemp, readdir, readFile, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 
@@ -34,9 +34,12 @@ async function sharePayloadFiles(source, output, options) {
   const { outputDir, temporary, signal, onRefused, shared, digests, precedingDigests, outputDigests } = options;
   if (shared.has(output)) return;
   signal?.throwIfAborted();
-  const previous = await statIfPresent(source);
+  // A single revision donor needs no digest cache. Keep file operations
+  // together and yield at each directory read so cancellation can run.
+  const revision = !digests;
+  const previous = revision ? lstatSync(source, { throwIfNoEntry: false }) : await statIfPresent(source);
   if (!previous || previous.isSymbolicLink()) return;
-  const next = await statIfPresent(output);
+  const next = revision ? lstatSync(output, { throwIfNoEntry: false }) : await statIfPresent(output);
   if (!next || next.isSymbolicLink()) return;
   if (previous.isDirectory() && next.isDirectory()) {
     // Reused payloads can arrive already sealed. Only rewrite entries in the
@@ -62,7 +65,8 @@ async function sharePayloadFiles(source, output, options) {
   try {
     // Acquire the actual inode before hashing it. A retiring predecessor can
     // disappear before this link or unlink its own name after it.
-    await link(source, temporary);
+    if (revision) linkSync(source, temporary);
+    else await link(source, temporary);
   } catch (error) {
     if (['ENOENT', 'EXDEV', 'EMLINK', 'EPERM', 'ENOTSUP'].includes(error.code)) {
       onRefused();
@@ -71,8 +75,15 @@ async function sharePayloadFiles(source, output, options) {
     throw error;
   }
   try {
-    const pinned = await lstat(temporary);
+    const pinned = revision ? lstatSync(temporary) : await lstat(temporary);
     if (!sameSealedPayload(pinned, next)) return;
+    if (revision) {
+      if (pinned.mode === (next.mode & ~0o222) && readFileSync(temporary).equals(readFileSync(output))) {
+        renameSync(temporary, output);
+        shared.add(output);
+      }
+      return;
+    }
     const digest = async (path, info) => {
       const key = `${info.dev}:${info.ino}`;
       if (!digests.has(key)) digests.set(key, fileDigest(path, signal));
@@ -89,7 +100,10 @@ async function sharePayloadFiles(source, output, options) {
     }
   } finally {
     // Successful rename already consumed the scratch name.
-    if (!shared.has(output)) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (!shared.has(output)) {
+      if (revision) unlinkSync(temporary);
+      else await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
   }
 }
 
@@ -101,6 +115,20 @@ async function ownedDirectory(root, path) {
     if (!(await statIfPresent(directory))?.isDirectory()) return false;
   }
   return true;
+}
+
+/** Reuse the newest sealed base, not its directory or installation links.
+ * The existing payload owner pins each file before comparing its contents. */
+export async function shareRevisionPayload({ source, outputDir, signal }) {
+  const scratch = await mkdtemp(join(outputDir, '.immutable-payload-'));
+  try {
+    await sharePayloadFiles(source, outputDir, {
+      outputDir, temporary: join(scratch, 'link'), signal, onRefused: () => {},
+      shared: new Set(),
+    });
+  } finally {
+    await rmdir(scratch);
+  }
 }
 
 /** Share sealed file bytes while retaining each bundle's physical directory and symlink graph. */

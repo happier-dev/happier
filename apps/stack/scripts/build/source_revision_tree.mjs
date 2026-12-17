@@ -15,6 +15,7 @@ import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJs
 import { assertSourceBundleWriteBudget, setBundleReadOnly } from './build_source_runtime.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { shareRevisionPayload } from './source_immutable_payload.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
 import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
@@ -72,14 +73,14 @@ function shapesBase(path) {
 }
 
 /** Bases this controller built, or that a reload's preparation built on any host, newest first. */
-async function readKnownBases(treesRoot) {
+async function readKnownBases(treesRoot, { publishedOnly = false } = {}) {
   const entries = await readdir(treesRoot, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
   const resolved = await Promise.all(entries.map(async entry => {
     let revision = null;
     if (entry.isDirectory() && /^[a-f0-9]{40,64}$/.test(entry.name)) {
       const hasMarker = await lstat(join(treesRoot, entry.name, BASE_MARKER)).then(() => true, () => false);
       if (hasMarker) revision = entry.name;
-    } else if (entry.isFile() && entry.name.endsWith(DESCRIBED_SUFFIX)) {
+    } else if (!publishedOnly && entry.isFile() && entry.name.endsWith(DESCRIBED_SUFFIX)) {
       const candidate = entry.name.slice(0, -DESCRIBED_SUFFIX.length);
       if (/^[a-f0-9]{40,64}$/.test(candidate)) revision = candidate;
     }
@@ -88,6 +89,12 @@ async function readKnownBases(treesRoot) {
   }));
   const known = resolved.filter(Boolean);
   return [...new Map(known.sort((a, b) => a.at - b.at).map(base => [base.revision, base])).values()].sort((a, b) => b.at - a.at);
+}
+
+export async function shareWithPublishedRevision({ treesRoot, outputDir, signal }) {
+  if (process.platform === 'win32') return;
+  const [base] = await readKnownBases(treesRoot, { publishedOnly: true });
+  if (base) await shareRevisionPayload({ source: join(treesRoot, base.revision), outputDir, signal });
 }
 
 /**
@@ -242,6 +249,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, components, pre
   // daemon upgrades the base under the same lock before cloning it.
   if (components.includes('daemon')) await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
   if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted: true });
+  await shareWithPublishedRevision({ treesRoot: dirname(baseDir), outputDir: baseDir, signal });
   // Clones share inodes with the base; a write-in-place would leak into every Stack.
   await setBundleReadOnly(baseDir, true);
   // The marker publishes the base; until it exists the next builder starts over.

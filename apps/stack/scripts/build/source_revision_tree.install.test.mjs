@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile, spawnSync } from 'node:child_process';
 import childProcess from 'node:child_process';
-import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -127,6 +127,57 @@ async function prepareHeadBase({ fixture, repoDir, env }, name) {
 }
 
 const loadFixtureDep = dir => createRequire(join(dir, 'apps/server/package.json'))('fixture-dep');
+
+test('new QA bases and placed tooling share unchanged sealed bytes without inheriting changed sources or workspace links',
+  { skip: process.platform === 'win32' }, async t => {
+    const context = await createPnpmRevisionFixture(t);
+    const { fixture, repoDir, env, write } = context;
+    await publishCheckoutInstall(context);
+    const treesRoot = fixture.path('source-revision-trees');
+    const build = async name => {
+      const revision = await resolveSourceRevision({ repoDir, fullTree: true, outputDir: fixture.path(name) });
+      const descriptor = await readSourceRevisionDescriptor(revision.descriptorPath);
+      return await prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, env });
+    };
+    const first = await build('first');
+    const changed = 'vendor/dep-two/index.js';
+    const stable = 'vendor/dep-one/index.js';
+    const previous = await readFile(join(first.baseDir, changed), 'utf8');
+    const revised = previous.replace('uncommitted', 'replacement');
+    assert.equal(revised.length, previous.length);
+    await write(changed, revised);
+    const git = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+    await git('commit', '-qm', 'change one source', '--', changed);
+    const next = await build('next');
+    const revision = (await git('rev-parse', 'HEAD')).stdout.trim();
+    const root = fixture.path('tooling');
+    await mkdir(root);
+    await extractRevision({ repoDir, revision, outputDir: root });
+    const restricted = 'vendor/dep-one/package.json';
+    await chmod(join(root, restricted), 0o600);
+    const { retainPlacedStackControl } = await import('./build_source_runtime.mjs');
+    const { beginPendingSourceStart } = await import('../runtime/shared/pending_source_start.mjs');
+    const stackBaseDir = fixture.path('another-bed');
+    const pending = await beginPendingSourceStart({ stackBaseDir });
+    t.after(() => pending.dispose());
+    const retained = await retainPlacedStackControl({ stackBaseDir, pending, stackControl: {
+      root, revision, dependencyRootDir: join(treesRoot, 'installs', next.installIdentity),
+    } });
+    assert.equal(first.installIdentity, next.installIdentity);
+    assert.equal((await lstat(join(retained.root, restricted))).mode & 0o077, 0,
+      'sharing must not grant access to owner-only tooling files');
+    assert.equal(await readFile(join(first.baseDir, changed), 'utf8'), previous);
+    const original = await lstat(join(first.baseDir, stable));
+    const copies = await Promise.all([next.baseDir, retained.root].map(async directory => {
+      assert.equal(await readFile(join(directory, changed), 'utf8'), revised);
+      return await lstat(join(directory, stable));
+    }));
+    assert.equal(await realpath(join(next.baseDir, 'apps/server/node_modules/@happier-dev/shared')),
+      await realpath(join(next.baseDir, 'packages/shared')));
+    const added = copies.filter(file => file.ino !== original.ino).reduce((total, file) => total + file.blocks * 512, 0);
+    t.diagnostic(`new storage for unchanged source across the next base and tooling: ${added} bytes`);
+    assert.deepEqual(copies.map(file => file.ino), [original.ino, original.ino]);
+  });
 
 test('a base installs its revision\'s lockfile, never another lane\'s uncommitted dependency edit', async t => {
   const context = await createPnpmRevisionFixture(t);

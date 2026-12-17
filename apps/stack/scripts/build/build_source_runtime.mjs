@@ -50,7 +50,7 @@ import { readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { REVISION_DEPENDENCIES_MISMATCH_CODE, cloneTree, readRevisionServerClientRoots, resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins } from './source_revision_install.mjs';
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
-import { sweepSourceRevisionBases } from './source_revision_tree.mjs';
+import { shareWithPublishedRevision, sweepSourceRevisionBases } from './source_revision_tree.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
@@ -1708,6 +1708,11 @@ export async function retainPlacedStackControl({ stackBaseDir, stackControl, pen
   const root = join(bundleRoot, `runtime-tooling-${revision}-${basename(dependencyRootDir)}`);
   const marker = join(root, 'source-bundle.json');
   await pending.retainPreparation(root);
+  // Compare before taking publication custody. The preparation owns this
+  // private archive until its retained hardlink clone has been published.
+  if (!existsSync(marker)) await shareWithPublishedRevision({
+    treesRoot: sourceRevisionTreesRoot(stackBaseDir), outputDir: preparedRoot, signal: pending.signal,
+  });
   return await withSourceBundlePublicationCustody({ bundleRoot, signal: pending.signal, operation: 'tooling' }, async () => {
     if (!await readOptionalJson(marker)) {
       await rm(root, { recursive: true, force: true });
