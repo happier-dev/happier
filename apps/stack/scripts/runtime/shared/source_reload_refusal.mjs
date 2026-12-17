@@ -62,9 +62,8 @@ export function isSourceBundleDiskRefusal(error) {
 
 export function emitSourceReloadRefusal(error, env = process.env) {
   const refusal = readSourceReloadRefusal(error, env);
-  if (isSourceBundleDiskRefusal(refusal) || refusal.entryGraph || refusal.sourceStack || refusal.failedMigration
-    || (refusal.code === 'EDEVTARGETSYNCFLUSH' && refusal.retryable === false)) {
-    process.stderr.write(refusalPrefix + JSON.stringify(refusal) + '\n');
+  if (Object.keys(refusal).length > 0) {
+    console.error(refusalPrefix + JSON.stringify(refusal));
   }
 }
 

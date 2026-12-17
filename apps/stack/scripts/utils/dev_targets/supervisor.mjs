@@ -180,8 +180,8 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
             const key = stream === 'stderr' ? 'err' : 'out';
             diagnostic[key] = appendBoundedTail(diagnostic[key], `${line}\n`);
             const message = `[reload:${plan.target.name}] ${redactFailureDiagnostic(line, env)}`;
-            (stream === 'stderr' ? process.stderr : process.stdout).write(`${message}\n`);
             onLog?.(message);
+            (stream === 'stderr' ? console.error : console.log)(message);
           }
         },
       }, { ...executorDependencies, spawnProcess: input => {
@@ -191,16 +191,20 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
         worker.child.stdin.on('error', () => {});
         return worker.child;
       } }).finally(() => upload?.cleanup());
-      // An exit (including SSH loss) is a failure before readiness, even if
-      // the target's old /health is still responding.
-      await Promise.race([ready, worker.completion.then(result => {
-        throw Object.assign(new Error(`[reload] ${plan.target.name} preparation exited before readiness (${result.code ?? result.signal})`
+      worker.failure = (result, step, phase) => Object.assign(
+        new Error(`[reload] ${plan.target.name} ${step} (${result.code ?? result.signal ?? result.error?.code ?? 'unknown status'})`
           + (printed ? '' : `: the remote worker printed nothing before SSH ended${result.diagnosticReason ? ` (${result.diagnosticReason})` : ''}`)
           + formatFailureDiagnostic({
             out: diagnostic.out || result.out || result.stdout,
             err: diagnostic.err || result.err || result.stderr || result.error?.message,
             env,
-          })), refusal);
+          }), { cause: result.error }),
+        { code: result.error?.code ?? (result.code === 255 ? 'EDEVTARGETUNREACHABLE' : 'source_reload_worker_exited'),
+          phase, ...(result.diagnosticReason ? { reason: result.diagnosticReason } : {}), ...refusal });
+      // An exit (including SSH loss) is a failure before readiness, even if
+      // the target's old /health is still responding.
+      await Promise.race([ready, worker.completion.then(result => {
+        throw worker.failure(result, 'preparation exited before readiness', 'preparation');
       })]);
       await phaseProjection;
       if (phaseError) throw phaseError;
@@ -211,8 +215,10 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       async activate() {
         signal.throwIfAborted();
         for (const worker of workers) worker.child.stdin.write('activate\n');
-        const results = await Promise.all(workers.map(worker => worker.completion));
-        if (results.some(result => result.code !== 0)) throw new Error('[reload] remote replacement selection failed; incumbent retained');
+        await Promise.all(workers.map(async worker => {
+          const result = await worker.completion;
+          if (result.code !== 0) throw worker.failure(result, 'replacement selection failed', 'activation');
+        }));
       },
       close,
     };

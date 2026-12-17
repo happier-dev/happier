@@ -1112,7 +1112,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           if (scriptPath === 'run.mjs' && !args.includes('--reuse-source-runtime') && runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot'
               && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1') {
             const prepared = await prepareSourceRuntimeReload({ stackName, stackBaseDir: baseDir,
-              repoDir: env.HAPPIER_STACK_REPO_DIR, args, env });
+              repoDir: env.HAPPIER_STACK_REPO_DIR, args, env, incumbentWasRunning: wasRunning });
             preserveDaemonForRestart = shouldPreserveDaemonForRestart({
               args,
               env,

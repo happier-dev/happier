@@ -1907,7 +1907,7 @@ function readySyncResult(target) {
     successfulCycles: 1, alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true } }]) };
 }
 
-test('remote source preparation refusal leaves the observed incumbent process and runtime record intact', async (t) => {
+test('remote source preparation refusal keeps the launcher cause and leaves the incumbent intact', async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-remote-reload-refusal-' });
   const stackName = 'agent-qa';
   const brokenRepoDir = join(root, 'broken-repo');
@@ -1934,7 +1934,7 @@ test('remote source preparation refusal leaves the observed incumbent process an
   });
   const controller = new AbortController();
   const workerScript = fileURLToPath(new URL('../../runtime/launch/prepareSourceRuntimeReload.mjs', import.meta.url));
-  // This fixture exercises a fresh producer failure, not last-green admission.
+  // This worker has a source directory without the activation launcher.
   const reloadArgs = ['--no-server', '--server-url=http://fixture.invalid', '--no-ui',
     `--source-after=${new Date().toISOString()}`];
   await assert.rejects(prepareStackDevTargetSourceReload({
@@ -1965,11 +1965,8 @@ test('remote source preparation refusal leaves the observed incumbent process an
     },
   }), error => {
     assert.match(error.message, /preparation exited before readiness/);
-    // Producer admission now classifies an absent checkout before compiler loading.
-    assert.equal(error.code, 'source_runtime_producer_unavailable');
-    assert.equal(error.reason, 'ENOENT');
-    assert.equal(error.sourceStack, 'producer');
-    assert.ok(error.nextAction);
+    assert.equal(error.code, 'ERR_MODULE_NOT_FOUND');
+    assert.equal(error.entryGraph, 'stack-launcher');
     return true;
   });
   assert.doesNotThrow(() => process.kill(incumbent.pid, 0));
@@ -1978,7 +1975,9 @@ test('remote source preparation refusal leaves the observed incumbent process an
   assert.equal(retained?.startedAt, initial.startedAt);
 });
 
-test('a remote preparation that ends with no output says so in the reload verdict', async (t) => {
+for (const failsDuringActivation of [false, true]) {
+test(failsDuringActivation ? 'a remote selection refusal reaches the restart owner with its typed cause'
+  : 'a remote preparation that ends with no output says so in the reload verdict', async (t) => {
   // 2026-11-18 nl3 incident: the SSH worker exited 255 before the remote side
   // printed anything, and the verdict carried only "(255)".
   const { root } = await createTempFixture(t, { prefix: 'hstack-remote-reload-silent-' });
@@ -1990,7 +1989,7 @@ test('a remote preparation that ends with no output says so in the reload verdic
   const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
   await mkdir(dirname(mutagen.projectFile), { recursive: true });
   await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets: [target], ownerId: 'producer' }));
-  await assert.rejects(prepareStackDevTargetSourceReload({
+  const preparation = prepareStackDevTargetSourceReload({
     stackName: 'agent-qa',
     stackBaseDir: join(root, 'consumer'),
     repoDir,
@@ -2008,16 +2007,38 @@ test('a remote preparation that ends with no output says so in the reload verdic
     runProcess: async () => readySyncResult(target),
     executorDependencies: {
       runCaptureResult: async () => ({ ok: true, out: readySyncResult(target).out, err: '', exitCode: 0 }),
-      // The SSH client is the boundary: it exits 255 without writing a byte.
-      spawnProcess: input => spawnProc(input.label, process.execPath, ['-e', 'process.exit(255)'], input.env,
+      // Exercise the real control pipe and refusal decoder on the controller.
+      spawnProcess: input => spawnProc(input.label, process.execPath, ['-e', failsDuringActivation ? `
+        console.log('HSTACK_SOURCE_RELOAD_PREPARED');
+        process.stdin.once('data', () => {
+          console.error('HSTACK_SOURCE_RELOAD_REFUSAL={"code":"source_bundle_unavailable","phase":"activation"}');
+          console.error('selection is incomplete');
+          process.exitCode = 1;
+          process.stdin.destroy();
+        });
+      ` : 'process.exit(255)'], input.env,
         { onLine: input.onLine, stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true }),
     },
-  }), error => {
+  });
+  if (failsDuringActivation) {
+    const prepared = await preparation;
+    try {
+      await assert.rejects(prepared.activate(), error => {
+        assert.equal(error.code, 'source_bundle_unavailable');
+        assert.equal(error.phase, 'activation');
+        assert.match(error.message, /selection is incomplete/);
+        return true;
+      });
+    } finally { await prepared.close(); }
+    return;
+  }
+  await assert.rejects(preparation, error => {
     assert.match(error.message, /preparation exited before readiness \(255\)/);
     assert.match(error.message, /printed nothing/);
     return true;
   });
 });
+}
 
 for (const reportsTimes of [true, false]) {
 test(`remote source preparation carries ${reportsTimes ? 'separate source times' : 'unknown legacy source times'} over its prepared transport`, async t => {

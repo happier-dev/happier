@@ -454,7 +454,7 @@ cannot be combined with the existing `--json` dry-run option.
 For a server-only CPU profile in 0.3 development, run `hstack stack start <stack> --runtime=source --restart --server-cpu-prof`. Local and remote source servers receive `--cpu-prof --cpu-prof-interval=10000 --disable-sigusr1`; startup prints the serving host's output directory, `<stack-state-root>/logs/server-cpu-prof`. On POSIX, finish the capture with a normal `hstack stack stop <stack>` or the next normal restart: after shutdown hooks complete, the server exits normally so Node writes the `.cpuprofile`. Forced termination, including SIGKILL and Windows tree termination, does not guarantee a profile. This opt-in is not saved in the Stack env or runtime selection; pass it again for a later start. Daemon and CLI processes do not receive the Node flags. Native runtime snapshots do not support this switch.
 
 `hstack stack start exp1 --runtime=source --ui=export --restart` prepares the
-replacement server, daemon and web export while the incumbent keeps serving.
+replacement server, daemon and web export while any running incumbent keeps serving.
 The source selection owner checks the daemon command loader, boots the server
 against scratch SQLite or PGlite data on an available loopback port, and checks
 the export's entrypoint and referenced files. Preparation runs on each service
@@ -496,10 +496,13 @@ after the incumbent releases the data-directory lock.
 
 Only successful checks permit selection and the existing restart owner's
 cutover. Startup then reuses the checked bundles and export. Failed or cancelled
-preparation preserves the loaded runtime; build/smoke failures preserve its
-selection too. `stack info` reports `runtime.sourceReload`, including the failure
-and its `run.reload.*.log` path. Selection and loaded process identity remain
-separate facts.
+preparation leaves cutover untouched. Build and smoke failures also preserve the
+previous selection. A failed start identifies when there was no running
+incumbent at startup. `stack info` reports `runtime.sourceReload`, including the
+failure and its `run.reload.*.log` path. The reload retains diagnostics even if
+the terminal output reader disconnects. For unattended starts under systemd,
+direct output to the service journal and use `journalctl` to follow it
+independently. Selection and loaded process identity remain separate facts.
 
 A committed-cut reload waits while an undeclared `pnpm-lock.yaml` or
 `pnpm-workspace.yaml` differs from HEAD in the controller checkout. The reload

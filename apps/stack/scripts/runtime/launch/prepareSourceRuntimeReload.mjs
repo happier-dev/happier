@@ -104,7 +104,7 @@ async function readReloadGreen({ request, repoDir, env }) {
 /** Called by the existing restart owner before any incumbent retirement. */
 export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir, args, env,
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
-  requestBaseArchive, retainedHostStack = true, uiExportAdmission, stackControl }) {
+  requestBaseArchive, retainedHostStack = true, uiExportAdmission, stackControl, incumbentWasRunning }) {
   const started = performance.now();
   if (!onHost) await publishCommittedMigrationSelection({ repoDir, env });
   const request = resolveSourceRuntimeReloadArguments({ args });
@@ -124,7 +124,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   const pending = await beginPendingSourceStart({ stackBaseDir, onPhase, repoDir, env,
     requestId: sourceStartRequestId ?? kv.get('--source-start-request-id'),
     ...(onHost ? { replacePending: true } : {}) });
-  const cancel = () => pending.abort(new Error('[reload] source preparation interrupted; incumbent retained'));
+  const cancel = () => pending.abort(new Error('[reload] source preparation interrupted before cutover'));
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   const sourceRoot = join(stackBaseDir, 'source-runtime');
@@ -141,11 +141,13 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   const diagnosticInput = new PassThrough();
   const diagnosticLines = createInterface({ input: diagnosticInput });
   const diagnosticsClosed = new Promise(resolve => diagnosticLines.once('close', resolve));
-  diagnosticLines.on('line', line => { retainLog(`${redactFailureDiagnostic(line, env)}\n`); });
-  const stderrStream = { write: chunk => {
-    process.stderr.write(chunk);
-    return diagnosticInput.write(chunk);
-  } };
+  diagnosticLines.on('line', line => {
+    const message = redactFailureDiagnostic(line, env);
+    retainLog(`${message}\n`);
+    // Console output is best effort. A detached output reader must not abort preparation.
+    console.error(message);
+  });
+  const stderrStream = { write: chunk => diagnosticInput.write(chunk) };
   const logger = { ...console, error: (...values) => stderrStream.write(`${format(...values)}\n`) };
   let phaseStarted = started;
   const phaseTimes = [];
@@ -161,7 +163,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     // The live pending marker owns preparation, including a failed attempt
     // waiting for an edit. This record carries logs and terminal outcomes.
     await writeJsonAtomic(statusPath, { logPath });
-    await log('[reload] preparing replacement while incumbent runtime remains loaded');
+    await log('[reload] preparing replacement before runtime cutover');
     const green = await readReloadGreen({ request, repoDir, env });
     const descriptor = request.revisionDescriptorPath
       ? await readSourceRevisionDescriptor(request.revisionDescriptorPath) : null;
@@ -173,7 +175,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       revisionPinned: resolveStackRuntimeMode({ argv: args, env }).mode === 'source-snapshot',
     });
     if (sourceTree && !selectedRevision) {
-      throw Object.assign(new Error('[reload] authored source requires a Git revision selected by the controller; incumbent retained'),
+      throw Object.assign(new Error('[reload] authored source requires a Git revision selected by the controller'),
         { code: 'source_revision_required' });
     }
     if (uiMode === 'export' && !uiExportAdmission) {
@@ -189,6 +191,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       cwd: toolingRepoDir, env, signal: pending.signal });
     if (launcherLoad.status === 'failed') {
       throw Object.assign(new Error(`[reload] activation launcher failed to load: ${launcherLoad.loadError.message}`), {
+        code: launcherLoad.loadError.code ?? 'source_reload_launcher_load_failed',
         entryGraph: 'stack-launcher', firstFailingModule: launcherLoad.firstFailingModule,
         loadError: launcherLoad.loadError,
       });
@@ -222,14 +225,14 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     if (revision) await log(`[reload] source revision ${revision.revision}${revision.overlayDigest ? ` + overlay ${revision.overlayDigest} (${Object.keys(revision.overlay).length} declared files)` : ''}; select another with --rev=<sha>, layer this Stack's uncommitted files with --overlay=<paths>`);
     if (sourceCapturedAfter != null) await log(`[reload] source capture boundary: ${new Date(sourceCapturedAfter).toISOString()}`);
     if (placement?.target && !connection.startServer) {
-      throw new Error('[reload] remote server placement cannot be activated with an external-server source start; incumbent retained');
+      throw new Error('[reload] remote server placement cannot be activated with an external-server source start');
     }
     let remote = null;
     let preparations = [];
     let controlPreparation;
     try {
       if (serverComponent !== 'happier-server-light' && connection.startServer) {
-        throw new Error('[reload] full-server smoke requires isolated managed infrastructure; incumbent retained');
+        throw new Error('[reload] full-server smoke requires isolated managed infrastructure');
       }
       const serverEnv = { ...env };
       const dbProvider = connection.startServer && !placement?.target
@@ -359,7 +362,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       await onPrepared({ ui, sourceTimes, sourceCaptures });
       const selected = await activation;
       finishPhase('activation-wait');
-      if (!selected) throw new Error('[reload] preparation cancelled before selection; incumbent retained');
+      if (!selected) throw new Error('[reload] preparation cancelled before selection');
       pending.signal.throwIfAborted();
       // The selection this activation replaces is the incumbent's revision. Its
       // restart owner restarts it if the replacement fails after retirement.
@@ -378,26 +381,27 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       throw error;
     } finally {
       await Promise.allSettled(preparations);
-      await remote?.close();
-      await controlPreparation?.close();
+      await remote?.close().catch(error => logger.error('[reload] worker cleanup failed:', error.message));
+      await controlPreparation?.close().catch(error => logger.error('[reload] tooling cleanup failed:', error.message));
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);
     await recordSourceReloadRefusal({ stackBaseDir, error, env, logPath });
-    await log(`[reload] replacement refused; incumbent retained:${formatSourceReloadRefusal(error, env)} ${message.replaceAll('\n', ' ')}`)
+    const incumbent = incumbentWasRunning === false ? ' (no running incumbent at startup)' : '';
+    await log(`[reload] replacement refused before runtime cutover${incumbent}:${formatSourceReloadRefusal(error, env)} ${message.replaceAll('\n', ' ')}`)
       .catch(diagnostic => console.error('[reload] failure log publication failed:', diagnostic));
     throw error;
   } finally {
     if (revisionDir) await rm(revisionDir, { recursive: true, force: true }).catch(error =>
       logger.error(`[source-revision] local revision cleanup failed (${error.code ?? error.name})`));
     if (onHost && request.revisionDescriptorPath) await removeSourceRevisionUpload(request.revisionDescriptorPath, logger);
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+    await pending.dispose().catch(error => logger.error('[reload] pending state cleanup failed:', error.message));
     logger.error(`[source-reload] phase=total elapsedMs=${Math.round(performance.now() - started)} ${phaseTimes.join(' ')}`.trimEnd());
     diagnosticInput.end();
     await diagnosticsClosed;
     await logWrites;
-    process.removeListener('SIGINT', cancel);
-    process.removeListener('SIGTERM', cancel);
-    await pending.dispose();
   }
 }
 
