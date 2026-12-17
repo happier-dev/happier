@@ -90,6 +90,22 @@ describe('Session MCP Account routing', () => {
     }
   });
 
+  it.each([null, '', { selector: 'unknown' }])('keeps an explicit invalid Send target with the Action validator (%j)', async sessionId => {
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'caller-session',
+      execute: async () => ({ ok: true, result: { status: 'accepted', localId: 'bound-session-input' } }) });
+    const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), client: {
+      sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 } }),
+    } });
+    try {
+      // An invalid target must never become a Send to the bound Session.
+      expect(await executor.execute('session.message.send', { sessionId, message: 'Misaddressed', reply: 'none' },
+        { surface: 'agent', defaultSessionId: 'caller-session' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    } finally { await daemon.close(); }
+  });
+
   it('executes each admitted Workflow edit with one read of the current runner authority', async () => {
     const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), client: {
       sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
@@ -350,6 +366,11 @@ describe('Session MCP Account routing', () => {
       actionId: 'session.message.send' as const,
       input: { sessionId: 'led-child', message: 'Report your findings', reply }, uncertain: false,
     })),
+    // A restricted runner has no Account credentials for its own Session either.
+    { actionId: 'session.message.send' as const,
+      input: { sessionId: 'caller-session', message: 'Note for my next turn', reply: 'none' as const }, uncertain: false },
+    { actionId: 'session.message.send' as const,
+      input: { message: 'Note for my next turn', reply: 'none' as const }, uncertain: false },
     { actionId: 'session.roles.apply_to_reports' as const, input: { sessionId: 'caller-session' }, uncertain: false },
     { actionId: 'session.spawn_new' as const, input: {
       executionTarget: { serverId: 'home', machineId: 'shared-machine' },
@@ -407,7 +428,8 @@ describe('Session MCP Account routing', () => {
       const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(),
         // Account credentials alone select neither a local Account effect owner
         // nor another Session's input transport. Both retain daemon admission.
-        hasAccountAuthority: actionId === 'session.message.send' || actionId === 'notifications.notify_me', client: {
+        hasAccountAuthority: actionId === 'notifications.notify_me'
+          || actionId === 'session.message.send' && 'sessionId' in input && input.sessionId === 'led-child', client: {
         sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
         ...(actionId === 'session.message.send' ? { getMachineAdmissionTransport: () => async () => {
           throw new Error('Cross-Session input cannot use the bound runner transport');

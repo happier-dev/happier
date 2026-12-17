@@ -2,7 +2,7 @@ import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happ
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
@@ -122,12 +122,17 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       let needsSessionTargetTransport = false;
       if ((!params.hasAccountAuthority || path) && spec?.sessionTarget && input && typeof input === 'object' && !Array.isArray(input)) {
         const operand = readActionSessionTargetField(input as Readonly<Record<string, unknown>>, spec.sessionTarget.field);
-        if (operand !== undefined) {
+        // The local Send needs Account credentials. Without them, input to the
+        // bound Session, named or omitted, takes the daemon's requester admission.
+        const boundSendNeedsDaemon = !params.hasAccountAuthority && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        if (operand === undefined) {
+          needsSessionTargetTransport = boundSendNeedsDaemon;
+        } else {
           try {
             // A daemon-bound runner's input bridge is scoped to its own Session,
             // even when that runner also holds Account credentials.
             // Selector expansion and other Sessions retain credentialed admission.
-            needsSessionTargetTransport = normalizeSessionTargetV1(operand) !== params.client.sessionId;
+            needsSessionTargetTransport = normalizeSessionTargetV1(operand) !== params.client.sessionId || boundSendNeedsDaemon;
           } catch { /* The canonical Action validator reports malformed operands. */ }
         }
       }

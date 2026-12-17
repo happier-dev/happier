@@ -1,8 +1,16 @@
 import axios from 'axios';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import * as controlServer from '@/daemon/controlServer';
+import * as daemonControlClient from '@/daemon/controlClient';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
@@ -10,6 +18,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
@@ -35,8 +44,10 @@ import { createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSess
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { sessionUpdateHandler } from '../../../../server/sources/app/api/socket/sessionUpdateHandler';
 import { registerSocketRpcHandlers } from '../../../../server/sources/app/api/socket/rpc/registerSocketRpcHandlers';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SocketRpcRegistrationBatchOfferV1Schema } from '@happier-dev/protocol/socketRpc';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { CALLER_MACHINE_DRIVE_REACH_PATH_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { registerMachineDriveReachRoutes } from '../../../../server/sources/app/api/routes/machines/registerMachineDriveReachRoutes';
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
 import { createSessionMessageFromPending } from '../../../../server/sources/app/session/pending/pendingMessageTranscriptCommit';
@@ -56,6 +67,9 @@ it('admits runtime-bound native messaging through the production daemon composit
   const h = await createInstalledProjectAgentDaemonFixture(() => installed, undefined, true, undefined, undefined, {
     credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null },
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_messaging', machineId: 'machine' }),
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_messaging' } },
+    }) }),
   });
   const destination = `c${'d'.repeat(24)}`;
   let grantAllowed = true;
@@ -128,16 +142,14 @@ it('admits runtime-bound native messaging through the production daemon composit
   expect(admitted.length).toBe(1);
 });
 
-it('admits native messaging through the installed requester, real Home and Machine socket owner', async () => {
-  const home = await createLightSqliteHarness({ tempDirPrefix: 'happier-n1-ab1-', initAuth: true,
-    env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+async function assertNativeMessagingWithRealHome(scenario: 'self-Send' | 'cross-Session Send') {
   const app = createAuthenticatedTestApp({ authentication: 'real' });
   let sourceClient: ApiSessionClient | undefined;
   try {
     const account = await db.account.create({ data: { id: 'requester', encryptionMode: 'plain', publicKey: 'ab1-public' } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+    const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
     const authenticated = await auth.verifyTokenForRoute(token);
-    if (!authenticated) throw new Error('Missing authenticated Machine fixture');
+    if (!authenticated?.signIn) throw new Error('Missing authenticated Machine fixture');
     let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
     vi.spyOn(controlServer, 'startDaemonControlServer').mockImplementation(async input => {
       installed = input;
@@ -148,8 +160,11 @@ it('admits native messaging through the installed requester, real Home and Machi
     const h = await createInstalledProjectAgentDaemonFixture(() => installed, undefined, true, undefined, undefined, {
       credentials, requesterCredentials: credentials,
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+      }) }),
     });
-    await db.machine.create({ data: { id: 'machine', accountId: account.id,
+    await db.machine.create({ data: { id: 'machine', accountId: account.id, signInId: authenticated.signIn.id,
       installationId: h.f.installation.installationId, installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'),
       metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
       active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
@@ -196,6 +211,7 @@ it('admits native messaging through the installed requester, real Home and Machi
       resolveCurrentSessionMachineFromServer({ io, presence, ...input }));
     registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Unexpected external relay'); } });
     registerSessionMessageRoutes(app);
+    registerMachineDriveReachRoutes(app);
     registerSessionTurnMutationRoute(app);
     let terminal: 'complete' | 'cancel' | undefined;
     const targetResults: Array<{ text: string; messageId: string }> = [];
@@ -280,12 +296,13 @@ it('admits native messaging through the installed requester, real Home and Machi
     vi.mocked(axios.get).mockImplementation(async (...args) => {
       const url = new URL(String(args[0]));
       const path = url.pathname;
-      if (path.includes('/messages/by-local-id/') || path === `/v1/sessions/${destination}/messages`
+      if (path === CALLER_MACHINE_DRIVE_REACH_PATH_V1
+        || path.includes('/messages/by-local-id/') || path === `/v1/sessions/${destination}/messages`
         || path === `/v1/sessions/${destination}/turns`) {
         for (const [key, value] of Object.entries(args[1]?.params ?? {})) url.searchParams.set(key, String(value));
         const response = await app.inject({ method: 'GET', url: `${path}${url.search}`,
           headers: Object.fromEntries(Object.entries(args[1]?.headers ?? {}).map(([key, value]) => [key, String(value)])) });
-        resultReads.push({ path, status: response.statusCode });
+        if (path !== CALLER_MACHINE_DRIVE_REACH_PATH_V1) resultReads.push({ path, status: response.statusCode });
         return { status: response.statusCode, data: response.json() };
       }
       if (path === '/v1/auth/ping') return { status: 200, data: {} };
@@ -300,6 +317,59 @@ it('admits native messaging through the installed requester, real Home and Machi
       if (path.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
       return oldGet(...args);
     });
+    const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: 'source-input',
+      persona: { serverId: 'session-home', sessionId: h.sessionId }, messageRole: 'user', origin: null,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: account.id, sessionRelationship: 'owner' } });
+    expect(attribution?.requester?.accountId).toBe(account.id);
+    if (scenario === 'self-Send') {
+      // The Session's restricted MCP host has no Account credentials. Its tool
+      // call, runner capability, daemon admission and Home delivery stay real.
+      vi.spyOn(daemonControlClient, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+      const runnerAuthority = await createSessionDaemonAuthorityFixture({ sessionId: h.sessionId,
+        dispatchService: request => h.dispatch(request.operation),
+        execute: async operation => {
+          const response = await h.dispatch(operation);
+          if (!response.ok) return { ok: false, errorCode: response.error.code, error: response.error.message };
+          if (response.result.kind !== 'action.execution') throw new Error('Unexpected daemon Action result');
+          return response.result.outcome;
+        } });
+      const restricted = createHappierMcpServer({
+        sessionId: h.sessionId, updateMetadata() {}, getMetadataSnapshot: () => createTestMetadata(),
+        getServerBinding: () => ({ serverId: 'session-home', serverUrl: 'https://session-home.test' }),
+        rpcHandlerManager: new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' }),
+        getWorkDepth: () => 0, getHostTurnWorkDepth: turnId => turnId === 'source-turn' ? 0 : undefined,
+        getActiveTurnAdmissionWitness: () => ({ turnId: 'source-turn', inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1],
+          ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+          agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 },
+          callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } }),
+      }, { credentials: null, authorityScope: 'session' });
+      const mcpClient = new Client({ name: 'restricted-self-send', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      try {
+        await restricted.mcp.connect(serverTransport);
+        await mcpClient.connect(clientTransport);
+        const sendToSelf = async (input: Readonly<{ sessionId?: string; message: string }>) => {
+          const result = CallToolResultSchema.parse(await mcpClient.callTool({ name: 'action_execute',
+            arguments: { actionId: 'session.message.send', input: { ...input, reply: 'none' } } }));
+          return result.content.map(block => block.type === 'text' ? block.text : block.type).join('');
+        };
+        const selfSends = {
+          explicit: await sendToSelf({ sessionId: h.sessionId, message: 'Explicit own Session' }),
+          omitted: await sendToSelf({ message: 'Omitted own Session' }),
+        };
+        expect(selfSends).toEqual({ explicit: expect.stringContaining('"accepted"'), omitted: expect.stringContaining('"accepted"') });
+        const delivered = await db.sessionPendingMessage.findMany({ where: { sessionId: h.sessionId }, select: { content: true } });
+        expect(delivered).toHaveLength(2);
+        expect(delivered.map(row => row.content)).toEqual(expect.arrayContaining(
+          ['Explicit own Session', 'Omitted own Session'].map(text => expect.objectContaining({ t: 'plain',
+            v: expect.objectContaining({ content: { type: 'text', text } }) }))));
+      } finally {
+        await mcpClient.close();
+        await restricted.mcp.close();
+        await runnerAuthority.close();
+      }
+      return;
+    }
     const oldFetch = globalThis.fetch;
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (...args) => new URL(String(args[0])).pathname === '/v1/features'
       ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId }, session: {
@@ -330,13 +400,16 @@ it('admits native messaging through the installed requester, real Home and Machi
         socket: sourceSocket as never, transport: createSocketTransportAdapter(sourceSocket as never),
       }) },
     });
-    await vi.waitFor(() => expect(sourceSocket.emit.mock.calls.some(([event, payload]) => event === SOCKET_RPC_EVENTS.REGISTER
-      && payload && typeof payload === 'object' && 'method' in payload
-      && payload.method === `${h.sessionId}:session.message.reply.observe.v1`)).toBe(true));
-    const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: 'source-input',
-      persona: { serverId: 'session-home', sessionId: h.sessionId }, messageRole: 'user', origin: null,
-      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: account.id, sessionRelationship: 'owner' } });
-    expect(attribution?.requester?.accountId).toBe(account.id);
+    const replyMethod = `${h.sessionId}:session.message.reply.observe.v1`;
+    await vi.waitFor(() => {
+      const offered = sourceSocket.emit.mock.calls.some(([event, payload]) => {
+        if (event !== SOCKET_RPC_EVENTS.REGISTER || !payload || typeof payload !== 'object') return false;
+        if ('method' in payload && payload.method === replyMethod) return true;
+        const batch = SocketRpcRegistrationBatchOfferV1Schema.safeParse('batch' in payload ? payload.batch : undefined);
+        return batch.success && batch.data.remainingMethods.includes(replyMethod);
+      });
+      expect(offered).toBe(true);
+    });
     const send = (reply: 'none' | 'wait' | 'return' = 'none') => h.dispatch({ kind: 'action.execute', actionId: 'session.message.send', requestId: h.operationBase().requestId,
       input: { sessionId: destination, message: 'Native Home input', reply, ...(reply === 'wait' ? { timeoutSeconds: 1 } : {}) },
       witness: { turnId: 'source-turn', inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
@@ -455,6 +528,24 @@ it('admits native messaging through the installed requester, real Home and Machi
   } finally {
     await sourceClient?.close();
     await app.close();
-    await home.close();
   }
-}, 120_000);
+}
+
+describe('installed requester with a real Home', () => {
+  let home: Awaited<ReturnType<typeof createLightSqliteHarness>> | undefined;
+
+  beforeEach(async () => {
+    home = await createLightSqliteHarness({ tempDirPrefix: 'happier-n1-ab1-', initAuth: true,
+      env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+  }, 0);
+
+  afterEach(async () => {
+    const activeHome = home;
+    home = undefined;
+    await activeHome?.close();
+  }, 0);
+
+  it.each(['self-Send', 'cross-Session Send'] as const)(
+    'admits %s through the installed requester, real Home and Machine socket owner', assertNativeMessagingWithRealHome, 120_000,
+  );
+});
