@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
+import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -15,12 +19,18 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 import { createBuiltInQualifiedNativeRefreshHarness as createQualifiedNativeRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../connectedServices/sessionRuntimeAuthRefresh';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
+import { resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { writeSessionMarker } from '../sessionRegistry';
 
 import { HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { spawnTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
-import { HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY } from './foregroundAdmissionContract';
+import {
+  FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
+  ForegroundAgentRuntimeAdmissionRequestV1Schema,
+  ForegroundAgentRuntimeAdmissionResponseV1Schema,
+  HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY,
+} from './foregroundAdmissionContract';
 import { claimDaemonForegroundAgentRuntimeEnvironment } from '@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient';
 import { writeDaemonState } from '@/persistence';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -302,6 +312,96 @@ describe('foreground Codex Connected Account lifecycle through real materializat
           request: { kind: 'files', fileIds: ['auth.json'] },
         })).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
         await expect(readFile(join(nativeHome, 'auth.json'), 'utf8')).resolves.toBe(nativeAuth);
+      });
+    } finally {
+      await account.cleanup();
+    }
+  });
+
+  it('preserves the daemon group-authority refusal for a retained Codex Session before opening credentials', async () => {
+    const memberIds = ['primary', 'backup'];
+    const account = await createCodexForegroundConnectedAccountFixture(memberIds);
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service: account.service, groupId: 'codex-main' }, incarnation: 'retained-codex-pool',
+      displayName: 'Codex main', policy: { strategy: 'priority', autoSwitch: true },
+      activeConnectedAccountId: 'primary', generation: 5, runtimeStateRevision: 0, state: {},
+      createdAt: 1, updatedAt: 2,
+      members: memberIds.map((connectedAccountId, priority) => ({
+        v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 2,
+      })),
+    });
+    const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({
+      service: account.service,
+      accounts: memberIds.map(accountId => ({
+        ref: { service: account.service, accountId }, status: accountId === 'primary' ? 'needs_reauth' : 'connected',
+        authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: account.revision,
+        configurationReady: true, configurationRevision: 'configuration-1', scopes: [],
+      })),
+    });
+    const rawGroupMutationPath = '/v4/connect/qualified/group/active-account';
+    const originalPost = axios.post.bind(axios);
+    const rawMutations: string[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (...args) => {
+      if (new URL(String(args[0])).pathname === rawGroupMutationPath) {
+        rawMutations.push(rawGroupMutationPath);
+        throw new Error('Foreground admission must use the daemon group owner');
+      }
+      return await originalPost(...args);
+    });
+    try {
+      await withRealForegroundAdmissionFixture({ runtimeOptions: account.runtimeOptions }, async fixture => {
+        const { machineId, ...request } = fixture.request({
+          existingSessionId: 'retained-codex-session',
+          vendorResumeId: 'retained-native-session',
+          connectedServices: { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'codex-main' },
+          } },
+        });
+        const dependencies = await account.dependenciesFor(fixture.runtime.registry, fixture.directory);
+        // The daemon cannot supply an advertised switch coordinator. Its launch
+        // wrapper and the group decision still run with exact Home projections.
+        const createCoordinator = vi.fn(async () => null);
+        const admission = createForegroundAdmission({
+          getHttpPort: () => claimInput.httpPort,
+          prepare: incoming => fixture.prepare(incoming, {
+            ...dependencies,
+            resolveConnectedServiceAuthForSpawn: input => resolveConnectedServiceAuthForLaunch({
+              ...input, credentials: account.credentials, api: account.api, activeServerDir: configuration.activeServerDir,
+              baseDir: join(fixture.directory, 'materialized'),
+              qualifiedConnectedAccountApi: { readGroup: async () => group, listAccounts: async () => accounts },
+            }, createCoordinator),
+          }),
+        });
+        try {
+          writeDaemonState({ pid: fixture.foregroundPid, httpPort: claimInput.httpPort, controlToken: 'synthetic-control',
+            startedAt: Date.now(), startedWithCliVersion: 'fixture' });
+          const actualTransport = await vi.importActual<typeof import('undici')>('undici');
+          const transport = stubUndiciFetch(async (url: string, init?: RequestInit) => {
+            expect(new URL(String(url)).pathname).toBe(FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH);
+            const incoming = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const result = await admission.admit({ ...incoming, machineId });
+            return new Response(JSON.stringify(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(result)), { status: 200 });
+          });
+          try {
+            const refused = await admitDaemonForegroundAgentRuntime(request);
+            expect(createCoordinator).toHaveBeenCalledOnce();
+            expect(rawMutations).toEqual([]);
+            expect(account.requestPaths).not.toContain('/v4/connect/qualified/credential');
+            expect(refused).toMatchObject({
+              ok: false, error: {
+                kind: 'launch_error', code: 'connected_service_auth_group_authority_resolution_unavailable',
+              },
+            });
+            if (refused.ok) throw new Error('Foreground admission unexpectedly succeeded');
+            expect(createForegroundAdmissionError(refused.error)).toMatchObject({
+              code: 'connected_service_auth_group_authority_resolution_unavailable',
+            });
+          } finally {
+            transport.mockImplementation(actualTransport.fetch);
+          }
+        } finally {
+          await admission.dispose();
+        }
       });
     } finally {
       await account.cleanup();

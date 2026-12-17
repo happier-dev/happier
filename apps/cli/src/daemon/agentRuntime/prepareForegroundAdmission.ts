@@ -1,4 +1,6 @@
 import { createRequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
+import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
@@ -2070,6 +2072,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
       },
     };
   } catch (error) {
+    const credentialFailure = buildConnectedServiceCredentialSpawnErrorResult({ agentId: request.agentId, error });
+    if (credentialFailure) {
+      const detail = credentialFailure.errorDetail;
+      const launchError = detail?.kind === 'launch_error' ? detail : projectSessionSpawnFailure(credentialFailure).launchError;
+      if (launchError) return refusal(launchError);
+    }
     return refusal(projectForegroundPreparationException(
       error, 'foreground.admission',
       {
