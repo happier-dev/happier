@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,18 @@ import type { ConnectedAccountAuthenticationContext, ConnectedAccountReadContext
 import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { activate } from './activate.js';
+
+const tempHomeRemoval = vi.hoisted(() => ({ failFor: undefined as string | undefined }));
+
+vi.mock(import('node:fs'), async importOriginal => {
+  const fs = await importOriginal();
+  return { ...fs, rmSync: vi.fn<typeof fs.rmSync>((path, options) => {
+    if (tempHomeRemoval.failFor !== undefined && path === tempHomeRemoval.failFor) {
+      throw Object.assign(new Error('private cleanup failure detail'), { code: 'EACCES' });
+    }
+    fs.rmSync(path, options);
+  }) };
+});
 
 describe('CodeRabbit vendor-owned manual login and selected native home', () => {
   it.each(['connected', 'missing', 'vendor-refused', 'tool-unavailable'] as const)(
@@ -158,8 +171,15 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
     },
   );
 
-  it.each([true, false, 'tool-unavailable'] as const)('settles only a vendor-verified login (%s), keeping auth in existing custody', async authenticated => {
+  it.each([
+    { authenticated: true, cleanupFails: false },
+    { authenticated: false, cleanupFails: false },
+    { authenticated: 'tool-unavailable', cleanupFails: false },
+    { authenticated: true, cleanupFails: true },
+    { authenticated: 'tool-unavailable', cleanupFails: true },
+  ] as const)('settles vendor login ($authenticated, cleanup failure: $cleanupFails)', async ({ authenticated, cleanupFails }) => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    let acquisitionHome = '';
     try {
       const runtime = kit.registration('connectedAccountDescriptors', 'coderabbit-account');
       expect(runtime, 'CodeRabbit connected-account runtime').toBeDefined();
@@ -172,16 +192,16 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
         async set(key, value) { values.set(key, value); },
         async delete(key) { values.delete(key); },
       };
-      // Only the native process boundary is substituted; files and serialization stay real.
       const opaqueAuth = '{"fixtureVendorToken":"synthetic-private-token"}\n';
-      let acquisitionHome = '';
+      const warn = vi.fn();
       const launches: { args?: readonly string[]; env?: Readonly<Record<string, string>> }[] = [];
       const context = {
         signal: new AbortController().signal, attemptCredentials: credentials, credentials,
-        services: { exec: { async run(request: { args?: readonly string[]; env?: Readonly<Record<string, string>> }) {
+        services: { logger: { warn }, exec: { async run(request: { args?: readonly string[]; env?: Readonly<Record<string, string>> }) {
           launches.push(request);
           acquisitionHome = request.env?.HOME ?? '';
           expect(acquisitionHome).toBeTruthy();
+          if (cleanupFails) tempHomeRemoval.failFor = acquisitionHome;
           expect(request.env?.CODERABBIT_API_KEY).toBe('');
           if (authenticated === 'tool-unavailable') return {
             termination: { observed: { kind: 'failed', diagnostic: { code: 'system_tool_unavailable', severity: 'error', message: 'Fixture tool is unavailable.' } }, requestedBy: { kind: 'none' } },
@@ -196,11 +216,23 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
             stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
         } } },
       } as unknown as ConnectedAccountAuthenticationContext & ConnectedAccountReadContext;
-      const result = await mode.complete({ fields: { region: 'us' } }, context);
-      expect(result.status).toBe(authenticated === true ? 'connected' : 'unavailable');
+      const completion = mode.complete({ fields: { region: 'us' } }, context);
+      await expect(completion).resolves.toMatchObject({ status: authenticated === true ? 'connected' : 'unavailable' });
+      const result = await completion;
       expect(launches[0]?.args).toEqual(['auth', 'login', '--agent', '--region', 'us']);
-      await expect(readFile(join(acquisitionHome, '.coderabbit/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-      if (authenticated === 'tool-unavailable') expect(result).toMatchObject({ diagnostic: { code: 'system_tool_unavailable' } });
+      if (cleanupFails) {
+        expect(vi.mocked(rmSync)).toHaveBeenCalledWith(acquisitionHome, { recursive: true, force: true });
+        expect(warn.mock.calls).toHaveLength(1);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private cleanup failure detail');
+      } else {
+        expect(warn).not.toHaveBeenCalled();
+        await expect(readFile(join(acquisitionHome, '.coderabbit/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      if (authenticated === 'tool-unavailable') {
+        expect(result).toMatchObject({ diagnostic: {
+          code: 'system_tool_unavailable', severity: 'error', message: 'Fixture tool is unavailable.',
+        } });
+      }
       if (authenticated !== true) { expect(values.size).toBe(0); return; }
       const material = await runtime.materialize({ kind: 'files', fileIds: ['.coderabbit/auth.json'] }, context);
       expect(material.kind).toBe('files');
@@ -214,6 +246,13 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
         secretValues: [opaqueAuth, new TextDecoder().decode(refreshedAuth)] });
       await expect(runtime.materialize({ kind: 'environment', keys: ['CODERABBIT_API_KEY'] }, context)).rejects.toMatchObject({ code: 'plugin_connected_account_materialization_unsupported' });
       expect(result).not.toHaveProperty('providerIdentity');
-    } finally { await kit.dispose(); }
+    } finally {
+      tempHomeRemoval.failFor = undefined;
+      if (cleanupFails && acquisitionHome) {
+        await rm(acquisitionHome, { recursive: true, force: true });
+        await rm(acquisitionHome + '.owner.json', { force: true });
+      }
+      await kit.dispose();
+    }
   });
 });

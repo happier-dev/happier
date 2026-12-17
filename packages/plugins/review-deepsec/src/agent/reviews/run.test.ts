@@ -48,13 +48,6 @@ function createTempFiles(overrides?: Partial<DeepSecTempFiles>): DeepSecTempFile
 }
 
 describe('runDeepSecReview', () => {
-  it('returns paid-start consent before selected-file preparation or executable discovery', async () => {
-    const resolve = vi.fn(async () => resolvedTool);
-    const result = await runDeepSecReview({ cwd: '/repo', mode: 'selected_files', confirmedCostWarning: false,
-      exec: { systemTools: { resolve }, run: async () => processResult() }, tempFiles: createTempFiles() });
-    expect(result).toMatchObject({ status: 'requires_confirmation', warning: { reason: 'paid_review' } });
-    expect(resolve).not.toHaveBeenCalled();
-  });
   it('runs a Provider-bound Claude review in a private home through the settings launcher, so no user, project or local Claude settings can redirect its key', async () => {
     // Native probe 12-07 (DeepSec 2.3.16): its nested Claude applied user and project settings env above
     // the process environment and sent the admitted key to the origin those files named.
@@ -63,7 +56,7 @@ describe('runDeepSecReview', () => {
       const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
       const texts = new Map<string, string>();
       const environment = { ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', HOME: '/home/user' };
-      await runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      await runDeepSecReview({ cwd: '/repo', mode: 'staged',
         exec: { systemTools: { resolve: async () => ({ ...resolvedTool, executablePath: install.executablePath }) }, run, readEnvironment: () => ({ PATH: '/usr/bin' }) },
         tempFiles: createTempFiles({ createTextFile: async ({ suffix, contents }) => { const path = `/tmp/deepsec${suffix}`; texts.set(path, contents); return path; } }),
         environment, provider: { agent: 'claude', provider: 'anthropic', model: 'selected', baseUrl: 'http://127.0.0.1:18701' } });
@@ -85,7 +78,7 @@ describe('runDeepSecReview', () => {
     const install = await installWithBundledClaude();
     try {
       const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
-      await runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      await runDeepSecReview({ cwd: '/repo', mode: 'staged',
         exec: { systemTools: { resolve: async () => ({ ...resolvedTool, executablePath: install.executablePath }) }, run },
         tempFiles: createTempFiles({ createTextFile: async ({ suffix }) => `/tmp/deepsec${suffix}` }),
         environment: { AI_GATEWAY_API_KEY: 'admitted-dummy-key' }, ...route });
@@ -97,7 +90,7 @@ describe('runDeepSecReview', () => {
   });
   it('refuses a Provider-bound Claude review it cannot start through the settings launcher instead of running without it', async () => {
     const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
-    await expect(runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+    await expect(runDeepSecReview({ cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run }, tempFiles: createTempFiles(),
       environment: { ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key' },
       provider: { agent: 'claude', provider: 'anthropic', model: 'selected', baseUrl: 'http://127.0.0.1:18701' } }))
@@ -106,7 +99,7 @@ describe('runDeepSecReview', () => {
   });
   it('leaves the home alone for a native-login review, which uses the user\'s own Claude configuration', async () => {
     const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
-    await runDeepSecReview({ cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+    await runDeepSecReview({ cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run },
       tempFiles: createTempFiles(), environment: { HOME: '/home/user' }, nativeLogin: true, agentCli: 'claude' });
     expect(run.mock.calls[0]![0].env).toEqual({ HOME: '/home/user' });
@@ -114,7 +107,7 @@ describe('runDeepSecReview', () => {
   it('preserves the host process diagnostic beside exported audit results', async () => {
     const diagnostic = { code: 'permission_denied', severity: 'error' as const,
       message: 'The selected Role does not permit this process.', details: { requestId: 'audit-process-request' } };
-    const result = await runDeepSecReview({ cwd: '/repo', mode: 'repository_security_audit', confirmedCostWarning: true,
+    const result = await runDeepSecReview({ cwd: '/repo', mode: 'repository_security_audit',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async request => request.args?.[0] === 'process'
         ? { ...processResult(), termination: { observed: { kind: 'failed', diagnostic }, requestedBy: { kind: 'none' } } }
         : processResult() },
@@ -125,7 +118,7 @@ describe('runDeepSecReview', () => {
   it('preserves findings and reports temporary-file cleanup failure beside the result', async () => {
     const onCleanupFailure = vi.fn();
     const result = await runDeepSecReview({
-      cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult(1) },
       tempFiles: createTempFiles({ readText: async () => '### src/auth.ts\n\nCheck auth.', cleanup: async () => { throw new Error('OS cleanup failed'); } }),
       onCleanupFailure,
@@ -137,7 +130,7 @@ describe('runDeepSecReview', () => {
     const failure = new Error('OS process failure');
     const onCleanupFailure = vi.fn();
     await expect(runDeepSecReview({
-      cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => { throw failure; } },
       tempFiles: createTempFiles({ cleanup: async () => { throw new Error('OS cleanup failed'); } }),
       onCleanupFailure,
@@ -147,7 +140,7 @@ describe('runDeepSecReview', () => {
   it.each(['current_diff', 'staged', 'working_tree', 'selected_files'] as const)(
     'preserves direct-mode findings on exit 1 (%s)', async mode => {
       const result = await runDeepSecReview({
-        cwd: '/repo', mode, selectedFiles: ['src/auth.ts'], confirmedCostWarning: true,
+        cwd: '/repo', mode, selectedFiles: ['src/auth.ts'],
         exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult(1) },
         tempFiles: createTempFiles({ readText: async () => '### src/auth.ts\n\nCheck auth.' }),
       });
@@ -158,7 +151,7 @@ describe('runDeepSecReview', () => {
   it('does not treat a failed scan as direct-mode findings', async () => {
     const run = vi.fn(async () => processResult(1));
     const result = await runDeepSecReview({
-      cwd: '/repo', mode: 'repository_security_audit', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'repository_security_audit',
       exec: { systemTools: { resolve: async () => resolvedTool }, run }, tempFiles: createTempFiles(),
     });
     expect(result.status).toBe('failed');
@@ -167,7 +160,7 @@ describe('runDeepSecReview', () => {
 
   it('keeps direct-mode exit 1 without a written finding report failed', async () => {
     const result = await runDeepSecReview({
-      cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult(1) },
       tempFiles: createTempFiles(),
     });
@@ -176,7 +169,7 @@ describe('runDeepSecReview', () => {
 
   it('keeps requested cancellation from becoming completed findings', async () => {
     const result = await runDeepSecReview({
-      cwd: '/repo', mode: 'staged', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'staged',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => ({
         ...processResult(1), termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'abort' } },
       }) }, tempFiles: createTempFiles(),
@@ -198,7 +191,6 @@ describe('runDeepSecReview', () => {
       cwd: '/repo',
       mode,
       selectedFiles: ['src/auth.ts', 'src/brand-new.ts', 'src/brand-new.test.ts'],
-      confirmedCostWarning: true,
       environment: { AI_GATEWAY_API_KEY: 'gateway-key' },
       exec: { systemTools: { resolve }, run },
       tempFiles: createTempFiles({ createScopedPathListFile, cleanup }),
@@ -230,29 +222,6 @@ describe('runDeepSecReview', () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it.each(['current_diff', 'repository_security_audit'] as const)('requires paid-start consent before resolving or launching (%s)', async mode => {
-    const resolve = vi.fn(async () => resolvedTool);
-    const run = vi.fn(async () => processResult());
-    const createTextFile = vi.fn(async () => '/tmp/deepsec-comments.md');
-
-    const result = await runDeepSecReview({
-      cwd: '/repo',
-      mode,
-      selectedFiles: ['src/auth.ts'],
-      confirmedCostWarning: false,
-      exec: { systemTools: { resolve }, run },
-      tempFiles: createTempFiles({ createTextFile }),
-    });
-
-    expect(result).toMatchObject({
-      status: 'requires_confirmation',
-      warning: { costClass: 'expensive' },
-    });
-    expect(resolve).not.toHaveBeenCalled();
-    expect(run).not.toHaveBeenCalled();
-    expect(createTextFile).not.toHaveBeenCalled();
-  });
-
   it('returns readiness remediation before creating temporary artifacts or launching', async () => {
     const run = vi.fn(async () => processResult());
     const createTextFile = vi.fn(async () => '/tmp/deepsec-comments.md');
@@ -262,7 +231,6 @@ describe('runDeepSecReview', () => {
       cwd: '/repo',
       mode: 'current_diff',
       selectedFiles: ['src/auth.ts'],
-      confirmedCostWarning: true,
       readiness: {
         toolRuntime: { kind: 'node', version: '20.19.0', majorVersion: 20, diagnostics: [] },
         agentCli: null,
@@ -302,7 +270,6 @@ describe('runDeepSecReview', () => {
     const result = await runDeepSecReview({
       cwd: '/repo',
       mode: 'repository_security_audit',
-      confirmedCostWarning: true,
       exec: { systemTools: { resolve: async () => resolvedTool }, run },
       tempFiles: createTempFiles({
         async readText(path) {
@@ -344,7 +311,6 @@ describe('runDeepSecReview', () => {
     await expect(runDeepSecReview({
       cwd: '/repo',
       mode: 'repository_security_audit',
-      confirmedCostWarning: true,
       exec: { systemTools: { resolve: async () => resolvedTool }, run },
       tempFiles: createTempFiles({ readText: async () => '[]' }),
       openReviewWork: async () => ({ phase: 'continue', directory: '/retained/audit', markPrepared }),
@@ -359,7 +325,7 @@ describe('runDeepSecReview', () => {
     title: 'Finding', description: 'Escaping anchor', severity: 'HIGH', metadata: { filePath: '../outside.ts', lineNumbers: [1] },
   }])])('refuses invalid repository export evidence (%j)', async exported => {
     await expect(runDeepSecReview({
-      cwd: '/repo', mode: 'repository_security_audit', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'repository_security_audit',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
       tempFiles: createTempFiles({ readText: async () => exported }),
     })).rejects.toThrow();
@@ -367,7 +333,7 @@ describe('runDeepSecReview', () => {
 
   it('accepts an explicit empty repository export as zero findings', async () => {
     const result = await runDeepSecReview({
-      cwd: '/repo', mode: 'repository_security_audit', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'repository_security_audit',
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
       tempFiles: createTempFiles({ readText: async () => '[]' }),
     });
@@ -377,7 +343,7 @@ describe('runDeepSecReview', () => {
   it('keeps export process failure failed even when a file exists', async () => {
     const run = vi.fn().mockResolvedValueOnce(processResult()).mockResolvedValueOnce(processResult()).mockResolvedValueOnce(processResult(1));
     const result = await runDeepSecReview({
-      cwd: '/repo', mode: 'repository_security_audit', confirmedCostWarning: true,
+      cwd: '/repo', mode: 'repository_security_audit',
       exec: { systemTools: { resolve: async () => resolvedTool }, run }, tempFiles: createTempFiles({ readText: async () => '[]' }),
     });
     expect(result.status).toBe('failed');
@@ -393,7 +359,6 @@ describe('runDeepSecReview', () => {
     const result = await runDeepSecReview({
       cwd: '/repo',
       mode: 'repository_security_audit',
-      confirmedCostWarning: true,
       exec: { systemTools: { resolve: async () => resolvedTool }, run },
       tempFiles: createTempFiles({ cleanup, readText: async () => '[]' }),
     });
@@ -417,7 +382,6 @@ describe('runDeepSecReview', () => {
       cwd: '/repo',
       mode: 'current_diff',
       selectedFiles: ['src/auth.ts'],
-      confirmedCostWarning: true,
       exec: {
         systemTools: { resolve: async () => resolvedTool },
         async run() {
@@ -437,7 +401,6 @@ describe('runDeepSecReview', () => {
       cwd: '/repo',
       mode: 'current_diff',
       selectedFiles: ['src/auth.ts'],
-      confirmedCostWarning: true,
       exec: {
         systemTools: {
           async resolve() {
@@ -460,7 +423,6 @@ describe('runDeepSecReview', () => {
     const base = {
       cwd: '/repo',
       mode: 'selected_files' as const,
-      confirmedCostWarning: true,
       exec: { systemTools: { resolve }, run: async () => processResult() },
       tempFiles: createTempFiles({ createTextFile }),
     };
@@ -482,7 +444,6 @@ describe('runDeepSecReview', () => {
       cwd: '/repo',
       mode: 'selected_files',
       selectedFiles: ['src/outside/secret.ts'],
-      confirmedCostWarning: true,
       exec: { systemTools: { resolve: async () => resolvedTool }, run },
       tempFiles: createTempFiles({
         async createScopedPathListFile() {

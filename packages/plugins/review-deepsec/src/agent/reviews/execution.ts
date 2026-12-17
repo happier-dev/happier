@@ -30,7 +30,7 @@ import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { preflightDeepSecReviewScope } from './scopePreflight.js';
-import { buildDeepSecCostWarning, type DeepSecCostWarningResult } from './costWarning.js';
+import { buildDeepSecCostWarning } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
   mode: DeepSecReviewMode;
@@ -361,7 +361,8 @@ function createRuntime(
         profileId: `${request.profile.pluginId}/${request.profile.localId}`,
         agentId: context.agent.id,
       });
-      const requireConfirmation = (warning: DeepSecCostWarningResult) => {
+      const warning = buildDeepSecCostWarning({ mode: startInput.mode, confirmedCostWarning: startInput.confirmedCostWarning });
+      if (warning.status === 'requires_confirmation') {
         emit({
           kind: 'output-delta',
           channel: 'assistant',
@@ -379,9 +380,7 @@ function createRuntime(
           }),
         });
         return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const } };
-      };
-      const warning = buildDeepSecCostWarning({ mode: startInput.mode, confirmedCostWarning: startInput.confirmedCostWarning });
-      if (warning.status === 'requires_confirmation') return requireConfirmation(warning);
+      }
       const [mode, selectedScope] = await Promise.all([
         preflightDeepSecReviewScope({ cwd: request.cwd, mode: startInput.mode,
           scope: startInput.scmScope, actions: context.services.actions, signal }),
@@ -421,7 +420,6 @@ function createRuntime(
         cwd: request.cwd,
         mode,
         selectedFiles: selectedScope?.paths,
-        confirmedCostWarning: startInput.confirmedCostWarning,
         preferredExecutablePath: startInput.preferredExecutablePath,
         thinkingLevel: startInput.thinkingLevel,
         agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
@@ -444,7 +442,6 @@ function createRuntime(
       if (signal.aborted) {
         return { status: 'cancelled' };
       }
-      if (runResult.status === 'requires_confirmation') return requireConfirmation(runResult.warning);
 
       const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
         ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));

@@ -113,8 +113,7 @@ async function importNativeLogin(context: ConnectedAccountAuthenticationContext,
     await stageCodeRabbitNativeAuth(context.attemptCredentials, auth, { signal });
     return { status: 'connected' as const, credentialKind: 'oauth' as const, displayName: 'CodeRabbit', scopes: [] };
   } finally {
-    try { directory.cleanup(); }
-    catch { context.services.logger.warn('CodeRabbit login import could not remove its temporary home.'); }
+    cleanupCodeRabbitHome(directory, context);
   }
 }
 
@@ -169,7 +168,20 @@ async function completeNativeLogin(
     if (credential.kind === 'oauth') throw error;
     // A native launch exception can echo command arguments. Keep it inside this boundary.
     return apiKeyUnavailable();
-  } finally { directory.cleanup(); }
+  } finally {
+    cleanupCodeRabbitHome(directory, context);
+  }
+}
+
+function cleanupCodeRabbitHome(
+  directory: ReturnType<typeof createSecureTempDirectorySync>,
+  context: ConnectedAccountAuthenticationContext,
+): void {
+  try {
+    directory.cleanup();
+  } catch {
+    context.services.logger.warn('CodeRabbit could not remove its temporary sign-in home.');
+  }
 }
 
 /** The vendor owns its localhost callback and opaque auth file; the host owns custody. */
