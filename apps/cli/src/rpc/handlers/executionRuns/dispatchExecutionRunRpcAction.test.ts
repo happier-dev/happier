@@ -773,14 +773,14 @@ describe('createExecutionRunRpcActionExecutor', () => {
   it.each([
     ['a Run host attached to another requester', ownerDraft, ownerCall, attachedRequester()],
     ['a person the Session is shared with', ownerDraft,
-      { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }],
+      { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }, undefined],
     ['an owner receipt for another Session', ownerDraft,
-      { ...ownerCall, rpcSessionAuthorization: { ...ownerCall.rpcSessionAuthorization, sessionId: 'sess_2' } }],
-    ['a draft from another Session', { ...ownerDraft, sessionId: 'sess_2' }, ownerCall],
-    ['an automation on the owner’s Account', ownerDraft, { ...ownerCall, authority: 'account_automation' as const }],
+      { ...ownerCall, rpcSessionAuthorization: { ...ownerCall.rpcSessionAuthorization, sessionId: 'sess_2' } }, undefined],
+    ['a draft from another Session', { ...ownerDraft, sessionId: 'sess_2' }, ownerCall, undefined],
+    ['an automation on the owner’s Account', ownerDraft, { ...ownerCall, authority: 'account_automation' as const }, undefined],
     ['an agent carried over the owner’s receipt', ownerDraft, { ...ownerCall, sessionActionOrigin: {
       v: 1 as const, sourceTurnId: 'origin-turn', requestId: 'origin-request', callerPermissionMode: 'read-only' as const,
-      caller: { kind: 'session' as const, sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 } } }],
+      caller: { kind: 'session' as const, sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 } } }, undefined],
   ])('refuses the draft link from %s', async (_caller, launchOrigin, context, attached) => {
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => unusedBridgeMethod());
     const { sessionId, ...request } = draftStart(launchOrigin);
