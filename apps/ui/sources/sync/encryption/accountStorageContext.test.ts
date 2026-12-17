@@ -73,6 +73,14 @@ describe('Account storage currentness failure fidelity', () => {
         expect(classifyAccountStorageReadFailure(new Error('ZodError'))).toBe('unreachable');
     });
 
+    it('refuses Artifact content this person cannot read as invalid stored content, never as offline', () => {
+        // The Account context's own refusal, and the Home's per-Artifact refusal from a body read.
+        const opened = Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        const served = new HappyError('artifact_content_unavailable', false, { code: 'artifact_content_unavailable', status: 409 });
+        expect(classifyAccountStorageReadFailure(opened)).toBe('invalid-stored-content');
+        expect(classifyAccountStorageReadFailure(served)).toBe('invalid-stored-content');
+    });
+
     it('admits and cancels currentness with the actual React Native AbortSignal implementation', async () => {
         await withCurrentnessHome({ body: currentness('plain', null) }, async request => {
             const controller = new ReactNativeAbortController();

@@ -69,7 +69,9 @@ export function classifyAccountStorageReadFailure(error: unknown, signal?: Abort
         case 'account-encryption-recovery-required': case 'account_settings_encryption_material_unavailable':
         case ACCOUNT_MODE_DOWNGRADE_UNVERIFIED:
             return 'encryption-material-unavailable';
+        // An Artifact this person cannot read: no readable content or key for them on the Home, or content this app cannot open.
         case 'account_settings_content_invalid': case 'account_settings_content_unreadable':
+        case 'content_unavailable': case 'artifact_content_unavailable':
             return 'invalid-stored-content';
         default: return error instanceof core.$ZodError ? 'invalid-stored-content' : 'unreachable';
     }
