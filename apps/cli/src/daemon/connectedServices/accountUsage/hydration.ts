@@ -93,12 +93,13 @@ function parseProviderAccountUsageSnapshotForRecordId(input: Readonly<{
   return snapshot;
 }
 
+const storedQualifiedUsageSource = createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema);
+const storedQualifiedUsageSources = createStoredReadSchema(z.array(QualifiedConnectedServiceUsageSourceV4Schema));
+
 function sameQualifiedUsageSource(
-  leftInput: QualifiedConnectedServiceUsageSourceV4,
-  rightInput: QualifiedConnectedServiceUsageSourceV4,
+  left: QualifiedConnectedServiceUsageSourceV4,
+  right: QualifiedConnectedServiceUsageSourceV4,
 ): boolean {
-  const left = QualifiedConnectedServiceUsageSourceV4Schema.parse(leftInput);
-  const right = QualifiedConnectedServiceUsageSourceV4Schema.parse(rightInput);
   if (
     left.ref.service.pluginId !== right.ref.service.pluginId
     || left.ref.service.localId !== right.ref.service.localId
@@ -121,9 +122,7 @@ type HydratedProviderAccountUsageSnapshot = Readonly<{
 function parseQualifiedUsageSources(
   value: unknown,
 ): readonly QualifiedConnectedServiceUsageSourceV4[] {
-  const parsed = createStoredReadSchema(z.array(QualifiedConnectedServiceUsageSourceV4Schema)).safeParse(
-    value,
-  );
+  const parsed = storedQualifiedUsageSources.safeParse(value);
   return parsed.success ? parsed.data : [];
 }
 
@@ -356,13 +355,11 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     const parsedRecordId = ProviderAccountUsageRecordIdSchema.safeParse(
       outcome.resolved?.recordId,
     );
-    const resolvedSource = createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema).safeParse(
-      outcome.resolved?.source,
-    );
     if (!parsedRecordId.success) {
       validated.push({ kind: 'missing' });
       continue;
     }
+    const resolvedSource = storedQualifiedUsageSource.safeParse(outcome.resolved?.source);
     if (
       !resolvedSource.success
       || !sameQualifiedUsageSource(

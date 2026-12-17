@@ -1,3 +1,4 @@
+import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import {
   buildProviderAccountUsageRecordId,
@@ -104,44 +105,50 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     const invalidAccount = { service: qualifiedService, accountId: 'unsupported profile key' };
     const snapshot = createSnapshot();
     const store = createProviderAccountUsageStore();
-    const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-      accounts: [hostAccount, invalidAccount, workAccount],
-      api: {
-        listAccounts: async ({ service }) => ({
-          service,
-          accounts: service.pluginId === hostService.pluginId
-            ? [{ ...createProfile(hostAccount.accountId), ref: hostAccount }]
-            : [createProfile(invalidAccount.accountId), createProfile()],
-        }),
-        listGroups: async () => ({ groups: [] }),
-        resolveSource: async ({ source }) => source.ref.accountId === workAccount.accountId ? {
-          source,
-          recordId: snapshot.recordId,
-          providerAccountId: 'acct-work',
-          fetchedAt: snapshot.fetchedAtMs,
-          staleAfterMs: snapshot.staleAfterMs,
-        } : null,
-        readProviderAccountUsageRecord: async () => ({
-          content: { t: 'plain', v: snapshot },
-          metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' },
-          sources: [{ ref: workAccount, bindingKind: 'account' }],
-        }),
-        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
-      },
-      credentials: { token: 'fixture', encryption: null },
-      store,
-      nowMs: 1_001,
-    });
+    const redundantStrictParses = vi.spyOn(QualifiedConnectedServiceUsageSourceV4Schema, 'parse');
+    try {
+      const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
+        accounts: [hostAccount, invalidAccount, workAccount],
+        api: {
+          listAccounts: async ({ service }) => ({
+            service,
+            accounts: service.pluginId === hostService.pluginId
+              ? [{ ...createProfile(hostAccount.accountId), ref: hostAccount }]
+              : [createProfile(invalidAccount.accountId), createProfile()],
+          }),
+          listGroups: async () => ({ groups: [] }),
+          resolveSource: async ({ source }) => source.ref.accountId === workAccount.accountId ? {
+            source,
+            recordId: snapshot.recordId,
+            providerAccountId: 'acct-work',
+            fetchedAt: snapshot.fetchedAtMs,
+            staleAfterMs: snapshot.staleAfterMs,
+          } : null,
+          readProviderAccountUsageRecord: async () => ({
+            content: { t: 'plain', v: snapshot },
+            metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' },
+            sources: [{ ref: workAccount, bindingKind: 'account' }],
+          }),
+          currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
+        },
+        credentials: { token: 'fixture', encryption: null },
+        store,
+        nowMs: 1_001,
+      });
 
-    const pluginSource = { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', bindingKind: 'profile' } as const;
-    expect(result.sources).toEqual([
-      { serviceId: 'happier/mcp-sign-in', profileId: 'server-1', bindingKind: 'profile' },
-      pluginSource,
-    ]);
-    expect(result).toHaveProperty('skippedSources', [
-      { code: 'invalid_local_usage_source', source: { ref: invalidAccount, bindingKind: 'account' } },
-    ]);
-    expect(store.resolveBySource(pluginSource)?.recordId).toBe(snapshot.recordId);
+      const pluginSource = { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', bindingKind: 'profile' } as const;
+      expect(result.sources).toEqual([
+        { serviceId: 'happier/mcp-sign-in', profileId: 'server-1', bindingKind: 'profile' },
+        pluginSource,
+      ]);
+      expect(result).toHaveProperty('skippedSources', [
+        { code: 'invalid_local_usage_source', source: { ref: invalidAccount, bindingKind: 'account' } },
+      ]);
+      expect(store.resolveBySource(pluginSource)?.recordId).toBe(snapshot.recordId);
+      expect(redundantStrictParses).toHaveBeenCalledTimes(0);
+    } finally {
+      redundantStrictParses.mockRestore();
+    }
   });
 
   it('keeps a refused source listed without disabling healthy siblings and hydrates it after recovery', async () => {
