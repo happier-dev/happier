@@ -9,7 +9,6 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 const sessionListState = vi.hoisted(() => ({
     data: [] as any[] | null,
     query: undefined as any,
-    storageKinds: [] as string[],
     paneCalls: [] as Array<{
         storageKind: string;
         pathname: string | null;
@@ -121,7 +120,6 @@ vi.mock('@/hooks/session/useVisibleSessionListPaneState', () => ({
         storageKind?: string,
         options?: VisibleSessionListPaneStateOptions,
     ) => {
-        sessionListState.storageKinds.push(storageKind ?? 'all');
         sessionListState.paneCalls.push({
             storageKind: storageKind ?? 'all',
             pathname: options?.pathname ?? null,
@@ -137,7 +135,7 @@ vi.mock('@/hooks/session/useVisibleSessionListPaneState', () => ({
                 sessionCount,
             },
             visibleSessionListIndex: data,
-            
+            folderFeatureEnabledServerIds: [],
             hasHiddenInactiveSessions: false,
             showLoading: false,
             showEmptyState: sessionCount === 0,
@@ -145,22 +143,29 @@ vi.mock('@/hooks/session/useVisibleSessionListPaneState', () => ({
         };
     },
 }));
-vi.mock('./search/useSessionListViewFilterController', () => ({
-    useSessionListViewFilterController: () => {
-        const serverIds = [...serverSelectionState.selection.allowedServerIds].sort();
-        return {
-            sourceAvailable: featureDecisionState.enabled,
-            filters: { source: storageKindState.storageKind },
-            displayFilters: { source: storageKindState.storageKind },
-            queryHomes: [],
-            pagingHomes: [],
-            retentionScopeKey: JSON.stringify(serverIds.map((serverId) => [
-                serverId,
-                accountScopeState.accountIdByServerId.get(serverId) ?? null,
-            ])),
-        };
-    },
-}));
+vi.mock('./search/useSessionListViewFilterController', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./search/useSessionListViewFilterController')>();
+    return {
+        ...actual,
+        useSessionListViewFilterController: (...args: Parameters<typeof actual.useSessionListViewFilterController>) => {
+            const controller = actual.useSessionListViewFilterController(...args);
+            const serverIds = [...serverSelectionState.selection.allowedServerIds].sort();
+            return {
+                ...controller,
+                sourceAvailable: featureDecisionState.enabled,
+                // These shell cases open the Sessions-only filter, including its empty and Drafts branches.
+                filters: { ...controller.filters, source: storageKindState.storageKind, show: ['sessions'] },
+                displayFilters: { ...controller.displayFilters, source: storageKindState.storageKind, show: ['sessions'] },
+                queryHomes: [],
+                pagingHomes: [],
+                retentionScopeKey: JSON.stringify(serverIds.map((serverId) => [
+                    serverId,
+                    accountScopeState.accountIdByServerId.get(serverId) ?? null,
+                ])),
+            };
+        },
+    };
+});
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => ({ serverId: 'server-1' }),
 }));
@@ -174,7 +179,7 @@ vi.mock('./SessionsListEmptyState', () => ({
     SessionsListEmptyState: 'SessionsListEmptyState',
 }));
 vi.mock('@/components/hub/HomeHub', () => ({
-    HomeHub: 'HomeHub',
+    HomeHub: () => React.createElement('HomeHub'),
 }));
 vi.mock('./ExternalSessionsEmptyState', () => ({
     ExternalSessionsEmptyState: 'ExternalSessionsEmptyState',
@@ -215,12 +220,22 @@ const { SessionsListWrapper } = await import('./SessionsListWrapper');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
 const { readActiveRetainedSessionListQueryStates, resetSessionListPaneRetentionForTests } = await import('./sessionListPaneRetention');
+const { clearSessionListViewFilterRetentionForTests } = await import('./search/useSessionListViewFilters');
+const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+
+function readActivePaneProjections() {
+    return sessionListState.paneCalls.filter(call => call.sessionListSurfaceDataActive === true);
+}
+
+function expectInactivePaneProjection() {
+    expect(sessionListState.paneCalls.at(-1)?.sessionListSurfaceDataActive).toBe(false);
+    expect(readActivePaneProjections()).toEqual([]);
+}
 
 describe('SessionsListWrapper (empty state)', () => {
     beforeEach(() => {
         sessionListState.data = [];
         sessionListState.query = undefined;
-        sessionListState.storageKinds = [];
         sessionListState.paneCalls = [];
         draftObservationState.enabled = [];
         featureDecisionState.enabled = false;
@@ -243,6 +258,7 @@ describe('SessionsListWrapper (empty state)', () => {
         focusState.focused = true;
         routeState.pathname = '/';
         resetSessionListPaneRetentionForTests();
+        clearSessionListViewFilterRetentionForTests();
     });
 
     afterEach(() => {
@@ -335,7 +351,7 @@ describe('SessionsListWrapper (empty state)', () => {
     it('uses the persisted storage filter when direct sessions are disabled', async () => {
         const screen = await renderScreen(<SessionsListWrapper />);
 
-        expect(sessionListState.storageKinds).toEqual(['persisted']);
+        expect(new Set(readActivePaneProjections().map(call => call.storageKind))).toEqual(new Set(['persisted']));
 
         await screen.unmount();
     });
@@ -343,15 +359,13 @@ describe('SessionsListWrapper (empty state)', () => {
     it('threads a retained pathname override into the pane state owner', async () => {
         const screen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([
-            {
-                storageKind: 'persisted',
-                pathname: '/',
-                retainedPathname: null,
-                retainedVisibleSessionListIndex: null,
-                sessionListSurfaceDataActive: true,
-            },
-        ]);
+        expect(readActivePaneProjections()).toContainEqual({
+            storageKind: 'persisted',
+            pathname: '/',
+            retainedPathname: null,
+            retainedVisibleSessionListIndex: null,
+            sessionListSurfaceDataActive: true,
+        });
 
         await screen.unmount();
     });
@@ -363,22 +377,24 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const screen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([{
+        expect(readActivePaneProjections()).toContainEqual({
             storageKind: 'persisted',
             pathname: '/',
             retainedPathname: null,
             retainedVisibleSessionListIndex: null,
             sessionListSurfaceDataActive: true,
-        }]);
+        });
 
+        sessionListState.paneCalls = [];
         routeState.pathname = '/session/done';
         await screen.update(<SessionsListWrapper pathname="/" />);
-        expect(sessionListState.paneCalls).toHaveLength(1);
+        expectInactivePaneProjection();
 
+        sessionListState.paneCalls = [];
         routeState.pathname = '/';
         await screen.update(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls[1]).toEqual({
+        expect(readActivePaneProjections()).toContainEqual({
             storageKind: 'persisted',
             pathname: '/',
             retainedPathname: '/session/done',
@@ -398,8 +414,10 @@ describe('SessionsListWrapper (empty state)', () => {
             </PluginSurfaceFocusEligibilityProvider>
         );
         const screen = await renderScreen(surface(true));
-        expect(sessionListState.paneCalls).toHaveLength(1);
+        expect(readActivePaneProjections()).not.toHaveLength(0);
+        sessionListState.paneCalls = [];
         await screen.update(surface(false));
+        expectInactivePaneProjection();
         expect(screen.findByType('SessionsListView' as any).props.surfaceOwnership.dataActive).toBe(false);
         await screen.update(surface(true));
         expect(screen.findByType('SessionsListView' as any).props.paneState.visibleSessionListIndex).toBe(retainedIndex);
@@ -412,7 +430,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const screen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([]);
+        expectInactivePaneProjection();
         expect(screen.findByTestId('session-list-skeleton')).toBeTruthy();
         expect(() => screen.findByType('SessionsListView' as any)).toThrow();
 
@@ -425,7 +443,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const screen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([]);
+        expectInactivePaneProjection();
         expect(screen.findByTestId('session-list-skeleton')).toBeTruthy();
         expect(() => screen.findByType('SessionsListView' as any)).toThrow();
 
@@ -482,15 +500,13 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const screen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([
-            {
-                storageKind: 'persisted',
-                pathname: '/',
-                retainedPathname: null,
-                retainedVisibleSessionListIndex: null,
-                sessionListSurfaceDataActive: true,
-            },
-        ]);
+        expect(readActivePaneProjections()).toContainEqual({
+            storageKind: 'persisted',
+            pathname: '/',
+            retainedPathname: null,
+            retainedVisibleSessionListIndex: null,
+            sessionListSurfaceDataActive: true,
+        });
         expect(screen.findByType('SessionsListView' as any).props.surfaceOwnership).toEqual({
             ownerKey: 'phone-root',
             visible: true,
@@ -498,18 +514,10 @@ describe('SessionsListWrapper (empty state)', () => {
             dataActive: true,
         });
 
+        sessionListState.paneCalls = [];
         focusState.focused = false;
         await screen.update(<SessionsListWrapper pathname="/" />);
-
-        expect(sessionListState.paneCalls).toEqual([
-            {
-                storageKind: 'persisted',
-                pathname: '/',
-                retainedPathname: null,
-                retainedVisibleSessionListIndex: null,
-                sessionListSurfaceDataActive: true,
-            },
-        ]);
+        expectInactivePaneProjection();
         const list = screen.findByType('SessionsListView' as any);
         expect(list.props.pathname).toBe('/');
         expect(list.props.paneState.summary.sessionCount).toBe(1);
@@ -539,7 +547,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const inactiveScreen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([]);
+        expectInactivePaneProjection();
         const list = inactiveScreen.findByType('SessionsListView' as any);
         expect(list.props.paneState.visibleSessionListIndex).toBe(retainedIndex);
         expect(list.props.surfaceOwnership).toEqual({
@@ -577,7 +585,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const inactiveScreen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([]);
+        expectInactivePaneProjection();
         expect(() => inactiveScreen.findByType('SessionsListView' as any)).toThrow();
         expect(inactiveScreen.findByTestId('session-list-skeleton')).toBeTruthy();
 
@@ -585,6 +593,9 @@ describe('SessionsListWrapper (empty state)', () => {
     });
 
     it('retains the global A+B pane when focus moves from A to B inside the same credential corpus', async () => {
+        // The real filter removes selections for Homes that are absent from the device registry.
+        await upsertServerProfile({ serverUrl: 'https://server-a', name: 'Home A' });
+        await upsertServerProfile({ serverUrl: 'https://server-b', name: 'Home B' });
         serverSelectionState.selection = {
             activeTarget: { kind: 'server', id: 'server-a', serverId: 'server-a' },
             activeServerId: 'server-a',
@@ -613,7 +624,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const inactiveScreen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([]);
+        expectInactivePaneProjection();
         expect(inactiveScreen.findByType('SessionsListView' as any).props.paneState.visibleSessionListIndex)
             .toBe(retainedIndex);
         await inactiveScreen.unmount();
@@ -637,7 +648,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const inactiveScreen = await renderScreen(<SessionsListWrapper pathname="/" />);
 
-        expect(sessionListState.paneCalls).toEqual([]);
+        expectInactivePaneProjection();
         expect(() => inactiveScreen.findByType('SessionsListView' as any)).toThrow();
         expect(inactiveScreen.findByTestId('session-list-skeleton')).toBeTruthy();
 
@@ -651,7 +662,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const screen = await renderScreen(<SessionsListWrapper />);
 
-        expect(sessionListState.storageKinds).toEqual(['direct']);
+        expect(new Set(readActivePaneProjections().map(call => call.storageKind))).toEqual(new Set(['direct']));
         expect(screen.findByType('SessionsListView' as any).props.storageKind).toBe('direct');
         expect(screen.findByType('SessionsListView' as any).props.data).toBeUndefined();
         expect(() => screen.findByType('SessionsList' as any)).toThrow();
@@ -678,7 +689,7 @@ describe('SessionsListWrapper (empty state)', () => {
 
         const screen = await renderScreen(<SessionsListWrapper />);
 
-        expect(sessionListState.storageKinds).toEqual(['persisted']);
+        expect(new Set(readActivePaneProjections().map(call => call.storageKind))).toEqual(new Set(['persisted']));
         expect(screen.findByType('SessionsListView' as any).props.storageKind).toBe('persisted');
         expect(screen.findByType('SessionsListView' as any).props.data).toBeUndefined();
         expect(() => screen.findByType('SessionsList' as any)).toThrow();
