@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime';
 
+import { readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
@@ -22,6 +23,7 @@ function createDeferred<T>() {
 function createOperationsFixture() {
   const subscribers = new Set<(event: OpenCodeRuntimeEvent) => void>();
   const operations = {
+    readPermissionIntentChangeRefusal: intent => readOpenCodePermissionIntentChangeRefusal(undefined, intent),
     beginTurnLifecycle: vi.fn(),
     openSession: vi.fn(async () => 'provider-session-child'),
     sendTurnPrompt: vi.fn(async () => ({

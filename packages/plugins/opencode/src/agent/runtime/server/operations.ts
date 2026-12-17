@@ -1,5 +1,6 @@
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
-import type { AgentSessionCompactRequest, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { AgentPermissionIntent, AgentSessionCompactRequest, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { OpenCodePreflightModel } from '../../preflight/models.js';
 
 export type OpenCodeModelCatalogSnapshot = Readonly<{
@@ -38,6 +39,7 @@ export type OpenCodeSessionOpenRequest =
     }>;
 
 export type OpenCodeRuntimeTurnOperations = Readonly<{
+  readPermissionIntentChangeRefusal(intent: AgentPermissionIntent | null): PluginDiagnosticData | undefined;
   beginTurnLifecycle(turnId: string): void;
   openSession(request: OpenCodeSessionOpenRequest): Promise<string>;
   sendTurnPrompt(

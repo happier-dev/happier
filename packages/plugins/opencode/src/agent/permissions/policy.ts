@@ -1,13 +1,28 @@
 import {
   buildOpenCodeStyleMcpPermissionEntries,
+  normalizeAcpPermissionIntent,
+  type AgentPermissionIntent,
   resolveOpenCodeStylePermissions,
   sanitizeOpenCodeStyleMcpName,
   type AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { listHappierToolAutoApprovedNameSpellingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export type OpenCodePermissionValue =
   ReturnType<typeof resolveOpenCodeStylePermissions>[string];
+
+export function readOpenCodePermissionIntentChangeRefusal(
+  launchMode: string | null | undefined,
+  requestedIntent: AgentPermissionIntent | null,
+): PluginDiagnosticData | undefined {
+  if (normalizeAcpPermissionIntent(launchMode) === normalizeAcpPermissionIntent(requestedIntent)) return undefined;
+  return {
+    code: 'opencode_permission_intent_update_requires_provider_restart',
+    severity: 'error',
+    message: 'OpenCode server mode applies permission intent when its process is launched.',
+  };
+}
 
 function toRuleset(permissions: Readonly<Record<string, OpenCodePermissionValue>>) {
   return Object.entries(permissions).map(([permission, action]) => ({ permission, pattern: '*', action }));

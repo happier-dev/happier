@@ -302,6 +302,7 @@ async function createStartedRuntime(params?: Readonly<{
   env?: Readonly<Record<string, string>>;
   harness?: AgentSessionRuntimeHarness;
   executionRunId?: string;
+  permissionMode?: 'safe-yolo' | 'read-only';
   dialect?: 'v1' | 'v2';
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null;
   mcpRegistration?: Promise<Readonly<{
@@ -321,6 +322,7 @@ async function createStartedRuntime(params?: Readonly<{
     baseUrl: 'http://127.0.0.1:49196',
     client: params?.client ?? createClientFixture(),
     env: params?.env,
+    permissionMode: params?.permissionMode,
     readManagedServiceSnapshot: params?.readManagedServiceSnapshot,
     mcpRegistration: params?.mcpRegistration ?? readyMcpRegistration,
     mcpProjection: emptyMcpProjection,
@@ -602,6 +604,38 @@ describe('createOpenCodeServerRuntime', () => {
       expect(historyRead).not.toHaveBeenCalled();
     } finally { await runtime.dispose(); }
   });
+  it('refuses a kept OpenCode input whose admitted policy differs from the native launch rules', async () => {
+    const client = createClientFixture();
+    let userMessageId = '';
+    client.sessionPromptImplementation.mockImplementation(async input => { userMessageId = input.messageId ?? ''; });
+    const operations = await createStartedRuntime({ client, executionRunId: 'native-permission-run', permissionMode: 'safe-yolo' });
+    const conversation = createOpenCodeExecutionRunConversation({ operations, executionRunId: 'native-permission-run',
+      disposeOperations: () => operations.resetOrDisposeRuntime() });
+    const events: AgentExecutionRunConversationEventV1[] = [];
+    const subscription = conversation.watch(event => events.push(event));
+    try {
+      await expect(conversation.send({ inputIds: ['first'], input: { text: 'First native input' },
+        delivery: { kind: 'newTurn', turnId: 'first-turn' } }, { permissionIntent: 'safe-yolo' }))
+        .resolves.toMatchObject({ status: 'admitted' });
+      expect(userMessageId).not.toBe('');
+      const createdAt = Date.now();
+      client.setMessages([
+        { info: { id: userMessageId, role: 'user', sessionID: 'ses-1', time: { created: createdAt } },
+          parts: [{ type: 'text', text: 'First native input' }] },
+        { info: { id: 'first-answer', role: 'assistant', sessionID: 'ses-1', parentID: userMessageId, finish: 'stop',
+          time: { created: createdAt + 1, completed: createdAt + 2 } }, parts: [{ type: 'text', text: 'First answer' }] },
+      ]);
+      await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'first-turn' })));
+
+      const result = await conversation.send({ inputIds: ['narrowed'], input: { text: 'Narrowed native input' },
+        delivery: { kind: 'newTurn', turnId: 'narrowed-turn' } }, { permissionIntent: 'read-only' });
+      expect(client.sessionPromptImplementation).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ status: 'unsupported',
+        diagnostic: { code: 'opencode_permission_intent_update_requires_provider_restart' } });
+    } finally { subscription.dispose(); await conversation.dispose(); }
+  });
+
   it.each([
     { finite: true, finish: 'length', output: 'native partial output', terminal: 'run-failed' },
     { finite: true, finish: 'length', output: '', terminal: 'run-failed' },

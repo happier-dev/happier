@@ -75,7 +75,7 @@ import {
 import { completeOpenCodeTurnIfReady } from './turnCompletion.js';
 import { createOpenCodeHappierAuthoredProviderUserMessageIds } from './happierAuthoredProviderUserMessages.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
-import { buildOpenCodeSessionScopedPermissionRuleset } from '../../permissions/policy.js';
+import { buildOpenCodeSessionScopedPermissionRuleset, readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
 import type { OpenCodeRuntimeEvent, OpenCodeRuntimeScope } from './runtimeEvents.js';
 import type { OpenCodeServerDialect } from './dialect.js';
 import { normalizeSlashCommandName, readLeadingSlashCommandName } from '@happier-dev/plugin-sdk/sessions';
@@ -2420,6 +2420,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const operations: OpenCodeRuntimeTurnOperations = {
+    readPermissionIntentChangeRefusal(intent) {
+      return readOpenCodePermissionIntentChangeRefusal(params.permissionMode, intent);
+    },
     beginTurnLifecycle(turnId) {
       if (activeHostCompaction?.terminal) activeHostCompaction = null;
       state.activeTurnId = turnId;

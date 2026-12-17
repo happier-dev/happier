@@ -227,7 +227,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   prepareTerminalPresentation?: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
   describeExternalTranscriptSource?: NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>;
 }>): OpenCodeNativeSessionRuntime {
-  const launchPermissionIntent = params.request.configuration?.permissionIntent.value ?? null;
   const launchWorkspaceWrites = params.request.configuration?.workspaceWrites ?? 'allow';
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
   const terminalWaiters = new Set<() => void>();
@@ -630,15 +629,8 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           'OpenCode server mode applies workspace-write policy when its process is launched.',
         ) };
       }
-      if (request.permissionIntent.value !== launchPermissionIntent) {
-        return {
-          status: 'unsupported',
-          diagnostic: diagnostic(
-            'opencode_permission_intent_update_requires_provider_restart',
-            'OpenCode server mode applies permission intent when its process is launched.',
-          ),
-        };
-      }
+      const permissionRefusal = params.operations.readPermissionIntentChangeRefusal(request.permissionIntent.value);
+      if (permissionRefusal) return { status: 'unsupported', diagnostic: permissionRefusal };
       try {
         const projection = projectOpenCodeSessionConfiguration(request);
         let deferred = false;

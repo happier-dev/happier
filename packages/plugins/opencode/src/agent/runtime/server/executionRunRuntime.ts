@@ -117,6 +117,10 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
       if (!request.input.text.trim() && request.input.structuredInput === undefined) {
         return { status: 'rejected', diagnostic: diagnostic('opencode_input_missing_text') };
       }
+      if (options?.permissionIntent !== undefined) {
+        const refusal = params.operations.readPermissionIntentChangeRefusal(options.permissionIntent);
+        if (refusal) return { status: 'unsupported', diagnostic: refusal, retryable: false };
+      }
       try {
         const promptProjection = buildOpenCodePromptParts({
           text: request.input.text,
