@@ -1,13 +1,11 @@
 import type { ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readMachineProvisionerCredentialPurposeSelectorPathsV1,
     type MachineProvisionerContributionV1, type MachineProvisionerCheckResultV1, type MachineProvisionerOptionsResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
-import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { createManagedProvisionerClient, ManagedProvisionerFailure } from './managedProvisionerClient';
 import type { MachinePresetCollectionSettledResult } from './machinePresetCollectionClient';
-import { readManagedProvisionerAvailability } from './managedProvisionerAvailability';
+import { qualifyManagedProvisionerAvailabilityInput, readManagedProvisionerAvailability } from './managedProvisionerAvailability';
 
 type NativeSelectors = ManagedMachineActionInputV1<'machines.provisioners.options'>['selectors'];
 
@@ -48,14 +46,7 @@ export async function readManagedConfiguration(input: Readonly<{
         if (qualificationSelection?.kind === 'failed') return { kind: 'settled', options: null,
             failure: { code: qualificationSelection.code } };
         const selectedValues = qualificationSelection?.kind === 'succeeded' ? qualificationSelection.value : input.selectors;
-        let qualifiers: Record<string, unknown> = {};
-        for (const path of credentialPaths) {
-            const value = readInputPath(selectedValues, path);
-            if (value !== undefined) qualifiers = writeInputPath(qualifiers, path, value);
-        }
-        // Only declared credential qualifiers affect the shared availability question.
-        const nativeInput = credentialPaths.length > 0
-            ? { ...input.nativeInput, selectors: qualifiers as NativeSelectors } : input.nativeInput;
+        const nativeInput = qualifyManagedProvisionerAvailabilityInput(input.nativeInput, provisioner, selectedValues);
         const checkRead = readManagedProvisionerAvailability({ ...input, ...options, nativeInput });
         const readChoices = async () => {
             if (input.optionsAfterAvailableCheck) {

@@ -3,7 +3,9 @@ import type { ActionApprovalRegistration } from '@/components/approvals/actionAp
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import type { MachineProvisionerCheckResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readMachineProvisionerCredentialPurposeSelectorPathsV1, type MachineProvisionerCheckResultV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
+import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { projectManagedProvisionerFailure, type createManagedProvisionerClient, type ManagedProvisionerReadResult } from './managedProvisionerClient';
 
 type CheckInput = Extract<ManagedMachineActionInputV1<'machines.provisioners.check'>, { contribution: unknown }>;
@@ -25,6 +27,20 @@ const invalid = { kind: 'failed', code: 'invalid_action_output' } as const;
 function retireEntry(entry: Entry) {
     entry.abort.abort();
     if (--entry.operation.remaining === 0) entry.operation.abort.abort();
+}
+
+/** Availability depends on declared credential qualifiers, never unrelated launch choices. */
+export function qualifyManagedProvisionerAvailabilityInput(nativeInput: CheckInput,
+    provisioner: Pick<MachineProvisionerContributionV1, 'credentialPurposeRequirements'> | undefined, selectors: unknown): CheckInput {
+    const paths = provisioner?.credentialPurposeRequirements?.flatMap(requirement =>
+        readMachineProvisionerCredentialPurposeSelectorPathsV1(provisioner, requirement.purpose)) ?? [];
+    if (paths.length === 0) return nativeInput;
+    let qualifiers: Record<string, unknown> = {};
+    for (const path of paths) {
+        const value = readInputPath(selectors, path);
+        if (value !== undefined) qualifiers = writeInputPath(qualifiers, path, value);
+    }
+    return { ...nativeInput, selectors: qualifiers as NonNullable<CheckInput['selectors']> };
 }
 
 /** Picker, deep links and configuration consume one answer for the exact installed occurrence. */
@@ -93,7 +109,14 @@ export function readManagedProvisionerAvailabilities(input: ReadInput, checks: r
                 selected.abort.signal.removeEventListener('abort', cancel);
                 operation.readers.delete(reader);
             };
-            const cancel = () => { release(); resolve(aborted); };
+            const cancel = () => {
+                release();
+                if (operation.readers.size === 0 && operation.approval && entries.get(key) === selected) {
+                    entries.delete(key);
+                    retireEntry(selected);
+                }
+                resolve(aborted);
+            };
             input.signal.addEventListener('abort', cancel, { once: true });
             selected.abort.signal.addEventListener('abort', cancel, { once: true });
             selected.result.then(result => { release(); resolve(result); }, error => { release(); reject(error); });

@@ -229,7 +229,8 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         subscribeRecovery: subscribeMachineRpcRecovery,
         shouldWatch: state => clients.streamClient !== undefined && state.status === 'loading'
             || !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
-            || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE)) && state.snapshot?.state === 'reporting',
+            || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE))
+            && (state.snapshot?.state === 'reporting' || (state.snapshot?.state === 'unavailable' && state.snapshot.reason !== 'monitoring_off')),
         refresh: async ({ input, state, snapshotClient, signal, subscriberCount }): Promise<MachineResourceState> => {
             if (unsupported.has(machineKey(input))) return retainState(state, { ...state, status: 'not_reported' });
             if (!daemonVersions.has(machineKey(input)) && input.daemonStateVersion !== undefined) daemonVersions.set(machineKey(input), input.daemonStateVersion);

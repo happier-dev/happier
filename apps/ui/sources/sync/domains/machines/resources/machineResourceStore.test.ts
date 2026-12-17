@@ -153,6 +153,78 @@ describe('machine resources subscription owner', () => {
     } finally { release(); store.reset(); }
   });
 
+  it.each(['helper_missing', 'reader_failed', 'helper_failing'] as const)(
+    'recovers a cold %s snapshot through the existing live demand',
+    async reason => {
+      const h = harness();
+      h.snapshotClient.mockResolvedValueOnce({ ok: true, value: {
+        state: 'unavailable', reason, sample: null,
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+      } });
+      let deliver: ((point: MachineVitalsSampleV1) => void) | undefined;
+      const open = vi.fn(async (request: Parameters<NonNullable<import('./machineResourceStore').MachineResourceClients['streamClient']>>[0]) => {
+        request.onDispatched();
+        deliver = point => request.onUpdate({ v: 1, kind: 'sample', sample: point });
+        await new Promise<void>(resolve => request.signal?.addEventListener('abort', () => resolve(), { once: true }));
+        return { kind: 'closed' as const, reasonCode: 'viewer_closed' };
+      });
+      const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+      const release = store.demand(key);
+      try {
+        await settle();
+        expect(store.getState(key).snapshot).toMatchObject({ state: 'unavailable', reason });
+        expect(open).toHaveBeenCalledOnce();
+        deliver?.(sample(75_000));
+        expect(store.getState(key)).toMatchObject({ status: 'ready', snapshot: { state: 'reporting', sample: { sampledAt: 75_000 } } });
+        expect(store.getState(key).summary?.cpu.busyPct).toBe(20);
+        expect(h.snapshotClient).toHaveBeenCalledOnce();
+        expect(h.watchClient).not.toHaveBeenCalled();
+        release();
+        await Promise.resolve();
+        expect(open.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      } finally { release(); store.reset(); }
+    },
+  );
+
+  it('recovers a cold reader failure through the legacy watch without another snapshot read', async () => {
+    const h = harness();
+    h.snapshotClient.mockResolvedValueOnce({ ok: true, value: {
+      state: 'unavailable', reason: 'reader_failed', sample: null,
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+    } });
+    const release = h.store.demand(key);
+    try {
+      await settle();
+      expect(h.watches).toHaveLength(1);
+      expect(h.watches[0]!.input.sinceSampledAt).toBeUndefined();
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [sample(75_000)] } });
+      await settle();
+      expect(h.store.getState(key)).toMatchObject({ status: 'ready', snapshot: { state: 'reporting', sample: { sampledAt: 75_000 } } });
+      expect(h.snapshotClient).toHaveBeenCalledOnce();
+      expect(h.watches).toHaveLength(2);
+    } finally { release(); h.store.reset(); }
+  });
+
+  it.each([
+    { ok: true as const, value: { state: 'unavailable' as const, reason: 'monitoring_off' as const, sample: null,
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } } },
+    { ok: false as const, reason: 'older_happier' as const, errorCode: 'method_not_found' },
+    { ok: false as const, reason: 'request_failed' as const, errorCode: 'account_mode_downgrade_unverified',
+      recovery: { kind: 'needs_recovery' as const, reason: 'account_mode_downgrade_unverified' as const, step: 'keep_encryption_keys_and_reconnect' as const } },
+  ])('does not open live demand for an Off, unsupported or locked read (%j)', async result => {
+    const h = harness();
+    h.snapshotClient.mockResolvedValueOnce(result);
+    const open = vi.fn();
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const release = store.demand(key);
+    try {
+      await settle();
+      expect(h.snapshotClient).toHaveBeenCalledOnce();
+      expect(open).not.toHaveBeenCalled();
+      expect(h.watchClient).not.toHaveBeenCalled();
+    } finally { release(); store.reset(); }
+  });
+
   it.each([
     { kind: 'unsupported' as const, reasonCode: 'capture_source_unavailable', legacy: true },
     { kind: 'closed' as const, reasonCode: 'capture_source_denied', legacy: false },

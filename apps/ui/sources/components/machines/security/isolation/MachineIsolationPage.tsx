@@ -6,6 +6,10 @@ import { readMachineProvisionerAgentNativeSandboxSupportV1 } from '@happier-dev/
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { useManagedProvisioners } from '@/components/settings/machines/managed/useManagedProvisioners';
+import { qualifyManagedProvisionerAvailabilityInput, readManagedProvisionerAvailabilities } from '@/components/settings/machines/managed/managedProvisionerAvailability';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import {
   MANAGED_PROVISIONER_MARK_SIZE,
   ManagedPresetMark,
@@ -258,7 +262,12 @@ function MachineIsolationConfiguredPage(
     () => (hostSettled && controller ? projectManagedPresetAllocationCounts(host.sandboxes, controller) : null),
     [controller, host.sandboxes, hostSettled],
   );
-  const catalog = useManagedProvisioners(serverId, undefined, controller);
+  const approvalHandler = React.useRef<(registration: ActionApprovalRegistration) => void>(() => {});
+  const onApprovalPending = React.useCallback((registration: ActionApprovalRegistration) => approvalHandler.current(registration), []);
+  const catalog = useManagedProvisioners(serverId, onApprovalPending, controller);
+  const approval = useActionApprovalContinuation({ serverId,
+    scopeKey: JSON.stringify([serverId, catalog.binding?.accountId, controller?.machineId, controller?.installationId]), onExecuted() {} });
+  approvalHandler.current = approval.requestApproval;
   const accountScope = catalog.binding?.scope ?? null;
   const catalogSettled = !catalog.loading && !catalog.error;
   const presentation = useManagedProvisionerPresentation({
@@ -266,7 +275,46 @@ function MachineIsolationConfiguredPage(
     controller,
     accountScope,
     purpose: 'repair',
+    onApprovalPending,
   });
+  const signOutChecks = React.useMemo(() => {
+    const homeId = catalog.homeId;
+    if (!controller || !homeId) return [];
+    const resolveAction = createPluginUiProjectedActionResolver(presentation.projection.actionsById);
+    return Object.entries(policy.configuredSandboxes).flatMap(([id, configured]) => {
+      const key = buildQualifiedPluginContributionKey(configured.provisioner);
+      const provisioner = catalog.provisionersByKey.get(key);
+      const launch = presets.byEntry.get(id)?.launch;
+      if (!provisioner || !launch || !isPluginProjectedActionExecutable(resolveAction({
+        pluginId: configured.provisioner.pluginId, localId: 'sign-out',
+      }))) return [];
+      return [{ key, pluginId: configured.provisioner.pluginId, occurrenceId: provisioner.occurrenceId,
+        nativeInput: qualifyManagedProvisionerAvailabilityInput({ homeId, controller,
+          contribution: configured.provisioner, ...(launch.credentials ? { credentials: launch.credentials } : {}) },
+        provisioner.descriptor, launch.choices) }];
+    });
+  }, [controller, catalog.homeId, catalog.provisionersByKey, policy.configuredSandboxes, presets.byEntry, presentation.projection.actionsById]);
+  const [providerChecks, setProviderChecks] = React.useState<Readonly<{
+    requests: typeof signOutChecks;
+    binding: typeof catalog.binding;
+    results: readonly Awaited<ReturnType<typeof readManagedProvisionerAvailabilities>[number]>[];
+  }> | null>(null);
+  React.useEffect(() => {
+    const { binding, client } = catalog;
+    if (!binding || !client || catalog.reading || signOutChecks.length === 0
+      || !signOutChecks.every(check => catalog.isCurrentFor(check.key))) return;
+    const abort = new AbortController();
+    const retirement = binding.onRetire(() => abort.abort());
+    const publish = (results: NonNullable<typeof providerChecks>['results']) => {
+      if (abort.signal.aborted || !binding.isCurrent()) return;
+      setProviderChecks(previous => previous?.requests === signOutChecks && previous.binding === binding
+        && previous.results.every((result, index) => result === results[index]) ? previous
+        : { requests: signOutChecks, binding, results });
+    };
+    void Promise.all(readManagedProvisionerAvailabilities({ binding, client, signal: abort.signal, onApprovalPending }, signOutChecks))
+      .then(publish).catch(() => publish(signOutChecks.map(() => ({ kind: 'failed', code: 'unavailable' }))));
+    return () => { abort.abort(); retirement.dispose(); };
+  }, [catalog.binding, catalog.client, catalog.reading, catalog.isCurrentFor, signOutChecks, onApprovalPending]);
   const signOutAbortRef = React.useRef<AbortController | null>(null);
   React.useEffect(
     () => () => {
@@ -312,14 +360,13 @@ function MachineIsolationConfiguredPage(
     [catalog.binding, catalog.refresh, presentation.repair],
   );
   const providerSignOutActions = React.useMemo<readonly MachineIsolationProviderSignOutAction[]>(() => {
+    if (providerChecks?.requests !== signOutChecks || providerChecks.binding !== catalog.binding) return [];
     const resolveAction = createPluginUiProjectedActionResolver(presentation.projection.actionsById);
     const seenPlugins = new Set<string>();
     const actions: MachineIsolationProviderSignOutAction[] = [];
-    for (const configured of Object.values(policy.configuredSandboxes)) {
-      const pluginId = configured.provisioner.pluginId;
+    for (const [index, { key, pluginId }] of signOutChecks.entries()) {
       if (seenPlugins.has(pluginId)) continue;
-      const key = buildQualifiedPluginContributionKey(configured.provisioner);
-      const check = catalog.checks[key];
+      const check = providerChecks.results[index];
       if (check?.kind !== 'succeeded' || check.value.available !== true) continue;
       const contributed = resolveAction({ pluginId, localId: 'sign-out' });
       if (!isPluginProjectedActionExecutable(contributed)) continue;
@@ -337,11 +384,12 @@ function MachineIsolationConfiguredPage(
     }
     return actions;
   }, [
-    catalog.checks,
+    catalog.binding,
     catalog.provisionersByKey,
     invokeProviderSignOut,
     pendingSignOutPluginId,
-    policy.configuredSandboxes,
+    providerChecks,
+    signOutChecks,
     presentation.localized,
     presentation.projection.actionsById,
   ]);
@@ -405,13 +453,18 @@ function MachineIsolationConfiguredPage(
       }
     : null;
   return (
-    <MachineIsolationPageView
-      {...view}
-      policy={policy}
-      entries={entries}
-      checkFailure={checkFailure}
-      providerSignOutActions={providerSignOutActions}
-      providerActionFailure={providerActionFailure}
-    />
+    <>
+      {approval.approvalId ? <AttentionBanner testID="machine-isolation-provider-check-approval"
+        title={t('approvals.title')} description={t('approvals.status.open')}
+        action={{ label: t('approvals.details'), onPress: approval.openApproval }} /> : null}
+      <MachineIsolationPageView
+        {...view}
+        policy={policy}
+        entries={entries}
+        checkFailure={checkFailure}
+        providerSignOutActions={providerSignOutActions}
+        providerActionFailure={providerActionFailure}
+      />
+    </>
   );
 }
