@@ -56,7 +56,7 @@ async function setup(options: Readonly<{ older?: boolean; expanded?: boolean }> 
         shellRenders++;
         const [activeIndex, setActiveIndex] = React.useState(0);
         activate = setActiveIndex;
-        const projection = useSessionListVirtualizedProjection({ renderedListItems: items, olderRows,
+        const projection = useSessionListVirtualizedProjection({ renderedListItems: items, scopeListItems: items, olderRows,
             expandedOlderGroups, isSidebar: true, showSessionSections: true });
         const renderedIds = new Set(projection.nodes.map(node => node.id));
         const navigationEntries = React.useMemo(() => buildVisibleSessionNavigationEntries(projection.navigationItems), [projection.navigationItems]);
