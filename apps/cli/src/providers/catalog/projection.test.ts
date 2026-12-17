@@ -70,7 +70,7 @@ describe('Provider source discovery', () => {
       expect(compatibility.result.status).toBe('experimental');
       const assembled = assembleProviderConnectionCatalog({ agentTargetKey, connection: record,
         providerSettings: settings, runtimeState: createEmptyProviderRuntimeStateFileV1(machineId), catalogRuntimeKey: null,
-        compatibilityByModelId: new Map([['qa-f-ui-tool', compatibility]]) });
+        resolveCompatibility: model => model.id === 'qa-f-ui-tool' ? compatibility : undefined });
       expect(assembled.rows.map(row => row.ref.modelId)).toEqual(['qa-f-ui-tool']);
       return projectProviderCatalogForPicker({ catalogs: [catalog, assembled], modelVisibilityByRef: {},
         modelPickerVisibilityByConnectionId: { pc_a: true, [connectionId]: true },

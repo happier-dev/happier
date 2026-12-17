@@ -16,7 +16,7 @@ export type AssembleProviderConnectionCatalogInput = Readonly<{
   runtimeState: ProviderRuntimeStateFileV1;
   /** Exact current key, including the current authorization fingerprint. */
   catalogRuntimeKey: ProviderCatalogRuntimeStateKeyV1 | null;
-  compatibilityByModelId?: ReadonlyMap<string, ProviderCatalogCompatibilityPresentation>;
+  resolveCompatibility?(descriptor: ProviderModelDescriptorV1): ProviderCatalogCompatibilityPresentation | undefined;
   /** States already selected by the health owner for the current authorization fingerprint. */
   currentEndpointHealthByTemplateId?: ReadonlyMap<string, ProviderEndpointRuntimeStateV1>;
   /**

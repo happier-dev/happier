@@ -58,7 +58,7 @@ import {
   projectProviderCatalogForPicker,
 } from '@/providers/catalog';
 import type { ProviderCatalogRowPresentation, ProviderConnectionCatalog, ProviderConnectionCatalogRow } from '@/providers/catalog';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { prepareProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { readCurrentManagedSourceModelCatalogs } from './catalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
@@ -1058,40 +1058,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           modelLoadProjectionByConnectionId.set(connection.id, projectProviderModelLoadCapability(
             context.connection, localModelManagementEnabled,
           ));
-          // The recovery-row decision belongs to the catalog assembler, so this
-          // first pass carries the same current selection: whatever it retains is
-          // exactly what needs compatibility, and nothing re-derives the rule.
-          const recoveryInput = {
-            ...(request.currentSelection
-              ? { currentSelectionForRecovery: request.currentSelection }
-              : {}),
-            agentSupportsFreeformModelIds: adapter.support.supportsFreeformModelIds,
-          };
-          const initial = assembleProviderConnectionCatalog({
-            modelNameCatalog,
-            agentTargetKey: request.agentTargetKey,
-            connection: context.connection,
-            providerSettings: context.providerSettings,
-            runtimeState: connectionRuntimeState,
-            catalogRuntimeKey: context.catalogRuntimeKey,
-            ...recoveryInput,
+          const resolveCompatibility = prepareProviderModelCompatibility({
+            record: context.connection, providerSettings: context.providerSettings,
           });
-          const compatibilityByModelId = new Map(
-            [...initial.rows, ...initial.staleRows]
-              .map((row) => row.descriptor)
-              .map((descriptor) => {
-              const compatibility = resolveProviderModelCompatibility({
-                record: context.connection,
-                providerSettings: context.providerSettings,
-                agentTargetKey: request.agentTargetKey,
-                support: adapter.support,
-                adapterVersion: adapter.adapter.adapterVersion,
-                model: descriptor,
-              });
-              confirmedByRef.set(`${connection.id}\0${descriptor.id}`, compatibility.confirmed);
-              return [descriptor.id, compatibility] as const;
-            }),
-          );
           const currentEndpointHealthByTemplateId = selectCurrentProviderEndpointHealthByTemplateId({
             machineId: request.machineId,
             connectionId: connection.id,
@@ -1106,9 +1075,17 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             providerSettings: context.providerSettings,
             runtimeState: connectionRuntimeState,
             catalogRuntimeKey: context.catalogRuntimeKey,
-            compatibilityByModelId,
+            resolveCompatibility: model => {
+              const compatibility = resolveCompatibility({
+                agentTargetKey: request.agentTargetKey, support: adapter.support,
+                adapterVersion: adapter.adapter.adapterVersion, model,
+              });
+              confirmedByRef.set(`${connection.id}\0${model.id}`, compatibility.confirmed);
+              return compatibility;
+            },
             currentEndpointHealthByTemplateId,
-            ...recoveryInput,
+            ...(request.currentSelection ? { currentSelectionForRecovery: request.currentSelection } : {}),
+            agentSupportsFreeformModelIds: adapter.support.supportsFreeformModelIds,
           });
           const catalogObserved = readProviderCatalogObserved(context);
           catalogs.push({ ...assembled, ...(catalogObserved === undefined ? {} : { catalogObserved }) });
@@ -1155,11 +1132,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             providerConnectionId: record.connectionId, modelId: row.row.descriptor.id },
             descriptor: row.row.descriptor, sources: row.row.sources, confidence: row.row.confidence,
             catalog: row.catalog, loadState: row.loadState })));
+          const resolveCompatibility = prepareProviderModelCompatibility({ record, providerSettings: settingsRead.settings });
           catalogs.push({ ...group, agentTargetKey: request.agentTargetKey, sourceKind,
             authorization: group.authorization.authorized ? { authorized: true }
               : { authorized: false, errorCode: group.authorization.error.code },
             rows: rows.map(row => {
-              const compatibility = resolveProviderModelCompatibility({ record, providerSettings: settingsRead.settings,
+              const compatibility = resolveCompatibility({
                 agentTargetKey: request.agentTargetKey, support: adapter.support,
                 adapterVersion: adapter.adapter.adapterVersion, model: row.descriptor });
               confirmedByRef.set(`${connection.id}\0${row.ref.modelId}`, compatibility.confirmed);
@@ -1239,6 +1217,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                   ?? resolvedConnection.connectionSecurityFingerprint,
               } as const
             : null;
+          const directCredential = request.includeDirectMaterialization && resolvedConnection.deployment.kind !== 'managedLocal'
+            ? resolveProviderSourceFacts(resolvedConnection).credential
+            : undefined;
           const sourceRevision = createProviderSourceCatalogRevision({
               connectionSecurityFingerprint: sourceAuthority?.connectionSecurityFingerprint ?? resolvedConnection.connectionSecurityFingerprint,
               endpointSetFingerprint: resolvedConnection.endpointSetFingerprint,
@@ -1327,13 +1308,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                     descriptor: row.descriptor,
                   })
                 : null;
-              const sourceFacts = resolveProviderSourceFacts(resolvedConnection);
-              const directEndpoint = selectedProtocol && resolvedConnection.deployment.kind !== 'managedLocal'
+              const directEndpoint = selectedProtocol && directCredential
                 ? resolvedConnection.endpoints.find((candidate) => candidate.protocol === selectedProtocol)
                 : null;
-              const directCredentialTransport = selectedProtocol && sourceFacts.credential && directEndpoint
+              const directCredentialTransport = selectedProtocol && directCredential && directEndpoint
                 ? selectProviderRuntimeCredentialTransportV1({
-                    transports: sourceFacts.credential.transports,
+                    transports: directCredential.transports,
                     protocol: selectedProtocol,
                     agent: adapter.support,
                   })

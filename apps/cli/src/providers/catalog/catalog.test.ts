@@ -276,8 +276,9 @@ const experimentalCompatibility: ProviderCatalogCompatibilityPresentation = {
   compatibilityFingerprint: 'compatibility:v1:a',
 };
 
-function compatibilityMap(modelIds: readonly string[]) {
-  return new Map(modelIds.map((modelId) => [modelId, experimentalCompatibility] as const));
+function compatibilityForModels(modelIds: readonly string[]) {
+  const ids = new Set(modelIds);
+  return (model: { id: string }) => ids.has(model.id) ? experimentalCompatibility : undefined;
 }
 
 describe('provider catalog host assembly', () => {
@@ -317,7 +318,7 @@ describe('provider catalog host assembly', () => {
       agentTargetKey: 'agent_a', connection, providerSettings: settings(),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: catalog.models })] }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(catalog.models.map(model => model.id)),
+      resolveCompatibility: compatibilityForModels(catalog.models.map(model => model.id)),
     });
     const picker = projectProviderCatalogForPicker({ catalogs: [assembled], modelVisibilityByRef: {}, sourceConnectionId: connection.connectionId });
     const row = picker.groups[0]!.rows.find(candidate => candidate.ref.modelId === 'opaque-model')!;
@@ -372,7 +373,7 @@ describe('provider catalog host assembly', () => {
       const catalog = assembleProviderConnectionCatalog({
         agentTargetKey: 'agent_a', connection, providerSettings: settings(),
         runtimeState: runtimeState({ catalogs }), catalogRuntimeKey: currentCatalogKey,
-        compatibilityByModelId: compatibilityMap([id]),
+        resolveCompatibility: compatibilityForModels([id]),
       });
       return catalog.rows.find(row => row.descriptor.id === id)?.descriptor.modelOptions
         ?.find(option => option.id === 'reasoning_effort');
@@ -429,7 +430,7 @@ describe('provider catalog host assembly', () => {
         })],
       }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: new Map([['default', experimentalCompatibility]]),
+      resolveCompatibility: compatibilityForModels(['default']),
       currentEndpointHealthByTemplateId: new Map([['responses', availableHealth]]),
     });
 
@@ -484,7 +485,7 @@ describe('provider catalog host assembly', () => {
       providerSettings: settings(connection),
       runtimeState: runtimeState(),
       catalogRuntimeKey: null,
-      compatibilityByModelId: compatibilityMap(['default']),
+      resolveCompatibility: compatibilityForModels(['default']),
       currentEndpointHealthByTemplateId: new Map(),
     });
 
@@ -570,7 +571,7 @@ describe('provider catalog host assembly', () => {
         }],
       }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: new Map([['probe-stale', experimentalCompatibility]]),
+      resolveCompatibility: compatibilityForModels(['probe-stale']),
       currentEndpointHealthByTemplateId: new Map([['responses', availableHealth]]),
     });
 
@@ -591,7 +592,7 @@ describe('provider catalog host assembly', () => {
       agentTargetKey: 'codex', connection: first, providerSettings: settings(first),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: [{ id: 'same' }] })] }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'same']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'same']),
     });
     const secondKey = ProviderCatalogRuntimeStateKeyV1Schema.parse({
       ...currentCatalogKey,
@@ -603,7 +604,7 @@ describe('provider catalog host assembly', () => {
         ...runtimeState({ catalogs: [catalogRecord({ key: secondKey, models: [{ id: 'same' }] })] }),
       },
       catalogRuntimeKey: secondKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'same']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'same']),
     });
 
     const projected = projectProviderCatalogForPicker({
@@ -643,7 +644,7 @@ describe('provider catalog exact-reference and picker projection', () => {
       agentTargetKey: 'codex', connection, providerSettings: settings(connection),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: [{ id: 'new' }, { id: 'favorite' }] })] }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'new', 'favorite']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'new', 'favorite']),
     });
     const input = { catalogs: [assembled], modelVisibilityByRef: {}, modelPickerVisibilityByConnectionId: { pc_a: false } };
     expect(projectProviderCatalogForPicker(input).groups).toEqual([]);
@@ -660,7 +661,7 @@ describe('provider catalog exact-reference and picker projection', () => {
       agentTargetKey: 'codex', connection, providerSettings: settings(connection),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: [{ id: 'visible' }] })] }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'visible']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'visible']),
     });
     const hiddenConnectionId = ProviderConnectionIdSchema.parse('pc_a');
     const hiddenRef = ProviderBoundModelRefSchema.parse({
@@ -698,7 +699,7 @@ describe('provider catalog exact-reference and picker projection', () => {
     const assembled = assembleProviderConnectionCatalog({
       agentTargetKey: 'codex', connection, providerSettings: settings(connection),
       runtimeState: runtimeState(), catalogRuntimeKey: null,
-      compatibilityByModelId: compatibilityMap(['default', 'Case']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case']),
     });
     const unavailable: typeof assembled = {
       ...assembled,
@@ -746,7 +747,7 @@ describe('provider catalog exact-reference and picker projection', () => {
       agentTargetKey: 'codex', connection, providerSettings: settings(connection),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: [{ id: 'probe-current' }] })] }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'probe-current', 'vendor/never-listed']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'probe-current', 'vendor/never-listed']),
       currentSelectionForRecovery: freeformRef,
       agentSupportsFreeformModelIds,
     });
@@ -757,7 +758,7 @@ describe('provider catalog exact-reference and picker projection', () => {
       agentTargetKey: 'codex', connection, providerSettings: settings(connection),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: [{ id: 'probe-current' }] })] }),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'probe-current']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'probe-current']),
     });
     expect(resolveProviderCatalogModelRef({
       catalog: withoutRecovery, ref: freeformRef, agentSupportsFreeformModelIds: true,
@@ -818,7 +819,7 @@ describe('provider catalog exact-reference and picker projection', () => {
       providerSettings: settings(connection, [{ id: 'org/Model', addedAt: 1 }]),
       runtimeState: runtimeState(),
       catalogRuntimeKey: currentCatalogKey,
-      compatibilityByModelId: compatibilityMap(['default', 'Case', 'org/Model']),
+      resolveCompatibility: compatibilityForModels(['default', 'Case', 'org/Model']),
     });
     const ids = projectProviderCatalogForPicker({ catalogs: [assembled], modelVisibilityByRef: {} })
       .groups.flatMap((group) => group.rows.map((row) => row.ref.modelId));

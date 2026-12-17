@@ -1,6 +1,6 @@
 import { ProviderAgentTargetKeySchema } from '@happier-dev/protocol/providers/ids';
 import type { CustomProviderTemplateV1, ProviderCatalogDeclarationV1, ProviderCatalogTransitionStateV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderModelLoadRuntimeStateRecordV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
-import { ProviderEndpointRuntimeStateV1Schema, serializeProviderCatalogRuntimeStateKeyV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
+import { serializeProviderCatalogRuntimeStateKeyV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
 import { mergeProviderCatalogV1, providerCatalogPermitsUnlistedModelIdV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -163,10 +163,9 @@ export function projectProviderCatalogPresentation(input: Readonly<{
 
 function endpointHealthForRow(
   input: AssembleProviderConnectionCatalogInput,
-  modelId: string,
+  compatibility: ProviderCatalogRowPresentation['compatibility'],
 ) {
   if (input.connection.deployment.kind === 'managedLocal') return null;
-  const compatibility = input.compatibilityByModelId?.get(modelId) ?? null;
   if (!compatibility) return null;
   const result = compatibility.result;
   if (result.status === 'incompatible') return null;
@@ -176,8 +175,7 @@ function endpointHealthForRow(
   if (!endpoint) {
     throw new TypeError('Compatibility selected a protocol absent from the resolved connection');
   }
-  const state = input.currentEndpointHealthByTemplateId?.get(endpoint.endpointTemplateId);
-  return state === undefined ? null : ProviderEndpointRuntimeStateV1Schema.parse(state);
+  return input.currentEndpointHealthByTemplateId?.get(endpoint.endpointTemplateId) ?? null;
 }
 
 /** Join model-produced purpose evidence to this connection's admitted slots. */
@@ -203,10 +201,10 @@ function bindRow(input: Readonly<{
   loadState: ProviderModelLoadRuntimeStateRecordV1['loadState'];
 }>): ProviderConnectionCatalogRow {
   const modelId = input.merged.descriptor.id;
-  const compatibility = input.hostInput.compatibilityByModelId?.get(modelId) ?? null;
+  const compatibility = input.hostInput.resolveCompatibility?.(input.merged.descriptor) ?? null;
   const presentation: ProviderCatalogRowPresentation = {
     compatibility,
-    endpointHealth: endpointHealthForRow(input.hostInput, modelId),
+    endpointHealth: endpointHealthForRow(input.hostInput, compatibility),
     catalog: input.catalog,
     loadState: input.loadState,
   };

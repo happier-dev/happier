@@ -1,4 +1,4 @@
-import { isProviderBindingCompatibilityDeclarationSatisfiableV1, resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { isProviderBindingCompatibilityDeclarationSatisfiableV1, resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { hasProviderExperimentalConfirmation } from '@happier-dev/protocol/providers/settings/v1';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import type { AgentProviderRequirementsV1, ProviderModelDescriptorV1, ProviderSettingsV1 } from '@happier-dev/protocol';
@@ -29,7 +29,7 @@ export function prepareProviderConnectionBindingCompatibility(input: ProviderCon
   return {
     facts,
     resolve: ({ agentTargetKey, support, model, adapterVersion }: ProviderAgentCompatibilityInput) =>
-      resolveProviderBindingCompatibilityWithFingerprintV1({
+      resolveProviderBindingCompatibilityFromSourceFactsV1({
         agentTargetKey,
         endpoints: facts.endpointTemplates,
         credential: facts.credential,
@@ -42,26 +42,37 @@ export function prepareProviderConnectionBindingCompatibility(input: ProviderCon
   };
 }
 
-/** Atomic compatibility result/fingerprint/confirmation owner for spawn and projection. */
-export function resolveProviderModelCompatibility(input: ProviderConnectionTarget & ProviderAgentCompatibilityInput & Readonly<{
+type ProviderModelCompatibilityInput = ProviderAgentCompatibilityInput & Readonly<{
   model: ProviderModelDescriptorV1;
   /** A current Team resource is admitted by its owning source, independently of personal consent. */
   teamCredentialResource?: Readonly<{ resourceId: string; resourceRevision: number }>;
-}>) {
-  const { resolve, facts } = prepareProviderConnectionBindingCompatibility(input);
-  const compatibility = resolve(input);
-  const declaredManagedModel = input.record.deployment.kind === 'managedLocal'
-    && 'staticModels' in facts.catalog
-    && facts.catalog.staticModels.some(model => model.id === input.model.id);
-  return resolveProviderCompatibilityConfirmation({ compatibility, declaredManagedModel,
-    providerSettings: input.providerSettings, confirmationSource: { connectionId: input.record.connectionId },
-    agentTargetKey: input.agentTargetKey, modelId: input.model.id,
-    teamCredentialResource: input.teamCredentialResource });
+}>;
+
+/** Prepare compatibility and consent against one resolved connection. */
+export function prepareProviderModelCompatibility(target: ProviderConnectionTarget) {
+  const { resolve, facts } = prepareProviderConnectionBindingCompatibility(target);
+  const declaredManagedModelIds = target.record.deployment.kind === 'managedLocal' && 'staticModels' in facts.catalog
+    ? new Set(facts.catalog.staticModels.map(model => model.id))
+    : undefined;
+  return (input: ProviderModelCompatibilityInput) => resolveProviderCompatibilityConfirmation({
+    compatibility: resolve(input),
+    declaredManagedModel: declaredManagedModelIds?.has(input.model.id) === true,
+    providerSettings: target.providerSettings,
+    confirmationSource: { connectionId: target.record.connectionId },
+    agentTargetKey: input.agentTargetKey,
+    modelId: input.model.id,
+    teamCredentialResource: input.teamCredentialResource,
+  });
+}
+
+/** Atomic compatibility result/fingerprint/confirmation owner for spawn and projection. */
+export function resolveProviderModelCompatibility(input: ProviderConnectionTarget & ProviderModelCompatibilityInput) {
+  return prepareProviderModelCompatibility(input)(input);
 }
 
 /** Shared consent decision for saved connections and exact Connected Account sources. */
 export function resolveProviderCompatibilityConfirmation(input: Readonly<{
-  compatibility: ReturnType<typeof resolveProviderBindingCompatibilityWithFingerprintV1>;
+  compatibility: ReturnType<typeof resolveProviderBindingCompatibilityFromSourceFactsV1>;
   declaredManagedModel: boolean;
   providerSettings?: Pick<ProviderSettingsV1, 'experimentalBindingConfirmations'> | null;
   confirmationSource: Pick<Parameters<typeof hasProviderExperimentalConfirmation>[0], 'connectionId' | 'catalogSourceKey' | 'connectedAccountTarget'>;

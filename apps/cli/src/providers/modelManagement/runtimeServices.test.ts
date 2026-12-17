@@ -25,6 +25,8 @@ import {
   ProviderConnectionSecurityFingerprintV1Schema,
   ProviderContributionV1Schema,
   ProviderEndpointRuntimeStateRecordV1Schema,
+  ProviderEndpointRuntimeStateV1Schema,
+  ProviderEndpointTemplateV1Schema,
   ProviderRuntimeStateFileV1Schema,
   ProviderSettingsV1Schema,
   createProviderCatalogFingerprintV1,
@@ -1733,7 +1735,12 @@ describe('runtime provider model-management composition', () => {
     }
     // Observe real work; do not substitute the catalog owner or connection resolver.
     const nameCatalogReads = vi.spyOn(providerContributions, 'readProviderModelNameCatalog');
+    const templateParses = vi.spyOn(ProviderEndpointTemplateV1Schema, 'parse');
+    const healthParses = vi.spyOn(ProviderEndpointRuntimeStateV1Schema, 'parse');
     const result = await services.projectModels({ refreshPolicy: 'current_only', machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex' });
+    const parseCounts = { endpointTemplates: templateParses.mock.calls.length, endpointHealth: healthParses.mock.calls.length };
+    templateParses.mockRestore();
+    healthParses.mockRestore();
     expect(nameCatalogReads).toHaveBeenCalledTimes(1);
     if (custody === 'ambient') expect(result).toMatchObject({ status: 'success', groups: [
       expect.objectContaining({ connectionId, connectionName: 'Current Gateway' }),
@@ -1767,6 +1774,7 @@ describe('runtime provider model-management composition', () => {
         }],
       }],
     });
+    expect(parseCounts).toEqual({ endpointTemplates: 2, endpointHealth: 0 });
     if (result.status !== 'success') throw new Error('Expected model projection');
     expect(result.groups[0]?.rows[0]).not.toHaveProperty('requestPolicySupport');
     const requestPolicyProjection = await services.projectModels({ refreshPolicy: 'current_only',
