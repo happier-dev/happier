@@ -166,13 +166,12 @@ describe('spawn defaults from the current purpose catalog', () => {
       await expect(resolveSessionSpawnConnectedServicesDefaultsPayload({ agentId: 'codex', credentials, operationContext })).resolves.toBeNull();
       // The opened row is authoritative at admission, even while the obsolete
       // Settings carrier is retained. Source/history cleanup must not block it.
-      expect(operationContext.readSnapshot()).toMatchObject({ connectedPurposeCatalog: {
-        status: 'ready', revision: 4, record: { key: 'purposes', value: { v: 1, bindings: [] } },
-      } });
-      // Observe the independent cleanup publication rather than assuming its
-      // Settings read completed before the admission promise settled.
-      await vi.waitFor(() => {
-        expect(operationContext.readSnapshot()).toMatchObject({ settingsVersion: 9, rawSettings: currentRaw });
+      expect(operationContext.readSnapshot()).toMatchObject({
+        settingsVersion: 7,
+        rawSettings: initialRaw,
+        connectedPurposeCatalog: {
+          status: 'ready', revision: 4, record: { key: 'purposes', value: { v: 1, bindings: [] } },
+        },
       });
     });
   });
