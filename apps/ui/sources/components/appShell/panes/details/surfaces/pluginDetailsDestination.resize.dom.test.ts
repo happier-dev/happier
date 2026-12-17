@@ -5,7 +5,7 @@ import { act } from 'react';
 import type { View as NativeViewInstance, ViewProps } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { DefaultTheme, ThemeProvider } from 'expo-router/build/react-navigation/native/index';
+import { DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -52,12 +52,12 @@ import { createPluginDetailsDestinationTab, PluginDetailsDestinationLaunchScope,
 
 const viewport = vi.hoisted(() => ({ width: 800, measure: false, listeners: new Set<() => void>() }));
 installSessionDetailsPanelNonRnModuleMocks();
-vi.mock('expo-router/build/react-navigation/native/index', async () => await vi.importActual('expo-router/build/react-navigation/native/index'));
+vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
 // The native-screens SDK is the platform boundary. Keep the actual tab router,
 // scene descriptors and the product's tab-bar transition bridge beneath it.
-vi.mock('expo-router/build/react-navigation/bottom-tabs/index', async () => ({
-    BottomTabView: (props: import('expo-router/build/react-navigation/bottom-tabs/index').BottomTabBarProps & Readonly<{
-        tabBar?: (props: import('expo-router/build/react-navigation/bottom-tabs/index').BottomTabBarProps) => React.ReactNode;
+vi.mock('@react-navigation/bottom-tabs', async () => ({
+    BottomTabView: (props: import('@react-navigation/bottom-tabs').BottomTabBarProps & Readonly<{
+        tabBar?: (props: import('@react-navigation/bottom-tabs').BottomTabBarProps) => React.ReactNode;
     }>) => {
         const focusedKey = props.state.routes[props.state.index]!.key;
         const [visited, setVisited] = React.useState<readonly string[]>([focusedKey]);
@@ -94,12 +94,16 @@ vi.mock('react-native', async () => {
         },
     } };
 });
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock());
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
     const { View, Text, ScrollView } = await import('react-native');
     const mock = createReanimatedModuleMock();
     return { ...mock, default: { ...mock.default, View, Text, ScrollView }, View, Text, ScrollView };
 });
+// Load the real destination graph before the mounted deadline, as the active App does.
+await import('@/components/sessions/panes/SessionDetailsPanel');
+
 let wireProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 0, familiesById: {} });
 const recording = '{"version":2,"width":80,"height":24}\n[0,"o","Session recording"]\n';
 const recordingBytes = new TextEncoder().encode(recording);
@@ -371,7 +375,7 @@ describe('Session plugin File responsive presentation', () => {
             readPluginAccountAvailability(runtime.accountScope!).readAccountUiProjection());
         expect(pendingAvailability).toMatchObject({ phase: 'current', interactionEnabled: true });
         let phoneReady = initialPhonePhase === 'current';
-        let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging>;
+        let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging> | undefined;
         function Launcher() { stage = usePluginDetailsDestinationLaunchStaging(); return null; }
         const panel = (phone: boolean) => React.createElement(SurfaceStateSizeProvider, { size: viewport.width < 600 ? 'phone' : 'pane', children: React.createElement(SessionDetailsPanel, { sessionId: 'session-1', scopeId: createSessionPaneScopeId('session-1', runtime.serverId),
                     routeServerId: runtime.serverId, presentation: phone ? 'screen' : 'pane',
@@ -398,7 +402,8 @@ describe('Session plugin File responsive presentation', () => {
                 const source = createWorkspaceFileDetailsTab('demo-v2.cast');
                 runtime.pane.openDetailsTab(source);
                 runtime.pane.replaceDetailsTab(source.key, details.tab, { restoreSourceOnRehydrate: true });
-                stage?.({ placement, targetKind: 'session', instanceKey: 'file-instance-1',
+                if (!stage) throw new Error('The active File launch scope did not mount');
+                stage({ placement, targetKind: 'session', instanceKey: 'file-instance-1',
                     input: binding.openableContent?.ref, binding,
                     unavailableFallback: () => runtime.pane.replaceDetailsTab(details.tab.key, createWorkspaceFileDetailsTab('demo-v2.cast')),
                     header: () => React.createElement(FilePagePluginViewerHeader, {
@@ -418,7 +423,8 @@ describe('Session plugin File responsive presentation', () => {
                     await update(layout);
                 }
                 await vi.waitFor(() => {
-                    expect(container.textContent).toContain('demo-v2.cast');
+                    expect(errors, layout).toEqual([]);
+                    expect(container.textContent, layout).toContain('demo-v2.cast');
                 }, { timeout: 30_000 });
                 expect(errors, layout).toEqual([]);
                 const retained = runtime.pane.scopeState?.details.tabState[details.tab.key] as
