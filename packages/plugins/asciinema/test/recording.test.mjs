@@ -21,11 +21,18 @@ test('invalid JSON, invalid event and unsupported header show invalid recording'
         assert.equal((await readRecording(boundary(text).host, ref)).status, 'invalid');
     }
 });
-test('oversize does not read; exact cap remains valid', async () => {
-    const { host, reads } = boundary(cast, 10_000_001);
-    assert.equal((await readRecording(host, ref)).status, 'tooLarge');
+test('the host refuses oversized recordings before issuing a readable revision', async () => {
+    const { host, reads } = boundary();
+    host.statOpenableContent = async () => ({ status: 'tooLarge', sizeBytes: 10_000_001 });
+    assert.deepEqual(await readRecording(host, ref), { status: 'tooLarge', sizeBytes: 10_000_001 });
     assert.equal(reads.length, 0);
-    assert.equal((await readRecording(boundary(cast, 10_000_000).host, ref)).status, 'ready');
+});
+
+test('accepts a recording at the host cap and passes through a later size refusal', async () => {
+    const { host } = boundary(cast, 10_000_000);
+    assert.equal((await readRecording(host, ref)).status, 'ready');
+    host.readOpenableContent = async () => ({ status: 'tooLarge', sizeBytes: 10_000_001 });
+    assert.deepEqual(await readRecording(host, ref), { status: 'tooLarge', sizeBytes: 10_000_001 });
 });
 test('host revision changes remain visible without retry', async () => {
     const { host } = boundary();
