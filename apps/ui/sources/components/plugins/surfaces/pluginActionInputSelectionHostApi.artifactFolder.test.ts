@@ -16,7 +16,7 @@ it('returns a choice from the Artifact folder form only for the mounted Account'
     const present = vi.fn<NonNullable<Parameters<typeof createPluginActionInputSelectionHostApiHandler>[0]['present']>>(
         ({ form }) => { form.replaceInput({ folderId: 'published' }); void form.submit(); });
     const makeHandler = (serverId: string) => createPluginActionInputSelectionHostApiHandler({ host: {
-        serverId, targetPluginId: 'test.design',
+        serverId, machineId: null, targetPluginId: 'test.design',
         accountLifetime: { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) },
     }, isCurrent: () => true, present });
@@ -44,7 +44,7 @@ it.each(['done', 'no-folder', 'cancel'] as const)('reopens the Design folder cho
         }
     });
     const handler = createPluginActionInputSelectionHostApiHandler({ host: {
-        serverId: 'home', targetPluginId: 'test.design',
+        serverId: 'home', machineId: null, targetPluginId: 'test.design',
         accountLifetime: { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) },
     }, isCurrent: () => true, present });
