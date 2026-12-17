@@ -84,12 +84,7 @@ data paths, including `ProgramFiles` (used by Docker CLI plugin discovery) and
 `ProgramFiles(x86)`, with Windows case-insensitive key matching. This does not
 copy arbitrary ambient secrets or synthesize missing variables such as `HOME`.
 
-In current development source, CLI provider install and update commands use the
-CLI's process-tree owner when cancelled or when a command times out. The installer
-waits for cleanup before reporting either outcome and reports a failure if cleanup
-cannot be verified.
-
-Vendor installers preserve the Windows process
+In current development source, vendor installers preserve the Windows process
 environment's `Path` spelling; cloning that environment and replacing it with an
 empty `PATH` prevents executable resolution. Only POSIX recipes prepend user
 install directories. Windows recipes declare `powershell.exe` in the shared

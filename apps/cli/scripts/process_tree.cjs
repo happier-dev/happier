@@ -1,28 +1,6 @@
-const { execFile } = require('node:child_process');
 const { constants: { errno } } = require('node:os');
-const { promisify } = require('node:util');
 
-const execFileAsync = promisify(execFile);
-const DEFAULT_GRACE_MS = 1000;
-
-async function listProcessAncestry() {
-  if (process.platform === 'win32') return (await import('ps-list')).default();
-  // Only process ancestry is needed. Full argv scans can overflow at an otherwise
-  // ordinary process count and expose unrelated command lines to this owner.
-  const env = { ...process.env };
-  // These procps settings change the supported option syntax.
-  delete env.PS_PERSONALITY;
-  delete env.CMD_ENV;
-  const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], {
-    env,
-    maxBuffer: 10_000_000,
-  });
-  return stdout.trim().split('\n').map((line) => {
-    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-    if (!match) throw new Error('Unable to parse process ancestry');
-    return { pid: Number(match[1]), ppid: Number(match[2]) };
-  });
-}
+async function psList() { return (await import('ps-list')).default(); }
 
 function readDiscoveryErrorCode(error) {
   const code = error && typeof error === 'object' ? error.code : undefined;
@@ -57,7 +35,7 @@ async function resolveDescendantPidsOnce(rootPid, enumerate) {
   }
 
   const out = [];
-  const seen = new Set([rootPid]);
+  const seen = new Set();
   const visit = (pid) => {
     const kids = childrenByParent.get(pid) ?? [];
     for (const childPid of kids) {
@@ -150,15 +128,12 @@ function releaseFencedRoot(proc) {
   if (fencedRoots.size === 0) removeFenceSignalGuards();
 }
 
-async function killProcessTree(
-  proc, opts, enumerate = listProcessAncestry,
-  readFingerprint = pid => require('@happier-dev/cli-common/processInstance').readProcessInstanceFingerprint(pid),
-) {
+async function killProcessTree(proc, opts, enumerate = psList) {
   const pid = proc.pid;
   const rootHasExited = () => proc.exitCode != null || proc.signalCode != null;
   if (!pid || rootHasExited()) return { rootObservedAlive: false };
 
-  const graceMs = Math.max(1, opts?.graceMs ?? DEFAULT_GRACE_MS);
+  const graceMs = Math.max(1, opts?.graceMs ?? 1000);
   let probeFailed = false;
   let signallingFailed = false;
   const onSignalFailure = () => { signallingFailed = true; };
@@ -186,8 +161,6 @@ async function killProcessTree(
   let discoveryFailed = false;
   let discoveryErrorCode;
   try {
-    // Discovery completes while the root is still held. The signal grace only starts
-    // after discovery, so a slow listing cannot orphan descendants at terminal teardown.
     descendants = await resolveDescendantPids(pid, enumerate);
   } catch (error) {
     // Process enumeration is an external best-effort boundary. The known root must still be
@@ -198,45 +171,23 @@ async function killProcessTree(
     discoveryErrorCode = readDiscoveryErrorCode(error);
     descendants = [];
   }
-  const identifyDescendant = async (targetPid) => {
-    try {
-      const fingerprint = await readFingerprint(targetPid);
-      if (fingerprint) return fingerprint;
-    } catch {
-      // Unavailable identity can never authorize a signal.
-    }
-    if (isAlive(targetPid)) probeFailed = true;
-    return null;
-  };
-
-  // Try graceful first (children-first). Keep the generation observed before TERM
-  // so a process reusing the numeric PID during grace is outside our custody.
-  const descendantIdentities = new Map();
-  for (const targetPid of descendants) {
-    const fingerprint = await identifyDescendant(targetPid);
-    if (!fingerprint) continue;
-    descendantIdentities.set(targetPid, fingerprint);
-    kill(targetPid, 'SIGTERM');
-  }
-
-  // Discovery and identity reads yield to the OS. An observed root exit revokes
-  // authority over its numeric PID, but keeps custody of captured descendants.
+  // Discovery yields to the OS: an externally killed root may have lost its descendants.
+  // Retain discovered descendants, but never resume or signal an exited root by its stale PID.
   if (rootHasExited()) rootObservedAlive = false;
-  const all = [...descendantIdentities.keys()];
-  if (!rootHasExited()) all.push(pid);
+  const all = rootHasExited() ? descendants : [...descendants, pid];
+
+  // Try graceful first (children-first).
+  for (const targetPid of descendants) kill(targetPid, 'SIGTERM');
   if (rootStopped) kill(pid, 'SIGCONT');
   kill(pid, 'SIGTERM');
   releaseFencedRoot(proc);
   await waitForAllGone(all, graceMs, isAlive);
 
-  const forceSignalled = [];
-  for (const targetPid of all) {
-    if (!isAlive(targetPid)) continue;
-    if (targetPid !== pid && await identifyDescendant(targetPid) !== descendantIdentities.get(targetPid)) continue;
-    kill(targetPid, 'SIGKILL');
-    forceSignalled.push(targetPid);
-  }
-  await waitForAllGone(forceSignalled, Math.min(250, graceMs), isAlive);
+  const remaining = all.filter((p) => isAlive(p));
+  if (remaining.length === 0 && !discoveryFailed && !probeFailed && !signallingFailed) return { rootObservedAlive };
+
+  for (const targetPid of remaining) kill(targetPid, 'SIGKILL');
+  await waitForAllGone(remaining, Math.min(250, graceMs), isAlive);
   // A signalable PID alone may be a defunct child. Preserve the existing reap semantics;
   // only actual OS failures make this best-effort cleanup explicitly incomplete.
   if (discoveryFailed || probeFailed || signallingFailed) {
@@ -252,4 +203,4 @@ async function killProcessTree(
   return { rootObservedAlive };
 }
 
-module.exports = { isPidAliveBySignal, killProcessTree, listProcessAncestry };
+module.exports = { isPidAliveBySignal, killProcessTree };

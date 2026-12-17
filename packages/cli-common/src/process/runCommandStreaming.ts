@@ -25,15 +25,15 @@ export type CommandCaptureResult =
   | Readonly<{ kind: 'exited'; status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>
   | Readonly<{ kind: 'timed-out'; timeoutMs: number; stdout: string; stderr: string }>
   | Readonly<{ kind: 'aborted'; error: unknown }>
-  | Readonly<{ kind: 'termination-failed'; message: string; stdout: string; stderr: string }>
   | Readonly<{ kind: 'spawn-failed'; message: string; error: unknown }>;
 
 /**
  * The process owner's single spawn-and-capture implementation. Runs a command
  * without blocking the event loop and resolves with its outcome (never rejects).
- * A deadline or abort stops the child. Hosts that own subprocess trees can provide
- * their existing termination routine, which must complete before capturing returns.
- * `maxCapturedBytes` keeps only the output tail. Without it capture is kept whole.
+ * `timeoutMs > 0` sends SIGTERM after that long and settles `timed-out` at once
+ * with the output so far; `maxCapturedBytes` keeps only the output tail, otherwise
+ * output is kept whole. An aborted signal sends SIGTERM and settles `aborted`;
+ * cancellation stops this command, not any already-applied external service changes.
  */
 export async function runCommandCapture(params: Readonly<{
   cmd: string;
@@ -42,7 +42,6 @@ export async function runCommandCapture(params: Readonly<{
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   signal?: AbortSignal;
-  terminateOnStop?: (child: ReturnType<typeof spawn>) => Promise<unknown>;
   maxCapturedBytes?: number;
   resolveCommandOnPath?: boolean;
   /** Defaults to true (no console window for the child on Windows). */
@@ -83,39 +82,26 @@ export async function runCommandCapture(params: Readonly<{
     let stdout = '';
     let stderr = '';
     let settled = false;
-    let stopping = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const stopListening = () => {
-      if (timer) clearTimeout(timer);
-      params.signal?.removeEventListener('abort', onAbort);
-    };
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          child.kill('SIGTERM');
+          settle({ kind: 'timed-out', timeoutMs, stdout, stderr });
+        }, timeoutMs)
+      : null;
     const settle = (result: CommandCaptureResult) => {
       if (settled) return;
       settled = true;
-      stopListening();
+      if (timer) clearTimeout(timer);
+      params.signal?.removeEventListener('abort', onAbort);
       resolve(result);
     };
-    const stop = async (result: () => CommandCaptureResult) => {
-      if (settled || stopping) return;
-      stopping = true;
-      stopListening();
-      try {
-        if (params.terminateOnStop) await params.terminateOnStop(child);
-        else child.kill('SIGTERM');
-        settle(result());
-      } catch (error) {
-        settle({
-          kind: 'termination-failed',
-          message: error instanceof Error ? error.message : String(error),
-          stdout,
-          stderr,
-        });
-      }
-    };
     const onAbort = () => {
-      const error = abortError();
-      void stop(() => ({ kind: 'aborted', error }));
+      if (settled) return;
+      child.kill('SIGTERM');
+      settle({ kind: 'aborted', error: abortError() });
     };
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+    if (params.signal?.aborted) onAbort();
 
     // Decode per stream so a multi-byte character split across chunks stays intact.
     const stdoutDecoder = new StringDecoder('utf8');
@@ -129,20 +115,13 @@ export async function runCommandCapture(params: Readonly<{
       stderr = append(stderr, decode(stderrDecoder, chunk));
     });
     child.once('error', (error) => {
-      if (stopping) return;
       settle({ kind: 'spawn-failed', message: String(error.message || error), error });
     });
     child.once('close', (code, signal) => {
       stdout = append(stdout, stdoutDecoder.end());
       stderr = append(stderr, stderrDecoder.end());
-      if (!stopping) settle({ kind: 'exited', status: code, signal, stdout, stderr });
+      settle({ kind: 'exited', status: code, signal, stdout, stderr });
     });
-
-    if (timeoutMs > 0) timer = setTimeout(() => {
-      void stop(() => ({ kind: 'timed-out', timeoutMs, stdout, stderr }));
-    }, timeoutMs);
-    params.signal?.addEventListener('abort', onAbort, { once: true });
-    if (params.signal?.aborted) onAbort();
   });
 }
 
@@ -170,9 +149,6 @@ export async function runCommandStreaming(params: Readonly<{
   if (result.kind === 'aborted') throw result.error;
   if (result.kind === 'spawn-failed') {
     throw new Error(`${context}failed to start ${cmd}: ${result.message}`);
-  }
-  if (result.kind === 'termination-failed') {
-    throw new Error(`${context}failed to stop ${cmd}: ${result.message}`);
   }
   if (result.kind === 'exited' && result.status === 0) return;
 

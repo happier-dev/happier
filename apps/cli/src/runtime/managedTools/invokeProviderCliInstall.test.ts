@@ -1,82 +1,10 @@
-import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { connect } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstallProviderCliResult } from '@happier-dev/cli-common/providers';
 
-import { waitForCondition } from '@/testkit/async/waitFor';
-
 import { invokeProviderCliInstall } from './invokeProviderCliInstall';
 
 describe('invokeProviderCliInstall', () => {
-  it.skipIf(process.platform === 'win32').each(['abort', 'timeout'] as const)('waits for the vendor installer to stop after %s', async (stop) => {
-    const root = mkdtempSync(join(tmpdir(), 'happier-provider-install-cancel-'));
-    const shellInit = join(root, 'bash-env');
-    const vendorScript = join(root, 'vendor.cjs');
-    const ready = join(root, 'ready.json');
-    // Stub the vendor download at its shell boundary, leaving its real Bash pipeline and child intact.
-    writeFileSync(shellInit, `curl() { printf '%s\\n' 'exec "$HAPPIER_TEST_NODE" "$HAPPIER_TEST_VENDOR_SCRIPT"'; }\n`);
-    writeFileSync(vendorScript, `
-      const { writeFileSync, renameSync } = require('node:fs');
-      const server = require('node:net').createServer(socket => socket.end());
-      server.listen(0, '127.0.0.1', () => {
-        const path = process.env.HAPPIER_TEST_VENDOR_READY;
-        writeFileSync(path + '.tmp', JSON.stringify({ pid: process.pid, port: server.address().port }));
-        renameSync(path + '.tmp', path);
-      });
-    `);
-    const controller = new AbortController();
-    const cancelled = new Error('test cancelled provider install');
-    let terminated = false;
-    const install = invokeProviderCliInstall({
-      agentId: 'goose',
-      params: { skipIfInstalled: false },
-      signal: controller.signal,
-      env: {
-        ...process.env,
-        HOME: root,
-        HAPPIER_HOME_DIR: root,
-        BASH_ENV: shellInit,
-        HAPPIER_TEST_NODE: process.execPath,
-        HAPPIER_TEST_VENDOR_SCRIPT: vendorScript,
-        HAPPIER_TEST_VENDOR_READY: ready,
-        HAPPIER_VENDOR_INSTALL_TIMEOUT_MS: stop === 'timeout' ? '5000' : '0',
-      },
-    });
-    try {
-      await waitForCondition(() => existsSync(ready), { timeoutMs: 4500, label: 'vendor listening socket' });
-      const vendor: { pid: number; port: number } = JSON.parse(readFileSync(ready, 'utf8'));
-      if (stop === 'abort') controller.abort(cancelled);
-      const result = await install;
-      expect(result.ok).toBe(false);
-      if (result.ok) throw new Error('Stopped installer reported success');
-      expect(result.errorMessage).toContain(stop === 'abort' ? cancelled.message : 'timed out');
-      const socket = connect(vendor.port, '127.0.0.1');
-      try {
-        await expect(once(socket, 'connect')).rejects.toMatchObject({ code: 'ECONNREFUSED' });
-        terminated = true;
-      } finally {
-        socket.destroy();
-      }
-    } finally {
-      controller.abort(cancelled);
-      await install.catch(() => {});
-      if (!terminated && existsSync(ready)) {
-        const vendor: { pid: number } = JSON.parse(readFileSync(ready, 'utf8'));
-        try {
-          process.kill(vendor.pid, 'SIGKILL');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        }
-      }
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it('returns unsupported-platform when the current platform cannot install provider CLIs', async () => {
     const result = await invokeProviderCliInstall({
       agentId: 'codex',

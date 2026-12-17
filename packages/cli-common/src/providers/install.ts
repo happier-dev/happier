@@ -517,11 +517,6 @@ async function runLoggedProviderCommand(params: Readonly<{
     appendCommandLog(params.logPath, params.cmd, params.args, '', result.message, null, null);
     return { kind: 'exec-failed', message: result.message };
   }
-  if (result.kind === 'termination-failed') {
-    appendCommandLog(params.logPath, params.cmd, params.args, result.stdout, result.stderr, null, null);
-    appendLogLine(params.logPath, `# could not stop command: ${result.message}`);
-    return { kind: 'exec-failed', message: result.message };
-  }
   if (result.kind === 'aborted') {
     appendCommandLog(params.logPath, params.cmd, params.args, '', '', null, 'SIGTERM');
     throw result.error;
