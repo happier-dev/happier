@@ -38,6 +38,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   const [token, setToken] = React.useState('');
   const { read, retry, choose, save: saveToken, saving, saveFailed, offer, sessionsEndToEndEncrypted } = useHostedWorkerSecretChoice({
     lifetime, consent: HOME_DEPLOY_TOKEN_CONSENT, value: props.value, onChange: props.onChange,
+    discloseSessionEncryption: true,
   });
   const value = props.value;
 

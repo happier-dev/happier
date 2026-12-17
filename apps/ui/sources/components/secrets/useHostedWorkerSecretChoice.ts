@@ -44,6 +44,7 @@ export function useHostedWorkerSecretChoice(
     consent: HostedWorkerSecretConsentV1;
     value: HostedWorkerSecretPinV1 | null;
     onChange: (next: HostedWorkerSecretPinV1) => void;
+    discloseSessionEncryption?: true;
   }>,
 ) {
   const { lifetime, onChange, value } = props;
@@ -102,13 +103,14 @@ export function useHostedWorkerSecretChoice(
   // answer; a failed read ends that wait and the owner still decides at Save. A reconnect reads the mode again, so the
   // last answer stands meanwhile and never takes the field away from someone typing.
   const refusedOnE2ee = !isHostedWorkerConsentAllowedOnE2eeAccount(props.consent);
-  const accountMode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: lifetime });
+  const readsAccountMode = refusedOnE2ee || props.discloseSessionEncryption === true;
+  const accountMode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: readsAccountMode ? lifetime : null });
   const [answered, setAnswered] = React.useState<Readonly<{
     lifetime: ServerAccountScopeLifetime;
     mode: 'plain' | 'e2ee' | null;
   }> | null>(null);
-  const answer = answered?.lifetime === lifetime ? answered : null;
-  if (accountMode.status === 'ready' ? answer?.mode !== accountMode.mode : accountMode.status === 'unavailable' && !answer)
+  const answer = readsAccountMode && answered?.lifetime === lifetime ? answered : null;
+  if (readsAccountMode && (accountMode.status === 'ready' ? answer?.mode !== accountMode.mode : accountMode.status === 'unavailable' && !answer))
     setAnswered({ lifetime, mode: accountMode.status === 'ready' ? accountMode.mode : null });
   const newTokenRefused = refusedOnE2ee && answer?.mode === 'e2ee';
   const shownRead: HostedWorkerSecretChoicesRead =

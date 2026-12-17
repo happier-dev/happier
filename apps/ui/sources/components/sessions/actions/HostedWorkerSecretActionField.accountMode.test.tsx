@@ -101,13 +101,13 @@ const modeReads = (serverId: string) => [...homes.requestsFor(MODE_PATH), ...hom
   .filter((request) => request.serverId === serverId).length;
 
 /** The form as a plugin surface bound to `formServerId` opens it, while the app is signed in to `focused`. */
-async function openForm(formServerId: string, focused: AuthCredentials) {
+async function openForm(formServerId: string, focused: AuthCredentials, hints: ActionInputHints = HINTS) {
   const context = await captureLazyActionAccountContext(formServerId);
   const screen = await renderScreen(
     <InjectedAuthProvider credentials={focused}>
       <ActionInputFormModal
         form={createActionInputForm({
-          presentation: { title: 'Set up Telegram Channels', description: null, inputHints: HINTS },
+          presentation: { title: 'Set up Telegram Channels', description: null, inputHints: hints },
           initialInput: {},
           submit: async () => ({ ok: true }),
         })}
@@ -150,6 +150,36 @@ it.each([
     await flushHookEffects();
     expect(view.refused()).toBe(form === 'e2ee');
     expect(view.tokenInputs().length > 0).toBe(form === 'plain');
+  } finally {
+    await view.close();
+  }
+});
+
+it('offers an already-consented hosted token without reading the Account mode', async () => {
+  const account = await addAccount('form', 'e2ee', { active: true });
+  const consent = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
+  const name = 'Automation result bot';
+  homes.answer(account.serverId, `GET ${CONSENTED}`, { body: SharedSavedSecretListOutputV1Schema.parse({
+    resources: [{
+      ref: 'happier:shared-secret:v1:result-bot', source: 'shared_resource', relationship: 'owner',
+      name, kind: 'token', revision: 2, materialStatus: 'ready', encryptionMode: 'plain',
+      capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+      hostedWorkerConsents: [consent],
+    }],
+  }) });
+  const readsBefore = modeReads(account.serverId);
+  const view = await openForm(account.serverId, account.credentials, {
+    ...HINTS,
+    fields: [{
+      ...HINTS.fields[0]!,
+      inputType: { hostType: 'hostedWorkerSecret', consent },
+    }],
+  });
+  try {
+    await view.settle(() => expect(view.screen.getTextContent()).toContain(name));
+    await flushHookEffects();
+    expect(modeReads(account.serverId) - readsBefore).toBe(0);
+    expect(view.refused()).toBe(false);
   } finally {
     await view.close();
   }
