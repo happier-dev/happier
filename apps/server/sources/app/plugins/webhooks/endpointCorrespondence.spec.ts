@@ -216,7 +216,6 @@ describe("plugin webhook endpoint correspondence", () => {
                 setup: {
                     kind: "githubSharedInstallationV1",
                     installationId: "123",
-                    installationAuthorizationRef: "authorization-a",
                 },
             },
         })).resolves.toMatchObject({ kind: "ready" });
@@ -229,7 +228,6 @@ describe("plugin webhook endpoint correspondence", () => {
                 setup: {
                     kind: "githubSharedInstallationV1",
                     installationId: "456",
-                    installationAuthorizationRef: "authorization-b",
                 },
             },
         })).resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
