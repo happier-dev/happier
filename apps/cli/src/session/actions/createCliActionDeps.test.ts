@@ -29,6 +29,7 @@ import {
 } from '@happier-dev/protocol';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { configuration } from '@/configuration';
 import { createMutagenChangeWaitBoundary } from '@/workspaces/sync/transport/workspaceSyncBrokerClient.testkit';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
@@ -2234,6 +2235,7 @@ describe('createCliActionDeps hook dispatch', () => {
   it('compares Agent child-Session choices with the live parent before approval', async () => {
     const credentials = { token: 'token', encryption: null };
     const accountSettings = AccountSettingsSchema.parse({});
+    const machineDriveReach = { kind: 'own_machine' } as const;
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
       settings: accountSettings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
@@ -2241,6 +2243,7 @@ describe('createCliActionDeps hook dispatch', () => {
       token: 'token',
       credentials,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
+      readAgentStartPolicy: async () => ({ ...projectRequesterAgentStartPolicyV1(accountSettings), machineDriveReach }),
       readRoleSources: createRoleSourceReaderV1({}),
       sessionId: 'parent-session',
       rawSession: { path: '/repo/current', machineId: 'machine-current', workDepth: 0 },
@@ -2258,7 +2261,6 @@ describe('createCliActionDeps hook dispatch', () => {
     const policy = SessionAgentSpawnPolicyV1StrictSchema.parse({
       v: 1 as const,
       allowCustomDirectory: false,
-      machineReach: { kind: 'own_machine' },
       allowBackendTargetOverride: false,
       allowModelOverride: false,
       allowPermissionModeOverride: false,
@@ -2286,7 +2288,10 @@ describe('createCliActionDeps hook dispatch', () => {
     const facts = { machineId: baseInput.executionTarget.machineId, directory: baseInput.directory.path, agentTarget: baseInput.agentTarget };
     expect(admitAgentStartV1(policy, { kind: 'spawn_new', facts }, context)).toMatchObject({ ok: true });
     expect(admitAgentStartV1(policy, { kind: 'spawn_new', facts: { ...facts, machineId: 'machine-other' } }, context))
-      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'machine-other' } });
+      .toMatchObject({
+        ok: false,
+        refusal: { code: 'machine_reach_denied', machineId: 'machine-other', rule: machineDriveReach },
+      });
   });
 
   it('preserves a portable Account server identity in target-owned directory approval on the exact daemon', async () => {
