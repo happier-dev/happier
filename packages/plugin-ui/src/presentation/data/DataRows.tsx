@@ -457,6 +457,8 @@ export function HappierDataTable(props: HappierDataRowsProps) {
             );
             if (index !== proportionIndex) return <View key={index} role="cell" style={cellStyle(index, position)}>{ink}</View>;
             const share = typeof value === 'number' && Number.isFinite(value) ? shares[rowIndex] ?? 0 : null;
+            // The figure is never clipped: it keeps its own width and the bar gives up what the estimate missed.
+            const figureInk = <View style={{ flexShrink: 0 }}>{ink}</View>;
             return (
               <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: 'center',
                 // The bars share one start down the column, whatever each figure's width; the figure keeps the end.
@@ -471,9 +473,9 @@ export function HappierDataTable(props: HappierDataRowsProps) {
                       : props.proportionAppearance?.fillOpacity ?? (props.proportionColors?.[rowIndex] ? undefined : HAPPIER_DATA_METRICS.proportionOpacity)}
                     trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
                     trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity}
-                    style={{ width: HAPPIER_DATA_METRICS.tableProportionBarWidthPx, flexShrink: 0 }} />
+                    style={{ width: HAPPIER_DATA_METRICS.tableProportionBarWidthPx, flexShrink: 1, minWidth: 0 }} />
                 )}
-                {datum && datumTarget ? <ChartDatum testID={props.testID ? `${props.testID}-datum-${rowIndex}` : undefined} datum={datum}>{ink}</ChartDatum> : ink}
+                {datum && datumTarget ? <ChartDatum testID={props.testID ? `${props.testID}-datum-${rowIndex}` : undefined} datum={datum}>{figureInk}</ChartDatum> : figureInk}
               </View>
             );
           })}

@@ -13,7 +13,7 @@ import {
   type UsageBodyReadingShape,
 } from './usageBodyReadingRoom';
 import { UsageCostFactsReading } from './UsageCostFactsReading';
-import { isUsageRhythmOriginalStyle, usageRhythmStyleName } from './usageRhythmStyle';
+import { isUsageRhythmOriginalStyle, usageStyleCardName } from './usageRhythmStyle';
 import { usageSeriesTitle } from './usageChartLabels';
 
 export function useUsageReadingIdentity(title: string | null) {
@@ -137,9 +137,9 @@ export function UsageWidgetFirstRead(
                       : props.id === 'usage_session_value'
                         ? RANKED_TILE
                         : undefined;
-  const rhythmName = props.id === 'usage_rhythm' ? usageRhythmStyleName(style) : null;
+  const styleName = usageStyleCardName(props.id, style);
   const title = props.id === 'usage_daily' && props.query ? usageSeriesTitle(props.query.granularity)
-    : rhythmName === null ? null : t(rhythmName);
+    : styleName === null ? null : t(styleName);
   const room = shape ? <UsageBodyReadingRoom testID={props.testID} shape={shape} /> : (
     <ItemLoadStateRows
       testID={props.testID}

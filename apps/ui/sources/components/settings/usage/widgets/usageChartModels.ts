@@ -418,10 +418,11 @@ export function projectUsageRiverModel(calendar: UsageAgentCalendar, metric: Usa
 
 /**
  * Whether the river has a course to draw: two complete weeks, as its empty state says. Two clipped weeks of a short
- * period are one swoop between two points (USAGE-ACCEPT 1121 #11); the daily charts beside it carry those days.
+ * period are one swoop between two points (USAGE-ACCEPT 1121 #11); the daily charts beside it carry those days. A
+ * measured empty week is no course either: beside one part week it left a sliver at the plot's edge (VISUAL-344 D12).
  */
 export function usageRiverHasShape(model: UsageRiverModel): boolean {
-  return model.weeks.filter(week => !week.partial).length >= 2;
+  return model.weeks.filter(week => !week.partial && week.total !== 0).length >= 2;
 }
 
 function readCalendarUsageDayStreaks(calendar: UsageAgentCalendar, referenceMs: number, accounting?: UsageQueryResultSlice['accounting']) {

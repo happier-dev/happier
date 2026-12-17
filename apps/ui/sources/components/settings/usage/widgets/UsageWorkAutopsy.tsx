@@ -36,6 +36,7 @@ import {
   useUsageAnalyticsView,
   isUsageAccountingUnread,
   UsageBodyReadFailed,
+  useUsageCostBasisChipRepeatsPage,
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
@@ -137,13 +138,15 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   const modelOptions = React.useMemo(() => new Map([...new Set([...contributions.values()]
     .flatMap(row => row.agentId === null ? [] : [row.agentId]))].map(agentId => [agentId,
       getModelOptionsForSession(agentId, metadata)])), [contributions, metadata]);
+  // What is known of where a turn ran: an unrecorded model or machine is left out, never said beside a row whose title
+  // and figure already say what is missing (VISUAL-344 D9).
   const identityLine = (turn: UsageWorkTurnRow) => [...new Set(turn.contributionIds.map((id) => {
     const row = contributions.get(id);
     const model = row?.modelId ? findModelOptionForEffectiveModelId(modelOptions.get(row.agentId ?? '') ?? [], row.modelId)?.label
-      ?? usageDimensionLabel('model', row.modelId) : t('usage.board.howYouWork.notRecorded');
-    const machine = row?.machineId ? machineNames[row.machineId] ?? usageDimensionLabel('machine', row.machineId) : t('usage.board.howYouWork.notRecorded');
-    return `${model} · ${machine}`;
-  }))].join(', ');
+      ?? usageDimensionLabel('model', row.modelId) : null;
+    const machine = row?.machineId ? machineNames[row.machineId] ?? usageDimensionLabel('machine', row.machineId) : null;
+    return [model, machine].filter(Boolean).join(' · ');
+  }))].filter(Boolean).join(', ');
   const width = presentation?.geometry?.width;
   const pricedTimeline = Boolean(autopsy?.costTimeline.some(point => point.amount !== null));
   // The running cost draws a line only when it rises between two instants; a single priced moment (a one-turn
@@ -156,6 +159,10 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
     selected !== null && plottedTimeline);
   const [turnsExpanded, setTurnsExpanded] = React.useState(false);
   const [phasesExpanded, setPhasesExpanded] = React.useState(false);
+  const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
+  // The page's basis selector already names this money's basis: the figure carries no chip that repeats it, as the
+  // ledger and Period summary do (VISUAL-344 D8). Off the page (Work on Home, a share) the chip stays.
+  const basisOnPage = useUsageCostBasisChipRepeatsPage(cost?.unavailableReason === null ? cost.selection?.kind ?? null : null, appCalls);
   if (!selected) return null;
   const turns = autopsy?.turns ?? [];
   // A turn is named by its place in the witnessed order, never by its raw id.
@@ -270,9 +277,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   const amountText = (value: number | null, basis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
     value !== null && saidOnce(basis) ? formatUsageCost(value, basis!.currency) : format(value, basis);
   const metricLabel = metric === 'cost' ? t('usage.cost') : t('usage.tokens');
-  const costChip = cost && cost.unavailableReason === null && cost.selection && cost.amountUsd !== null
+  const costChip = !basisOnPage && cost && cost.unavailableReason === null && cost.selection && cost.amountUsd !== null
     ? (figure: number | null) => <UsageCostBasisChip slice={props.slice} kind={cost.selection!.kind}
-      appCalls={readUsageAppCallsEnvironmentIds(props.query.sources) !== null}
+      appCalls={appCalls}
       figure={figure === null ? '' : qualifyUsageRecapTotal(formatUsageCost(figure, costCurrency), recapTotals?.costQualifier)}
       testID={`${props.testID}.cost.basis`} /> : null;
   const outcomes = autopsy?.outcomes ?? [];
@@ -313,11 +320,11 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
               label={`${metricLabel} · ${usagePeriodPhrase(props.query, { viewerOwn })}`}
               // Unknown is never the headline: a quiet dash, with the reason in the caption.
               value={amount ?? '—'}
-              valueFormatter={value => metric === 'cost'
-                ? qualifyUsageRecapTotal(formatUsageCost(value, costCurrency), recapTotals?.costQualifier)
-                : qualifyUsageRecapTotal(format(value), recapTotals?.tokensQualifier)}
+              // "at least" qualifies the figure at the unit's size beside it, never at hero size (VISUAL-344 D8).
+              qualifier={amount === null ? undefined : metric === 'cost' ? recapTotals?.costQualifier : recapTotals?.tokensQualifier}
+              valueFormatter={value => metric === 'cost' ? formatUsageCost(value, costCurrency) : format(value)}
               {...(metric === 'cost' && costChip ? { basis: costChip(amount) } : {
-                caption: metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources) : undefined })}
+                caption: metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources, basisOnPage) : undefined })}
             /></View>
             {metric !== 'cost' && cost ? (
               <HappierDataMetric
@@ -326,8 +333,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
                 showLabel
                 label={t('usage.cost')}
                 value={cost.amountUsd ?? '—'}
-                valueFormatter={value => qualifyUsageRecapTotal(formatUsageCost(value, costCurrency), recapTotals?.costQualifier)}
-                {...(costChip ? { basis: costChip(cost.amountUsd) } : { caption: usagePageCostCaption(cost, props.query.sources) })}
+                qualifier={cost.amountUsd === null ? undefined : recapTotals?.costQualifier}
+                valueFormatter={value => formatUsageCost(value, costCurrency)}
+                {...(costChip ? { basis: costChip(cost.amountUsd) } : { caption: usagePageCostCaption(cost, props.query.sources, basisOnPage) })}
               />
             ) : null}
             <HappierDataMetric
@@ -339,8 +347,11 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
               // figure is a quiet dash and the reason sits in the caption, never a word in the figure's slot
               // (USAGE-DESIGN-PASS-57 #18).
               value={ordinals.size > 0 ? ordinals.size : '—'}
+              // Usage with no turn is said once: by its own row in Turns below when that row is drawn, otherwise here
+              // (VISUAL-344 D9, acceptance 11-21 #15).
               {...(ordinals.size === 0 ? { caption: t('usage.board.howYouWork.notRecorded') }
-                : turns.some(turn => turn.turnId === null) ? { caption: t('usage.board.work.turnsUnrecordedPart') } : {})}
+                : turns.some(turn => turn.turnId === null) && !shownTurns.rows.some(turn => turn.turnId === null)
+                  ? { caption: t('usage.board.work.turnsUnrecordedPart') } : {})}
             />
             {largest ? (
               <HappierDataMetric

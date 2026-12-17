@@ -12,6 +12,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
 
+import { useDeviceType } from '@/utils/platform/responsive';
 import type { SurfaceStateAction } from './SurfaceStateCard';
 
 /** A recovery on the line; `primary` marks the one forward step when the line offers more than one. */
@@ -78,6 +79,8 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const chip = props.presentation === 'chip';
     const inline = props.presentation === 'inline';
     const actions = props.actions ?? (props.action ? [props.action] : []);
+    // Phones recompose: one short recovery may stay beside the words; more than one moves beneath them (VISUAL-344 N2).
+    const phone = useDeviceType() === 'phone';
     const parts = resolveHappierFreshnessText({
         asOf: props.asOf,
         reason: props.reason,
@@ -95,6 +98,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
             colors={{ background: props.tone === 'warning' ? theme.colors.state.warning.background : theme.colors.surface.inset,
                 border: theme.colors.border.default }}
             presentation={props.presentation ?? 'line'}
+            actionsBeneath={phone && actions.length > 1}
             lead={chip && props.lead ? (
                 <Text testID={props.testID ? `${props.testID}-lead` : undefined} style={[stylesheet.text, stylesheet.lead]} numberOfLines={1}>{props.lead}</Text>
             ) : undefined}

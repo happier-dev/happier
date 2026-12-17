@@ -47,7 +47,7 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   daysOf: ({ count, total }: {
     count: string | number;
     total: string | number;
-  }) => `${count} of ${total} days`,
+  }) => `${count} of ${total} ${Number(total) === 1 ? 'day' : 'days'}`,
   dayStreak: ({ count }: {
     count: string | number;
   }) => `${count}-day streak`,

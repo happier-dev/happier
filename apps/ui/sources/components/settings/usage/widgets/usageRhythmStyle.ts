@@ -25,6 +25,15 @@ export const CALENDAR_STYLE_NAME = {
   aroundPeriod: 'usage.board.charts.inputPeriodOrbit',
 } as const satisfies Record<UsageCalendarArtStyle, string>;
 
+/** A Recap Style that names its own card: Personal records is not "Recap", before or after its body reads (VISUAL-344 D4). */
+export const USAGE_RECORDS_STYLE_NAME = 'usage.board.charts.inputPersonalRecords';
+
+/** The card name a widget's Style gives it, decided before the body reads, so the frame title never changes on arrival. */
+export function usageStyleCardName(widgetId: string, style: string | undefined) {
+  if (widgetId === 'usage_rhythm') return usageRhythmStyleName(style);
+  return widgetId === 'usage_recap' && style === 'personalRecords' ? USAGE_RECORDS_STYLE_NAME : null;
+}
+
 export function usageRhythmStyleName(style: string | undefined) {
   if (style === undefined) return null;
   if (Object.hasOwn(USAGE_RHYTHM_CHART_STYLE_NAME, style)) {

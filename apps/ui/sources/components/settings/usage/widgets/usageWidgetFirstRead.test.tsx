@@ -111,6 +111,23 @@ it('names a Rhythm Style that draws its own body while it holds that body\'s roo
   expect(identity).toEqual({ title: t('usage.board.charts.inputSky') });
 });
 
+// VISUAL-344 D4: How you work's records card was titled "Recap" until its body read, then "Personal records".
+it('names the Personal records card while it holds its room, and leaves the Recap report its own title', async () => {
+  const named = async (input: Readonly<Record<string, string>>) => {
+    let identity: WidgetFrameBodyIdentity | null = null;
+    const screen = await renderScreen(presentAt(483,
+      <WidgetFrameBodyIdentityContext.Provider value={value => { identity = value; }}>
+        <UsageWidgetFirstRead id="usage_recap" input={input} query={periodOf(30)} testID="card.records.loading" />
+      </WidgetFrameBodyIdentityContext.Provider>,
+    ));
+    const shown = identity;
+    await screen.unmount();
+    return shown;
+  };
+  expect(await named({ style: 'personalRecords' })).toEqual({ title: t('usage.board.charts.inputPersonalRecords') });
+  expect(await named({})).toBeNull();
+});
+
 // Night shift without chosen hours settles to its one hours line; Your planet settles to its portrait (L15).
 it('holds Night shift as its one hours line while no night hours are chosen', async () => {
   const { HappierSkeletonBlock, DotGrid } = await import('@happier-dev/plugin-ui/presentation');

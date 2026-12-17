@@ -225,22 +225,34 @@ describe('a single Agent', () => {
         const planet = chart.container.querySelector('svg circle')!;
         const cx = Number(planet.getAttribute('cx')),
           r = Number(planet.getAttribute('r'));
-        const label = [...chart.container.querySelectorAll('svg text')]
+        const label = [...chart.container.querySelectorAll<SVGTextElement>('svg text')]
           .filter((text) => text.textContent === 'OpenCode 100%')
           .at(-1)!;
+        // The web renderer sets the type size as a style; read as an attribute it was 0 and every label had no width.
+        const size = parseFloat(label.style.fontSize);
+        expect(size).toBeGreaterThan(0);
         const x = Number(label.getAttribute('x')),
           span =
-            label.textContent!.length *
-            Number(label.getAttribute('font-size')) *
-            0.6;
+            label.textContent!.length * size * 0.6;
         const [from, to] =
           label.getAttribute('text-anchor') === 'end'
             ? [x - span, x]
             : [x, x + span];
         // Beside the planet or under it, never over it and never off the drawing (D Orbit, USAGE-ACCEPT-1118 #21).
-        const size = Number(label.getAttribute('font-size'));
         const below = Number(label.getAttribute('y')) - size >= Number(planet.getAttribute('cy')) + r;
         expect(to <= cx - r || from >= cx + r || below).toBe(true);
+        // An orbit never runs through the label under its planet (VISUAL-344 D13).
+        const rings = [...chart.container.querySelectorAll('svg *')].filter((node) => node.tagName.toLowerCase() === 'ellipse');
+        expect(rings).toHaveLength(1);
+        const baseline = Number(label.getAttribute('y'));
+        const crossings = rings.flatMap((ring) => {
+          const [ringCx, ringCy, rx, ry] = ['cx', 'cy', 'rx', 'ry'].map((name) => Number(ring.getAttribute(name))) as [number, number, number, number];
+          return [baseline - size, baseline].flatMap((y) => {
+            const half = rx * Math.sqrt(Math.max(0, 1 - ((y - ringCy) / ry) ** 2));
+            return [ringCx - half, ringCx + half].filter((x) => half > 0 && x > from && x < to);
+          });
+        });
+        if (below) expect(crossings).toEqual([]);
         expect(from).toBeGreaterThanOrEqual(0);
         expect(to).toBeLessThanOrEqual(width);
       } finally {

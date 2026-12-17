@@ -292,6 +292,11 @@ export function HappierFreshnessLine(props: Readonly<{
   presentation?: 'line' | 'chip' | 'inline';
   /** Chip only: a quiet clause before the glyph ("Sampled only while you're looking"). */
   lead?: ReactNode;
+  /**
+   * `line` only: the recoveries start their own line beneath the words, on the words' edge, whatever room is left
+   * beside them (a phone's line with more than one action, VISUAL-344 N2).
+   */
+  actionsBeneath?: boolean;
 }>) {
   const metrics = HAPPIER_FRESHNESS_LINE_METRICS;
   const paintColor = useHappierMaterialColorResolver();
@@ -347,7 +352,9 @@ export function HappierFreshnessLine(props: Readonly<{
             <View style={{ height: metrics.text.lineHeight, justifyContent: 'center' }}>{props.icon}</View>
             <View style={{ flex: 1, minWidth: 0 }}>{props.children}</View>
           </View>
-          {props.action ? <View style={{ flexShrink: 0, marginLeft: 'auto' }}>{props.action}</View> : null}
+          {props.action ? <View style={props.actionsBeneath
+            ? { flexBasis: '100%', paddingLeft: metrics.glyphPx + metrics.gapPx }
+            : { flexShrink: 0, marginLeft: 'auto' }}>{props.action}</View> : null}
         </>
       )}
     </View>

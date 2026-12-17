@@ -169,6 +169,9 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
     : pageState ?? [linksNotice.title, linksNotice.cause, linksReadAt].filter(Boolean).join(' · ');
   const allocationStatus = !allocationRead ? linksStatus
     : noneLinked ? [t('usage.board.work.noneLinked'), linksNotice.cause, linksReadAt].filter(Boolean).join(' · ') : null;
+  // One project's row already is the total, and the page header already says this read state: nothing is left to draw under
+  // the row, so no rule or line either (VISUAL-344 D2). The spoken total still carries the state.
+  const totalSaidAbove = summary.projects.length === 1 && allocationStatus !== null && allocationStatus === pageState;
   // A read set of links still says when it was read, in the total's one quiet line (J-A35).
   const totalNote = linksReadAt;
   const totalNoteText = totalNote ? `${totalNote.charAt(0).toLocaleUpperCase()}${totalNote.slice(1)}` : null;
@@ -489,7 +492,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
           exact parts, then every reason the second is not linked. */}
       {withConservationDetail(<View
         // The table's own last row is the total, already ruled from the rows: its parts and notes follow it unruled.
-        style={table ? styles.conservationParts : styles.conservation}
+        style={table || totalSaidAbove ? styles.conservationParts : styles.conservation}
         testID={`${props.testID}.conservation`}
         accessible
         accessibilityLabel={[
@@ -520,7 +523,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
                 <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
               </View>
             ) : null}
-            {summary.projects.length > 1 || table ? null : (
+            {summary.projects.length > 1 || table || totalSaidAbove ? null : (
               <Text style={[styles.reasonLabel, caption]}>{allocationStatus}</Text>
             )}
           </>

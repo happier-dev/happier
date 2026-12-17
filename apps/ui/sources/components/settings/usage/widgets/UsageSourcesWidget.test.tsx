@@ -59,6 +59,8 @@ it('does not call a failed Machine census an empty fleet', async () => {
   expect(screen.getTextContent()).toContain('usage.board.sources.noMachinesTitle');
   expect(screen.findByTestId('sources.empty-scene')).toBeTruthy();
   expect(screen.findByTestId('sources.unavailable')).toBeFalsy();
+  // An empty fleet offers its next step: the one connect-machine flow (VISUAL-344 D14).
+  expect(screen.findByTestId('sources.addMachine')).toBeTruthy();
   await screen.unmount();
 });
 it('shows the Machine quota automation warning without hiding healthy Sources', async () => {

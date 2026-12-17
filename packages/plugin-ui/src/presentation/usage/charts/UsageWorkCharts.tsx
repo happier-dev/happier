@@ -44,8 +44,6 @@ export type UsagePortraitLabels = Readonly<{
 /** Halo is full at this many turns at once; the label says so ("of 8"). */
 const PORTRAIT_HALO_FULL_AT = 8;
 
-const PORTRAIT_NIGHT_SHADE = 0.5;
-
 /**
  * The portrait's frame at a width: the figures sit beside the planet down to a half-width page cell (lab `ppalign`);
  * only a phone column stacks them, and a narrow body draws a smaller planet.
@@ -78,8 +76,9 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
     {props.pending ? <View style={{ width: size, height: size, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' }}>
       <HappierSkeletonBlock color={skeleton} width={size * 0.6} height={size * 0.6} radius={size * 0.3} />
     </View> : <ChartDrawing accessibilityLabel={props.label} style={{ width: size, height: size, alignSelf: 'center' }}>
-      {/* The night side keeps a soft shade: a few active days light a sliver of a whole planet, never a stray fragment. */}
-      {props.renderPlanet?.({ size, radius: size * 0.3, halo, tail, rise, night: PORTRAIT_NIGHT_SHADE, rotate: -0.7, style: 'rich' })}
+      {/* Light is the lit part alone: a few active days are a crescent, as lab u3leg-PL draws low light, never a faded
+          whole disc that reads muddy in dark (VISUAL-344 N5). */}
+      {props.renderPlanet?.({ size, radius: size * 0.3, halo, tail, rise, rotate: -0.7, style: 'rich' })}
       <ChartMark testID={props.testID ? `${props.testID}-portrait` : undefined} bounds={{ x: 0, y: 0, width: size, height: size }}
         datum={{ label: props.label, value: rows.map(row => `${row.name}: ${row.value}`).join(' · '), color: props.paint.accent }} />
     </ChartDrawing>}

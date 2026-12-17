@@ -35,7 +35,7 @@ import {
 import { readUsageChartSources } from './usageSourceSelection';
 import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
 import { UsageWorkPendingNotice, UsageWorkReading, usageWorkLinksNotice, usageWorkPageEmptyLine } from './UsageWorkParts';
-import { USAGE_RHYTHM_CHART_STYLE_NAME } from './usageRhythmStyle';
+import { USAGE_RECORDS_STYLE_NAME, USAGE_RHYTHM_CHART_STYLE_NAME } from './usageRhythmStyle';
 
 export type UsageChartStyleBodyProps = UsageBodyProps;
 
@@ -259,9 +259,10 @@ export function UsageOrbitBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
   const { calendar, shares } = useAgentShares(props, metric);
   const metricName = usageChartMetricName(metric);
-  // On the Usage page the lens already names the metric the shares are of (design clarity 1203 #7).
+  // On the Usage page the lens already names the metric the shares are of (design clarity 1203 #7); the card still says
+  // what it measures, as every Agents card does (VISUAL-344 D13).
   const shownOrbit = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(shownOrbit.metric ? t('usage.board.charts.shareOf', { metric: metricName }) : false);
+  useWidgetFrameBodyCaption(shownOrbit.metric ? t('usage.board.charts.shareOf', { metric: metricName }) : t('usage.board.charts.shareByAgent'));
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
   if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.orbit`}>
@@ -453,10 +454,18 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
 
 /* ═════ Recap · Personal records ═════ */
 
+/** A streak that started and ended on one day names that day once (VISUAL-344 D10). */
+function recordStreakRange(streak: Readonly<{ startDate: string; endDate: string; ongoing: boolean }>, short: (date: string) => string) {
+  const from = short(streak.startDate);
+  const to = short(streak.endDate);
+  if (from === to) return streak.ongoing ? t('usage.board.charts.recordDayOngoing', { day: from }) : from;
+  return t(streak.ongoing ? 'usage.board.charts.recordRangeOngoing' : 'usage.board.charts.recordRange', { from, to });
+}
+
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  useRhythmStyleName(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis('usage'));
+  useRhythmStyleName(t(USAGE_RECORDS_STYLE_NAME), usageActiveDayBasis('usage'));
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
   if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);
@@ -464,8 +473,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const records = [
     facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
       t('usage.board.charts.daysCount', { count: facts.longestStreak.days })].filter(Boolean).join(' '),
-      detail: facts.longestStreak.ongoing ? t('usage.board.charts.recordRangeOngoing', { from: dates.short(facts.longestStreak.startDate), to: dates.short(facts.longestStreak.endDate) })
-        : t('usage.board.charts.recordRange', { from: dates.short(facts.longestStreak.startDate), to: dates.short(facts.longestStreak.endDate) }) } : null,
+      detail: recordStreakRange(facts.longestStreak, dates.short) } : null,
     facts.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value),
       detail: `${usageChartMetricName(metric)} · ${dates.day(facts.busiestDay.date)}` } : null,
     facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,

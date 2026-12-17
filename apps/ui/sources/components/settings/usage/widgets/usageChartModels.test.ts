@@ -956,6 +956,17 @@ describe('Usage chart models', () => {
       weeklyAgentMix: whole.map(week => ({ startMs: week.startMs, endMs: week.endMs, mix: [{ agentId: 'codex', share: 1, coverage: 'partial' }] })) }), 'tokens')!;
     expect(usageRiverHasShape(long)).toBe(true);
   });
+  // VISUAL-344 D12: a 30-day period of empty complete weeks and one part week with usage drew one full-height sliver at the
+  // plot's edge. Empty weeks are no course: the river needs two complete weeks that recorded usage.
+  it('keeps the river empty while fewer than two complete weeks recorded usage', () => {
+    const weeks = [0, 7, 14, 21].map(day => ({ ...bucket(day, { tokens: 0 }), endMs: START + (day + 7) * DAY }));
+    const lastWeek = { ...bucket(28, { tokens: 34 }), endMs: START + 30 * DAY };
+    const all = [...weeks, lastWeek];
+    const sparse = projectUsageRiverModel(calendar({ period: { startMs: START, endMs: START + 30 * DAY }, weeks: all,
+      weeklyAgentMix: all.map(week => ({ startMs: week.startMs, endMs: week.endMs, mix: [{ agentId: 'claude', share: 1, coverage: 'partial' }] })) }), 'tokens')!;
+    expect(sparse.weeks.filter(week => !week.partial).length).toBeGreaterThanOrEqual(2);
+    expect(usageRiverHasShape(sparse)).toBe(false);
+  });
   // USAGE-ACCEPT 1118 #19: asked to colour by the leading Agent with no day's leader known, the sky draws intensity,
   // so the model (and the caption that reads it) says intensity too.
   it('colours Sky of days by intensity when no day has a known leader', () => {

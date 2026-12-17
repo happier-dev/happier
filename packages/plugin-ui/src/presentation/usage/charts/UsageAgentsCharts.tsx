@@ -261,13 +261,17 @@ export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly Usage
         const placed = known.map((entry, index) => {
           const rx = rx0 + index * step, ry = rx * aspect, t = angles[index]!;
           const x = cx + rx * Math.cos(t), y = cy + ry * Math.sin(t), radius = 3 + Math.sqrt(entry.share) * 13;
-          // A label sits beside its planet on the outward side; one with no room there sits under its planet, centred and
-          // kept inside the body, so it is never clamped onto its own planet or turned inward onto the centre.
+          // A label sits beside its planet on the outward side; one with no room there sits under its planet, starting at
+          // its centre and running outward, so the orbit curving inward beneath the planet never runs through it
+          // (VISUAL-344 D13). It stays
+          // inside the body, is never clamped onto its own planet and never turned inward onto the centre.
           const text = `${nameOf(entry)} ${props.labels.percent(entry.share)}`;
           const size = svgText.styles.body.fontSize ?? 13, span = text.length * size * 0.7, right = Math.cos(t) >= 0;
           const beside = x + (right ? radius + 6 : -radius - 6);
           if (right ? beside + span > width : beside - span < 0)
-            return { entry, x, y, radius, text, span, anchor: 'start' as const, at: Math.min(Math.max(0, x - span / 2), width - span), baseline: y + radius + size + 2 };
+            return right
+              ? { entry, x, y, radius, text, span, anchor: 'start' as const, at: Math.min(Math.max(0, x), width - span), baseline: y + radius + size + 2 }
+              : { entry, x, y, radius, text, span, anchor: 'end' as const, at: Math.max(Math.min(width, x), span), baseline: y + radius + size + 2 };
           return { entry, x, y, radius, text, span, anchor: right ? 'start' as const : 'end' as const, at: beside, baseline: y + 4 };
         });
         const labelY = placeUsageOrbitLabels(placed.map((label) => ({ x: label.at, y: label.baseline, span: label.span, anchor: label.anchor })),

@@ -2,6 +2,8 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
+import { useRouter } from 'expo-router';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isUsageSourceMissing, selectUsageSourceDiscoveryInventory, matchesUsageSourceAccountingScope, USAGE_SOURCE_CONSENT_DISCLOSURE, type UsageSourceImportV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -143,6 +145,8 @@ export function UsageSourcesMachines(
   }>,
 ): React.ReactElement {
   const text = usePlanText();
+  // No machine yet: the empty state leads to the one connect-machine flow (VISUAL-344 D14).
+  const addMachine = useAddMachineAction(useRouter());
   // Source membership comes from metadata discovery, never an Agent or capture-path guess.
   const inventoryStatus = useMachineListStatusForServer(props.serverId);
   const machines = React.useMemo(() => [...new Map(props.machines
@@ -215,6 +219,7 @@ export function UsageSourcesMachines(
           scene={props.machines.length === 0 ? 'noMachines' : undefined}
           title={t(props.machines.length ? 'usage.board.sources.emptyScopedTitle' : 'usage.board.sources.noMachinesTitle')}
           reason={t(props.machines.length ? 'usage.board.sources.emptyScopedReason' : 'usage.board.sources.noMachinesReason')}
+          action={props.machines.length === 0 ? { ...addMachine, testID: `${props.testID}.addMachine` } : undefined}
         />;
   if (props.compact) return emptyMachines ?? <View testID={`${props.testID}.summary`} style={styles.machines}>
     <Text style={[styles.machineName, text.title]}>{t('projects.identity.machineCount', { count: machines.length })}</Text>
@@ -567,7 +572,7 @@ const MachineSources = React.memo(function MachineSources(
           const rowIdentity = rowProps(row.source);
           const sourceProps = { ...rowIdentity, controller, importLine: grouped ? null : renderImport(rowIdentity.testID) };
           const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
-            ? (near ? <FoundSourceRow {...sourceProps} outside={outside} grouped={grouped} /> : null)
+            ? (near ? <FoundSourceRow {...sourceProps} wide={props.wide} outside={outside} grouped={grouped} /> : null)
             : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} grouped={grouped} />;
           return row.source.externalSessionSource ? (
             <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
@@ -841,7 +846,7 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
 }
 
 /** A source found on the machine and not counted yet: what it is, where it is, Add; Not now waits in its menu. */
-function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }>) {
+function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean; wide?: boolean }>) {
   const { source, controller } = props;
   const { agentId, agent, busy, folder, accessibilityContext, changeFolder } = useSourceRow(props, !props.dismissed);
   if (props.dismissed) return (
@@ -859,15 +864,22 @@ function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }
     { id: `${props.testID}.notNow`, title: t('usage.board.sources.notNow'), icon: 'eye-slash', disabled: busy,
       onPress: () => { void controller.notNow(source.sourceId); } },
   ];
+  const add = (
+    <RoundButton size="small" display="secondary" title={t('usage.board.sources.add')} loading={busy}
+      accessibilityLabel={`${t('usage.board.sources.add')}: ${agent}, ${accessibilityContext}`}
+      onPress={() => { void controller.setConsent(source.sourceId, true); }} testID={`${props.testID}.add`} />
+  );
+  // Phones recompose: only one action stays beside the label, so Add moves beneath the folder and the menu keeps the
+  // row's end (lab d2src-P, VISUAL-344 D15).
+  const addBeneath = props.wide === false;
   return (<>
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
         {props.importLine}
+        {addBeneath ? <View style={styles.addBeneath}>{add}</View> : null}
       </SourceIdentity>
       <View style={styles.controls}>
-        <RoundButton size="small" display="secondary" title={t('usage.board.sources.add')} loading={busy}
-          accessibilityLabel={`${t('usage.board.sources.add')}: ${agent}, ${accessibilityContext}`}
-          onPress={() => { void controller.setConsent(source.sourceId, true); }} testID={`${props.testID}.add`} />
+        {addBeneath ? null : add}
         <SourceOptions testID={props.testID} agent={agent} accessibilityContext={accessibilityContext} actions={actions} />
       </View>
     </View>
@@ -1038,6 +1050,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.space.s4,
     alignSelf: 'center',
+  },
+  addBeneath: {
+    alignSelf: 'flex-start',
+    paddingTop: theme.space.s8,
   },
   missing: {
     gap: theme.space.s8,

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
@@ -50,6 +51,46 @@ describe('SurfaceFreshnessLine content', () => {
             expect(clamped).toHaveLength(0);
             expect(screen.getTextContent()).toContain(reason);
             await screen.unmount();
+        }
+    });
+
+    it('moves two recoveries below the words on a cold phone and after resize, and keeps one inline', async () => {
+        let width = 390;
+        const getWindow = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ width, height: 844, scale: 2, fontScale: 1 }));
+        const listeners = new Set<() => void>();
+        const events = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((_event, listener) => {
+            const notify = () => listener({ window: Dimensions.get('window'), screen: Dimensions.get('screen') });
+            listeners.add(notify);
+            return { remove: () => { listeners.delete(notify); } };
+        });
+        const actions = [{ label: 'Copy', onPress: vi.fn() }, { label: 'Discard', onPress: vi.fn() }];
+        const screen = await renderScreen(<>
+            <SurfaceFreshnessLine testID="two" reason="Save your changes" actions={actions} />
+            <SurfaceFreshnessLine testID="one" reason="Read failed" action={actions[0]} />
+        </>);
+        const actionTakesWholeRow = (id: string) => {
+            const line = screen.findHostByTestId(id)!;
+            const children = line.findAll(node => typeof node.type === 'string' && node.parent === line);
+            const actionRow = children.at(-1)!;
+            expect(actionRow.findAll(node => node.props.testID === id + '-action').length).toBeGreaterThan(0);
+            return flattenStyle(actionRow.props.style).flexBasis === '100%';
+        };
+        const resize = async (next: number) => {
+            width = next;
+            await act(async () => { listeners.forEach(listener => listener()); });
+        };
+        try {
+            expect(actionTakesWholeRow('two')).toBe(true);
+            expect(actionTakesWholeRow('one')).toBe(false);
+            await resize(1440);
+            expect(actionTakesWholeRow('two')).toBe(false);
+            await resize(390);
+            expect(actionTakesWholeRow('two')).toBe(true);
+            expect(actionTakesWholeRow('one')).toBe(false);
+        } finally {
+            await screen.unmount();
+            events.mockRestore();
+            getWindow.mockRestore();
         }
     });
 

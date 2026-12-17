@@ -124,3 +124,20 @@ it('names the records card by what it holds, not the Recap view, and says its da
   expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
   await screen.unmount();
 });
+
+// VISUAL-344 D10: a one-day streak read "Dec 15 – Dec 15".
+it.each([[1, 1], [2, 2]] as const)('names the day of a %i-day streak once per distinct date', async (days, dates) => {
+  const value = { ...accounting, activity: { ...accounting.activity!, calendarDays: accounting.activity!.calendarDays.slice(0, days) },
+    contributions: accounting.contributions!.slice(0, days) };
+  // The records read their days with the witnessed work, as the card's own query asks.
+  const recordsQuery = normalizeUsageQuery({ ...query, includeSessionEvidence: true });
+  const streakSlice = resolveUsagePageAggregation({ queries: [recordsQuery], accounting: [{ query: recordsQuery, status: 'available', value }],
+    howYouWork: [{ query: recordsQuery, asOfMs: startMs + 7 * day, detail: { status: 'available', facts: [{ kind: 'busy', workId: 'work',
+      evidenceId: 'turn-0', agentId: 'claude', machineId: null, startMs: startMs + 1000, endMs: startMs + 3_601_000 }] } }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} query={recordsQuery} slice={streakSlice} id="usage_recap" />} />);
+  const text = screen.getTextContent();
+  expect(text).toContain(t('usage.board.charts.recordStreak'));
+  expect(text.split(' – ')).toHaveLength(dates);
+  await screen.unmount();
+});

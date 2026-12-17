@@ -11,6 +11,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { createDeferred, createMachineFixture, flushHookEffects, PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, standardCleanup } from '@/dev/testkit';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -130,11 +131,12 @@ describe('Usage shared outside-session candidates', () => {
         const screen = await renderScreen(<OutsideBrowsePage testID="page">
             <UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />
         </OutsideBrowsePage>);
-        // The button's row is held from the first paint, with no control in it.
+        // The button holds its row from the first paint, disabled until a Source can use it: never a blank band (VISUAL-344 N6).
         expect(screen.findByTestId('page.browseRow')).toBeTruthy();
-        expect(screen.findByTestId('page.browse')).toBeNull();
+        const browse = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'page.browse');
+        expect(browse()?.props.disabled).toBe(true);
         await act(async () => { described.resolve({ protocolVersion: 1, projection }); });
-        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('page.browse')).toBeTruthy(); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(browse()?.props.disabled).toBe(false); });
     });
     it('keeps an agent Browse subject to the candidate Action surface restriction', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();

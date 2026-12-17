@@ -300,15 +300,18 @@ export function OutsideBrowsePage(props: Readonly<{ testID: string; children: Re
         title: t('externalSessions.browseTitle'), invoke: (_input, context) => setRequest(previous => ({ revision: previous.revision + 1,
             callerContext: context })) }] : []);
     return <View testID={props.testID}>
-        {/* The row is held at the button's drawn height while a Source may still wait for Browse; never an empty control. */}
-        {waiting.size > 0 || expected.size > 0 ? <View testID={`${props.testID}.browseRow`} style={styles.action}>
-            {waiting.size > 0 ? <RoundButton size="small" display="secondary"
+        {/* While a Source may still wait for Browse the row already shows its button, disabled until a Source can use it:
+            the slot is visibly occupied from the first paint, never a blank band (VISUAL-344 N6). It keeps the section's
+            row gap from what follows (D16). */}
+        {waiting.size > 0 || expected.size > 0 ? <View testID={`${props.testID}.browseRow`} style={[styles.action, styles.browseRow]}>
+            <RoundButton size="small" display="secondary" disabled={waiting.size === 0} disabledReason={t('common.loading')}
                 title={t('externalSessions.browseTitle')} testID={`${props.testID}.browse`}
-                onPress={() => { void commands.invoke('browse'); }} /> : null}
+                onPress={() => { void commands.invoke('browse'); }} />
         </View> : null}
         <OutsideBrowseContext.Provider value={requests}>{props.children}</OutsideBrowseContext.Provider>
     </View>;
 }
 
 const styles = StyleSheet.create(theme => ({ action: { alignSelf: 'flex-start', minHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx },
+    browseRow: { marginBottom: theme.space.s12 },
     list: { marginTop: theme.space.s4 } }));

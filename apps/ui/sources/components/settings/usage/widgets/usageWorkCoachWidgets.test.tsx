@@ -1907,11 +1907,12 @@ describe('Work and Coach widget bodies', () => {
     expect(text).not.toContain('b'.repeat(40));
     expect(screen.findByTestId('value.autopsy.summary')).toBeTruthy();
     expect(screen.findByTestId('value.autopsy.turns')).toBeTruthy();
-    // One fact, one answer: the Turns figure counts the recorded turn the list shows, and says once that some usage
-    // has none, never "Not recorded" above a "Turn 1" row (acceptance 11-21 #15).
+    // One fact, one answer: the Turns figure counts the recorded turn the list shows. Usage with no turn is said once, by
+    // its own row in the list, not again under the figure (acceptance 11-21 #15, VISUAL-344 D9).
     const turnsFact = screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.board.work.turns'));
     expect(turnsFact?.props.value).toBe(1);
-    expect(turnsFact?.props.caption).toBe(t('usage.board.work.turnsUnrecordedPart'));
+    expect(turnsFact?.props.caption).toBeUndefined();
+    expect(text).not.toContain(t('usage.board.work.turnsUnrecordedPart'));
     // With one recorded turn the largest turn is the Session itself: it is not said twice.
     expect(screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.board.work.largestTurn'))).toBeUndefined();
     // Both priced moments share one instant: there is no line to draw, so the section is one quiet line, not an empty plot.
@@ -3158,6 +3159,19 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     if (state === 'failed') expect(label).not.toContain(t('usage.board.page.notReadTitle'));
     if (state === 'partly read') expect(text).not.toContain(footer());
   });
+  // VISUAL-344 D2: a one-project ledger on the Usage page drew a bare "Partial" under its row, a footer repeating the
+  // header's state. The header says it; the ledger's spoken total still carries it.
+  it.each(workStates.filter(entry => entry.state !== 'reading'))('a one-project ledger on the Usage page leaves its $state state to the header', async ({ source }) => {
+    const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
+    const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+        <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
+      </UsageWidgetBatchProvider>
+    </InjectedAuthProvider>);
+    expect(screen.findByTestId('ledger.conservation')?.props.accessibilityLabel).toContain(t('usage.board.charts.coveragePartialShort'));
+    expect(screen.getTextContent()).not.toContain(t('usage.board.charts.coveragePartialShort'));
+  });
 
   it('the ledger keeps its read state unchanged: the linked and not linked parts add back to the total', async () => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} query={tokensQuery} id="usage_project_ledger" testID="ledger" />);
@@ -3340,6 +3354,27 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const timeline = screen.findAllByType(UsageWorkSectionTitle).find(node => node.props.children === t('usage.board.work.costOverTime'));
     expect(timeline?.props.caption).toBe(`USD · ${t('usage.board.work.costElapsedCaption')}`);
   });
+  // VISUAL-344 D8: "at least" was drawn inside the hero figure, and a chip repeated the basis the page's selector names.
+  it.each([['api_equivalent', 0], ['reported', 1]] as const)(
+    'qualifies the Session figure beside it and draws a basis chip only when the page selector names another (%s)', async (pageBasis, chips) => {
+      const sessionQuery = normalizeUsageQuery({ ...query, metric: 'tokens', session: 's1', costBasis: 'api_equivalent' });
+      const cost = { reportedUsd: 0, estimatedUsd: 0, apiEquivalentUsd: 0.005, currency: 'USD' };
+      const rows = [{ ...contribution('turn-0', 's1', 't0'), cost }];
+      const screen = await renderScreen(<UsagePageCaptionHost period={null} metric="tokens" basisSaid={false} costBasisKind={pageBasis}>
+        <UsageSessionValueWidget {...props} query={sessionQuery} slice={withFixtureWorkAccounting({ ...slice, shownQuery: sessionQuery,
+          accounting: { ...slice.accounting!, coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [],
+              range: { startMs: 0, endMs: 1000, complete: false }, ranked: [], sources: [] },
+            totals: { ...slice.accounting!.totals, eventCount: 1, cost }, contributions: rows },
+          work: allocateFixtureWork({ contributions: rows, evidence: [] }) })} id="usage_session_value" testID="value" />
+      </UsagePageCaptionHost>);
+      const metrics = screen.findAllByType(HappierDataMetric);
+      const lead = metrics[0]!.props;
+      expect(lead.qualifier).toBe(t('usage.board.page.atLeast'));
+      expect(lead.valueFormatter(lead.value)).not.toContain(t('usage.board.page.atLeast'));
+      expect(screen.findAllHostsByTestId('value.autopsy.cost.basis')).toHaveLength(chips);
+      // Nothing takes the hidden chip's place to say the same basis in words.
+      expect(metrics.find(node => node.props.label === t('usage.cost'))?.props.caption).toBeUndefined();
+    });
 
   it.each([324, 998])('opens the named Session cost readings at %i px', async width => {
     const sessionQuery = normalizeUsageQuery({ ...query, metric: 'cost', session: 's1', costBasis: 'reported' });

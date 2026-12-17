@@ -570,11 +570,13 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
     } }] : []),
   ], { contextKey: suggestion.queryKey });
   const subtitle = { fontSize: metrics.subtitle.fontSize, lineHeight: metrics.subtitle.lineHeight };
+  // The digest's name is a row title like "Show all checks" and "Configure checks" beside it: one metric (VISUAL-344 D17).
+  const rowTitle = { fontSize: metrics.title.fontSize, lineHeight: metrics.title.lineHeight };
   return (
     // A quiet offer on one line beside its action, not a second section inside the widget (QA-V F19).
     <View style={styles.digest} testID={props.testID} accessibilityState={{ busy: pending }}>
       <View style={styles.digestText}>
-        <Text style={[styles.checkName, subtitle]} accessibilityRole="header">{t('usage.board.coach.digestTitle')}</Text>
+        <Text style={[styles.checkName, rowTitle]} accessibilityRole="header">{t('usage.board.coach.digestTitle')}</Text>
         <Text style={[styles.quiet, subtitle]}>{t('usage.board.coach.digestDescription', {
           duration: formatUsageLookbackPeriod(suggestion.lookbackMs),
         })}</Text>
