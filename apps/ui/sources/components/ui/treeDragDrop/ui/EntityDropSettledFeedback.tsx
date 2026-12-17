@@ -69,8 +69,8 @@ function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNotice
     let windowTarget: EventTarget | null = null;
     const onInteraction = () => set(null);
     const listen = (next: boolean) => {
-        const target = typeof window === 'undefined' ? null : window as unknown as EventTarget;
-        if (next && target && !windowTarget) {
+        const target = typeof window === 'undefined' ? null : window;
+        if (next && !windowTarget && typeof target?.addEventListener === 'function' && typeof target.removeEventListener === 'function') {
             windowTarget = target;
             for (const type of DISMISS_EVENTS) windowTarget.addEventListener(type, onInteraction, true);
         } else if (!next && windowTarget) {

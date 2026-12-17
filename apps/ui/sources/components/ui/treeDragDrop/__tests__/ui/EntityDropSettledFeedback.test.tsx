@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import type { EntityDropAdmissionV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
 import { createEntityDragDropRuntime } from '../../entityDragDropRuntime';
@@ -24,13 +24,15 @@ vi.mock('react-native-reanimated', async () => {
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 const originalWindow = (globalThis as { window?: unknown }).window;
+const originalPlatform = Platform.OS;
 
 afterEach(() => {
     (globalThis as { window?: unknown }).window = originalWindow;
+    Object.defineProperty(Platform, 'OS', { value: originalPlatform, configurable: true });
 });
 
 /** A Session row carried onto a lead whose owner answers later (DnD lab ST4). */
-async function lateSettlement(outcome: EntityDropOutcomeV1, options: Readonly<{ webWindow?: EventTarget }> = {}) {
+async function lateSettlement(outcome: EntityDropOutcomeV1, options: Readonly<{ window?: object }> = {}) {
     const runtime = createEntityDragDropRuntime();
     const source = { id: 'source', scope,
         getItem: () => ({ kind: 'session' as const, scope, address: { serverId: scope.serverId, sessionId: 'review' } }),
@@ -46,8 +48,8 @@ async function lateSettlement(outcome: EntityDropOutcomeV1, options: Readonly<{ 
             <Text>Review #2481</Text>
         </EntityDropSettledFeedback>,
     );
-    // The browser window is the web interaction boundary; installed only once the row has rendered.
-    if (options.webWindow) (globalThis as { window?: unknown }).window = options.webWindow;
+    // Install the platform window after the host renderer has mounted the row.
+    if (options.window) (globalThis as { window?: unknown }).window = options.window;
     await act(async () => {
         const carry = runtime.begin('source')!;
         carry.move({ x: 50, y: 50 });
@@ -113,9 +115,18 @@ describe('EntityDropSettledFeedback (lab ST4 late refusal)', () => {
 
     it('lasts until the next interaction: a press or key anywhere in the window dismisses it on web', async () => {
         const target = new EventTarget();
-        const { screen } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } }, { webWindow: target });
+        const { screen } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } }, { window: target });
         expect(screen.findHostByTestId('row-settled')).not.toBeNull();
         await act(async () => { target.dispatchEvent(new Event('keydown')); });
+        expect(screen.findHostByTestId('row-settled')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('shows and dismisses a refused drop on native when window has no event listeners', async () => {
+        Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+        const { screen } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } }, { window: {} });
+        expect(screen.findHostByTestId('row-settled')).not.toBeNull();
+        await screen.pressByTestIdAsync('row-settled-action');
         expect(screen.findHostByTestId('row-settled')).toBeNull();
         await screen.unmount();
     });
