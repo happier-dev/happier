@@ -1,6 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import type { MachineFinitePolicyGetResultV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
-import type { FiniteAdmissionV1, ProjectWorkerDependencyV1, ProjectWorkerMemoryObservationV1, WorkerLoadObservationV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
+import { PROJECT_WORKER_WAITING_FOR_MEMORY_MONITORING_PHASE_V1, type FiniteAdmissionV1, type ProjectWorkerDependencyV1,
+  type ProjectWorkerMemoryObservationV1, type WorkerLoadObservationV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import type { ProjectMemoryDemandV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectMemoryDemandV1';
 
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -26,6 +27,11 @@ export type ProjectWorkerServiceEligibility = Readonly<{
   load: WorkerLoadObservationV1;
   observedMemory?: ProjectWorkerMemoryObservation;
 }>;
+const monitoringOffProgress = Object.freeze({
+  phase: PROJECT_WORKER_WAITING_FOR_MEMORY_MONITORING_PHASE_V1,
+  label: 'Waiting — Monitoring Off',
+});
+
 export type ProjectWorkerAdmissionRequest = Readonly<{
   operationId: string;
   workspaceRefId: string;
@@ -36,7 +42,7 @@ export type ProjectWorkerAdmissionRequest = Readonly<{
   memoryDemand?: ProjectMemoryDemandV1;
   signal: AbortSignal;
   accept(handle: Extract<FiniteAdmissionV1, { kind: 'accepted' }>): void;
-  onQueue?(ahead: number): void;
+  onQueue?(ahead: number, block?: typeof monitoringOffProgress): void;
   onReserved?(): void;
   onUnknown?(error: unknown): void;
   run(context: Readonly<{ signal: AbortSignal; phase(phase: 'copying' | 'setup' | 'running'): void; waitedInQueue?: boolean }>): Promise<ProjectWorkerReservationOutcome>;
@@ -46,6 +52,7 @@ type Entry = {
   request: ProjectWorkerAdmissionRequest;
   state: ProjectWorkerDependency['state'];
   waitedInQueue: boolean;
+  block?: typeof monitoringOffProgress;
   bytes: number;
   relatedWorkspaces: NonNullable<ProjectWorkerAdmissionRequest['relatedWorkspaces']>;
   resolve(result: ActionExecuteResult): void;
@@ -72,7 +79,11 @@ export function createProjectWorkerAdmission(options: Readonly<{
   admissionDrain: DaemonAdmissionDrain;
   readMemory?: () => ProjectWorkerMemoryObservation | null;
   /** Held while work waits on memory; admission consumes only readings taken during the hold. */
-  holdMemoryDemand?: () => Readonly<{ readFresh(): ProjectWorkerMemoryObservation | null; release(): void }>;
+  holdMemoryDemand?: (onSamplingChanged: () => void) => Readonly<{
+    readFresh(): ProjectWorkerMemoryObservation | null;
+    isMonitoringOff?(): boolean;
+    release(): void;
+  }>;
 }>) {
   const entries = new Map<string, Entry>();
   const queue: Entry[] = [];
@@ -87,7 +98,7 @@ export function createProjectWorkerAdmission(options: Readonly<{
 
   function syncMemoryHold() {
     const waiting = queue.some(entry => entry.bytes > 0);
-    if (waiting && !memoryHold) memoryHold = options.holdMemoryDemand?.() ?? null;
+    if (waiting && !memoryHold) memoryHold = options.holdMemoryDemand?.(() => { void pumpQueue(); }) ?? null;
     else if (!waiting && memoryHold) { memoryHold.release(); memoryHold = null; }
   }
   async function readPolicy(): Promise<MachineFinitePolicyGetResultV1> {
@@ -143,7 +154,16 @@ export function createProjectWorkerAdmission(options: Readonly<{
     return { policy, reason, observedMemory };
   }
   function publishQueuePositions(fromIndex: number) {
-    for (let ahead = fromIndex; ahead < queue.length; ahead += 1) queue[ahead].request.onQueue?.(ahead);
+    for (let ahead = fromIndex; ahead < queue.length; ahead += 1) {
+      const entry = queue[ahead];
+      entry.request.onQueue?.(ahead, entry.block);
+    }
+  }
+  function markHeadWaiting(entry: Entry, block?: typeof monitoringOffProgress) {
+    entry.waitedInQueue = true;
+    if (entry.block === block) return;
+    entry.block = block;
+    entry.request.onQueue?.(0, block);
   }
   function finish(entry: Entry, result: ActionExecuteResult) {
     if (entries.get(entry.request.operationId) !== entry) return;
@@ -167,21 +187,25 @@ export function createProjectWorkerAdmission(options: Readonly<{
         initial = undefined;
         if (queue[0] !== entry) continue;
         headWaitsOnPolicy = policy.status !== 'ready';
-        if (policy.status !== 'ready') { entry.waitedInQueue = true; break; }
+        if (policy.status !== 'ready') { markHeadWaiting(entry); break; }
         if (entry.request.signal.aborted) { finish(entry, cancelled()); continue; }
         const active = reservations();
-        if (!hasWorkerSlot(policy.policy.runAtMost, active.length)) { entry.waitedInQueue = true; break; }
+        if (!hasWorkerSlot(policy.policy.runAtMost, active.length)) { markHeadWaiting(entry); break; }
         if (entry.bytes > 0) {
           const observation = memory(memoryHold ? memoryHold.readFresh : readMemory);
           // Execution-owner notifications/operation inspection can recover telemetry. Accepted custody stays put.
-          if (!observation) { waitingOnMemory = null; entry.waitedInQueue = true; break; }
+          if (!observation) {
+            waitingOnMemory = null;
+            markHeadWaiting(entry, memoryHold?.isMonitoringOff?.() ? monitoringOffProgress : undefined);
+            break;
+          }
           if (entry.bytes > observation.totalBytes) {
             finish(entry, { ok: false, errorCode: 'memory_insufficient', error: 'memory_insufficient' });
             continue;
           }
           if (!fitsWorkerMemory(entry.bytes, observation, active)) {
             waitingOnMemory = observation;
-            entry.waitedInQueue = true;
+            markHeadWaiting(entry);
             break;
           }
         }

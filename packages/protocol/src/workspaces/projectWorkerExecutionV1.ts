@@ -6,6 +6,9 @@ import { MachineFinitePolicyV1Schema } from '../machines/machineFinitePolicyV1.j
 
 export { ProjectWorkerNoAcceptanceReasonV1Schema, type ProjectWorkerNoAcceptanceReasonV1 } from '../actions/projectWorkerRefusal.js';
 
+/** Presentation phase for an accepted FIFO head blocked on the target's Monitoring Off policy. */
+export const PROJECT_WORKER_WAITING_FOR_MEMORY_MONITORING_PHASE_V1 = 'waiting_for_memory_monitoring';
+
 // These V1 authority/advisory envelopes are closed wire inputs, not stored projections.
 export const FiniteAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('accepted'), operationId: ActionOperationSnapshotV1Schema.shape.operationId,

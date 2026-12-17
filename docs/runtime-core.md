@@ -2558,6 +2558,10 @@ Cancellation while queued can prove no launch. After preparation/process custody
 begins, uncertain cleanup retains that operation, output and reservation until the
 canonical owner proves settlement. Inspect and explicit Stop observe/control the
 same occurrence rather than replaying it or releasing capacity from elapsed time.
+When Monitoring is Off, a memory-blocked FIFO head stays accepted and reports
+the cause through Action progress. Monitoring changes reach the queue through
+the sampler's existing subscription. The worker can reserve once a fresh
+sample shows sufficient memory.
 
 Native Project preparation's existing failed-phase diagnostic includes the
 pending sub-operation and, on cancellation, the aborted launch, ingress or

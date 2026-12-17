@@ -893,7 +893,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                             publishProjectFiniteAdmission({ workspace: current.plan.workspace, purpose: 'setup', requesterAccountId: current.runtime.accountId, operation });
                             operation.operationAcceptance!.accept(handle);
                         },
-                        onQueue: ahead => operation.operationProgress.update({ phase: 'queued', current: ahead, total: ahead + 1 }),
+                        onQueue: (ahead, block) => operation.operationProgress.update(
+                            block ?? { phase: 'queued', current: ahead, total: ahead + 1 },
+                        ),
                         onUnknown: error => operation.operationOwnerUpdate.update({ observation: { kind: 'outcome_uncertain', code: codeOf(error) } }),
                         run: async reservation => {
                             let member: MemberOperation | undefined;

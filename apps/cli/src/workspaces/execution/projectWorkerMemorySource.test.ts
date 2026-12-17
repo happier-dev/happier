@@ -72,10 +72,11 @@ describe('project worker memory admission through the vitals sampler', () => {
     };
     const started: string[] = [];
     const finishers: Array<() => void> = [];
-    const queueWorker = (operationId: string, signal: AbortSignal, bytes = 50) => {
+    const queueWorker = (operationId: string, signal: AbortSignal, bytes = 50,
+      onQueue?: (ahead: number, block?: Readonly<{ phase: string; label: string }>) => void) => {
       const request: ProjectWorkerAdmissionRequest = { operationId, workspaceRefId: 'worker-copy', signal,
         ...(bytes > 0 ? { memoryDemand: { bytes, basis: { kind: 'declared' } } } : {}),
-        accept: () => {},
+        accept: () => {}, onQueue,
         run: async () => {
           started.push(operationId);
           await new Promise<void>(resolve => finishers.push(resolve));
@@ -86,6 +87,7 @@ describe('project worker memory admission through the vitals sampler', () => {
     return { sampler, advance, started, finishers, queueWorker, policyReads: () => policyReads,
       updateSlots: (slots: number) => { runAtMost = slots; return admission!.notifyChanged(); },
       turnMonitoringOff: () => { policy = { ...policy, monitoring: { ...policy.monitoring, mode: 'off' } }; notifyMonitoring(); },
+      enableMonitoring: () => { policy = MachineResourcesPolicyV1Schema.parse({ v: 1 }); notifyMonitoring(); },
     };
   }
 
@@ -194,5 +196,45 @@ describe('project worker memory admission through the vitals sampler', () => {
       expect(reads).toBe(settledReads);
       expect(started).toEqual([]);
     } finally { await sampler.stop(); }
+  });
+
+  it('publishes a monitoring-off block only for the accepted head and resumes in FIFO order', async () => {
+    const { sampler, advance, started, finishers, queueWorker, turnMonitoringOff, enableMonitoring } = await setup();
+    const controller = new AbortController();
+    const headReports: Array<[number, Readonly<{ phase: string; label: string }> | undefined]> = [];
+    const followerReports: Array<[number, Readonly<{ phase: string; label: string }> | undefined]> = [];
+    const results: Array<ReturnType<typeof queueWorker>> = [];
+    try {
+      availableBytes = 10;
+      results.push(queueWorker('memory', controller.signal, 50, (ahead, block) => headReports.push([ahead, block])));
+      await advance(0);
+      results.push(queueWorker('ordinary', controller.signal, 0, (ahead, block) => followerReports.push([ahead, block])));
+      await advance(0);
+      expect(headReports).toEqual([[0, undefined]]);
+      expect(followerReports).toEqual([[1, undefined]]);
+      expect(started).toEqual([]);
+
+      turnMonitoringOff();
+      await advance(0);
+      expect(headReports).toEqual([[0, undefined], [0, expect.objectContaining({ phase: 'waiting_for_memory_monitoring' })]]);
+      turnMonitoringOff();
+      await advance(4_000);
+      expect(headReports).toHaveLength(2);
+      expect(followerReports).toEqual([[1, undefined]]);
+      expect(started).toEqual([]);
+
+      availableBytes = 80;
+      enableMonitoring();
+      await advance(2_000);
+      expect(started).toEqual(['memory', 'ordinary']);
+      expect(followerReports).toEqual([[1, undefined], [0, undefined]]);
+      finishers.splice(0).forEach(finish => finish());
+      await expect(Promise.all(results)).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    } finally {
+      controller.abort();
+      finishers.forEach(finish => finish());
+      await Promise.all(results);
+      await sampler.stop();
+    }
   });
 });

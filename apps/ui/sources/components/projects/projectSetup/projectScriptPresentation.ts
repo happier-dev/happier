@@ -1,5 +1,6 @@
 import type { HappierRowStatusTone } from '@happier-dev/plugin-ui/presentation';
 import { inputOptionValueKey } from '@happier-dev/protocol/inputs';
+import { PROJECT_WORKER_WAITING_FOR_MEMORY_MONITORING_PHASE_V1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import type {
   ProjectCommandSourceV1,
   ProjectToolchainSelectionV1,
@@ -266,6 +267,8 @@ export function presentProjectRun(
       return live('attention', 'quiet', t('projects.scripts.run.offline'));
     }
     // Queue and preparation come from the target's own phase facts (plan 31 §2), never inferred.
+    if (phaseProgress?.phase === PROJECT_WORKER_WAITING_FOR_MEMORY_MONITORING_PHASE_V1)
+      return live('queued', 'quiet', t('projectWorkers.waitingForMemoryMonitoring'));
     if (phase === 'queued')
       return live('queued', 'quiet', [t('projectWorkers.queuedOn', { machine }),
         queueAhead && queueAhead > 0 ? t('projectWorkers.ahead', { count: queueAhead }) : null].filter(Boolean).join(' · '));

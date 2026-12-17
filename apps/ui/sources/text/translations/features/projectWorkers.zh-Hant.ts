@@ -7,6 +7,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     draftRetry: '再次儲存',
     draftDiscard: '捨棄變更',
     queuedOn: ({ machine }: { machine: string }) => `在 ${machine} 排隊`,
+    waitingForMemoryMonitoring: '等待中：監控已關閉',
     ahead: ({ count }: { count: number }) => `前面還有 ${count} 個`,
     copying: ({ machine }: { machine: string }) => `正在將目前檔案複製到 ${machine}…`,
     preparing: ({ machine }: { machine: string }) => `正在 ${machine} 上準備專案…`,

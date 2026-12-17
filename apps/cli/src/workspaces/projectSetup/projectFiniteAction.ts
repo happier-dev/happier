@@ -1121,9 +1121,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 accept(handle) { publishProjectFiniteAdmission({ workspace: association.workspace, purpose, requesterAccountId: runtime.accountId, operation,
                     ...commandIdentity, ...(originRun ? { originRun } : {}) });
                     if (!removal) operation.operationAcceptance?.accept(handle); },
-                onQueue: ahead => {
+                onQueue: (ahead, block) => {
                     traceExternalActionStage(args.actionId, rootRequestId, 'project.reservation.queued');
-                    operation.operationProgress.update({ phase: 'queued', queueAhead: ahead, label: `Queued — ${ahead} ahead` });
+                    operation.operationProgress.update(block
+                        ?? { phase: 'queued', queueAhead: ahead, label: `Queued — ${ahead} ahead` });
                 },
                 onReserved: () => {
                     traceExternalActionStage(args.actionId, rootRequestId, 'project.reservation.ready');

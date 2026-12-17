@@ -7,6 +7,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     draftRetry: 'Volver a guardar',
     draftDiscard: 'Descartar el cambio',
     queuedOn: ({ machine }: { machine: string }) => `En cola en ${machine}`,
+    waitingForMemoryMonitoring: 'En espera: la monitorización está desactivada',
     ahead: ({ count }: { count: number }) => `${count} por delante`,
     copying: ({ machine }: { machine: string }) => `Copiando los archivos actuales a ${machine}…`,
     preparing: ({ machine }: { machine: string }) => `Preparando el proyecto en ${machine}…`,

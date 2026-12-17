@@ -7,6 +7,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     draftRetry: 'もう一度保存',
     draftDiscard: '変更を破棄',
     queuedOn: ({ machine }: { machine: string }) => `${machine} で待機中`,
+    waitingForMemoryMonitoring: '待機中 — モニタリングはオフです',
     ahead: ({ count }: { count: number }) => `前に ${count} 件`,
     copying: ({ machine }: { machine: string }) => `現在のファイルを ${machine} にコピー中…`,
     preparing: ({ machine }: { machine: string }) => `${machine} でプロジェクトを準備中…`,

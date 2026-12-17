@@ -10,6 +10,7 @@ export const projectWorkersEn = {
     draftRetry: 'Try saving again',
     draftDiscard: 'Discard change',
     queuedOn: ({ machine }: { machine: string }) => `Queued on ${machine}`,
+    waitingForMemoryMonitoring: 'Waiting — Monitoring is off',
     ahead: ({ count }: { count: number }) => `${count} ahead`,
     copying: ({ machine }: { machine: string }) => `Copying current files to ${machine}…`,
     preparing: ({ machine }: { machine: string }) => `Preparing the project on ${machine}…`,

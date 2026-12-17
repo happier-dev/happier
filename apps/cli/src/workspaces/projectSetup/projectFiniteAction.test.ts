@@ -45,6 +45,10 @@ import { createWorkspaceSyncWorkerPreparation, resolveWorkspaceSyncWorkerTarget,
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectWorkerAdmission, type ProjectWorkerMemoryObservation } from '@/workspaces/execution/projectWorkerAdmission';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import { emptyVitalsHistoryStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
+import { createProjectWorkerMemorySource } from '@/workspaces/execution/projectWorkerMemorySource';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyExitEvent, PtyProcess, PtySpawnParams } from '@/terminal/pty/provider';
 import { createProjectFiniteAction, type ProjectFiniteActionRuntime } from './projectFiniteAction';
@@ -2093,6 +2097,63 @@ describe('authenticated finite Project Action owner', () => {
             // the deciding RED, so the original reservation cannot leak.
             h.spawned[1]?.pty.exit(0);
             h.continueCopy();
+        }
+    });
+
+    it('retains the Monitoring Off phase on the accepted Script Action', async () => {
+        const h = await harness({ ...portableNativeManifest,
+            workspace: { memoryDemand: { bytes: 50, basis: { kind: 'declared' } } } }, 1, 'source-machine');
+        await h.addWorkerTarget();
+        let policy = MachineResourcesPolicyV1Schema.parse({ v: 1 });
+        let notifyMonitoring = () => {};
+        const sampler = createMachineVitalsSampler({
+            // Only host telemetry and the Monitor setting update cross the fixture boundary.
+            readers: { read: async ({ sampledAt, intervalMs, monotonicMs }) => ({
+                state: 'reporting',
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 0 },
+                sample: {
+                    v: 1, sampledAt, intervalMs, cpu: { reported: false, reason: 'unavailable' },
+                    memory: { reported: true, totalBytes: 100, availableBytes: 10, usedBytes: 90,
+                        pressure: { level: 'calm', source: 'events' } },
+                    disk: { reported: false, reason: 'unavailable' },
+                    network: { reported: false, reason: 'unavailable' },
+                },
+                minuteCounters: { monotonicMs, cpu: null, network: null },
+            }) },
+            historyStore: emptyVitalsHistoryStore,
+            readPolicy: () => policy,
+            subscribeMonitoring: listener => { notifyMonitoring = listener; return () => {}; },
+        });
+        const workerAdmission = createProjectWorkerAdmission({
+            machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
+            readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 },
+                source: 'stored', metadataVersion: 1 }),
+            ...createProjectWorkerMemorySource(() => sampler),
+        });
+        Object.assign(h.runtime, { workerAdmission });
+        const release = sampler.demand('live');
+        const operationId = 'operation';
+        const read = () => h.operationRuntime.handlers.getV2({ operationId }, h.context);
+        try {
+            await sampler.start();
+            expect(await h.rpcInvoke('projects.script.run', { workspace: h.address,
+                selection: { kind: 'named', name: 'checked' },
+                choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } }))
+                .toMatchObject({ operation: { operationId } });
+            await expect.poll(read).toMatchObject({ kind: 'found', operation: {
+                state: 'accepted', progress: { kind: 'phase', phase: 'queued', queueAhead: 0 },
+            } });
+
+            policy = { ...policy, monitoring: { ...policy.monitoring, mode: 'off' } };
+            notifyMonitoring();
+            await expect.poll(read).toMatchObject({ kind: 'found', operation: {
+                state: 'accepted', progress: { kind: 'phase', phase: 'waiting_for_memory_monitoring', label: expect.stringMatching(/Monitoring Off/) },
+            } });
+            expect(h.spawned).toEqual([]);
+        } finally {
+            await h.operationRuntime.handlers.cancel({ operationId });
+            release();
+            await sampler.stop();
         }
     });
 

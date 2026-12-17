@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { t } from '@/text';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 
 vi.mock('@/text', async () => {
@@ -57,6 +58,16 @@ describe('finite Script row facts', () => {
             expect(presentProjectRun(run({ domainRef: command, progress: { kind: 'phase', phase, label: phase } }), 'Builder', 'idle').text)
                 .toContain('projectWorkers.preparing');
         }
+    });
+
+    it('shows why an accepted head cannot run while monitoring is off', () => {
+        const blocked = presentProjectRun(run({ state: 'accepted', startedAt: undefined,
+            progress: { kind: 'phase', phase: 'waiting_for_memory_monitoring', label: 'Daemon label' },
+        }), 'Builder', 'idle');
+        expect(blocked).toMatchObject({
+            phase: 'waiting_for_memory_monitoring', glyph: 'queued', startedAt: null,
+            text: t('projectWorkers.waitingForMemoryMonitoring'),
+        });
     });
 
     it('uses the canonical native invocation preview without guessing the package manager or changing source identity', () => {
