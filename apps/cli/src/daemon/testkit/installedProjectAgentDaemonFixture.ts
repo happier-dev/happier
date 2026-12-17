@@ -56,7 +56,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'onMachineAccessLossReceiverReady'>>
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
-    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'readAdditionalHttpResponse'>
+    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'readAdditionalHttpResponse'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
@@ -67,6 +67,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     }): Promise<InstalledProjectAgentDaemonFixture> {
   let daemonCredentials = requesterOptions?.credentials ?? { token: 'custodian-token', encryption: null };
   const serverId = requesterOptions?.serverId ?? 'session-home';
+  const serverUrl = requesterOptions?.serverUrl ?? 'https://session-home.test';
   // This Home fixture owns original admission; normal fixtures retain its
   // actual held identity rather than relying on later legacy recovery to invent birth.
   const fixtureHome = requesterOptions?.homeServerIdentityId
@@ -78,13 +79,13 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   const accountActionCredentials = requesterOptions?.accountActionCredentials ?? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
   const fixture = await createInstalledProjectAgentLaunchFixture(unassociated
-    ? { prepareProject: false, serverId, ...birth, requesterCredentials: requesterOptions?.requesterCredentials, machineAccess: requesterOptions?.machineAccess,
+    ? { prepareProject: false, serverId, serverUrl, ...birth, requesterCredentials: requesterOptions?.requesterCredentials, machineAccess: requesterOptions?.machineAccess,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
       ...(requesterOptions?.ordinaryAccountSession ? { accountActionCredentials } : {}) }
-    : { serverId, ...birth, accountActionCredentials, machineAccess: requesterOptions?.machineAccess,
+    : { serverId, serverUrl, ...birth, accountActionCredentials, machineAccess: requesterOptions?.machineAccess,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
@@ -143,7 +144,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       if (id !== sessionId) return null;
       requesterRecoveryStage = 'bootstrap';
       const bootstrap = await resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: f.directory, serverId,
-        serverHttpBaseUrl: 'https://session-home.test', sessionId: id, legacyOwnerCredentials: f.bootstrap.credentials,
+        serverHttpBaseUrl: serverUrl, sessionId: id, legacyOwnerCredentials: f.bootstrap.credentials,
         ...(attribution ? { expectedAttribution: attribution } : {}), machineAdmissionBoundary: {
           machineId: 'machine', daemonToken: daemonCredentials.token, isHomeCurrent: f.isHomeCurrent, readInstallation: () => f.installation } });
       if (!bootstrap) requesterRecoveryStage = 'bootstrap_refused';
@@ -157,7 +158,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     await skillStore.releaseSkillSessionDirs(sessionId);
     await skillStore.collectSkillCache({ libraryDigests: [] });
   });
-  const daemon = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId, serverBaseUrl: 'https://session-home.test',
+  const daemon = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId, serverBaseUrl: serverUrl,
     resolveSessionSpawnDirectTargetTransport: requesterOptions?.resolveSessionSpawnDirectTargetTransport,
     externalSessionHostOperationOwner: requesterOptions?.externalSessionHostOperationOwner,
     agentIsolation: requesterOptions?.agentIsolation,

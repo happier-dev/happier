@@ -12,6 +12,27 @@ import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/insta
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
+import { writeStoredCredentialsForServerId } from '@/persistence';
+
+import { AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+
+import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
+
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
+
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+
+import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null, io: vi.fn() }));
 vi.mock('socket.io-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('socket.io-client')>();
@@ -27,7 +48,7 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
   boundary.control = input;
   return { port: 43129, stop: async () => {} };
 } }));
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; boundary.io.mockReset(); });
+afterEach(() => { vi.restoreAllMocks(); boundary.control = null; boundary.io.mockReset(); });
 
 it('gives a placed runner its requester’s selected MCP and Pending check-in, holds input while its Home Settings lag, and refuses another person’s Session', async () => {
   const homeServerIdentityId = 'srv_placed_requester';
@@ -100,8 +121,9 @@ it('gives a placed runner its requester’s selected MCP and Pending check-in, h
     features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } },
     capabilities: { session: { pendingInput: { protocolVersion: 1 } } },
   });
-  const fetchHome = globalThis.fetch;
-  vi.stubGlobal('fetch', async (request: Parameters<typeof fetch>[0], init?: RequestInit) => {
+  const homeFetch = vi.mocked(globalThis.fetch);
+  const fetchHome = homeFetch.getMockImplementation()!;
+  homeFetch.mockImplementation(async (request, init) => {
     const url = new URL(request instanceof Request ? request.url : String(request));
     if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(features);
     return await fetchHome(request, init);
@@ -151,3 +173,239 @@ it('gives a placed runner its requester’s selected MCP and Pending check-in, h
   expect(await readMcp()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
   expect(catalogReaders).toHaveLength(1);
 }, 60_000);
+
+const HOME = 'srv_placed_requester';
+const UNAVAILABLE = { ok: false, error: { code: 'requester_admitted_facts_unavailable' } };
+type Operation = AgentRuntimeDaemonServiceRequestV1['operation'];
+type Owner = 'requester' | 'custodian';
+
+/** One plain Workflow Run whose running Step is waiting for its origin Session. */
+function workflowRunFor(accountId: string, originSessionId: string) {
+  const runId = `${accountId}-run`;
+  const at = '2026-12-14T00:00:00.000Z';
+  const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: 'step' });
+  const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'step' as const, id: 'work',
+    document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } }] };
+  const index = { id: 'step', runId, sequence: '1', parentRecordId: 'root', memberOrdinal: '0', attempt: '0',
+    lifecycle: 'admitting' as const, contentRevision: '0', createdAt: at, updatedAt: at };
+  return { runId, localInputId, text: `${accountId} workflow input`,
+    run: { id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null, failureUnseen: false,
+      invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      origin: { kind: 'direct', originSessionId }, machineId: 'machine', state: 'running', revision: 5,
+      workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionRequired: false, createdAt: at, updatedAt: at,
+      availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] } },
+    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
+        startedBy: 'user', authoredDefinition: definition, definition, materializedLeaves: [], frozenChildren: {}, metadata: null,
+        source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        resultDelivery: { kind: 'originating_session', originSessionId }, workDepth: 1 } })),
+    row: { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+        parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
+        attempt: '0', logicalInvocationRecordId: index.id,
+        input: { document: { text: 'Work', references: [], attachments: [] }, input: [], renderedText: `${accountId} workflow input` },
+        resultContract: { kind: 'text' }, execution: { kind: 'session', sessionId: originSessionId, localInputId } } })) } };
+}
+
+let guestHomeSequence = 0;
+
+/**
+ * A guest's placed Session on another person's Machine. Home holds different
+ * content for each Account and answers strictly by bearer, so a reader that
+ * falls back to the installed Account returns visibly wrong content.
+ */
+async function createGuestSessionOnAnotherPersonsMachine() {
+  const custodian = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    credentials: custodian, homeServerIdentityId: HOME, serverUrl: `https://guest-home-${++guestHomeSequence}.test`,
+    machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: HOME }),
+    readAdditionalHttpResponse: async (url, request) => new URL(url).pathname === '/v1/account/profile'
+      && request?.headers?.Authorization === `Bearer ${custodian.token}` ? { status: 200, data: { id: 'custodian' } } : undefined,
+  });
+  const { bootstrap } = h.requester;
+  expect(bootstrap.attribution.accountId).toBe('requester');
+  expect(bootstrap.allowNativeAccountCredentials).toBe(false);
+  // The Machine's stored sign-in for this Home is its own person's, never the guest's.
+  await writeStoredCredentialsForServerId(bootstrap.attribution.serverId, custodian);
+  const home = { sessionOwnedByRequester: true, workflowOwner: null as Owner | null };
+  const reads: { path: string; owner: Owner }[] = [];
+  const ownerOf = (path: string, headers: unknown): Owner => {
+    const authorization = new Headers(headers as HeadersInit).get('authorization');
+    const owner = authorization === `Bearer ${bootstrap.credentials.token}` ? 'requester'
+      : authorization === `Bearer ${custodian.token}` ? 'custodian' : null;
+    if (!owner) throw new Error(`Unknown Home bearer for ${path}`);
+    reads.push({ path, owner });
+    return owner;
+  };
+  const readHome = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    const path = new URL(String(url)).pathname;
+    if (path === `/v2/sessions/${h.sessionId}`) {
+      ownerOf(path, config?.headers);
+      return { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain',
+        projectKey: 'project', metadata: JSON.stringify({ machineId: 'machine', path: h.cwd, workspaceId: 'workspace' }),
+        share: home.sessionOwnedByRequester ? null : { accessLevel: 'view', canApprovePermissions: false } }) } };
+    }
+    if (path === '/v2/account/settings') {
+      const requester = ownerOf(path, config?.headers) === 'requester';
+      return { status: 200, data: { version: requester ? 2 : 9, content: { t: 'plain', v: {
+        sessionPendingQueueDeliveryTiming: requester ? 'after_runtime_idle' : 'after_foreground_ready',
+        notificationsSettingsV1: { readyIncludeMessageText: !requester },
+        executionRunsNotifyParentOnCompletionDefault: !requester,
+      } } } };
+    }
+    return await readHome(url, config);
+  });
+  const writeHome = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/project-rows/list' || path === '/v1/account/project-rows/read') {
+      ownerOf(path, config?.headers);
+      const key = { kind: 'project-organization' as const, serverId: HOME, projectKey: 'project' };
+      return projectAccountRowsReadHttpResponse([
+        createPlainProjectAccountRefRow({ id: 'workspace', serverId: HOME, machineId: 'machine', rootPath: h.cwd,
+          projectKey: 'project', createdAtMs: 1 }),
+        { key, revision: 1, content: { t: 'plain', v: { key, value: { promptStack: [{ id: 'context', enabled: true, required: true,
+          placement: 'system_append', ref: { kind: 'doc', artifactId: 'project-context' } }] } } } },
+      ], path, body);
+    }
+    if (path === '/v1/artifacts/read') {
+      const owner = ownerOf(path, config?.headers);
+      return artifactReadResponse(body, id => id !== 'project-context' ? null : { id, ownerAccountId: owner, access: 'owner',
+        encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Project context' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: `${owner} project context`, createdAtMs: 1, updatedAtMs: 1 }) }) });
+    }
+    if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
+      const owner = ownerOf(path, config?.headers);
+      expect(body).toEqual({ address: { serverId: HOME, refId: 'workspace' } });
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { enabled: true, unavailable: 'ask',
+        allowAdHoc: owner === 'requester', scriptOverrides: {}, services: {}, destination: { kind: 'machine', machineId: `${owner}-worker` } } } } };
+    }
+    if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+      const owner = ownerOf(path, config?.headers);
+      const w = workflowRunFor(home.workflowOwner ?? owner, h.sessionId);
+      const operation = String(Reflect.get(Object(body), 'operation'));
+      const snapshot = { run: w.run, acceptedEnvelope: w.acceptedEnvelope };
+      const replies: Record<string, unknown> = {
+        'delivery.pull': { runs: [{ ...snapshot, hasOriginInputCandidates: true }] },
+        get: snapshot,
+        'run-key.census': { runId: w.runId, ownerAccountId: w.run.ownerAccountId, access: 'owner', encryptionMode: 'plain', visibleTeamId: null,
+          ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+          dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
+        'invocations.list': { invocations: [w.row.index], progressEnvelopesByInvocationId: { step: w.row.contentEnvelope } },
+        'invocations.get': { invocation: w.row },
+        'invocations.current': { invocation: w.row },
+      };
+      if (!(operation in replies)) throw new Error(`Unexpected Workflow storage operation: ${operation}`);
+      return { status: 200, data: replies[operation] };
+    }
+    return await writeHome(url, body, config);
+  });
+  // The placement comes from the lookup a Session launch uses, not a typed-in value.
+  const launch = createSessionBirthProjectLookup({ credentials: bootstrap.credentials, operationContext: bootstrap.savedSecretOperationContext,
+    serverId: bootstrap.attribution.serverId, machineId: 'machine', signal: h.signal });
+  await launch.readAssociation(h.cwd);
+  // Repository detection is the Git boundary; this folder is not a repository.
+  const placement = await launch.readPlacement(h.cwd, async () => ({ kind: 'not_a_repository' }));
+  if (!placement?.projectKey) throw new Error('Launch did not admit the Project placement');
+  h.tracked.launchPlacement = placement;
+  reads.length = 0;
+
+  /** Same runner and custody, asked for a Session that belongs to someone else. */
+  const dispatchForAnotherSession = async (operation: Operation) => {
+    const sessionId = 'another-persons-session';
+    return await boundary.control!.agentRuntimeDaemonServices!.dispatch(
+      AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1, context: { token: 'a'.repeat(43), sessionId }, operation }),
+      { sessionId, runner: h.runner, retainedAgent: h.retainedAgent, trackedSession: h.tracked,
+        invocationContext: h.tracked.runnerAgentInvocationContext!, isCurrent: async () => true, signal: h.signal });
+  };
+  const expectRequesterReadsOnly = (path: string) => {
+    expect(reads.map(read => read.path)).toContain(path);
+    expect(reads.filter(read => read.owner !== 'requester')).toEqual([]);
+  };
+  const expectRefusedWithoutHomeRead = async (operation: Operation) => {
+    reads.length = 0;
+    expect(await dispatchForAnotherSession(operation)).toMatchObject(UNAVAILABLE);
+    expect(reads).toEqual([]);
+  };
+  return { h, home, reads, expectRequesterReadsOnly, expectRefusedWithoutHomeRead };
+}
+
+it('reads the guest’s own Project prompt and refuses it once the Session belongs to another person', async () => {
+  const { h, home, reads, expectRequesterReadsOnly, expectRefusedWithoutHomeRead } = await createGuestSessionOnAnotherPersonsMachine();
+  const operation = { kind: 'admitted_facts.read', demand: { kind: 'session_project_prompt' } } as const;
+  const response = await h.dispatch(operation);
+  expect(response).toMatchObject({ ok: true, result: { facts: { kind: 'session_project_prompt', designPrompt: null,
+    blocks: [expect.stringContaining('requester project context')] } } });
+  expectRequesterReadsOnly('/v1/artifacts/read');
+
+  await expectRefusedWithoutHomeRead(operation);
+  home.sessionOwnedByRequester = false;
+  expect(await h.dispatch(operation)).toMatchObject(UNAVAILABLE);
+  expect(reads.map(read => read.path)).toEqual([`/v2/sessions/${h.sessionId}`]);
+  home.sessionOwnedByRequester = true;
+  await h.requester.bootstrap.dispose();
+  expect(await h.dispatch(operation)).toMatchObject(UNAVAILABLE);
+});
+
+it('refreshes the guest’s own Settings to the demanded version and refuses them after custody ends', async () => {
+  const { h, expectRequesterReadsOnly, expectRefusedWithoutHomeRead } = await createGuestSessionOnAnotherPersonsMachine();
+  const live = { kind: 'admitted_facts.read', demand: { kind: 'session_settings', minimumVersion: 2 } } as const;
+  const run = { kind: 'admitted_facts.read', demand: { kind: 'execution_run_settings' } } as const;
+  expect(await h.dispatch(live)).toMatchObject({ ok: true, result: { facts: { kind: 'session_settings', settings: {
+    settingsVersion: 2, sessionPendingQueueDeliveryTiming: 'after_runtime_idle', readyIncludeMessageText: false } } } });
+  expect(await h.dispatch(run)).toMatchObject({ ok: true, result: { facts: { kind: 'execution_run_settings', settings: {
+    executionRunsNotifyParentOnCompletionDefault: false } } } });
+  expectRequesterReadsOnly('/v2/account/settings');
+
+  await expectRefusedWithoutHomeRead(live);
+  await expectRefusedWithoutHomeRead(run);
+  await h.requester.bootstrap.dispose();
+  expect(await h.dispatch(live)).toMatchObject(UNAVAILABLE);
+  expect(await h.dispatch(run)).toMatchObject(UNAVAILABLE);
+});
+
+it('reads the guest’s own worker preference for the placement admitted at launch', async () => {
+  const { h, reads, expectRequesterReadsOnly, expectRefusedWithoutHomeRead } = await createGuestSessionOnAnotherPersonsMachine();
+  const operation = { kind: 'admitted_facts.read', demand: { kind: 'workspace_worker_preferences' } } as const;
+  expect(await h.dispatch(operation)).toMatchObject({ ok: true, result: { facts: {
+    kind: 'workspace_worker_preferences', enabled: true, allowAdHoc: true, destinationLabel: 'requester-worker' } } });
+  expectRequesterReadsOnly(`${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`);
+
+  await expectRefusedWithoutHomeRead(operation);
+  const admitted = h.tracked.launchPlacement;
+  h.tracked.launchPlacement = undefined;
+  expect(await h.dispatch(operation)).toMatchObject(UNAVAILABLE);
+  expect(reads).toEqual([]);
+  h.tracked.launchPlacement = admitted;
+  await h.requester.bootstrap.dispose();
+  expect(await h.dispatch(operation)).toMatchObject(UNAVAILABLE);
+});
+
+it('delivers only the guest’s own Workflow input to the origin Session', async () => {
+  const { h, home, reads, expectRequesterReadsOnly, expectRefusedWithoutHomeRead } = await createGuestSessionOnAnotherPersonsMachine();
+  const own = workflowRunFor('requester', h.sessionId);
+  const page = { kind: 'workflow_origin.delivery', demand: { kind: 'page' } } as const;
+  const current = { kind: 'workflow_origin.delivery', demand: { kind: 'step_current', localInputId: own.localInputId,
+    offer: { runId: own.runId, invocationRecordId: 'step' } } } as const;
+  expect(await h.dispatch(page)).toMatchObject({ ok: true, result: { kind: 'workflow_origin.delivery', delivery: {
+    kind: 'page', incomplete: false, workers: [], steps: [{ localInputId: own.localInputId, text: own.text }] } } });
+  expect(await h.dispatch(current)).toMatchObject({ ok: true, result: { delivery: { kind: 'step_current', current: true } } });
+  expectRequesterReadsOnly(WORKFLOW_RUN_STORAGE_HTTP_PATH);
+
+  await expectRefusedWithoutHomeRead(page);
+  await expectRefusedWithoutHomeRead(current);
+  // A Run owned by the Machine's person never opens here, even if Home returns it to the guest.
+  home.workflowOwner = 'custodian';
+  expect(await h.dispatch(page)).toMatchObject({ ok: true, result: { delivery: { kind: 'page', incomplete: true, steps: [], workers: [] } } });
+  home.workflowOwner = null;
+  reads.length = 0;
+  await h.requester.bootstrap.dispose();
+  expect(await h.dispatch(page)).toMatchObject({ ok: false, error: { code: 'workflow_origin_delivery_unavailable' } });
+  expect(reads).toEqual([]);
+});
