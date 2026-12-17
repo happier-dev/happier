@@ -5,7 +5,7 @@ import type { ManagedAgentSandboxContext } from '@happier-dev/protocol/teams/man
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { resolveSessionSpawnManagedDefaults } from '@/session/creation/resolveSessionSpawnManagedDefaults';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
@@ -24,10 +24,11 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
 }>) {
   if (params.retainedProjectSourceRef) return null;
   const bootstrap = params.projectLaunchContext?.requester?.bootstrap;
-  const requester = readRequesterAccountActionContext(params.projectLaunchContext?.ingress?.callerInputAuthorization);
+  const requester = readRequesterAccountActionContext(readRunRequesterAuthorization(params.projectLaunchContext?.ingress));
   const credentials = bootstrap?.credentials ?? requester?.credentials ?? params.promptCredentials;
   const scope = credentials?.requesterSessionCredentialScope;
-  const serverId = bootstrap?.attribution.serverId ?? scope?.serverId ?? params.requesterWorkAttributionV1?.serverId;
+  const serverId = bootstrap?.attribution.serverId ?? scope?.serverId ?? params.requesterWorkAttributionV1?.serverId
+    ?? requester?.authorization.binding.serverIdentityId;
   const serverHttpBaseUrl = bootstrap?.serverHttpBaseUrl ?? requester?.serverHttpBaseUrl ?? scope?.serverHttpBaseUrl;
   const machineId = host.machineId ?? bootstrap?.attribution.machineId ?? params.requesterWorkAttributionV1?.machineId;
   if (!credentials || !serverId || !serverHttpBaseUrl || !machineId) {

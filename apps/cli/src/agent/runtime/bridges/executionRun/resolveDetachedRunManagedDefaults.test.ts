@@ -1,5 +1,11 @@
 import axios from 'axios';
-import { expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { decodeBase64 } from '@/api/encryption';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -117,4 +123,66 @@ it.each(['owner', 'hosted member'] as const)('resolves the %s’s saved Muse pro
     home.mockRestore();
     store.mockRestore();
   }
+});
+
+it('reads a local child Run’s defaults from its admitted requester Home, not the installed Home', async () => {
+  onTestFinished(() => vi.restoreAllMocks());
+  const requesterHome = 'https://requester-home.test';
+  const installedHome = 'https://installed-home.test';
+  const contributions = getResolvedContributionRegistry();
+  const muse = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId: 'muse', contributions })
+    ?.authorizedPurposes.find(purpose => purpose.serviceRefs[0]?.localId === 'muse-account');
+  const service = muse?.serviceRefs[0];
+  if (!muse || !service) throw new Error('Missing the bundled Muse purpose');
+  const purposeReads: string[] = [];
+  const f = await createProjectSessionRuntimeFixture({ serverId: 'requester-home', serverUrl: requesterHome,
+    homeServerIdentityId: 'srv_requester_home', machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+    async readAdditionalHttpResponse(input) {
+      const url = new URL(input);
+      if (url.pathname !== `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return undefined;
+      purposeReads.push(url.origin);
+      return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes',
+        value: { v: 1, bindings: [{ purpose: muse.purpose, target: { kind: 'account', account: { service,
+          accountId: url.origin === requesterHome ? 'requester-muse' : 'installed-muse' } } }] } } } } };
+    } });
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'local-child-defaults', binding: {
+    accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountEncryptionMode: 'plain', serverIdentityId: 'srv_requester_home', machineId: 'machine',
+    installationId: f.installation.installationId, actionId: 'execution.run.start', admittedMachineRole: 'use',
+    requestId: 'local-child-defaults', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } });
+  const purpose = { kind: 'external_action' } as const;
+  vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+  const prepared = await prepareRequesterAccountActionContext({
+    authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
+      credentials: { token: f.bootstrap.credentials.token, encryption: null },
+      installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
+    purpose, machineId: 'machine', installationId: f.installation.installationId,
+    installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
+    serverId: 'requester-home', serverIdentityId: 'srv_requester_home', serverHttpBaseUrl: requesterHome,
+    isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
+    signal: f.signal, createExecutor: () => ({ execute: async () => ({ ok: true, result: null }) }),
+  });
+  if (!prepared) throw new Error('Requester Action admission failed');
+  onTestFinished(() => prepared.dispose());
+  const defaults = resolveDetachedRunManagedDefaults({
+    sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'muse' },
+    modelId: 'meta/muse-spark-1.3-contributor', connectedServices: { v: 2, bindingsByServiceId: {} },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    signal: f.signal,
+    // Run dispatch scopes the carried requester's token to the installed Home.
+    promptCredentials: bindRequesterSessionCredentialScope({ ...f.bootstrap.credentials }, {
+      serverId: 'installed-home', serverHttpBaseUrl: installedHome }),
+    // The registered Start carries a local child's admitted Action here, without a raw receipt.
+    projectLaunchContext: {
+      ingress: { signal: f.signal, localActionContext: { surface: 'cli', authority: 'present_user',
+        externalActionExecutionAuthorization: prepared.authorization } },
+      isCurrent: async () => true, resolveRuntime: async () => { throw new Error('No Project runtime expected'); },
+    },
+  }, { machineId: 'machine', agentSandbox: {
+    machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
+  } });
+  await expect(defaults).resolves.toMatchObject({ connectedServices: { bindingsByServiceId: {
+    [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'requester-muse' },
+  } } });
+  expect(new Set(purposeReads)).toEqual(new Set([requesterHome]));
 });

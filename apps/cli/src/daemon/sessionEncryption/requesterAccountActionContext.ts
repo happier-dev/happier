@@ -119,6 +119,15 @@ export function readRequesterAccountActionContext(authorization?: ExternalAction
   return context && 'savedSecretOperationContext' in context ? context : null;
 }
 
+/**
+ * The admitted requester of one Run invocation. A direct call carries it as caller input; a local
+ * child carries its parent's admitted Action. Run settings, defaults and Home all read this choice.
+ */
+export function readRunRequesterAuthorization(ingress?: Pick<RpcHandlerContext, 'callerInputAuthorization' | 'localActionContext'>):
+  ExternalActionExecutionAuthorizationV1 | undefined {
+  return ingress?.callerInputAuthorization ?? ingress?.localActionContext?.externalActionExecutionAuthorization;
+}
+
 /** Select private author custody once; a signed requester cannot inherit the daemon Account. */
 export function resolveRequesterSavedSecretActionCustody(input: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;

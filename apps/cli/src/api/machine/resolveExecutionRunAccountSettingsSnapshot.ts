@@ -8,7 +8,7 @@ import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerSto
 import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcpServerCatalog';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 type AccountSnapshotRefusalPhase =
@@ -127,7 +127,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             ...(source.readAgentExecutionContext ? { readAgentExecutionContext: source.readAgentExecutionContext } : {}) });
     };
     const forInvocation = (ingress?: RpcHandlerContext): AccountSettingsSnapshotResolver => {
-        const authorization = ingress?.callerInputAuthorization;
+        const carriedAuthorization = ingress?.localActionContext?.externalActionExecutionAuthorization;
+        const authorization = readRunRequesterAuthorization(ingress);
         const requester = readRequesterAccountActionContext(authorization);
         const bootstrap = ingress?.requesterSessionBootstrap;
         if (bootstrap && !requester) return createRequesterSnapshotReader({
@@ -136,16 +137,23 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             refreshAccountSettings: signal => bootstrap.refreshAccountSettings(undefined, signal),
             isCurrent: async signal => !disposed && input.isOwnerCurrent() && await bootstrap.isCurrent(signal),
         });
-        // Only a same-Account retained root can use the installed Account's reader
-        // without raw Machine admission.
-        if (requester && input.readHostAgentExecutionContext && !ingress?.machineAdmission
-            && requester.authorization.binding.accountId !== requester.authorization.binding.custodianAccountId) {
-            return async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
+        const admission = ingress?.machineAdmission;
+        const binding = authorization?.binding;
+        const refuseRequester = async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
+        if (!requester || !ingress) {
+            if (binding || admission && admission.actorAccountId !== admission.custodianAccountId) return refuseRequester;
+            return resolveSnapshot;
         }
-        // Preserve existing non-MCP readers, but do not invent an Agent source
-        // for a historical or unbound invocation. The base reader has none.
-        if (!requester || !ingress?.machineAdmission || !input.readHostAgentExecutionContext) return resolveSnapshot;
-        const admission = ingress.machineAdmission;
+        // A local child carries the admitted Action on the same receiver. MCP
+        // still needs its separate physical Agent qualification below.
+        const requesterBinding = requester.authorization.binding;
+        if (requesterBinding.machineId !== machineId
+            || (admission ? admission.actorAccountId !== requesterBinding.accountId
+                || admission.custodianAccountId !== requesterBinding.custodianAccountId
+                || admission.machineId !== requesterBinding.machineId || admission.installationId !== requesterBinding.installationId
+                : requesterBinding.accountId !== requesterBinding.custodianAccountId && authorization !== carriedAuthorization)) {
+            return refuseRequester;
+        }
         const withCurrentHost = async (isCustodyCurrent: () => Promise<boolean>, signal?: AbortSignal) => {
             signal?.throwIfAborted();
             const current = !disposed && input.isOwnerCurrent() && await isCustodyCurrent();
@@ -159,23 +167,21 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             // MCP's SDK graph is needed only after host initialization, not while
             // installing the Account reader into the Machine transport itself.
             const { refuseMcpExecutionSource } = await import('@/mcp/runtime/mcpExecutionSource');
-            if (!await current(signal)) return refuseMcpExecutionSource('requester_authority_unavailable');
-            const host = await input.readHostAgentExecutionContext!(signal);
+            if (!admission || !input.readHostAgentExecutionContext || !await current(signal)) {
+                return refuseMcpExecutionSource('requester_authority_unavailable');
+            }
+            const host = await input.readHostAgentExecutionContext(signal);
             const physical = host?.requesterIdentity;
-            const binding = requester.authorization.binding;
             if (!host || !physical || physical.kind !== 'isolated' || physical.separationRequired || physical.accountAutomation
-                || binding.serverIdentityId !== physical.requester.serverId
-                || admission.actorAccountId !== binding.accountId
-                || binding.machineId !== admission.machineId || binding.installationId !== admission.installationId
-                || binding.custodianAccountId !== admission.custodianAccountId
+                || requesterBinding.serverIdentityId !== physical.requester.serverId
                 || admission.machineId !== physical.requester.machineId
                 || admission.installationId !== physical.requester.installationId
                 || !await current(signal)) return refuseMcpExecutionSource('requester_authority_unavailable');
             // The opened Account facet proves the caller, while the separately
             // qualified host proves custody. Only the identity owner compares them.
             const requesterIdentity = selectHostRequesterExecutionIdentity({
-                hostHomeServerIdentityId: binding.serverIdentityId,
-                hostAccountAgent: { accountId: binding.accountId, custodianAccountId: physical.requester.accountId,
+                hostHomeServerIdentityId: requesterBinding.serverIdentityId,
+                hostAccountAgent: { accountId: requesterBinding.accountId, custodianAccountId: physical.requester.accountId,
                     machineId: admission.machineId, installationId: admission.installationId },
             });
             if (requesterIdentity.kind !== 'isolated') return refuseMcpExecutionSource('requester_authority_unavailable');

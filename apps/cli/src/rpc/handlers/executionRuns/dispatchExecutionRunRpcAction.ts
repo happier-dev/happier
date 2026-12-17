@@ -14,7 +14,7 @@ import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema
 import { canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -570,7 +570,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
       const carriedRequester = sessionId === null ? undefined : projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
         ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, params.context.serverId);
+      // A detached Run belongs to the admitted requester it runs for, including a local child's
+      // carried Action. The same choice selects its Account settings and defaults.
+      const runRequester = readRequesterAccountActionContext(readRunRequesterAuthorization({
+        callerInputAuthorization: caller?.callerInputAuthorization,
+        localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization } }));
       const requesterWorkAttributionV1 = sessionId === null ? actionOptions?.requesterWorkAttributionV1
+        ?? (runRequester ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: runRequester.authorization },
+          params.context.serverId) : undefined)
         : carriedRequester
           ?? (!hasAdmittedRequester && params.context.sessionId === sessionId
             ? await params.context.readRequesterWorkAttributionV1?.() : undefined)

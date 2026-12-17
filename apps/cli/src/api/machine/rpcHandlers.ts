@@ -208,6 +208,7 @@ import {
 } from '@/rpc/handlers/externalAction';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { WORKFLOW_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
@@ -674,7 +675,9 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       : {}),
     cwd: params.deps?.workingDirectory ?? process.cwd(),
     resolveProjectLaunchContext: async context => {
-      if (!context.signal || !resolveProjectFiniteRuntime || !context.requesterSessionBootstrap && !context.callerInputAuthorization) return null;
+      if (!context.signal || !resolveProjectFiniteRuntime) return null;
+      if (!context.requesterSessionBootstrap && !context.callerInputAuthorization
+        && !readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return null;
       const ingress: RpcHandlerContext = { ...context, signal: context.signal, callerAuthority: context.authority,
         localActionContext: { ...context } };
       const operation = context.operationProgress && context.operationOwnerUpdate ? {

@@ -1,9 +1,24 @@
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { FeaturesResponseSchema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import {
+  DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderSettingsV1Schema,
+  QualifiedConnectedAccountListResponseV4Schema, sealSavedSecretResourceStoredContentV1,
+} from '@happier-dev/protocol';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
+import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
+import { createDeferred } from '@/testkit/async/deferred';
+import { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
+import type { StoredCredentials } from '@/persistence';
+import { createExecutionRunAccountSettingsSnapshotResolver } from './resolveExecutionRunAccountSettingsSnapshot';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import { ApiClient } from '@/api/api';
@@ -370,3 +385,224 @@ it.each(['person', 'agent Session'] as const)('dispatches a signed brokered deta
     { signal: f.signal, rpcContext: ingress });
   expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, status: 'succeeded' });
 });
+
+it.each(['own resource', 'foreign resource', 'wrong installation'] as const)(
+  'carries the SCM requester through the registered detached Provider Run (%s)', async scenario => {
+    onTestFinished(() => vi.restoreAllMocks());
+    const itsOwnMaterial = scenario !== 'foreign resource';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_detached_deepseek');
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const modelId = 'deepseek-flash';
+    const resourceId = itsOwnMaterial ? 'requester-deepseek' : 'custodian-deepseek';
+    const ref = `happier:shared-secret:v1:${resourceId}`;
+    const home = 'https://detached-provider.session-home.test';
+    const installed: StoredCredentials = {
+        token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
+        encryption: null,
+    };
+    let requesterBearer: string | undefined;
+    let catalog: ProviderConnectionsCatalogV1 | undefined;
+    const materialReaders: string[] = [];
+    const purposeReaders: string[] = [];
+    const materialRead = createDeferred();
+    const { f, finite } = await createInstalledProjectAgentLaunchFixture({
+        serverUrl: home, prepareProject: false, agentIsolationEnabled: false,
+        machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+        async readAdditionalHttpResponse(url, options) {
+            const pathname = new URL(url).pathname;
+            if (pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && catalog) {
+                return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+            }
+            if (pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
+                // Run defaults read the requester's saved purposes; none are saved here.
+                purposeReaders.push(options?.headers?.Authorization === requesterBearer ? 'requester' : 'other');
+                return { status: 200, data: { status: 'present', revision: 1,
+                    content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+            }
+            if (pathname !== '/v1/account/saved-secrets/resources/materials') return undefined;
+            const requesterRead = options?.headers?.Authorization === requesterBearer;
+            // Start reads this before it returns (startExecutionRun.ts:1340-1343 -> runtime/create.ts:336),
+            // while the outer Action is still alive, so this read cannot be held behind its disposal.
+            materialReaders.push(requesterRead ? 'requester' : 'other');
+            materialRead.resolve();
+            const canRead = itsOwnMaterial === requesterRead;
+            return { status: 200, data: { resources: [{
+                resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: canRead ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+                    content: { v: 1, name: 'DeepSeek fixture', kind: 'apiKey', value: 'synthetic-provider-key' },
+                }) : null,
+                entry: { ref, source: 'shared_resource', relationship: canRead ? 'owner' : 'recipient',
+                    ownerAccountId: itsOwnMaterial ? 'requester' : 'custodian', name: 'DeepSeek fixture',
+                    kind: 'apiKey', revision: 1, materialStatus: canRead ? 'ready' : 'access_removed',
+                    capabilities: { use: canRead, rename: canRead, rotate: canRead, manageAccess: canRead, delete: canRead },
+                },
+            }] } };
+        },
+    });
+    requesterBearer = `Bearer ${f.bootstrap.credentials.token}`;
+    const fetchHome = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+        const url = new URL(typeof request === 'string' ? request : request instanceof URL ? request.href : request.url);
+        if (url.pathname === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
+            features: { providers: { enabled: true }, teams: { enabled: true } }, capabilities: {},
+        }));
+        return await fetchHome(request, init);
+    });
+    const agent = await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory, controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.provider.deepseek'] } });
+    onTestFinished(() => agent.dispose());
+    const providerSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+        connections: [{ v: 1, id: connectionId, role: 'default', displayName: 'DeepSeek', displayNameMode: 'automatic',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            revision: 1, createdAt: 1, updatedAt: 1 }],
+        secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: ref }, byMachineId: {} } },
+    });
+    const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine', providerSettings,
+        registry: agent.registry.contributes, dnsEvidenceByEndpointUrl: new Map() });
+    expect(resolved.status).toBe('resolved');
+    if (resolved.status !== 'resolved') return;
+    await agent.registry.acquireAgentCatalogEntry('opencode');
+    const binding = readLeasedAgentProviderBindingAdapter({ lease: agent.lease, agentId: 'opencode' });
+    const { source } = resolved.record;
+    const declaration = source.kind === 'contribution' ? source.definition.catalog : null;
+    const model = declaration && 'staticModels' in declaration
+        ? declaration.staticModels.find(candidate => candidate.id === modelId)
+        : undefined;
+    if (!binding || !model) throw new Error('Expected the OpenCode binding and DeepSeek model declaration');
+    const compatibility = resolveProviderModelCompatibility({
+        record: resolved.record, providerSettings, agentTargetKey, model,
+        support: binding.support, adapterVersion: binding.adapter.adapterVersion,
+    });
+    if (compatibility.result.status !== 'experimental') throw new Error('Expected a Provider compatibility confirmation');
+    const scope = compatibility.result.confirmationScope;
+    catalog = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
+        ...providerSettings,
+        accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
+            connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint }],
+        experimentalBindingConfirmations: [{ v: 1, connectionId, agentTargetKey, confirmedAt: 1,
+            modelId: scope.kind === 'connection' ? null : scope.modelId,
+            compatibilityFingerprint: compatibility.compatibilityFingerprint }],
+    })).catalog;
+
+    const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'detached-provider-scm-' });
+    onTestFinished(() => removeTempDir(repository.rootPath));
+    await writeFile(join(repository.rootPath, repository.trackedPath), 'Request a Walkthrough of this change.\n');
+    await startRunAdmissionServer();
+    const target = { kind: 'machine', machineId: 'machine',
+      project: { machineId: 'machine', directory: repository.rootPath } } as const;
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'nested-provider-action',
+      binding: { accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain', serverIdentityId: 'srv_session_home', machineId: 'machine',
+        installationId: f.installation.installationId, actionId: 'scm.diffSummary.generate', admittedMachineRole: 'use',
+        requestId: 'detached-provider', requestEnvelopeDigest: 'a'.repeat(43), target } });
+    const admission = { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'machine',
+      installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' } as const;
+    const readInstalledCredentials = vi.fn(async () => installed);
+    const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
+      serverHttpBaseUrl: home, readCredentials: readInstalledCredentials, isOwnerCurrent: () => true,
+      readHostAgentExecutionContext: async () => null, onSettings() {} });
+    onTestFinished(() => resolver.dispose());
+
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+    const registration = registerMachineRpcHandlers({
+      rpcHandlerManager: rpc,
+      handlers: { spawnSession: async () => { throw new Error('No external Session expected'); },
+        stopSession: async () => true, requestShutdown() {} },
+      deps: { currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: repository.rootPath,
+        executionRunRuntimeAccountId: 'custodian', createProjectFiniteRuntime: finite,
+        executionRunAccountSettings: { serverUrl: home, resolveAccountSettingsSnapshot: resolver,
+          resolveAccountSettings: () => null,
+          actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+        getServerFeaturesSnapshot: () => ({ status: 'ready',
+          features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }),
+        actionOperations: createHostActionOperationRuntime({ machineId: 'machine',
+          resolveAccountId: async () => 'custodian',
+          custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } }),
+      },
+    });
+    onTestFinished(() => registration.dispose());
+    const purpose = { kind: 'external_action' } as const;
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    const prepared = await prepareRequesterAccountActionContext({
+      authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
+        credentials: { token: f.bootstrap.credentials.token, encryption: null },
+        installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
+      purpose, machineId: 'machine', installationId: f.installation.installationId,
+      installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
+      serverId: 'session-home', serverIdentityId: 'srv_session_home', serverHttpBaseUrl: home,
+      isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => f.isHomeCurrent(),
+      signal: f.signal,
+      createExecutor: context => createActionExecutor(createCliActionDeps({ sessionId: 'cli-global', token: context.credentials.token,
+        credentials: context.credentials, mode: 'plain', ctx: null, serverId: 'session-home',
+        serverIdentityId: 'srv_session_home', serverHttpBaseUrl: home,
+        externalActionMachineInstallationId: f.installation.installationId,
+        externalActionMachineRequestPrivateKey: f.installation.privateKey,
+        machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, input, options) => {
+          // A conflicting receipt enters through the receiving boundary. The
+          // ordinary Start consumes the real CLI transport projection verbatim.
+          return rpc.invokeLocal(method, input, scenario === 'wrong installation' ? {
+            ...options, rpcContext: { ...options?.rpcContext, machineAdmission: { ...admission, installationId: 'foreign-installation' },
+              verifyMachineAdmissionCurrent: async () => true },
+          } : options);
+        } },
+      })),
+    });
+    if (!prepared) throw new Error('Requester Action admission failed');
+    onTestFinished(() => prepared.dispose());
+    const parentContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      actionRequestId: root.binding.requestId, externalActionTarget: target,
+      externalActionExecutionAuthorization: prepared.authorization, executionRunTargetMachineId: 'machine',
+      serverId: 'session-home', signal: f.signal } as const;
+    let nestedStart: unknown;
+    const generated = await executeScmDiffSummaryAction({
+      actionContext: parentContext, machineId: 'machine', backendTarget: null,
+      signal: f.signal, request: { cwd: repository.rootPath, source: { kind: 'workingTree' },
+        outputs: ['walkthrough'], cachePolicy: { mode: 'bypass' },
+        modelSelector: { modelSelection: { agentTargetKey, modelId, providerConnectionId: connectionId } } },
+      executeCanonicalAction: async (id, input) => {
+        const result = await prepared.executor.execute(id, input, parentContext);
+        nestedStart = result;
+        return result;
+      },
+    });
+    const disposed = prepared.dispose();
+    if (scenario === 'wrong installation') {
+      // An earlier receipt owner may refuse first; no Run and no read of either Account may follow.
+      expect(nestedStart, JSON.stringify(nestedStart)).toMatchObject({ ok: false });
+      expect(generated.runId).toBeUndefined();
+      expect(materialReaders).toEqual([]);
+    } else {
+      expect(generated, JSON.stringify({ generated, nestedStart })).toMatchObject({ success: true, runId: expect.any(String) });
+      const ingress = { signal: f.signal, rpcContext: { callerAuthority: 'present_user' as const,
+        machineAdmission: admission, verifyMachineAdmissionCurrent: f.bootstrap.isCurrent } };
+      if (scenario === 'foreign resource') {
+        const result = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: generated.runId, timeoutSeconds: 10 }, ingress);
+        // Safety first: no read used the installed Account, whatever the Run reports.
+        await disposed;
+        expect(readInstalledCredentials).not.toHaveBeenCalled();
+        expect(materialReaders).toContain('requester');
+        expect(materialReaders.every(reader => reader === 'requester')).toBe(true);
+        expect(purposeReaders.every(reader => reader === 'requester')).toBe(true);
+        const typed = { code: 'provider_secret_missing', providerError: { savedSecretReason: 'reference_forbidden' } };
+        expect(result, JSON.stringify({ result, generated })).toMatchObject({ ok: true, status: 'failed', result: { run: { error: typed } } });
+        await expect(rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: generated.runId }, ingress))
+          .resolves.toMatchObject({ run: { status: 'failed', error: typed } });
+        // The installed Account does not see the requester's Run as its own.
+        const installedIngress = { ...ingress, rpcContext: { ...ingress.rpcContext,
+          machineAdmission: { ...admission, actorAccountId: 'custodian' } } };
+        await expect(rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: generated.runId }, installedIngress))
+          .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      } else {
+        const status = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: generated.runId, timeoutSeconds: 10 }, ingress);
+        expect(await Promise.race([materialRead.promise.then(() => 'requester material read'), status]))
+          .toBe('requester material read');
+        await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: generated.runId }, ingress);
+        await status;
+      }
+      expect(materialReaders).toContain('requester');
+      expect(materialReaders.every(reader => reader === 'requester')).toBe(true);
+      expect(purposeReaders.every(reader => reader === 'requester')).toBe(true);
+    }
+    await disposed;
+    expect(readInstalledCredentials).not.toHaveBeenCalled();
+  });
