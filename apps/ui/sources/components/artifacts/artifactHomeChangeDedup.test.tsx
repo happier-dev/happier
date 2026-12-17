@@ -159,6 +159,7 @@ describe('focused-Home artifact wake deduplication across direct artifact hooks'
 
         const resource = {
             artifactId,
+            header: { v: 1, kind: 'prompt_doc.v2', title: 'Audience Doc' },
             access: 'owner' as const,
             ownerAccountId: ACCOUNT_ID,
             publicAudience: 'none' as const,

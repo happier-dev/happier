@@ -6,6 +6,15 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import * as React from 'react';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ReviewCommentChangesHintV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -237,6 +246,99 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
                 { teamIds: undefined, refreshTeamA: true },
             ]);
         } finally { release(); }
+    });
+
+    it('reconciles an admitted grant roster after a merged Review feed change while retained', async () => {
+        const runtime = await prepareAccountChangeWakeSchedulingHarness();
+        await import('@/sync/ops/actions/defaultActionExecutor');
+        const { useArtifactAudience } = await import('@/components/artifacts/useArtifactAudience');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { subscribeHomeAccountChange } = await import('./runtime/orchestration/homeAccountChange');
+        if (!account) throw new Error('Expected restored Home');
+        const serverId = account.serverId;
+        const artifactId = 'retained-audience';
+        const header = ReviewArtifactHeaderV1Schema.parse({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId: artifactId, title: 'Review' });
+        const resource: ArtifactSharingResourceV1 = {
+            artifactId, header, ownerAccountId: ACCOUNT_ID, access: 'owner', publicAudience: 'none',
+        };
+        const grantPath = `/v1/artifacts/${artifactId}/access/grants`;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => ACCOUNT_ID, encryptionMode: 'plain' });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, title: header.title, isDecrypted: true,
+            header, body: JSON.stringify({ v: 1, rounds: [] }), ownerAccountId: ACCOUNT_ID, access: 'owner',
+            storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, ACCOUNT_ID));
+        let reads = 0;
+        let team: 'studio' | 'delivery' | null = 'studio';
+        domainHttp.mockImplementation(async ({ url, init }) => {
+            const address = new URL(url);
+            if (address.pathname !== grantPath) {
+                return artifacts.handle(`${address.pathname}${address.search}`, init) ?? Response.json({}, { status: 404 });
+            }
+            reads++;
+            return jsonResponse(ArtifactAccessGrantsListResponseV1Schema.parse({
+                artifactId, ownerAccountId: ACCOUNT_ID, access: 'owner', writtenByOthers: false,
+                grants: team === null ? [] : [{ principal: { kind: 'team', teamId: team }, accessLevel: 'edit',
+                    createdByAccountId: ACCOUNT_ID, createdAt: 1, display: { name: team } }],
+            }));
+        });
+        let audience: ReturnType<typeof useArtifactAudience> = null;
+        function AudienceHeader() {
+            audience = useArtifactAudience(resource, serverId);
+            return null;
+        }
+        const page = (presented: boolean) => React.createElement(PluginSurfaceFocusEligibilityProvider,
+            { active: true, presentationActive: presented, children: React.createElement(AudienceHeader) });
+        const findingRevisions: number[] = [];
+        const stop = subscribeHomeAccountChange(event => {
+            if (event.feedPageConsumed) for (const change of event.reviewCommentChanges ?? []) {
+                if (change.reviewId === artifactId) findingRevisions.push(change.serverRevision);
+            }
+        }, { serverIds: [serverId] });
+        const publishFeedPage = async (cursor: number) => {
+            const change: ChangeEntry = { cursor, changedAt: cursor, kind: 'artifact', entityId: artifactId, hint: {
+                artifactKinds: [deriveArtifactStoredKindV1(header)],
+                reviewComments: ReviewCommentChangesHintV1Schema.parse({ v: 1, changes: [
+                    { commentId: 'finding', serverRevision: cursor, state: 'dismissed' },
+                ] }),
+            } };
+            changesResponse.mockImplementation(async ({ url }) => {
+                const after = Number(new URL(url).searchParams.get('after'));
+                return { changes: after < cursor ? [change] : [], nextCursor: Math.max(cursor, after) };
+            });
+            await act(async () => { await runtime.resumeViaChanges({ accountId: ACCOUNT_ID }); });
+            expect(runtime.changesCursor).toBe(String(cursor));
+            expect(findingRevisions.at(-1)).toBe(cursor);
+        };
+        const screen = await renderScreen(page(true));
+        const currentAudience = () => audience;
+        try {
+            await waitForHomeGovernance(() => expect(currentAudience()?.team).toBe('studio'));
+            const initial = currentAudience();
+            expect(reads).toBe(1);
+            await publishFeedPage(1);
+            await waitForHomeGovernance(() => expect(reads).toBe(2));
+            await flushHookEffects();
+            expect(currentAudience()).toBe(initial);
+            team = 'delivery';
+            await publishFeedPage(2);
+            await waitForHomeGovernance(() => expect(currentAudience()?.grants?.[0]?.principal).toEqual({ kind: 'team', teamId: 'delivery' }));
+            expect(reads).toBe(3);
+
+            await act(async () => { screen.update(page(false)); });
+            const beforeHideWake = reads;
+            team = null;
+            await publishFeedPage(3);
+            await flushHookEffects();
+            const beforeReveal = reads;
+            await act(async () => { screen.update(page(true)); });
+            await waitForHomeGovernance(() => expect(currentAudience()).toMatchObject({ grants: [], shared: false, team: null }));
+            const cost = [1, beforeReveal - beforeHideWake, reads - beforeReveal];
+            console.info('retained_artifact_audience_feed_cost', { coldHiddenReveal: cost, findingRevisions });
+            expect(cost).toEqual([1, 0, 1]);
+        } finally {
+            stop();
+            await screen.unmount();
+        }
     });
 
     it('does not reread Teams, Home or the label census across ten held-cursor replays', async () => {
