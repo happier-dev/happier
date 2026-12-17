@@ -39,7 +39,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { getQualifiedConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getQualifiedConnectedServiceRegistryEntry, readConnectedAccountStatusConsent } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -118,6 +118,11 @@ export type ProviderGatewaySectionsProps = Readonly<{
   usedBy?: React.ReactNode;
   /** What each family (by purpose) can serve here, from the gateway's family rows (seam 04-A/B). */
   familyFacts?: Readonly<Record<string, ProviderGatewayFamilyFacts>>;
+  /**
+   * A draft's starting choice (lab C1): with one usable connected family and no slot yet, its sole account or pool is
+   * chosen for the person. A saved gateway passes none, so its slots change only by hand.
+   */
+  onPreselectSlot?: ProviderGatewaySectionsProps['onChangeSlot'];
 }>;
 
 export type { ProviderGatewayFamilyFacts } from '@/providers/connection/gatewayConfiguration';
@@ -197,6 +202,11 @@ export const ProviderGatewaySections = React.memo(
       [connectedServiceKeys, props.declarations, props.slots],
     );
     const familyFacts = props.familyFacts ?? NO_FAMILY_FACTS;
+    const usableConnected = props.onPreselectSlot && !providerGatewayHasSource(props.declarations, props.slots)
+      ? props.declarations.filter((declaration) => declaration.status !== 'unavailable'
+        && connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service)))
+      : [];
+    const preselectPurpose = usableConnected.length === 1 ? usableConnected[0]!.purpose : null;
     // A family connected from Add more moves into the slots and takes the reveal pulse once.
     const foldedKey = families.folded.map((declaration) => declaration.purpose).join('\n');
     const previousFoldedRef = React.useRef<ReadonlySet<string> | null>(null);
@@ -316,6 +326,7 @@ export const ProviderGatewaySections = React.memo(
                 disabled={props.disabled}
                 disabledReason={props.disabledReason}
                 onChange={props.onChangeSlot}
+                onPreselect={declaration.purpose === preselectPurpose ? props.onPreselectSlot : undefined}
                 onConnect={props.onConnectService}
               />
             </RowArrivalReveal>
@@ -531,6 +542,8 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
     disabled: boolean;
     disabledReason?: string;
     onChange: ProviderGatewaySectionsProps['onChangeSlot'];
+    /** Set only on the one family a draft may choose for the person. */
+    onPreselect?: ProviderGatewaySectionsProps['onChangeSlot'];
     onConnect: ProviderGatewaySectionsProps['onConnectService'];
     showDivider?: boolean;
   }>,
@@ -570,6 +583,15 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
       onChange(purpose, target);
     },
     [onChange, purpose],
+  );
+  // Binding asks for account-status consent first, so a service that needs it is never chosen for the person.
+  const needsConsent = readConnectedAccountStatusConsent(declaration.service, registry) !== null;
+  const onPreselect = needsConsent ? undefined : props.onPreselect;
+  const preselect = React.useCallback(
+    (target: QualifiedConnectedAccountPurposeBindingTargetV1 | null) => {
+      if (target) onPreselect?.(purpose, target);
+    },
+    [onPreselect, purpose],
   );
 
   if (!serviceDeclaration || (!hasAccount && props.value === null)) {
@@ -613,6 +635,7 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
       disabled={props.disabled}
       disabledReason={props.disabledReason}
       onChange={change}
+      onSelectSingleEligible={onPreselect ? preselect : undefined}
     />
   );
 });

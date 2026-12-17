@@ -176,6 +176,8 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
         modelRoles: ReturnType<typeof readProviderGatewayModelRoles>;
         machines: readonly ProviderSettingsMachineRowV1[];
         onChange: (deployment: ProviderManagedGatewayDraft) => void;
+        /** A choice made for the person: it joins the draft's starting state instead of counting as an edit. */
+        onPreselect: (deployment: ProviderManagedGatewayDraft) => void;
         disabled: boolean;
     }>) => React.ReactNode;
 }> & (Readonly<{ contributionKey?: string; managedDeployment?: never }>
@@ -263,6 +265,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const manualModelsFieldRef = React.useRef<TextInput>(null);
     const ignoreUnsavedGuardRef = React.useRef(false);
     const isDirtyRef = React.useRef(false);
+    const rebaselineRef = React.useRef(false);
     const probeGenerationRef = React.useRef(0);
     const authoringPreviewGenerationRef = React.useRef(0);
     const candidateContextRef = React.useRef({
@@ -354,6 +357,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         } : null,
     });
     const initialAuthoringStateKeyRef = React.useRef(authoringStateKey);
+    if (rebaselineRef.current) {
+        rebaselineRef.current = false;
+        initialAuthoringStateKeyRef.current = authoringStateKey;
+    }
     isDirtyRef.current = authoringStateKey !== initialAuthoringStateKeyRef.current;
 
     // Everything this form holds is Account-derived authoring state: the draft
@@ -887,6 +894,14 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                         declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,
                         disabled: saveInProgress || !managedReady, onChange: next => {
                             if (accountStillCurrent()) setManagedDeployment(next);
+                        }, onPreselect: next => {
+                            if (!accountStillCurrent()) return;
+                            // An untouched draft starts with it, and Discard keeps it; after an edit it is one more edit.
+                            if (!isDirtyRef.current) {
+                                initialManagedDeployment.current = next;
+                                rebaselineRef.current = true;
+                            }
+                            setManagedDeployment(next);
                         } }),
                 } : undefined}
                 machineId={machineId}

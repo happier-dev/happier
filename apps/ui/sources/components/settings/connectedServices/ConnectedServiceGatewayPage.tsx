@@ -64,7 +64,7 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
         onDiscard={props.onDiscard ?? (() => router.replace(slot
             ? buildConnectedAccountSettingsRoute(slot.target.service, { kind: 'group', groupId: slot.target.groupId }) ?? '/(app)/settings/connected-services'
             : '/(app)/settings/connected-services'))}
-        renderManagedDeployment={({ scope, deployment, families, modelRoles, machines, onChange, disabled }) => <ProviderGatewaySections
+        renderManagedDeployment={({ scope, deployment, families, modelRoles, machines, onChange, onPreselect, disabled }) => <ProviderGatewaySections
             localizedTextPluginId={contributionIdentity.pluginId}
             declarations={families} slots={deployment.purposeBindingDefaults}
             familyFacts={presentProviderGatewayFamilyFacts({ contributionKey, purposes: families, localize })}
@@ -72,6 +72,9 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
                 const slots = { ...deployment.purposeBindingDefaults };
                 if (target) slots[slotPurpose] = target; else delete slots[slotPurpose];
                 onChange({ ...deployment, purposeBindingDefaults: slots });
+            }}
+            onPreselectSlot={(slotPurpose, target) => {
+                if (target) onPreselect({ ...deployment, purposeBindingDefaults: { ...deployment.purposeBindingDefaults, [slotPurpose]: target } });
             }}
             onConnectService={(serviceKey) => {
                 const service = parseQualifiedPluginContributionKey(serviceKey) ?? undefined;

@@ -71,7 +71,9 @@ const DEVIN_SERVICE = { pluginId: 'happier.agent.devin', localId: 'devin-account
 async function seedConnectedAccounts(services: readonly (typeof CODEX_SERVICE)[], groupIds: readonly string[] = []) {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    // The profile belongs to the active Account, as the profile owner hydrates it; account choosers read it only then.
     storage.setState(state => ({ profile: AccountProfileSchema.parse({ ...state.profile,
+        ...(state.profileScope?.accountId ? { id: state.profileScope.accountId } : {}),
         connectedAccountsV4: services.map((service, index) => ({ ref: { service, accountId: `35f1d8ec-633c-4bda-9e0d-7055ac95b8a${index}` },
             status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             configurationReady: true, configurationRevision: null, displayName: `Account ${index}`, scopes: [] })),
@@ -596,6 +598,83 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(routerPush).not.toHaveBeenCalled();
         expect(nameField()?.props.value).toBe('Work gateway');
         expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+    });
+
+    // Lab C1: one usable connected family offers the draft a starting choice, and the real chooser makes it when its
+    // inventory has exactly one eligible account.
+    // The header action as the page hands it over (title, state, reason), read whether or not Create waits.
+    const GATEWAY_CREATE = (screen: RenderedScreen) => screen.findAll((node: { props?: { testID?: unknown; title?: unknown } }) =>
+        node.props?.testID === 'settings-provider-authoring-connect' && node.props.title === 'common.create')[0];
+    // Shorter than the case budget, so a choice that never comes fails on its assertion, not on the case's timeout.
+    const GATEWAY_WAIT = { timeout: 10_000 };
+    const CODEX_ACCOUNT = { kind: 'account' as const, account: { service: CODEX_SERVICE, accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' } };
+    async function renderGatewayDraft(services: readonly (typeof CODEX_SERVICE)[]) {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        // The server advertises qualified accounts (v4), as the account choosers require before they offer anything.
+        await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({
+            features: { providers: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
+        }));
+        await seedConnectedAccounts(services);
+        const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
+        const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+        const screen = await renderScreen(<ConnectedServiceGatewayPage
+            contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Main gateway"
+            onCreated={() => {}} onDiscard={() => {}}
+        />);
+        await vi.waitFor(() => {
+            expect(GATEWAY_CREATE(screen)).toBeTruthy();
+            expect(GATEWAY_CREATE(screen)?.props.loading).not.toBe(true);
+        });
+        const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser);
+        return { screen, chooser };
+    }
+
+    it('starts a gateway draft on the sole usable family\'s chosen account, unedited, and creates with it', async () => {
+        const { screen, chooser } = await renderGatewayDraft([CODEX_SERVICE]);
+        await vi.waitFor(() => expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false), GATEWAY_WAIT);
+        expect(chooser()).toHaveLength(1);
+        expect(chooser()[0]!.props.value).toEqual(CODEX_ACCOUNT);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current ?? false).toBe(false);
+        expect(navigationPreventRemove.enabled).toBe(false);
+        expect(stored.writes).toBe(0);
+        await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+        expect(stored.catalog.connections[0]).toMatchObject({ purposeBindingDefaults: { 'openai-upstream': CODEX_ACCOUNT } });
+    });
+
+    it('counts an edit made after the starting choice as unsaved', async () => {
+        const { screen, chooser } = await renderGatewayDraft([CODEX_SERVICE]);
+        await vi.waitFor(() => expect(chooser()[0]!.props.value).toEqual(CODEX_ACCOUNT), GATEWAY_WAIT);
+        await vi.waitFor(() => expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false), GATEWAY_WAIT);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current ?? false).toBe(false);
+        await React.act(async () => {
+            screen.findAllByType(FieldTextInput)
+                .find(entry => entry.props.accessibilityLabel === 'settingsProviders.authoring.name')!.props.onChangeText('Work gateway');
+        });
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+        expect(stored.writes).toBe(0);
+    });
+
+    it.each([
+        ['two usable families connected', [CODEX_SERVICE, { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }]],
+        ['one family whose binding needs account-status consent', [{ pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }]],
+    ] as const)('offers no starting choice with %s, and Create turns on once the person chooses', async (_case, services) => {
+        const { screen, chooser } = await renderGatewayDraft(services);
+        // Only a loaded draft gives the reason, so it also says that the families are in.
+        await vi.waitFor(() => expect(GATEWAY_CREATE(screen)?.props.disabledReason)
+            .toBe('settingsProvidersCollection.gateway.createNeedsAccount'), GATEWAY_WAIT);
+        expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(true);
+        expect(chooser().length).toBeGreaterThan(0);
+        for (const row of chooser()) expect(row.props.onSelectSingleEligible).toBeUndefined();
+        const first = chooser()[0]!;
+        await React.act(async () => {
+            first.props.onChange({ kind: 'account', account: { service: services[0], accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' } }, null);
+        });
+        await vi.waitFor(() => expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false), GATEWAY_WAIT);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+        expect(stored.writes).toBe(0);
     });
 
     it.each(['allowed', 'off'] as const)('honors %s when opening the projected API-key destination from the Provider draft', async (policy) => {
