@@ -43,7 +43,10 @@ import {
   createScmHostingProviderRuntimeServicesForTest,
   runWithRealGitScmRuntime,
 } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import { createAccountInvocationContext } from '@/plugins/runtime/invocation/createAccountInvocationContext';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { resolveScmSelectionOutcome } from '@/scm/resolveScmSelection';
@@ -346,9 +349,18 @@ describe('openProject with a subfolder the repository lacks', () => {
       } };
       return undefined;
     } });
+    const accountContext = createAccountInvocationContext({
+      ...transport.context,
+      invokedAtMs: 1,
+      services: {
+        ...createUnavailablePluginServices(),
+        connectedAccounts: transport.context.services.connectedAccounts,
+        http: transport.context.services.http,
+      },
+    });
     const entry = await getGitlabSourceEntryAction({ v: 1, instance: source, localRef: {
       kindId: 'merge-request', collisionScope: `gitlab:${Buffer.from(deployment).toString('base64url')}:3`, entryId: '7',
-    } }, transport.context);
+    } }, accountContext);
     expect(entry).toMatchObject({ kind: 'present', repository: { kind: 'gitlab', deployment, repository } });
     if (entry.kind !== 'present' || !entry.repository) throw new Error('GitLab MR lacks its repository identity');
 
@@ -436,8 +448,9 @@ describe('openProject with a subfolder the repository lacks', () => {
       expect(opened).toMatchObject({ kind: 'opened', directory: rootPath });
       expected.push({ rootPath, machineId, repositoryIdentity: checkout.repositoryIdentity });
     }
-    const reopened = await readProjectAccountRows({ serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
-      credentials, selection: { kinds: ['workspace-ref'], serverId } });
+    const readWorkspaceRefs = () => runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, () =>
+      readProjectAccountRows({ serverId, credentials, selection: { kinds: ['workspace-ref'], serverId } }));
+    const reopened = await readWorkspaceRefs();
     const github = expected[0]!;
     expect(reopened.workspaceRefs).toContainEqual(expect.objectContaining(github));
     const gitlab = expected[1]!;
@@ -476,8 +489,7 @@ describe('openProject with a subfolder the repository lacks', () => {
       source: { kind: 'folder', path: gitlab.rootPath }, materialization: { kind: 'attach' },
     }, runtime, context));
     expect(reopenedProject).toMatchObject({ kind: 'opened', directory: gitlab.rootPath });
-    const after = await readProjectAccountRows({ serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
-      credentials, selection: { kinds: ['workspace-ref'], serverId } });
+    const after = await readWorkspaceRefs();
     expect(readGitlab(after.workspaceRefs)?.repositoryIdentity).toEqual(entry.repository);
     const afterStatus = await readStatus(gitlab.rootPath);
     expect(afterStatus).toMatchObject({ hostingProvider: { kind: 'gitlab', baseUrl: deployment, nameWithOwner: repository } });
