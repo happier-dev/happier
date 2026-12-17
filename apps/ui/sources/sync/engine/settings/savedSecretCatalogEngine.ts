@@ -111,8 +111,8 @@ const loader = createScopedSnapshotLoader<Target>({
                                 : null;
                             const materialized = await materializeSavedSecretResources({
                                 resources: outcome.resources,
-                                decryptDataKeyEnvelope: async encryptedDataKey => encryption
-                                    ? encryption.decryptEncryptionKey(encryptedDataKey, scope) : null,
+                                decryptDataKeyEnvelope: async (encryptedDataKey, dataKeyPurpose) => encryption
+                                    ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose }) : null,
                             });
                             await assertCurrentMode();
                             return { ok: true, materialized, includesMaterial: true, ...(legacyImport ? { legacyImport } : {}), observedAt: Date.now() };

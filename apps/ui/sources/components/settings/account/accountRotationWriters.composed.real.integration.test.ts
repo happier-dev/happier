@@ -57,6 +57,7 @@ import { isTodoStoredContentUnavailableError } from '@/sync/domains/todos/todoSt
 import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createArtifactWithHeaderResultViaApi, fetchArtifactWithBodyFromApi } from '@/sync/engine/artifacts/syncArtifacts';
+import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -66,6 +67,7 @@ import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrga
 import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessionFolder';
 import { createSavedSecretResource, setSavedSecretResourceGrants } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -762,6 +764,36 @@ async function exerciseMountedWriters(
     }
     return result;
 }
+
+it('makes a mounted Home Saved Secret selectable at its published revision', async () => {
+    const { accountId, credentials } = await newAccount();
+    const scope = { accountId, serverId: homeId };
+    const mounted = await restoreServerAccountForTest({
+        serverUrl: homeUrl, serverIdentityId: homeId, credentials,
+        configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness, request: requestRealHome,
+    });
+    try {
+        const value = 'synthetic-picker-value';
+        const created = await createSavedSecretResource({
+            scope, name: 'Picker fixture', kind: 'token', value,
+            accountGrants: [], teamGrants: [], groupGrants: [],
+        });
+        expect(created.ok, 'mounted Home accepted the Saved Secret').toBe(true);
+        if (!created.ok) return;
+        const exact = await withProfileAccount(scope, undefined, context =>
+            readSavedSecretReferenceInContext(context, created.resourceRef));
+        expect(exact).toMatchObject({ ok: true, revision: created.revision, value });
+
+        await refreshSavedSecretCatalog(scope);
+        expect(resolveSavedSecretReference(scope, [], created.resourceRef)).toMatchObject({
+            kind: 'shared_resource', status: 'ready', errorCause: null, revision: created.revision,
+            secret: { id: created.resourceRef, updatedAt: created.revision, encryptedValue: { value } },
+        });
+    } finally {
+        await mounted.dispose();
+        setRuntimeFetch(requestRealHome);
+    }
+});
 
 it('opens newly written content after rotating an Account', async () => {
     const account = await newAccount();

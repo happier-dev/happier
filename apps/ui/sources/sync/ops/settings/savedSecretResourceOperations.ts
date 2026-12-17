@@ -604,9 +604,9 @@ function catalogCreationOutcomeVerifier<TSuccess extends Extract<SavedSecretCata
                 ? (await context.resolveAccountEncryption()).encryption : null;
             const currentContext = context;
             const opened = await materializeSavedSecretResources({ resources,
-                decryptDataKeyEnvelope: encryptedDataKey => encryption
+                decryptDataKeyEnvelope: (encryptedDataKey, dataKeyPurpose) => encryption
                     ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: currentContext.serverId, accountId: currentContext.accountId,
-                        dataKeyPurpose: 'saved-secret', workClass: 'interactive' })
+                        dataKeyPurpose, workClass: 'interactive' })
                     : Promise.resolve(null) });
             if (resources.some(resource => !opened.entries.some(entry => entry.ref === resource.entry.ref
                 && entry.materialStatus === 'ready' && entry.capabilities.use))) return unknown();
@@ -1856,7 +1856,8 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
         if (!catalog.ok) return pending ?? { status: 'pending', reason: 'history-pending' };
         const { encryption } = await context.resolveAccountEncryption();
         const materialized = await materializeSavedSecretResources({ resources: catalog.resources,
-            decryptDataKeyEnvelope: encryptedDataKey => encryption ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : Promise.resolve(null) });
+            decryptDataKeyEnvelope: (encryptedDataKey, dataKeyPurpose) => encryption
+                ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose, workClass: 'interactive' }) : Promise.resolve(null) });
         context.assertCurrent();
         const usable = new Set(materialized.entries.filter(entry => entry.materialStatus === 'ready' && entry.capabilities.use).map(entry => entry.ref));
         const resources = catalog.resources.flatMap(resource => isHealthySavedSecretResourceMaterialV1(resource)

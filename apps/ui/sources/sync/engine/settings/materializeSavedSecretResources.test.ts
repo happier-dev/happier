@@ -156,7 +156,7 @@ describe('materializeSavedSecretResources', () => {
             { id: entry.ref, value: 'plain-value' },
             { id: encrypted.entry.ref, value: 'encrypted-value' },
         ]);
-        expect(decryptDataKeyEnvelope).toHaveBeenCalledWith('opaque-envelope');
+        expect(decryptDataKeyEnvelope).toHaveBeenCalledExactlyOnceWith('opaque-envelope', 'saved-secret');
     });
 
     it('fails one corrupt row closed without hiding independently usable resources', async () => {

@@ -296,9 +296,9 @@ export async function readSavedSecretContentsInContext(
         const opened = await materializeSavedSecretResources({
             resources,
             isCurrent: () => { try { assertDisclosureCurrent(); return true; } catch { return false; } },
-            decryptDataKeyEnvelope: async encryptedDataKey => encryption
+            decryptDataKeyEnvelope: async (encryptedDataKey, dataKeyPurpose) => encryption
                 ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: context.serverId, accountId: context.accountId,
-                    dataKeyPurpose: 'saved-secret', workClass: 'interactive', signal })
+                    dataKeyPurpose, workClass: 'interactive', signal })
                 : null,
         });
         assertDisclosureCurrent();

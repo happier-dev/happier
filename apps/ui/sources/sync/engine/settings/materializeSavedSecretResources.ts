@@ -18,7 +18,7 @@ function isHealthySavedSecretResourceMaterialV1(
 
 export async function materializeSavedSecretResources(params: Readonly<{
     resources: readonly SavedSecretResourceMaterialV1[];
-    decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
+    decryptDataKeyEnvelope: (encryptedDataKey: string, purpose: 'saved-secret') => Promise<Uint8Array | null>;
     /** Optional mounted-consumer lifetime; never an authorization decision. */
     isCurrent?: () => boolean;
 }>): Promise<Readonly<{
@@ -59,7 +59,7 @@ export async function materializeSavedSecretResources(params: Readonly<{
                 })
                 : await (async () => {
                     if (!resource.recipientEnvelope) throw Object.assign(new Error('Missing recipient key'), { code: 'credential_unavailable' });
-                    const dataKey = await params.decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey);
+                    const dataKey = await params.decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey, 'saved-secret');
                     if (!dataKey) throw Object.assign(new Error('Recipient key unavailable'), { code: 'credential_unavailable' });
                     try {
                         if (params.isCurrent?.() === false) return null;
