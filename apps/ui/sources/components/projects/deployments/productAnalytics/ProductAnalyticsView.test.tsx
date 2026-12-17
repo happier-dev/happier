@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -172,6 +172,7 @@ function productReads(options: Readonly<{
   retentionFailsWhenFiltered?: boolean;
   filteredCustomEvents?: number;
   beforeRead?: (actionId: string, input: unknown) => Promise<void>;
+  compare?: (funnelId: string | undefined) => unknown;
 }> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
   let revision = 3;
@@ -226,7 +227,9 @@ function productReads(options: Readonly<{
       ] }], stickiness: { dau: 2, wau: 2, mau: 2, dauOverWau: 1, dauOverMau: 1, wauOverMau: 1 } };
     }
     if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
-      return { status: 'inconclusive', reasons: ['previous_deployment_required'] };
+      const funnelId = typeof input === 'object' && input && 'funnelId' in input
+        && typeof input.funnelId === 'string' ? input.funnelId : undefined;
+      return options.compare?.(funnelId) ?? { status: 'inconclusive', reasons: ['previous_deployment_required'] };
     }
     if (actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1) {
       const parsed = schemas.export.input.parse(input);
@@ -895,12 +898,15 @@ describe('ProductAnalyticsView', () => {
     expect(calls).not.toContain(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
   });
 
-  it('keeps the initial Funnel refusal phase in Product Analytics technical details', async () => {
+  it('keeps Overview visible while Funnel is pending, then retries just the failed Funnel', async () => {
+    const gate = createDeferred<void>();
     const code = 'deployment_content_unavailable';
     const phase = 'deployment.artifact.missing';
-    const { reads } = productReads({
+    let refuseFunnel = true;
+    const { reads, calls } = productReads({
       beforeRead: async (actionId) => {
-        if (actionId !== database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) return;
+        if (actionId !== database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || !refuseFunnel) return;
+        await gate.promise;
         throw new HappyError(code, false, {
           code,
           effectAttempted: false,
@@ -909,12 +915,88 @@ describe('ProductAnalyticsView', () => {
       },
     });
     const screen = await renderScreen(productTab(reads));
-    const card = 'project-deployments.telemetry.product.unavailable';
-    await vi.waitFor(() => expect(screen.findByTestId(`${card}-details-toggle`)).not.toBeNull());
-    await screen.pressByTestIdAsync(`${card}-details-toggle`);
-    const disclosed = textIn(screen.findByTestId(`${card}-details-code`));
-    expect(disclosed).toContain(code);
-    expect(disclosed).toContain(phase);
+    const root = 'project-deployments.telemetry.product';
+    const overview = () => textIn(screen.findByTestId(`${root}.kpi.pageviews`));
+    const card = `${root}.funnel.unavailable`;
+    try {
+      expect(calls.map(call => call.actionId)).toEqual(expect.arrayContaining([
+        database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+      ]));
+      expect(overview()).toContain('4');
+      expect(screen.findByTestId(`${root}.trend`)).not.toBeNull();
+      expect(screen.findByTestId(`${root}.funnel.reading`)).not.toBeNull();
+      await act(async () => gate.resolve(undefined));
+      await vi.waitFor(() => expect(screen.findByTestId(`${card}-details-toggle`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${card}-details-toggle`);
+      const disclosed = textIn(screen.findByTestId(`${card}-details-code`));
+      expect(disclosed).toContain(code);
+      expect(disclosed).toContain(phase);
+      expect(overview()).toContain('4');
+      expect(screen.findByTestId(`${root}.trend`)).not.toBeNull();
+      refuseFunnel = false;
+      calls.length = 0;
+      await screen.pressByTestIdAsync(`${card}-action`);
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.funnel.step.0`)).not.toBeNull());
+      expect(calls.map(call => call.actionId)).toEqual([database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]);
+    } finally {
+      gate.resolve(undefined);
+      await screen.unmount();
+    }
+  });
+
+  it.each(['already open', 'still reading'] as const)('retires the %s comparison when switching named funnels', async (state) => {
+    const compareResult = (after: number) => ({
+      status: 'comparable', change: 0, changePercent: 0,
+      liveDeploymentId: 'release-2', previousDeploymentId: 'release-1',
+      productDetails: { deviceShares: [], funnel: [{ before: 1, after: 1 }, { before: 0.1, after }] },
+    });
+    const signup = createDeferred<ReturnType<typeof compareResult>>();
+    const checkout = createDeferred<ReturnType<typeof compareResult>>();
+    const { reads, calls } = productReads({
+      compare: (id) => id === 'checkout' ? checkout.promise : signup.promise,
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const root = 'project-deployments.telemetry.product';
+      const funnel = `${root}.funnel`;
+      const comparison = () => screen.findByTestId(`${root}.impact-line`);
+      const figures = () => textIn(screen.findByTestId(`${funnel}.step.1`));
+      const release = `${root}.trend.tag.release-2`;
+      const requested = () => calls
+        .filter(call => call.actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)
+        .map(call => call.input);
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:checkout`)).toBeTruthy());
+      await layOutTrend(screen, root);
+      await screen.pressByTestIdAsync(release);
+      expect(requested()).toEqual([expect.objectContaining({ funnelId: 'signup' })]);
+      if (state === 'already open') {
+        await act(async () => signup.resolve(compareResult(0.9)));
+        await vi.waitFor(() => expect(comparison()).not.toBeNull());
+        expect(figures()).toContain('90.0%');
+      }
+
+      await screen.pressByTestIdAsync(`${funnel}.funnels:checkout`);
+      await vi.waitFor(() => expect(figures()).toContain('paid'));
+      expect(comparison()).toBeNull();
+      expect(figures()).not.toContain('90.0%');
+      await layOutTrend(screen, root);
+      await screen.pressByTestIdAsync(release);
+      expect(requested()).toEqual([
+        expect.objectContaining({ funnelId: 'signup' }),
+        expect.objectContaining({ funnelId: 'checkout' }),
+      ]);
+      await act(async () => checkout.resolve(compareResult(0.25)));
+      expect(figures()).toContain('25.0%');
+      await act(async () => signup.resolve(compareResult(0.9)));
+      expect(figures()).toContain('25.0%');
+      expect(figures()).not.toContain('90.0%');
+      await screen.unmount();
+    } finally {
+      signup.resolve(compareResult(0.9));
+      checkout.resolve(compareResult(0.25));
+      now.mockRestore();
+    }
   });
 
   it.each(['shared', 'shared with cleanup failure', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {

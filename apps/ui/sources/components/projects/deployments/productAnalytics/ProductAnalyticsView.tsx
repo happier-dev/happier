@@ -49,7 +49,7 @@ import {
   type ProductMetricId,
   type ProductRetentionState,
 } from './productAnalyticsModel';
-import { ProductFunnelCard } from './ProductFunnelCard';
+import { ProductFunnelCard, type ProductFunnelStatus } from './ProductFunnelCard';
 import { ProductKpiStrip } from './ProductKpiStrip';
 import { ProductLiveNowButton } from './ProductLiveNow';
 import { ProductOnboarding } from './ProductOnboarding';
@@ -69,15 +69,12 @@ const TWO_UP_FROM_PX = 760;
 const ALL_RELEASES = '';
 const NO_FUNNELS: NonNullable<ProductAnalyticsData['funnels']> = Object.freeze([]);
 
-type ImpactState =
-  | Readonly<{ kind: 'closed' }>
-  | Readonly<{ kind: 'reading'; marker: ProductDeployMarker }>
-  | Readonly<{
-      kind: 'open';
-      marker: ProductDeployMarker;
-      impact: ProductDeployImpact;
-    }>
-  | Readonly<{ kind: 'failed'; marker: ProductDeployMarker; code: string }>;
+const CLOSED_IMPACT = Object.freeze({ kind: 'closed' } as const);
+type ImpactState = typeof CLOSED_IMPACT | (Readonly<{ marker: ProductDeployMarker; scope?: object }> & (
+  | Readonly<{ kind: 'reading' }>
+  | Readonly<{ kind: 'open'; impact: ProductDeployImpact }>
+  | Readonly<{ kind: 'failed'; code: string }>
+));
 
 export type ProductAnalyticsViewProps = Readonly<{
   /** Null while the first read is in flight. */
@@ -104,6 +101,8 @@ export type ProductAnalyticsViewProps = Readonly<{
   readImpact:
     | ((marker: ProductDeployMarker) => Promise<ProductDeployImpact>)
     | null;
+  /** Identity of the inputs used by the comparison reader. */
+  impactScope?: object;
   /** The checkout for an exact release pair, mounted under the chart on demand. */
   renderCommitDiff?: (
     impact: Extract<ProductDeployImpact, { kind: 'compared' }>,
@@ -114,6 +113,8 @@ export type ProductAnalyticsViewProps = Readonly<{
   onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
   onDeleteFunnel?: ((funnelId: string) => Promise<void>) | null;
   onReloadFunnel?: () => void;
+  funnelStatus?: ProductFunnelStatus;
+  onRetryFunnel?: () => void;
   /** Measures another of the Environment's named funnels. */
   onSelectFunnel?: (funnelId: string) => void;
   /** `telemetry.events.export` for the active window; null where export is unavailable. */
@@ -147,9 +148,9 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const [breakdownSegments, setBreakdownSegments] = React.useState<Partial<Record<ProductImpactDimension, ProductBreakdownSegment>>>({});
   const [form, setForm] = React.useState<ProductChartForm>('line');
   const [vsPrevious, setVsPrevious] = React.useState(true);
-  const [impactState, setImpactState] = React.useState<ImpactState>({
-    kind: 'closed',
-  });
+  const [compared, setImpactState] = React.useState<ImpactState>(CLOSED_IMPACT);
+  const { impactScope } = props;
+  const impactState = compared.kind !== 'closed' && compared.scope === impactScope ? compared : CLOSED_IMPACT;
   const [diffOpen, setDiffOpen] = React.useState(false);
   const impactRead = React.useRef<symbol | null>(null);
   const moreAnchorRef = React.useRef<View | null>(null);
@@ -313,7 +314,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
 
   const closeImpact = React.useCallback(() => {
     impactRead.current = null;
-    setImpactState({ kind: 'closed' });
+    setImpactState(CLOSED_IMPACT);
     setDiffOpen(false);
   }, []);
   const onPressCluster = React.useCallback(
@@ -329,11 +330,12 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       }
       const read = Symbol('impact');
       impactRead.current = read;
-      setImpactState({ kind: 'reading', marker: live });
+      setDiffOpen(false);
+      setImpactState({ kind: 'reading', marker: live, scope: impactScope });
       readImpact(live).then(
         (impact) => {
           if (impactRead.current === read)
-            setImpactState({ kind: 'open', marker: live, impact });
+            setImpactState({ kind: 'open', marker: live, impact, scope: impactScope });
         },
         (error: unknown) => {
           if (impactRead.current !== read) return;
@@ -344,11 +346,11 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             typeof error.code === 'string'
               ? error.code
               : 'unknown_error';
-          setImpactState({ kind: 'failed', marker: live, code });
+          setImpactState({ kind: 'failed', marker: live, code, scope: impactScope });
         },
       );
     },
-    [readImpact, onOpenRelease, impactState, closeImpact],
+    [readImpact, onOpenRelease, impactState, impactScope, closeImpact],
   );
   useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.overlay,
@@ -777,6 +779,8 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           onSaveFunnel={props.onSaveFunnel}
           onDeleteFunnel={props.onDeleteFunnel ?? null}
           onReloadFunnel={props.onReloadFunnel}
+          status={props.funnelStatus}
+          onRetry={props.onRetryFunnel}
           readEventNames={props.readEventNames}
           testID={`${testID}.funnel`}
         />

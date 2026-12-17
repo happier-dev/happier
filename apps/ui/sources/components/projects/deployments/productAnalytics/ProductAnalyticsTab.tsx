@@ -19,6 +19,7 @@ import type { TelemetryCaptureReads } from '../telemetryCaptureReads';
 import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
+import type { ProductFunnelStatus } from './ProductFunnelCard';
 import { ProductAnalyticsView } from './ProductAnalyticsView';
 import { ProductDeploymentDiff } from './ProductDeploymentDiff';
 import { readProductFilterRouteParam } from './productAnalyticsModel';
@@ -28,6 +29,7 @@ import type {
   ProductDeployMarker,
   ProductFilter,
   ProductFunnelEdit,
+  ProductKpi,
   ProductLiveNow,
   ProductReadiness,
   ProductRetention,
@@ -67,6 +69,8 @@ async function deliverProductExportFile(fileName: string, content: string, mimeT
 const selectProductFilters = (params: Readonly<Record<string, string | string[] | undefined>>) =>
   typeof params.productFilters === 'string' ? params.productFilters : undefined;
 const NO_MARKERS: readonly ProductDeployMarker[] = Object.freeze([]);
+const EMPTY_CONVERSION: ProductKpi = { id: 'conversionRate', value: null, previous: null, spark: [] };
+const FUNNEL_READING: ProductFunnelStatus = { kind: 'reading' };
 const RETENTION_READING: ProductRetentionState = Object.freeze({ kind: 'reading' });
 const LIVE_PROJECTION = { decode: ({ bytes }: { bytes: Uint8Array }) => readProductLiveSnapshot(bytes) };
 
@@ -86,6 +90,8 @@ type ProductRead<Selection, Value> = Readonly<{ selection: Selection }> & (
   | Readonly<{ kind: 'ready'; value: Value; observationInterrupted?: true }>
   | Readonly<{ kind: 'failed'; failure: ReadFailure }>
 );
+type FunnelValue = Awaited<ReturnType<typeof readProductFunnel>>;
+type FunnelRead = ProductRead<FunnelSelection, FunnelValue> & Readonly<{ catalog?: FunnelValue['funnels'] }>;
 type OverviewRead = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
   query: { now: number; windowMs: number; filters: readonly ProductFilter[] };
 }>;
@@ -161,9 +167,7 @@ export function ProductAnalyticsTab(
     }));
   }, [lifetime, projectSourceId, environmentId, push]);
   const [overviewResult, setOverviewResult] = React.useState<ProductRead<ProductSelection, OverviewRead> | null>(null);
-  const [funnelResult, setFunnelResult] = React.useState<
-    ProductRead<FunnelSelection, Awaited<ReturnType<typeof readProductFunnel>>> | null
-  >(null);
+  const [funnelResult, setFunnelResult] = React.useState<FunnelRead | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
   // The funnel the person chose; null reads the Environment's first. Only the funnel read follows it.
@@ -193,8 +197,12 @@ export function ProductAnalyticsTab(
   }
   const read = overview?.kind === 'ready' ? overview.value : null;
   const funnel = selectedFunnel?.kind === 'ready' ? selectedFunnel.value : null;
-  const failure = overview?.kind === 'failed' ? overview.failure
-    : selectedFunnel?.kind === 'failed' ? selectedFunnel.failure : null;
+  const failure = overview?.kind === 'failed' ? overview.failure : null;
+  const funnelStatus = React.useMemo<ProductFunnelStatus | undefined>(() => {
+    if (!selectedFunnel) return FUNNEL_READING;
+    if (selectedFunnel.kind === 'failed') return { kind: 'failed', ...selectedFunnel.failure };
+  }, [selectedFunnel]);
+  const retryFunnel = React.useCallback(() => setFunnelAttempt((value) => value + 1), []);
   const presentedRefreshKey = active ? refreshKey : undefined;
   const hasHostedUpdates = props.refreshRevision !== undefined;
   const liveReference = React.useMemo(() => reads.analyticsLiveReference(), [reads]);
@@ -257,12 +265,18 @@ export function ProductAnalyticsTab(
         now: Date.now(), windowMs: product.windowMs, filters: product.filters,
       }, funnelId, signal);
       if (signal.aborted) return;
-      setFunnelResult({ selection: funnelSelection, kind: 'ready', value: next });
+      setFunnelResult({ selection: funnelSelection, kind: 'ready', value: next, catalog: next.funnels });
     } catch (error) {
       if (!signal.aborted) {
         const failure = projectProductReadFailure(error);
         setFunnelResult((current) => current?.selection === funnelSelection && current.kind === 'ready'
-          ? current : { selection: funnelSelection, kind: 'failed', failure });
+          ? current
+          : {
+              selection: funnelSelection,
+              kind: 'failed',
+              failure,
+              catalog: current?.selection.product.source === product.source ? current.catalog : undefined,
+            });
       }
     }
   }, [funnelSelection, attempt, funnelAttempt, collectorReadiness]));
@@ -305,9 +319,11 @@ export function ProductAnalyticsTab(
   [reads, read, windowMs]);
   // The chosen funnel reads as active at once; its bars follow when its read lands.
   const activeFunnelId = funnelId ?? funnel?.activeFunnelId ?? null;
+  const impactScope = React.useMemo(() => ({ reads, windowMs, activeFunnelId, servingDeploymentId }),
+    [reads, windowMs, activeFunnelId, servingDeploymentId]);
   const readImpact = React.useCallback((marker: ProductDeployMarker) =>
-    readProductImpact(reads, marker, markers, windowMs, activeFunnelId),
-  [reads, markers, windowMs, activeFunnelId]);
+    readProductImpact(impactScope.reads, marker, markers, impactScope.windowMs, impactScope.activeFunnelId),
+  [impactScope, markers]);
   const renderCommitDiff = React.useCallback((impact: Extract<ProductDeployImpact, { kind: 'compared' }>) => {
     const repository = impact.repositoryComparison;
     if (!active || !lifetime || !repository) return null;
@@ -316,7 +332,8 @@ export function ProductAnalyticsTab(
       range={{ kind: 'revisionRange', baseOid: repository.beforeSha, headOid: repository.afterSha }} />;
   }, [active, lifetime]);
   const revision = funnel?.revision ?? 0;
-  const funnels = funnel?.funnels;
+  // Choices describe the Environment. Their measurements still belong to the exact read selection.
+  const funnels = funnelResult?.selection.product.source === reads ? funnelResult.catalog : undefined;
   const onSaveFunnel = React.useCallback(
     async (edit: ProductFunnelEdit) => {
       const saved = await saveProductFunnel(reads, revision, edit, funnels ?? []);
@@ -402,10 +419,11 @@ export function ProductAnalyticsTab(
   }, [authoringSource, currentSelection, lifetime, reads.targetMachineId]);
   const overviewInterrupted = overview?.kind === 'ready' && overview.observationInterrupted;
   const funnelInterrupted = selectedFunnel?.kind === 'ready' && selectedFunnel.observationInterrupted;
-  const kpis = React.useMemo(() => read && funnel ? [
+  const conversion = funnel?.kpi ?? EMPTY_CONVERSION;
+  const kpis = React.useMemo(() => read ? [
     ...(overviewInterrupted ? read.data.kpis.map(kpi => ({ ...kpi, previous: null })) : read.data.kpis),
-    funnelInterrupted ? { ...funnel.kpi, previous: null } : funnel.kpi,
-  ] : null, [read, funnel, overviewInterrupted, funnelInterrupted]);
+    funnelInterrupted ? { ...conversion, previous: null } : conversion,
+  ] : null, [read, conversion, overviewInterrupted, funnelInterrupted]);
   const trend = React.useMemo(() => {
     if (!read) return null;
     if (!funnel?.conversionBuckets.length) return read.data.trend;
@@ -416,10 +434,10 @@ export function ProductAnalyticsTab(
   }, [read, funnel]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
-  const data = React.useMemo<ProductAnalyticsData | null>(() => read && funnel && kpis && trend
-    ? { ...read.data, offlineSince, kpis, trend, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
+  const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
+    ? { ...read.data, offlineSince, kpis, trend, funnel: funnel?.funnel ?? null, funnels, activeFunnelId, markers, live: liveNow }
     : null,
-  [read, offlineSince, funnel, kpis, trend, activeFunnelId, markers, liveNow]);
+  [read, offlineSince, funnel, funnels, kpis, trend, activeFunnelId, markers, liveNow]);
   return (
     <ProductAnalyticsView
       data={data}
@@ -433,6 +451,7 @@ export function ProductAnalyticsTab(
       onFiltersChange={setFilters}
       onOpenRelease={onOpenRelease}
       readImpact={readImpact}
+      impactScope={impactScope}
       renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
@@ -443,6 +462,8 @@ export function ProductAnalyticsTab(
       onSaveFunnel={props.canEditFunnel ? onSaveFunnel : null}
       onDeleteFunnel={props.canEditFunnel ? onDeleteFunnel : null}
       onReloadFunnel={onReloadFunnel}
+      funnelStatus={funnelStatus}
+      onRetryFunnel={retryFunnel}
       onSelectFunnel={onSelectFunnel}
       onExportEvents={reads.supportsProductPrivacyActions ? onExportEvents : null}
       onDeleteActor={canDeleteActor && reads.supportsProductPrivacyActions ? onDeleteActor : null}

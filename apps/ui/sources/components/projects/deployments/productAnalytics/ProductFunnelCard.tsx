@@ -30,6 +30,10 @@ import type {
   ProductFunnelStep,
 } from './productAnalyticsModel';
 
+export type ProductFunnelStatus =
+  | Readonly<{ kind: 'reading' }>
+  | Readonly<{ kind: 'failed'; code: string; detail?: string }>;
+
 const PAGEVIEW = '$pageview';
 /** The step name column and the figures column; the drop ribbon between two steps spans exactly their track. */
 const STEP_NAME_WIDTH_PX = 220;
@@ -74,6 +78,8 @@ export function ProductFunnelCard(
     onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
     onDeleteFunnel: ((funnelId: string) => Promise<void>) | null;
     onReloadFunnel?: () => void;
+    status?: ProductFunnelStatus;
+    onRetry?: () => void;
     readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
     testID: string;
   }>,
@@ -189,6 +195,33 @@ export function ProductFunnelCard(
       </View>
     </View>
   );
+  const { status, onRetry } = props;
+  if (status) {
+    return (
+      <View style={styles.card} testID={props.testID}>
+        {header}
+        {switcher}
+        {status.kind === 'failed' ? (
+          <SurfaceStateCard
+            kind="unavailable"
+            size="line"
+            title={t('common.unavailable')}
+            diagnosticCode={status.code}
+            diagnosticDetail={status.detail}
+            action={onRetry ? { label: t('common.retry'), onPress: onRetry } : undefined}
+            testID={`${props.testID}.unavailable`}
+          />
+        ) : (
+          <SurfaceStateCard
+            kind="loading"
+            size="line"
+            title={t('common.loading')}
+            testID={`${props.testID}.reading`}
+          />
+        )}
+      </View>
+    );
+  }
   if (!props.actorsAvailable) {
     return (
       <View style={styles.card} testID={props.testID}>
