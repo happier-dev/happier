@@ -316,7 +316,9 @@ export function isHostRequesterUnrestrictedOwner(identity: HostRequesterExecutio
 
 /** Agent folder reads use Agent execution, even when the person can administer
  * the Machine's filesystem. This does not grant person break-glass to an Agent. */
-export function resolveHostRequesterAgentExecutionIdentity(identity: HostRequesterExecutionIdentity): HostRequesterExecutionIdentity {
+export function resolveHostRequesterAgentExecutionIdentity(
+    identity: HostRequesterExecutionIdentity,
+): Exclude<HostRequesterExecutionIdentity, { kind: 'owner_person' }> {
     return identity.kind === 'unknown' ? identity : { kind: 'isolated', requester: identity.requester,
         separationRequired: identity.kind === 'isolated' && identity.separationRequired };
 }
