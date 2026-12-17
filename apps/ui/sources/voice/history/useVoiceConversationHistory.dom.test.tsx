@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/control/contract';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -165,6 +167,58 @@ describe.each([true, false])('Voice conversation History discovery (filtered lis
             account.request.mockImplementation(request);
         }
     });
+    it('does not re-read either History corpus after an invalidation while the retained page is hidden', async () => {
+        const reads: string[] = [];
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v2/sessions/query' || path === '/v2/sessions' || path === '/v2/sessions/archived') {
+                reads.push(path === '/v2/sessions/query'
+                    ? SessionListQueryV1Schema.parse(JSON.parse(String(init?.body))).storage
+                    : path.endsWith('/archived') ? 'archived' : 'active');
+                return Response.json({ sessions: [], nextCursor: null, hasNext: false,
+                    attentionNextCursor: null, attentionHasNext: false });
+            }
+            return request(input, init);
+        });
+        const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+        const previousAct = environment.IS_REACT_ACT_ENVIRONMENT;
+        environment.IS_REACT_ACT_ENVIRONMENT = true;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const state: { current: ReturnType<typeof useVoiceConversationHistory> | null } = { current: null };
+        function History() { state.current = useVoiceConversationHistory(); return null; }
+        const present = (visible: boolean) => act(async () => root.render(
+            <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={visible}>
+                <History />
+            </PluginSurfaceFocusEligibilityProvider>,
+        ));
+        const waitForBothCorpora = () => waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(state.current?.states.active?.phase).toBe('ready');
+            expect(state.current?.states.archived?.phase).toBe('ready');
+        });
+        try {
+            await present(true);
+            await waitForBothCorpora();
+            expect([...reads].sort()).toEqual(['active', 'archived']);
+            reads.length = 0;
+
+            await present(false);
+            await act(async () => invalidateSessionListQueryHome(account.scope.serverId));
+            expect.soft(reads, 'hidden History request starts').toEqual([]);
+
+            await present(true);
+            await waitForBothCorpora();
+            expect([...reads].sort(), 'catch up on presentation').toEqual(['active', 'archived']);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            environment.IS_REACT_ACT_ENVIRONMENT = previousAct;
+        }
+    });
+
     it('pages active and archived custody on demand without transcript reads or unrelated arrival work', async () => {
         const serverId = account.scope.serverId;
         const requests: string[] = [];

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -46,15 +47,16 @@ type CachedSummary = Readonly<{
 /** Demand-only secondary Session-list consumer. The incumbent page owners keep cursors and cancellation. */
 export function useVoiceConversationHistory(query = '') {
     const language = usePreferredLanguage();
+    const deferRead = !useLayoutPresentationActive();
     const isSessionVisible = useSessionRecordingVisibility();
     const scope = useActiveServerAccountScope();
     const serverId = scope?.serverId ?? '';
-    const activeHomes = React.useMemo(() => serverId ? [{ serverId, query: ACTIVE_QUERY, selectSession: selectVoiceConversationHistorySession,
+    const activeHomes = React.useMemo(() => serverId ? [{ serverId, query: ACTIVE_QUERY, deferRead, selectSession: selectVoiceConversationHistorySession,
         queryMembership: 'rowOnly' as const, ordinaryAdapter: { path: '/v2/sessions',
-            allowV1Fallback: true, membership: 'ordinary' as const } }] : [], [serverId]);
-    const archivedHomes = React.useMemo(() => serverId ? [{ serverId, query: ARCHIVED_QUERY, selectSession: selectVoiceConversationHistorySession,
+            allowV1Fallback: true, membership: 'ordinary' as const } }] : [], [serverId, deferRead]);
+    const archivedHomes = React.useMemo(() => serverId ? [{ serverId, query: ARCHIVED_QUERY, deferRead, selectSession: selectVoiceConversationHistorySession,
         queryMembership: 'rowOnly' as const, ordinaryAdapter: { path: '/v2/sessions/archived',
-            allowV1Fallback: false, membership: 'archived' as const } }] : [], [serverId]);
+            allowV1Fallback: false, membership: 'archived' as const } }] : [], [serverId, deferRead]);
     // Each source has one corpus per Home; combining them would deduplicate the archived corpus.
     const active = useSessionListQueryHomeStates({ enabled: Boolean(scope), homes: activeHomes });
     const archived = useSessionListQueryHomeStates({ enabled: Boolean(scope), homes: archivedHomes });

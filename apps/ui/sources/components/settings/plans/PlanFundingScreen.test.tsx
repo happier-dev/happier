@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { resetProviderOffersResourceForTests, useProviderOffers } from '@/hooks/server/useProviderOffers';
-import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -59,6 +60,7 @@ describe('PlanFundingScreen', () => {
   let offers: () => Response | Promise<Response>;
   let plan: () => Response;
   let offerReads = 0;
+  let planReads = 0;
   let dispose: (() => void) | null = null;
   const platformOS = Platform.OS;
 
@@ -67,6 +69,7 @@ describe('PlanFundingScreen', () => {
     resetProviderOffersResourceForTests();
     resetAccountPlanResourceForTests();
     offerReads = 0;
+    planReads = 0;
     plan = () => Response.json({});
     const server = await upsertAndActivateServer({
       serverUrl: HAPPIER_CLOUD_SERVER_URL,
@@ -81,7 +84,10 @@ describe('PlanFundingScreen', () => {
         offerReads += 1;
         return offers();
       }
-      if (String(input).includes('/v1/account/plan')) return plan();
+      if (String(input).includes('/v1/account/plan')) {
+        planReads += 1;
+        return plan();
+      }
       return new Response('{}', { status: 200 });
     });
   });
@@ -94,6 +100,34 @@ describe('PlanFundingScreen', () => {
     dispose = null;
     resetRuntimeFetch();
     await standardCleanup();
+  });
+
+  it('only reads plan and offer data while the retained Funding destination is presented', async () => {
+    offers = () => Response.json({ offers: [] });
+    const destination = (presented: boolean) => (
+      <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+        <PlanFundingScreen />
+      </PluginSurfaceFocusEligibilityProvider>
+    );
+
+    const screen = await renderScreen(destination(false));
+    await flush();
+    expect.soft({ planReads, offerReads }, 'hidden first mount').toEqual({
+      planReads: 0,
+      offerReads: 0,
+    });
+
+    await screen.update(destination(true));
+    await flush();
+    expect({ planReads, offerReads }).toEqual({ planReads: 1, offerReads: 1 });
+
+    await screen.update(destination(false));
+    await act(async () => invalidateAccountPlan());
+    await flush();
+    expect({ planReads, offerReads }, 'after a hidden plan update').toEqual({
+      planReads: 1,
+      offerReads: 1,
+    });
   });
 
   it('lists the services with a referral link apart from the offers that only help the person', async () => {

@@ -14,6 +14,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -140,9 +141,10 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
  */
 export function PlanFundingScreen() {
   const { theme } = useUnistyles();
-  const planOffers = useAccountPlan(selectOffers);
+  const presented = useLayoutPresentationActive();
+  const planOffers = useAccountPlan(selectOffers, { enabled: presented });
   const charges = React.useMemo(() => buildCharges(planOffers), [planOffers]);
-  const offers = useProviderOffers(true);
+  const offers = useProviderOffers(presented);
   const platformMode = readProviderOfferPlatformMode();
   const { referral, promos } = React.useMemo(
     () => partitionFundingOffers(offers.offers, platformMode),
