@@ -823,7 +823,21 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     return found;
   };
 
-  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings, importsOf, sourceExports, configPaths };
+  // Generator and plugin walks overlap on the same revision. Share only the
+  // resolved runtime edges, never an AST or a walk's decision to follow one.
+  const runtimeTargets = new Map();
+  const importTargets = (file, runtimeOnly) => {
+    if (runtimeOnly && runtimeTargets.has(file)) return runtimeTargets.get(file);
+    const targets = [];
+    for (const { specifier, names, typeNames } of importsOf(file).imports) {
+      if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
+      const target = resolveImport(file, specifier);
+      if (target.kind === 'file' || target.kind === 'asset') targets.push(target);
+    }
+    if (runtimeOnly) runtimeTargets.set(file, targets);
+    return targets;
+  };
+  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings, importsOf, importTargets, sourceExports, configPaths };
 }
 
 export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
@@ -833,21 +847,19 @@ export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
   return paths;
 }
 
-/**
- * Walk the producer resolver's transitive imports from the packet. A newly
- * added file can shadow a resolved path or satisfy a previously missing edge.
- */
-function visitCommitImports(paths, view, affected = () => false, follow = () => true, runtimeOnly = false) {
-  let frontier = paths.filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
+export function rootsDependingOnSources({ roots, changed, view, follow = () => true, matched, runtimeOnly }) {
+  if (!roots.length || !changed.length) return [];
+  const parents = new Map();
+  let frontier = roots.filter(path => COMMIT_SOURCE_PATH.test(path));
   const seen = new Set(frontier);
   while (frontier.length) {
     view.prefetch(frontier);
     const next = [];
     for (const file of frontier) {
-      for (const { specifier, names, typeNames } of view.importsOf(file).imports) {
-        if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
-        const target = view.resolveImport(file, specifier);
-        if (affected(file, specifier, target)) return true;
+      for (const target of view.importTargets(file, runtimeOnly)) {
+        const readers = parents.get(target.path);
+        if (readers) readers.add(file);
+        else parents.set(target.path, new Set([file]));
         if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path) || !follow(target.path, file)) continue;
         seen.add(target.path);
         next.push(target.path);
@@ -855,19 +867,6 @@ function visitCommitImports(paths, view, affected = () => false, follow = () => 
     }
     frontier = next;
   }
-  return false;
-}
-
-export function rootsDependingOnSources({ roots, changed, view, follow, matched, runtimeOnly }) {
-  if (!roots.length || !changed.length) return [];
-  const parents = new Map();
-  visitCommitImports(roots.map(path => ({ path })), view, (file, _specifier, target) => {
-    if (target.kind !== 'file' && target.kind !== 'asset') return false;
-    const readers = parents.get(target.path);
-    if (readers) readers.add(file);
-    else parents.set(target.path, new Set([file]));
-    return false;
-  }, follow, runtimeOnly);
   const affected = new Set(changed);
   if (matched) for (const file of changed) {
     if (parents.has(file)) matched.add(file);

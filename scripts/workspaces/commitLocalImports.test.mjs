@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runCommitGate } from './commitGate.mjs';
-import { commitLocalImportClosure, commitProducerClosure, createRevisionViewReader } from './commitProducerClosure.mjs';
+import { commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 
 async function fixture(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-local-imports-'));
@@ -34,6 +34,26 @@ const hook = 'apps/ui/sources/useMachinePresets.ts';
 const presets = 'apps/ui/sources/machinePresetsResource.ts';
 const query = 'apps/ui/sources/usageQueryResource.ts';
 const failure = 'apps/ui/sources/usageReadFailure.ts';
+
+test('generator and plugin walks share runtime imports but follow different edges on the same tree', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(hook, "import './machinePresetsResource.js';\n");
+  await write(presets, "import './usageQueryResource.js';\n");
+  await write(query, "import './usageReadFailure.js';\n");
+  await write(failure, 'export const value = true;\n');
+  const files = new Set();
+  const read = createRevisionViewReader(repo, { trackedOnly: true, observe: { files, missingDirectories: new Set() } });
+  const view = read(commit('apps/ui'));
+  const options = { view, changed: [failure], runtimeOnly: true };
+  assert.deepEqual(rootsDependingOnSources({ ...options, roots: [hook], follow: path => path !== query }), []);
+  assert.ok(files.has(presets));
+  files.clear();
+  assert.deepEqual(rootsDependingOnSources({ ...options, roots: [presets] }), [presets]);
+  assert.ok(files.has(failure));
+  assert.equal(files.has(presets), false, 'already resolved shared source was read again');
+  await write(presets, 'export const value = true;\n');
+  assert.deepEqual(rootsDependingOnSources({ ...options, roots: [presets], view: read(commit(presets)) }), []);
+});
 
 test('post-commit producer closure can scan more source than fits as simultaneous ASTs', async t => {
   const { repo, write, commit } = await fixture(t);
