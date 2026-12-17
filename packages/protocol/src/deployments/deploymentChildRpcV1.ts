@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
-import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
 import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1,
     readDeploymentRolloutRecoveryInputDigestV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';

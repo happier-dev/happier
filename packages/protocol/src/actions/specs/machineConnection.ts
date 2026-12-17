@@ -254,7 +254,7 @@ function createMachineConnectionActionSpecs() {
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
-    id: MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, title: 'Read Machine Doctor',
+    id: MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, returnsContent: 'none', title: 'Read Machine Doctor',
     description: 'Read the fresh Machine Doctor snapshot for one Machine. Shared Machine Use omits private inventory and Account identity.',
     approvalPolicy: { agentDefault: 'authority' }, approval: { result: 'required' },
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [],
@@ -268,7 +268,7 @@ function createMachineConnectionActionSpecs() {
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
-    id: MACHINE_ACTIVITY_LIST_ACTION_ID, title: 'List Fleet Activity',
+    id: MACHINE_ACTIVITY_LIST_ACTION_ID, returnsContent: 'none', title: 'List Fleet Activity',
     description: 'Read a page of deployment receipts and Machine operations visible to this Account.',
     approvalPolicy: { agentDefault: 'authority' }, approval: { result: 'required' },
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account', placements: [],

@@ -240,6 +240,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
       const displayKeys = new Set(['action', 'machineId', 'connectionId', 'expectedRevision', 'displayName', 'displayNameMode']);
       return Object.keys(parsed.data).every(key => displayKeys.has(key)) ? 'safe' as const : 'danger' as const;
     } } : {}),
+    returnsContent: 'none',
     sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write',
     ...(options.machineAccountCatalog ? { requesterAccountContentDemandForInput: machineProviderCatalogContentDemand } : {}),
     requiredAuthority: 'account_automation', executionPlacement: isProviderActionMachineRequiredV1({ actionId: id }) ? 'machine' : 'account', placements: [],

@@ -4000,6 +4000,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             detail: {
                 whatItCanDo: 'Què pot fer',
                 whatItCanDoDescription: 'Accions que aquest token pot executar per tu. Tota la resta es rebutja.',
+                readOnlyActions: 'Accions de només lectura',
                 everyAction: 'Totes les accions habilitades per a l’API externa i l’SDK',
                 wholeGroup: 'Grup sencer',
                 where: 'On',

@@ -110,7 +110,7 @@ export const codexCloudEnvironmentActions = {
     title: 'List Codex Cloud environments',
     surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
     placementBindings: [],
-    readOnly: true,
+    readOnly: true, returnsContent: 'none',
     dangerLevel: 'safe',
     hostAccess: ['codex-cloud-environment-network', CODEX_CLOUD_ENVIRONMENT_PURPOSE],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: CODEX_CLOUD_ENVIRONMENT_PURPOSE }],

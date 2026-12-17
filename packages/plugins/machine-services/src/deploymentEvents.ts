@@ -71,7 +71,7 @@ const sourceId = (config: DeploymentReceiptEventSourceConfigV1, event: EventId) 
 const setupAction = (event: EventId) => ({
     title: { key: `machineServices.events.${outcomes[event].key}.setupTitle`, fallback: outcomes[event].setupTitle },
     execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
-    surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true,
+    surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: setupSchema,
     resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, configSchema.jsonSchema),
     async run(input: unknown, context: PluginInvocationContext) {

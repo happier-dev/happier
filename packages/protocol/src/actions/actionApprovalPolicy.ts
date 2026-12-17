@@ -28,7 +28,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { matchesApprovedOperationStepV1 } from './approvedOperationV1.js';
 import { isActionHeldByExternalRestrictedV1 } from './externalRestrictedActions.js';
 import { delegatesApprovalClassificationToResolvedAction } from './executor/actionFamilies.js';
-import { isApiTokenDeploymentGrantV1 } from '../auth/apiTokenGrant.js';
+import { isApiTokenDeploymentGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitionV1.js';
 import { isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
@@ -568,6 +568,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   );
   const profiled = hasProfiledSettingsModifier && (args.settings || boundApprovalProfile?.profile || isExternalRestricted || args.context?.sessionApprovalConsents?.rows.length)
     ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, approvalProfileId, {
+    approvalOnly: true,
     actionId: policyActionId,
     boundProfile: boundApprovalProfile,
     approvalProfileTeamOrGroupDerived: args.context?.approvalProfileTeamOrGroupDerived,

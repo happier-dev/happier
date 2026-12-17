@@ -234,7 +234,7 @@ function createWorkflowAuthoringActionSpecs() {
     { path: 'address', title: 'Qualified Session address', widget: 'json', required: true },
   ] },
 }, {
-  id: 'workflow.authoring.draft.get', approval: {result: 'required'}, title: 'Read mounted Workflow draft',
+  id: 'workflow.authoring.draft.get', returnsContent: 'none', approval: {result: 'required'}, title: 'Read mounted Workflow draft',
   cli: { commands: [{ path: ['workflow', 'authoring', 'draft', 'get'], visibility: 'canonical' }] },
   description: 'Read the answering client’s open Workflow draft, including unfinished triggers, Save conflict, validation and revision. Omit draftId to list drafts in the scope. Never loads or creates an editor.',
   safety: 'safe', sideEffectClass: 'read', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,

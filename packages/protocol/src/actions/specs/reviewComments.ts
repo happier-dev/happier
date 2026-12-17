@@ -110,6 +110,7 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
       path: actionId.split('.').map((segment) => segment.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)),
       visibility: 'canonical' as const,
     }] } } : {}),
+    returnsContent: 'none',
     sideEffectClass: isRead ? 'read' : 'write',
     outputSchema: ReviewCommentActionOutputSchemasV1[actionId],
     inputSchema: ReviewCommentActionInputSchemasV1[actionId],

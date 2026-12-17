@@ -64,8 +64,9 @@ import { listActionSettingsFacts, listActionSettingsTargetDefinitions } from './
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
 import { AgentStartRulesLink, SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
 import { useActionPolicyWriter } from './useActionPolicyWriter';
-import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileSetsAction, buildApprovalProfileActionResetChange,
+import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileControlsAction, approvalProfileSetsAction, buildApprovalProfileActionResetChange,
     useActionSettingsForTarget, type ActionSettingsTarget } from './actionSettingsTarget';
+import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
 const categoryOrder: readonly ActionSettingsTargetCategory[] = ['app', 'voice', 'integrations'];
@@ -200,7 +201,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     const profileRow = targetSettings.profileRow;
     const profileSetsAction = approvalProfileSetsAction(profile, props.actionId);
     // A profile shared with this person to use shows its values; only its editors get controls (05 S7 recipient).
-    const readOnly = inProfile && targetSettings.profileCapabilities?.canEdit === false;
+    const readOnly = inProfile && targetSettings.profileCapabilities?.canEdit !== true;
     // Workflows run before and after an Action only when its effect can be held (the catalog's hookable rule).
     const automationsActionId = React.useMemo(() => {
         const spec = inProfile ? undefined : findActionSpec(props.actionId);
@@ -292,6 +293,11 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         contributedActions,
         translate: t,
     }), [availability, contributedActions, language, props.actionId, settings]);
+    const actionDefault = settings.profileActionDefaults?.[0];
+    const definition = entry?.kind === 'contributed' && actionDefault !== undefined
+        ? readActionSettingsEnablementDefinition(entry.actionId, entry.targets[0]?.definition.contributedAction)
+        : undefined;
+    const profileControlsAction = approvalProfileControlsAction(profile, actionDefault, props.actionId, definition);
     const filteredTargets = React.useMemo(() => (
         entry?.targets.filter((row) => targetMatchesSearch(row, searchQuery) && (!inProfile || isProfileTargetRow(row))) ?? []
     ), [entry?.targets, inProfile, searchQuery]);
@@ -526,7 +532,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                         // How "Ask first" and "Allowed" differ, said once above the surfaces. In a profile the
                         // section first says whose answer the rows show, and offers the way back to the Account's.
                         description={profileLoad !== null ? undefined : inProfile
-                            ? t(profileSetsAction ? 'workflows.triggers.guided.profile.actionSetByProfile'
+                            ? t(profileControlsAction ? 'workflows.triggers.guided.profile.actionSetByProfile'
                                 : 'workflows.triggers.guided.profile.actionFollowsAccount')
                             : parseQualifiedPluginResourcePolicyId(entry.actionId) ? undefined : t('settingsActions.approvalHelpBody')}
                         action={inProfile && profileRow && profileSetsAction && !readOnly ? (

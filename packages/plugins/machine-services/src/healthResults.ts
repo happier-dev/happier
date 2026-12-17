@@ -14,7 +14,7 @@ export const retainedHealthActions = {
         title: 'Read retained health results',
         description: 'Read saved health observations, sample uptime and recent history without running a check. Select exact sourceInstanceIds or page through all results using nextCursor. Members identify the saved automation, trigger revision and source selector.',
         scopes: ['global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
-        dangerLevel: 'safe' as const, readOnly: true,
+        dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
         execution: { target: 'account' as const, account: { artifactId: 'health-account-runtime', exportName: 'activate' } },
         inputSchema, resultSchema: healthResultProjectionPageSchema,
         async run(input: unknown, context: PluginAccountActionContext) {

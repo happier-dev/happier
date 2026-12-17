@@ -2,7 +2,8 @@ import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '../auth/apiTokenG
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
-import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
+export { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
 import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS } from './actionIds.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
@@ -18,6 +19,7 @@ export {
   TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
   canRequestPresentUserApprovalForActionInputV1,
   isPublicLinkCreationActionV1,
+  isApprovalWithdrawalDecisionV1,
   requiresPresentUserExecutionAuthorityForActionInputV1,
 } from './presentUserApprovalAuthority.js';
 import { HandoffWorkspaceActionV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
@@ -93,17 +95,6 @@ export function isAutomationApprovalRequestSurface(
       || isProjectSetupTrustRequestV1(spec?.id ?? '', input)));
 }
 
-/** Exact admitted operands, including their domain revision, bound by the approval owner. */
-export function computeActionInputApprovalDigestV1(actionId: ActionId | QualifiedPluginActionId, input: unknown,
-  sessionTargetsV1?: import('./sessionTargetV1.js').ActionResolvedSessionTargetsV1): string {
-  // Native schema outputs may retain optional undefined members that transport omits.
-  const parts = [actionId, createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(input))];
-  // A many-capable operand retains its selector; its already-resolved target
-  // snapshot is part of this operation, not another selection or authority.
-  if (sessionTargetsV1) parts.push(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(sessionTargetsV1)));
-  return computeCanonicalDomainSeparatedDigest('action.present-user-approval.v1', parts);
-}
-
 /**
  * The exact reviewed consequences a receiving executor would run for this invocation: the operands and the
  * preview its one approval builder produces. A person's confirmation bound to this digest admits only that review.
@@ -120,11 +111,6 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
   return computeCanonicalDomainSeparatedDigest('action.present-user-review.v1', [actionId,
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(review.actionArgs ?? null)),
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(preview ?? null))]);
-}
-
-/** Rejecting or cancelling an approval never authorizes its requested effect. */
-export function isApprovalWithdrawalDecisionV1(decision: unknown): boolean {
-  return decision === 'reject' || decision === 'cancel';
 }
 
 export function canCredentialDecideV1(input: Readonly<{ authority: ActionRequiredAuthority; grant: ApiTokenGrantV1 | null }>): boolean {

@@ -211,11 +211,11 @@ export const designSourceActions = {
                 { signal: context.signal, machineId: input.checkout.workspace.machineId, machineAvailability: 'current' },
             ));
             return result ?? unavailable('design_evidence_unavailable', 'The selected checkout did not return Design evidence.');
-        }, { surfaces: ['ui'] }),
+        }, { surfaces: ['ui'], returnsContent: 'files' }),
     [DESIGN_ACTION_IDS.extract]: {
         title: 'Extract Design evidence', execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
-        cli: { path: ['design', 'sources', 'extract'] }, dangerLevel: 'safe', readOnly: true,
+        cli: { path: ['design', 'sources', 'extract'] }, dangerLevel: 'safe', readOnly: true, returnsContent: 'files',
         sessionTarget: { field: 'sessionId', cardinality: 'one' },
         hostAccess: [checkoutAccessId, designSessionImageAccess.id],
         inputSchema: z.toJSONSchema(extractInput, { target: 'draft-07', io: 'input' }) as PluginActionDeclaration['inputSchema'],
@@ -229,7 +229,7 @@ export const designSourceActions = {
     [DESIGN_ACTION_IDS.blend]: {
         title: 'Propose a Design blend', execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
-        cli: { path: ['design', 'system', 'blend'] }, dangerLevel: 'safe', readOnly: true,
+        cli: { path: ['design', 'system', 'blend'] }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
         inputSchema: z.toJSONSchema(blendInput, { target: 'draft-07', io: 'input' }) as PluginActionDeclaration['inputSchema'],
         run(value: JsonValue) {
             const parsed = blendInput.safeParse(value);

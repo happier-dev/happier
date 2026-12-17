@@ -3958,6 +3958,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             detail: {
                 whatItCanDo: 'できること',
                 whatItCanDoDescription: 'このトークンがあなたの代わりに実行できるアクションです。それ以外はすべて拒否されます。',
+                readOnlyActions: '読み取り専用のアクション',
                 everyAction: '外部 API と SDK で有効なすべてのアクション',
                 wholeGroup: 'グループ全体',
                 where: '対象',

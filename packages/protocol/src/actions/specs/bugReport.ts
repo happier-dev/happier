@@ -116,7 +116,7 @@ function createBugReportActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'bugreport.collectDiagnostics', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'bugreport.collectDiagnostics', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Collect bug report diagnostics',
     description: 'Collect bounded, redacted daemon diagnostics for a bug report.',
     safety: 'safe',
@@ -129,7 +129,7 @@ function createBugReportActionSpecs() {
     inputHints: DAEMON_ADMIN_INPUT_HINTS,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'bugreport.getLogTail', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'bugreport.getLogTail', returnsContent: 'files', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Read bug report log tail',
     description: 'Read a bounded daemon log tail from diagnostics-approved candidate paths.',
     safety: 'safe',
@@ -142,7 +142,7 @@ function createBugReportActionSpecs() {
     inputHints: DAEMON_ADMIN_INPUT_HINTS,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'bugreport.uploadArtifact', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    id: 'bugreport.uploadArtifact', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     title: 'Upload bug report artifact',
     description: 'Return daemon-side bug report artifact upload availability without exposing secret material.',
     safety: 'safe',

@@ -1,11 +1,11 @@
 import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
-import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, setActionApprovalOverride,
+import { readActionSettingsEnablementV1, normalizeActionsSettingsV1, setActionApprovalOverride,
   normalizeActionSettingsActionId, isActionSettingsOptInPlacement, readScopedActionApprovalPreference,
   setScopedActionApprovalPreference, removeScopedActionApprovalPreference, actionPolicyAudienceContextV1, type ActionPolicyAudienceV1, type ActionApprovalScopeV1,
   type ActionsSettingsV1, type ActionSettingsActionId, type ActionSettingsOverride, type ActionSurfaceKey } from './actionSettings.js';
 import type { ActionUiPlacement } from './actionUiPlacements.js';
-import { applyApprovalProfileOverlayV1, type ApprovalProfileV1 } from './approvalProfiles.js';
+import { applyApprovalProfileActionRowsV1, type ApprovalProfileV1 } from './approvalProfiles.js';
 import type { ActionAudiencePolicyMode, ActionAudiencePolicyResult, ActionPolicySetInput, ActionPolicySetResult } from './actionPolicyActionFamily.js';
 
 /** One audience preference; global enablement and every neighbouring preference remain intact. */
@@ -52,7 +52,7 @@ function setActionPlacementEnabled(settings: ActionsSettingsV1, actionId: Action
  */
 export function setApprovalProfileActionPolicyV1(account: ActionsSettingsV1, profile: ApprovalProfileV1,
   actionId: ActionSettingsActionId, audience: ActionSurfaceKey, mode: ActionAudiencePolicyMode): ApprovalProfileV1 {
-  const next = setActionAudiencePolicy(applyApprovalProfileOverlayV1(normalizeActionsSettingsV1(account), profile),
+  const next = setActionAudiencePolicy(applyApprovalProfileActionRowsV1(normalizeActionsSettingsV1(account), profile),
     actionId, audience, mode);
   const row = next.actions[actionId];
   const waived = next.approvalWaivedSurfaces?.[actionId];
@@ -171,21 +171,20 @@ export function readActionAudiencePolicy(settings: ActionsSettingsV1, actionId: 
   scope?: ActionApprovalScopeV1): ActionAudiencePolicyResult {
   const admittedId = normalizeActionSettingsActionId(actionId);
   if (!admittedId || admittedId !== actionId) throw new Error('invalid_action_id');
-  const normalized = normalizeActionsSettingsV1(settings);
+  const normalized = settings.profileActionDefaults ? settings : normalizeActionsSettingsV1(settings);
   const row = normalized.actions[actionId];
+  const enablement = readActionSettingsEnablementV1(admittedId, normalized, actionPolicyAudienceContextV1(audience));
   if (audience === 'foreign_session_html') {
     if (scope) throw new Error('invalid_policy_scope');
     return { actionId, audience, mode: normalized.callerSurfacePolicies?.foreign_session_html?.[actionId] ?? 'default',
-      actionEnabled: row?.enabled !== false,
-      enabled: isActionEnabledByActionsSettings(admittedId, normalized, actionPolicyAudienceContextV1(audience)) };
+      ...enablement };
   }
   const scoped = scope ? readScopedActionApprovalPreference(normalized, actionId, scope) : undefined;
-  const mode: ActionAudiencePolicyMode = scope
+  const mode: ActionAudiencePolicyMode = !enablement.actionEnabled && normalized.profileActionDefaults ? 'off' : scope
     ? scoped?.approvalRequiredSurfaces.includes(audience) ? 'ask_first'
       : scoped?.approvalWaivedSurfaces.includes(audience) ? 'allowed' : 'default'
     : row?.disabledSurfaces.includes(audience) ? 'off'
     : row?.approvalRequiredSurfaces.includes(audience) ? 'ask_first'
     : normalized.approvalWaivedSurfaces?.[actionId]?.includes(audience) ? 'allowed' : 'default';
-  return { actionId, audience, ...(scope ? { scope } : {}), mode, actionEnabled: row?.enabled !== false,
-    enabled: isActionEnabledByActionsSettings(admittedId, normalized, { surface: audience }) };
+  return { actionId, audience, ...(scope ? { scope } : {}), mode, ...enablement };
 }

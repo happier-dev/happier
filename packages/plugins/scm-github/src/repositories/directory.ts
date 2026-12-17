@@ -24,7 +24,7 @@ export const GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1 = {
     title: 'List GitHub repositories',
     description: 'Lists or searches repositories accessible to the selected GitHub account, including each default branch.',
     surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const,
-    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const,
+    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     execution: GITHUB_ACCOUNT_EXECUTION,
     inputSchema: GithubRepositoryDirectoryInputV1Schema.jsonSchema,
     resultSchema: GithubRepositoryDirectoryResultV1Schema.jsonSchema,

@@ -5,7 +5,7 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema } from '../../workflows/workflowDefinitionRefV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
-import { computeActionInputApprovalDigestV1 } from '../../actions/decisionAuthority.js';
+import { computeActionInputApprovalDigestV1 } from '../../actions/actionInputApprovalDigestV1.js';
 import type { ReviewedActionChildHttpProofV1 } from '../../actions/externalActionApi.js';
 
 export const PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1 = 'project_setup_trust' as const;

@@ -5,8 +5,10 @@ import {
 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import type { ActionPolicySetInput } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1,
+  type ReadOnlyActionDefinitionV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
 import {
-  applyApprovalProfileOverlayV1,
+  resolveProfiledActionsSettingsV1,
   type ApprovalProfileActionRowV1,
   type ApprovalProfileSessionAttentionActionIdV1,
   type ApprovalProfileSessionAttentionBoundsV1,
@@ -80,17 +82,19 @@ export function useActionSettingsForTarget(
   const raw = useSetting('actionsSettingsV1');
   const account = React.useMemo(() => normalizeActionsSettingsV1(raw), [raw]);
   const profileId = target.kind === 'profile' ? target.id : null;
-  const { profiles, profileRows, selectionRow: profileRow, machineApprovalProfiles, ready, unavailable, requestCatalog } = useApprovalProfiles(
+  const { profiles, profileRows, selection, selectionRow: profileRow, machineApprovalProfiles, ready, unavailable, requestCatalog } = useApprovalProfiles(
     profileId, undefined, { demand: target.kind === 'profile' || options?.demandProfiles === true },
   );
-  const profile = profileRow?.profile ?? null;
+  const profile = selection?.profile ?? profileRow?.profile ?? null;
   const profileAccess = profileRow?.access ?? null;
   const profileCapabilities = React.useMemo(() => readApprovalProfileCapabilities(profileAccess), [profileAccess]);
   const settings = React.useMemo(
-    () => (profile ? applyApprovalProfileOverlayV1(account, profile) : account),
-    [account, profile],
+    () => resolveProfiledActionsSettingsV1(account, profileId, profileId && profile
+      ? { boundProfile: { profile, resolution: { status: 'available', requestedId: profileId } } }
+      : undefined).settings,
+    [account, profile, profileId],
   );
-  const profileStatus = target.kind !== 'profile' || profileRow !== null ? 'ready'
+  const profileStatus = target.kind !== 'profile' || profile !== null ? 'ready'
     : unavailable ? 'unavailable' : ready ? 'missing' : 'loading';
   return React.useMemo(
     () => ({ account, profile, profileRow, profileCapabilities, profiles, profileRows, machineApprovalProfiles, settings,
@@ -109,6 +113,16 @@ export function approvalProfileSetsAction(
     profile?.actions?.[actionId] !== undefined ||
     profile?.approvalWaivedSurfaces?.[actionId] !== undefined
   );
+}
+
+export function approvalProfileControlsAction(
+  profile: ApprovalProfileV1 | null | undefined,
+  actionDefault: ApprovalProfileActionDefaultV1 | undefined,
+  actionId: string,
+  definition?: ReadOnlyActionDefinitionV1,
+): boolean {
+  return approvalProfileSetsAction(profile, actionId)
+    || (actionDefault !== undefined && !isActionAllowedByProfileDefaultV1(actionDefault, actionId, definition));
 }
 
 /**

@@ -119,7 +119,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'errorCode' }],
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.list', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'discussion.list', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'List Discussions',
     description: 'List the human discussions in the captured Home, newest activity first. Titles are opened locally; unread and mention counts are the caller’s own private facts.',
     safety: 'safe',
@@ -145,7 +145,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_LIST_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.get', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'discussion.get', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'Read one Discussion',
     description: 'Read one human discussion’s opened title, activity, capabilities and the caller’s private unread facts. It returns no message bodies.',
     safety: 'safe',
@@ -169,7 +169,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.read', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'discussion.read', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'Read discussion messages',
     description: 'Read one committed message or a bounded history page, opened locally. Local IDs select only the caller’s authored messages. Reading never advances the caller’s private read cursor.',
     safety: 'safe',
@@ -198,7 +198,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_READ_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.attachment.read', executionPlacement: 'account', approval: { result: 'required' },
+    id: 'discussion.attachment.read', returnsContent: 'files', executionPlacement: 'account', approval: { result: 'required' },
     title: 'Read a Discussion attachment',
     description: 'Open one file from its committed Discussion message under current access. The executing client verifies the bytes with the Discussion key. Reading never advances a private read cursor.',
     safety: 'safe',
@@ -419,7 +419,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'reply'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.participants.list', executionPlacement: 'account', approval: { result: 'required' },
+    id: 'discussion.participants.list', returnsContent: 'none', executionPlacement: 'account', approval: { result: 'required' },
     title: 'List discussion participants',
     description: 'Inspect the authorized Discussion roster through its current grants. Membership and private Follow choices remain separate.',
     safety: 'safe', sideEffectClass: 'read', placements: [],
@@ -432,7 +432,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'participants', 'list'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.candidates.list', executionPlacement: 'account', approval: { result: 'required' },
+    id: 'discussion.candidates.list', returnsContent: 'none', executionPlacement: 'account', approval: { result: 'required' },
     title: 'Find discussion participants',
     description: 'Search eligible people or page accessible Sessions on this Home. Models project only supplied ordinary authoring selections; this read never probes, starts or invites a participant.',
     safety: 'safe', sideEffectClass: 'read', placements: [],

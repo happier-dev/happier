@@ -77,7 +77,7 @@ function createProjectContextActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, approval: { result: 'required' },
+    id: PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, returnsContent: 'none', approval: { result: 'required' },
     title: 'Read Project Session defaults',
     description: 'Read the selected Project private defaults, its admitted linked Source defaults and the effective Team or Home context.',
     sideEffectClass: 'read', safety: 'safe', executionPlacement: 'account', placements: [],
@@ -96,7 +96,7 @@ function createProjectContextActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'paths.list_recent', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'paths.list_recent', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List recent paths',
     sideEffectClass: 'read',
     description: 'List recent workspace directory handles (optionally filtered to a machine).',

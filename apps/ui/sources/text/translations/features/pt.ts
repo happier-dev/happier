@@ -3994,6 +3994,7 @@ const apiTokenSettingsTranslations = { pt: translated({
             detail: {
                 whatItCanDo: 'O que ele pode fazer',
                 whatItCanDoDescription: 'Ações que este token pode executar por você. Todo o resto é recusado.',
+                readOnlyActions: 'Ações somente leitura',
                 everyAction: 'Todas as ações habilitadas para API externa e SDK',
                 wholeGroup: 'Grupo inteiro',
                 where: 'Onde',

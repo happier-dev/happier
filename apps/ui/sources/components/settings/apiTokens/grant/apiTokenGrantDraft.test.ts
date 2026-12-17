@@ -14,6 +14,17 @@ import {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('replaces Read-only membership only when the person picks a different Action scope', () => {
+    const readOnly = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: 'builtin:read_only' as const } };
+    expect(isApiTokenGrantDraftSendable(readOnly)).toBe(true);
+    expect(setApiTokenGrantAllActions(readOnly, true)).toEqual(API_TOKEN_FULL_GRANT_V1);
+    const limited = setApiTokenGrantAllActions(readOnly, false);
+    expect(resolveApiTokenGrantDraftIssues(limited)).toEqual(['actions_required']);
+    expect(isApiTokenGrantDraftSendable({
+        ...limited, actions: { families: [], ids: ['session.list'] },
+    })).toBe(true);
+});
+
 describe('Environment-only grants', () => {
     it('keeps their Environment operand in validation and edit identity', () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1,

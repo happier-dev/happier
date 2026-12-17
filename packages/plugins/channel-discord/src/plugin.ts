@@ -319,7 +319,7 @@ function createDiscordPlugin() {
       description: 'Resolves a Discord channel to immutable source facts for a Workflow Event.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
       dangerLevel: 'safe',
-      readOnly: true,
+      readOnly: true, returnsContent: 'none' as const,
       inputSchema: DISCORD_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
       inputHints: DISCORD_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS,
       resultSchema: DISCORD_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,

@@ -295,6 +295,7 @@ function serializeActionSpecMetadata(
     ...(typeof spec.approvalScope === 'string' ? { approvalScope: spec.approvalScope } : {}),
     ...(spec.execution ? { execution: spec.execution } : {}),
     ...(spec.sideEffectClass ? { sideEffectClass: spec.sideEffectClass } : {}),
+    ...(spec.returnsContent === undefined ? {} : { returnsContent: spec.returnsContent }),
     automation: projectActionAutomationChoices(spec, { subjectKinds: projectActionSubjectKinds(spec),
       primarySubject: projectNativeActionPrimarySubject(spec) }),
     ...(spec.operation ? { operation: spec.operation } : {}),
@@ -468,6 +469,7 @@ function projectActionDefinitionSummaryMetadata(definition: ActionDefinitionSumm
       ? {}
       : { execution: projectActionDiscoveryExecution(definition.execution) }),
     ...(definition.sideEffectClass === undefined ? {} : { sideEffectClass: definition.sideEffectClass }),
+    ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.automation === undefined ? {} : { automation: definition.automation }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
   };

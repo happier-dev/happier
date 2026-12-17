@@ -80,7 +80,7 @@ export const plugin = definePlugin({
   actions: {
     'vault/open': {
       title: 'Open Happier Backup Vault', execution: { target: 'daemon' },
-      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, inputSchema,
+      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none' as const, inputSchema,
       resultSchema: BackupDestinationOpenV1ProtocolSchema,
       run: ({ config, ownershipPrefix }) => {
         const prepared = prepareS3Destination(config, undefined, ownershipPrefix);
@@ -90,7 +90,7 @@ export const plugin = definePlugin({
     },
     'local/open': {
       title: 'Open local backup destination', execution: { target: 'daemon' },
-      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none' as const,
       inputSchema: defineProtocolObject({ config: LocalDestinationConfigSchema,
         ownershipPrefix: defineProtocolString().optional(),
         credentialRoles: LocalDestinationRolesSchema.optional() }, { policy: 'closed' }),
@@ -99,7 +99,7 @@ export const plugin = definePlugin({
     },
     [sftpOpenLocalId]: {
       title: 'Open SFTP backup destination', execution: { target: 'daemon' },
-      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none' as const,
       inputSchema: defineProtocolObject({ config: SftpDestinationConfigSchema,
         ownershipPrefix: defineProtocolString().optional(),
         credentialRoles: SftpDestinationRolesSchema.optional() }, { policy: 'closed' }),
@@ -108,7 +108,7 @@ export const plugin = definePlugin({
     },
     's3/open': {
       title: 'Open S3 backup destination', execution: { target: 'daemon' },
-      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, inputSchema,
+      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none' as const, inputSchema,
       resultSchema: BackupDestinationOpenV1ProtocolSchema,
       run: ({ config, credentialRoles, ownershipPrefix }) => {
         const prepared = prepareS3Destination(config, credentialRoles, ownershipPrefix);

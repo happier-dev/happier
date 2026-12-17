@@ -16,7 +16,7 @@ import { listSites, listSitesInput, readHistoryPlacement, readSite, removeSite, 
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
-export const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true };
+export const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const };
 export const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
 export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;

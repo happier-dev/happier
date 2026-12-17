@@ -215,8 +215,10 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
     const environmentIds = props.value.targets?.environments ?? [];
     const environment = useApiTokenGrantEnvironmentName(environmentIds.length === 1 ? environmentIds[0]! : null);
     const issues = resolveApiTokenGrantDraftIssues(props.value);
-    const { actions, targets, models } = props.value;
-    const actionsSummary = actions === null
+    const { actions, approvalProfile, targets, models } = props.value;
+    const actionsSummary = approvalProfile
+        ? t('settingsApiTokens.detail.readOnlyActions')
+        : actions === null
         ? t('settingsApiTokens.grant.actions.all')
         : issues.includes('actions_required')
             ? t('settingsApiTokens.grant.actions.none')
@@ -504,7 +506,8 @@ function ScopeChoice(props: Readonly<{
     allTitle: string;
     onlyTitle: string;
     onlySubtitle: string | null;
-    all: boolean;
+    all: boolean | null;
+    currentTitle?: string;
     disabled?: boolean;
     onChange: (all: boolean) => void;
 }>) {
@@ -512,13 +515,17 @@ function ScopeChoice(props: Readonly<{
     const selectedMark = <Icon name="check" size={16} color={theme.colors.text.primary} />;
     return (
         <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={props.onlyTitle}>
+            {props.currentTitle ? (
+                <Item title={props.currentTitle} accessibilityRole="radio" webRole="radio" selected
+                    rightElement={selectedMark} showChevron={false} mode="info" />
+            ) : null}
             <Item
                 testID={`${props.testIDPrefix}-all`}
                 title={props.allTitle}
                 accessibilityRole="radio"
                 webRole="radio"
-                selected={props.all}
-                rightElement={props.all ? selectedMark : undefined}
+                selected={props.all === true}
+                rightElement={props.all === true ? selectedMark : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onChange(true)}
                 showChevron={false}
@@ -529,8 +536,8 @@ function ScopeChoice(props: Readonly<{
                 subtitle={props.onlySubtitle ?? undefined}
                 accessibilityRole="radio"
                 webRole="radio"
-                selected={!props.all}
-                rightElement={!props.all ? selectedMark : undefined}
+                selected={props.all === false}
+                rightElement={props.all === false ? selectedMark : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onChange(false)}
                 showChevron={false}
@@ -554,7 +561,8 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
                 allTitle={t('settingsApiTokens.grant.actions.all')}
                 onlyTitle={t('settingsApiTokens.grant.onlyThese')}
                 onlySubtitle={null}
-                all={actions === null}
+                all={props.value.approvalProfile ? null : actions === null}
+                currentTitle={props.value.approvalProfile ? t('settingsApiTokens.detail.readOnlyActions') : undefined}
                 disabled={props.disabled}
                 onChange={(all) => onChange(setApiTokenGrantAllActions(value, all))}
             />

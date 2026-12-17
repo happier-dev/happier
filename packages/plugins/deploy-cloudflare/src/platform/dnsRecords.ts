@@ -72,7 +72,7 @@ function action(write: boolean) {
     description: write ? 'Create the reviewed records in the selected Cloudflare zone.'
       : 'Compare DNS records in the selected Cloudflare zone with the reviewed domain requirements.',
     dangerLevel: write ? 'writesRemote' as const : 'safe' as const, readOnly: !write,
-    ...(write ? { confirmation: { title: 'Create these Cloudflare DNS records?' } } : {}),
+    ...(write ? { confirmation: { title: 'Create these Cloudflare DNS records?' } } : { returnsContent: 'none' as const }),
     inputSchema: inputSchema.jsonSchema, resultSchema: resultSchema.jsonSchema,
     run(raw: JsonValue, context: PluginAccountActionContext) {
       return records(raw as unknown as DeploymentDomainDnsRecordInputV1, context, write);

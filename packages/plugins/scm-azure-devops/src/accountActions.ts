@@ -68,6 +68,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
     },
     [AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource]: {
       readOnly: true,
+      returnsContent: 'none',
       title: 'Resolve an Azure DevOps pull request link',
       description: 'Resolves an Azure DevOps pull request URL through its configured deployment.',
       surfaces: sources.operations.resolveResource.declaration.surfaces,

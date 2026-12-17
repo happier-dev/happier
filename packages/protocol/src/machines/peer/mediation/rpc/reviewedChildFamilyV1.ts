@@ -4,7 +4,7 @@ import type {
   ExternalActionExecutionAuthorizationV1,
   ReviewedActionChildHttpProofV1,
 } from '../../../../actions/externalActionApi.js';
-import { computeActionInputApprovalDigestV1 } from '../../../../actions/decisionAuthority.js';
+import { computeActionInputApprovalDigestV1 } from '../../../../actions/actionInputApprovalDigestV1.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
 import { MachineVitalsGetInputV1Schema } from '../../../vitals/machineVitalsRpcV1.js';
 import { readProjectSetupSetChildRpcEffectV1 } from '../../../../actions/projectActionIdsV1.js';

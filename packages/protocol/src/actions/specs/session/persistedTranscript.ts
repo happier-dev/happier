@@ -216,7 +216,7 @@ function createPersistedTranscriptActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'transcript.page', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'transcript.page', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Page session transcript',
     description: 'Read a bounded older transcript page using cursor-backed storage.',
     safety: 'safe',
@@ -245,7 +245,7 @@ function createPersistedTranscriptActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'transcript.readAfter', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'transcript.readAfter', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Read session transcript after cursor',
     description: 'Read bounded transcript deltas after a cursor.',
     safety: 'safe',
@@ -274,7 +274,7 @@ function createPersistedTranscriptActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'transcript.follow', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'transcript.follow', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     title: 'Follow session transcript',
     description: 'Create or refresh a retained bounded transcript follow lease.',
     safety: 'safe',
@@ -361,7 +361,7 @@ function createPersistedTranscriptActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'transcript.search', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'transcript.search', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Search session transcript',
     description: 'Search transcript rows through bounded forward cursor reads.',
     safety: 'safe',

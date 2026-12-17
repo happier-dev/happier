@@ -117,7 +117,7 @@ export const cursorCloudEnvironmentActions = {
   [localId]: {
     title: 'List Cursor Cloud environments',
     surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
-    readOnly: true,
+    readOnly: true, returnsContent: 'none',
     dangerLevel: 'safe',
     hostAccess: ['cursor-cloud-session-network', purpose],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose }],

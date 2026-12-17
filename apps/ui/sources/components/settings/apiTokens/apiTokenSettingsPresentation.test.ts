@@ -10,6 +10,14 @@ import {
 
 const NOW = Date.parse('2026-08-22T12:00:00.000Z');
 
+it('reports a Read-only token together with its separate approval power', () => {
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: true, approvalProfile: { profileId: 'builtin:read_only' as const } };
+    expect(buildApiTokenAccessSummaryParts({
+        token: { grant, expiresAt: null, hasEncryptionAccess: false }, nowMs: NOW,
+        names: { actionName: () => null, familyName: () => null, automationName: () => null, modelName: () => null },
+    })).toEqual([{ kind: 'readOnlyActions' }, { kind: 'approve' }, { kind: 'expiry', state: 'never', at: null }]);
+});
+
 describe('API-token Settings presentation', () => {
     it('distinguishes first loading from preserving refresh and list errors', () => {
         expect(resolveApiTokenListPresentation({ phase: 'loading', tokens: [], isRefreshing: false }))

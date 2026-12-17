@@ -75,8 +75,9 @@ function toggle<T>(list: readonly T[], item: T, key: (value: T) => string = Stri
 }
 
 export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
-    if (all === (grant.actions === null)) return grant;
-    return { ...grant, actions: all ? null : { families: [], ids: [] } };
+    const { approvalProfile, ...other } = grant;
+    if (!approvalProfile && all === (grant.actions === null)) return grant;
+    return { ...other, actions: all ? null : { families: [], ids: [] } };
 }
 
 export function setApiTokenGrantAllTargets(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {

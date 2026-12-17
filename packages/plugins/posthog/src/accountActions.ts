@@ -24,7 +24,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     [POSTHOG_ACTION_IDS.listSavedInsights]: {
         execution: ACCOUNT_EXECUTION,
         title: 'List saved PostHog trends',
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         surfaces: ['ui', 'plugin'],
         personOnly: true,
         placementBindings: [],
@@ -37,7 +37,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     [POSTHOG_ACTION_IDS.readSavedInsight]: {
         execution: ACCOUNT_EXECUTION,
         title: 'Read a saved PostHog trend',
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         surfaces: ['ui', 'plugin'],
         personOnly: true,
         placementBindings: [],

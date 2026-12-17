@@ -32,7 +32,7 @@ export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEven
 export const databaseFindingEventSetupAction = {
     title: 'Observe database findings', execution: { target: 'daemon' as const },
     scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
-    dangerLevel: 'safe' as const, readOnly: true,
+    dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: DatabaseFindingEventSourceV1Schema,
     resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
         DatabaseFindingEventSourceV1Schema.jsonSchema),

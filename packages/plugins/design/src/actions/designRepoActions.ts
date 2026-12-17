@@ -57,7 +57,7 @@ function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
 }
 
 export const designRepoActions = {
-    [DESIGN_ACTION_IDS.repoRead]: daemonAction('Read Design from checkout', 'read', readInput,
+    [DESIGN_ACTION_IDS.repoRead]: { ...daemonAction('Read Design from checkout', 'read', readInput,
         z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema]),
         async ({ ref, assetChunk, ...options }, context) => {
             const checkout = await admitDesignRepoCheckout(context, ref, 'read');
@@ -70,7 +70,7 @@ export const designRepoActions = {
                 ...base,
                 ...(media ? { media: encodeDesignRepoActionMediaForEnvelope(base, { assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
             };
-        }),
+        }), returnsContent: 'files' },
     [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput, DesignRepoSaveResultSchema,
         async (value, context) => {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
@@ -100,6 +100,7 @@ export const designRepoActions = {
             const { media, ...work } = input;
             return copyDesignWorkToRepo(checkout, { ...work, ...(media ? { media: decodeMedia(media) } : {}) });
         }),
-    [DESIGN_ACTION_IDS.repoList]: daemonAction('List Designs in checkout', 'read', DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
+    [DESIGN_ACTION_IDS.repoList]: { ...daemonAction('List Designs in checkout', 'read', DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
         async (address, context) => ({ works: await listDesignRepoWorks(await admitDesignRepoCheckout(context, address, 'read'), address) })),
+        returnsContent: 'none' },
 };

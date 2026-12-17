@@ -37,7 +37,7 @@ export const GITHUB_PROJECT_READINESS_ACTIONS_V1 = {
     title: 'Read GitHub Project readiness sources',
     description: 'Reads CI workflow presence and configured security-alert coverage for this exact Project repository.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
-    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const,
+    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     execution: GITHUB_ACCOUNT_EXECUTION,
     inputSchema: inputSchema.jsonSchema, resultSchema: resultSchema.jsonSchema,
     hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],

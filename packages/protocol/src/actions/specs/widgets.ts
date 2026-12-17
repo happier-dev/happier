@@ -328,6 +328,7 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
     // Companion keeps only this viewer's placement; shared-content writers retain the danger default.
     ...(id === 'widgets.item.add' ? { safetyForInput: (input: unknown) =>
       readWidgetActionSurfaceV1(input)?.owner.kind === 'companion' ? 'safe' as const : 'danger' as const } : {}),
+    returnsContent: 'none',
     sideEffectClass: read || refresh ? 'read' : 'write',
     executionPlacement: refresh || select ? 'client' : 'account',
     executionPlacements: refresh || select ? ['client'] : ['account', 'client'],
@@ -380,6 +381,7 @@ export const WIDGET_DEFINITION_ACTION_SPECS_V1: readonly (PreNormalizedActionSpe
           ? 'Delete the Account widget definition while retaining its placements for repair or removal.'
           : 'Read or author a reusable Account widget through the existing mode-aware Artifact owner.',
     safety: id === 'widgets.definition.update' || id === 'widgets.definition.delete' || id === 'widgets.definition.saveFromSession' ? 'danger' : 'safe',
+    returnsContent: 'none',
     sideEffectClass: read ? 'read' : 'write', executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
@@ -423,6 +425,7 @@ export const WIDGET_LAYOUT_FRAGMENT_ACTION_SPECS_V1: readonly (PreNormalizedActi
   return {
     id, approvalPolicy: { uiConfirmation: id === 'widgets.fragment.delete' ? 'policy' : 'direct' }, approval: { result: 'required' }, title: WIDGET_LAYOUT_FRAGMENT_ACTION_COPY[id][0], description: 'Read or author an Account saved group through its mode-aware Artifact owner. Adding it makes independent copies.',
     safety: id.endsWith('.update') || id.endsWith('.delete') ? 'danger' : 'safe',
+    returnsContent: 'none',
     sideEffectClass: read ? 'read' : 'write', executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },

@@ -464,6 +464,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
     options: {
         settings?: boolean;
+        returnsContent?: DesignAccountAction['returnsContent'];
         personOnly?: boolean;
         surfaces?: DesignAccountAction['surfaces'];
         confirmUnlock?: boolean;
@@ -476,6 +477,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
     return {
         title, execution: accountExecution, scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
+        ...(!write ? { returnsContent: options.returnsContent ?? 'none' } : {}),
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
         surfaces,
         ...(write ? { confirmation: options.confirmation ?? {
@@ -627,7 +629,7 @@ export const designActions = {
             const { artifact } = basis;
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
                 breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])] };
-        }, { settings: true }),
+        }, { settings: true, returnsContent: 'files' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
     [ids.update]: action(ids.update, 'Update Design work', z.strictObject({
@@ -781,7 +783,7 @@ export const designActions = {
     [ids.layers]: action(ids.layers, 'Read frame layers', z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
         return { ...readSourceBasis(basis), frame: frameOf(basis.work, input.frameId) };
-    }),
+    }, { returnsContent: 'files' }),
     [ids.find]: action(ids.find, 'Find frame layers', z.strictObject({
         ...frameAddress, selector: z.string().min(1),
     }), false, async (input, context) => {
@@ -836,12 +838,12 @@ export const designActions = {
         const frame = frameOf(basis.work, input.frameId);
         return { ...readSourceBasis(basis), frameRevision: frame.frameRevision,
             layers: input.layerIds.flatMap(id => frame.layerTree.nodes[id] ? [{ id, layer: frame.layerTree.nodes[id]! }] : []) };
-    }),
+    }, { returnsContent: 'files' }),
     [ids.tokens]: action(ids.tokens, 'Read Design tokens', z.strictObject({ ref }), false, async (input, context) => {
         const source = await openDesignExportSource(context, input.ref);
         const modes = source.kind === 'system' ? source.system.tokenModes : source.tokenModes;
         return { modes, css: projectDesignTokensCss(modes) };
-    }),
+    }, { returnsContent: 'files' }),
     [ids.setTokens]: action(ids.setTokens, 'Set Design tokens', z.strictObject({
         ...mutation, modeId: designId, tokens: DesignTokensV1Schema,
     }), true, async (input, context) => {
@@ -878,7 +880,7 @@ export const designActions = {
         }
         const { format, code } = await readDesignFrameCode(input, context);
         return { format, code };
-    }, { settings: true }),
+    }, { settings: true, returnsContent: 'files' }),
     [ids.settings]: action(ids.settings, 'Read Design preferences', z.strictObject({}), false,
         async (_, context) => ({ preferences: await readDesignSettings(context) }), { settings: true }),
     [ids.updateSettings]: action(ids.updateSettings, 'Save Design preferences', z.strictObject({

@@ -4,7 +4,7 @@ import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_I
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../../../actions/actionIdsPetsV1.js';
 import { PET_DAEMON_RPC_METHODS } from '../../../../pets/daemonRpc.js';
-import { isApprovalWithdrawalDecisionV1 } from '../../../../actions/decisionAuthority.js';
+import { isApprovalWithdrawalDecisionV1 } from '../../../../actions/presentUserApprovalAuthority.js';
 import { isProjectWorkspaceSyncPreparationActionV1, PROJECT_SETUP_SET_ACTION_ID_V1, readProjectSetupSetChildRpcEffectV1 } from '../../../../actions/projectActionIdsV1.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/methodsV1.js';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1,

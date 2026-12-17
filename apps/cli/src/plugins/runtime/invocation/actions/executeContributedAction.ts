@@ -270,8 +270,11 @@ export function checkContributedActionSettingsAvailability(params: Readonly<{
 }>): Extract<PluginActionExecutorResult, { ok: false }> | null {
   const pluginId = params.action.pluginId;
   const settingsId = pluginId ? resolveContributedActionSettingsId(pluginId, params.action.definition.id) : null;
+  const { safety, sideEffectClass, returnsContent } = params.action.definition;
   if (settingsId !== null && !isActionEnabledByActionsSettings(settingsId,
-    params.actionsSettings ?? createActionSettingsProvider().getActionsSettings(), { surface: params.surface })) {
+    params.actionsSettings ?? createActionSettingsProvider().getActionsSettings(), {
+      surface: params.surface, actionDefinition: { id: settingsId, safety, sideEffectClass, returnsContent },
+    })) {
     return actionHandlerNotStartedFailure('plugin_action_unavailable', 'Plugin action is disabled by Action settings');
   }
   return null;

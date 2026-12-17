@@ -19,7 +19,7 @@ export type WorkflowEventsListOutputV1 = z.output<typeof WorkflowEventsListOutpu
 
 function createWorkflowEventCatalogActionSpecsV1() {
   return [{
-  id: 'workflow.events.list', approval: {result: 'none'},
+  id: 'workflow.events.list', returnsContent: 'none', approval: {result: 'none'},
   title: 'List eligible workflow events',
   description: 'List eligible trigger events from the selected Machine\'s current Event declarations. Returns event ids, titles, supported observation transports and source setup Actions. Use these declarations to discover Event trigger types; runWhen values are workflow block outcome conditions. This catalog does not configure, list or admit source instances.',
   safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation',

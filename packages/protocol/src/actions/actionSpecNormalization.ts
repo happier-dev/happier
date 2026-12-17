@@ -14,6 +14,7 @@ import {
   MCP_APP_RESOURCE_READ_ACTION_ID_V1,
   MCP_APP_TOOL_CALL_ACTION_ID_V1,
   SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
+  actionFamilyReturnsFileContentV1,
   isRuntimeActionIdV1,
   type ActionId,
 } from './actionIds.js';
@@ -247,6 +248,7 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
     });
   return {
     ...spec,
+    ...(actionFamilyReturnsFileContentV1(spec.id) ? { returnsContent: 'files' as const } : {}),
     ...(isPluginProvenanceOnly ? {
       description: [spec.description,
         'Requires a mounted plugin caller. Use the host-mounted import; standalone CLI invocation and an explicit Machine do not supply plugin provenance.',

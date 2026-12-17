@@ -41,6 +41,7 @@ type ActionToolEntry = Readonly<{
   contextualDefaults?: import('@happier-dev/protocol').ActionContextualDefaults;
   outputSchema?: unknown;
   safety?: 'safe' | 'danger';
+  actionDefinition?: ProjectedPluginToolCatalogEntry['actionDefinition'];
   inputHints?: unknown;
   examples?: unknown;
   promptSnippet?: string;
@@ -158,6 +159,7 @@ function toPluginToolEntry(tool: ProjectedPluginToolCatalogEntry): ActionToolEnt
     ...(tool.contextualDefaults ? { contextualDefaults: tool.contextualDefaults } : {}),
     ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
     safety: tool.safety,
+    ...(tool.actionDefinition === undefined ? {} : { actionDefinition: tool.actionDefinition }),
     ...(tool.inputHints === undefined ? {} : { inputHints: tool.inputHints }),
     ...(tool.examples === undefined ? {} : { examples: tool.examples }),
     ...(tool.promptSnippet === undefined ? {} : { promptSnippet: tool.promptSnippet }),
@@ -319,6 +321,7 @@ function resolvePluginActionSettings(
   settings: ActionsSettingsV1 | null | undefined,
   toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'],
   precomputedSettingsActionId?: QualifiedPluginActionSettingsId | null,
+  actionDefinition?: ProjectedPluginToolCatalogEntry['actionDefinition'],
 ): Readonly<{
   enabled: boolean;
   settingsState: ActionToolCatalogAvailability['settingsState'];
@@ -334,7 +337,7 @@ function resolvePluginActionSettings(
   }
   const enabled = settingsActionId !== null && (
     !settings
-    || isActionEnabledByActionsSettings(settingsActionId, settings, { surface })
+    || isActionEnabledByActionsSettings(settingsActionId, settings, { surface, actionDefinition })
   );
   return {
     enabled,
@@ -358,6 +361,7 @@ export function resolveDiscoveredPluginActionAvailability(params: Readonly<{
   actionsSettings?: ActionsSettingsV1 | null;
   provenance?: ResolvedContributionProvenance;
   toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'];
+  actionDefinition?: ProjectedPluginToolCatalogEntry['actionDefinition'];
   precomputedAvailableSurfaces?: readonly (keyof ActionSurfaces)[];
   precomputedSettingsActionId?: QualifiedPluginActionSettingsId | null;
 }>): ActionToolCatalogAvailability {
@@ -373,6 +377,7 @@ export function resolveDiscoveredPluginActionAvailability(params: Readonly<{
     params.actionsSettings,
     params.toolExposure,
     params.precomputedSettingsActionId,
+    params.actionDefinition,
   );
   return {
     available: settings.enabled,
@@ -420,6 +425,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
         actionId, surface, actionsSettings: params.actionsSettings,
         surfaces: { ...projectedTool.surfaces, ui: false, voice: false, rpc: false, api: false, plugin: false },
         toolExposure: projectedTool.toolExposure,
+        actionDefinition: projectedTool.actionDefinition,
       });
     }
   } else {
@@ -435,6 +441,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
           actionsSettings: params.actionsSettings,
           surfaces: meta.surfaces,
           toolExposure: match.toolExposure,
+          actionDefinition: match.actionDefinition,
           precomputedAvailableSurfaces: meta.availableSurfaces,
           precomputedSettingsActionId: meta.settingsActionId,
         });
@@ -488,6 +495,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
     actionId, surface, actionsSettings: params.actionsSettings,
     surfaces: pluginAction.definition.surfaces, provenance: pluginAction.provenance,
     toolExposure: pluginAction.definition.toolExposure,
+    actionDefinition: { ...pluginAction.definition, id: actionId },
   });
   if (!availability.available) return availability;
   if (params.requireToolBinding) {

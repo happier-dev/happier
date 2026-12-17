@@ -12,6 +12,7 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
   return {
     id, approval: { result: 'required' }, title, description: summary,
     ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const } : {}),
+    returnsContent: 'none',
     safety: read || dismiss ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
     ...(id === USAGE_SOURCE_STOP_ACTION_ID || id === USAGE_SOURCE_ROOT_SET_ACTION_ID
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),

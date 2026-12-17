@@ -41,7 +41,7 @@ export const pagesPrepareInput = { type: 'object', additionalProperties: false, 
   oneOf: [{ required: ['providerAccountId'] }, { required: ['providerIdentity'] }] } satisfies PluginJsonSchema;
 
 export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt the selected existing Cloudflare Pages project',
-  dangerLevel: 'safe', readOnly: true,
+  dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   inputSchema: pagesPrepareInput,
   resultSchema: pagesLinkSchema,
   async run(value: JsonValue, context: CloudflareAccountIo) {

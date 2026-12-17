@@ -99,7 +99,7 @@ function createAccountProfileActionSpecsV1() {
     method: 'GET', path: '/v1/account/public-profile', inputSchema: z.strictObject({}), outputSchema: PublicProfileOwnerReadV1Schema,
   }),
   {
-    id: 'account.public_profile.preview', approval: { result: 'required', flow: 'blocking' }, title: 'Preview your public profile',
+    id: 'account.public_profile.preview', returnsContent: 'none', approval: { result: 'required', flow: 'blocking' }, title: 'Preview your public profile',
     approvalInputCustody: 'live_only', approvalResultCustody: 'live_only', projectObservationInput: projectPublicProfileReviewInput,
     projectObservationOutput: value => { const kind = readRecord(value).kind;
       return kind === 'ready' || kind === 'unavailable' ? { kind } : {}; },

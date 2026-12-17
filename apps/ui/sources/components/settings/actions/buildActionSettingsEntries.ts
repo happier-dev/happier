@@ -3,7 +3,7 @@ import { ActionUiPlacementSchema, type ActionUiPlacement } from '@happier-dev/pr
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { formatQualifiedPluginResourcePolicyId, parseQualifiedPluginResourcePolicyId,
+import { formatQualifiedPluginResourcePolicyId, isActionGloballyEnabledByActionsSettingsV1, parseQualifiedPluginResourcePolicyId,
     type QualifiedPluginResourcePolicyId, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 import {
@@ -18,6 +18,7 @@ import {
     type ActionSettingsTargetId,
     type ActionSettingsTargetSource,
 } from './actionSettingsTargets';
+import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { TranslationKey } from '@/text';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
@@ -191,6 +192,7 @@ function getTargetAvailabilityReasonKey(params: Readonly<{
 function buildTargetEntries(params: Readonly<{
     descriptor: ActionSettingsDescriptor;
     settings: ActionsSettingsV1;
+    actionEnabled: boolean;
     availability: ActionSettingsAvailability;
     targetDefinitions: readonly ActionSettingsTargetDefinition[];
 }>): readonly ActionSettingsTargetEntry[] {
@@ -202,6 +204,7 @@ function buildTargetEntries(params: Readonly<{
     return params.targetDefinitions.map((definition) => {
         const selected = getActionSettingsTargetSelected({
             settings: params.settings,
+            actionEnabled: params.actionEnabled,
             actionId: params.descriptor.actionId,
             targetId: definition.id,
             target: definition,
@@ -280,6 +283,8 @@ export function buildActionSettingsContributedActions(
         slash: action.slash,
         contributedAction: {
             dangerLevel: action.dangerLevel,
+            ...(action.readOnly === undefined ? {} : { readOnly: action.readOnly }),
+            ...(action.returnsContent === undefined ? {} : { returnsContent: action.returnsContent }),
             ...(action.confirmation ? { confirmation: action.confirmation } : {}),
             ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
         },
@@ -438,15 +443,20 @@ function buildActionSettingsEntryFromDescriptor(params: Readonly<{
         if (!matchesSearchText(searchText, params.normalizedQuery, params.queryTokens)) return null;
     }
 
+    const enabled = isActionGloballyEnabledByActionsSettingsV1(descriptor.actionId, settings,
+        settings.profileActionDefaults
+            ? readActionSettingsEnablementDefinition(descriptor.actionId, descriptor.source?.contributedAction)
+            : undefined);
     return {
         kind: descriptor.kind,
         actionId: descriptor.actionId,
         title: descriptor.title,
         description: descriptor.description,
-        enabled: settings.actions[descriptor.actionId]?.enabled !== false,
+        enabled,
         targets: buildTargetEntries({
             descriptor,
             settings,
+            actionEnabled: enabled,
             availability: params.availability,
             targetDefinitions,
         }),

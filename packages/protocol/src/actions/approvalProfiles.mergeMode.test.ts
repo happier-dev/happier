@@ -1,14 +1,80 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
+import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
 import { readActionAudiencePolicy, setActionAudiencePolicy } from './actionAudiencePolicy.js';
-import { applyApprovalProfileOverlayV1, resolveProfiledActionsSettingsV1, type ApprovalProfileV1 } from './approvalProfiles.js';
+import { applyApprovalProfileOverlayV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveProfiledActionsSettingsV1,
+  resolveSessionApprovalProfileReferenceV1, type ApprovalProfileV1 } from './approvalProfiles.js';
 import { readExplicitActionApprovalPreferenceV1 } from './actionApprovalPolicy.js';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 
 const actionId = 'session.stop';
 const modes = ['off', 'ask_first', 'allowed'] as const;
 
 describe('approval profile application mode', () => {
+  it('blocks computer content even when the Session allows the Action', () => {
+    const profileId = READ_ONLY_APPROVAL_PROFILE_ID;
+    const account = normalizeActionsSettingsV1({ v: 1 });
+    const reference = resolveSessionApprovalProfileReferenceV1({ approvalProfileId: profileId });
+    const refused = [
+      'daemon.filesystem.listRoots',
+      'computer.clipboard.read',
+      'browser.automation.download',
+      'computer.capture',
+      'session.workspace.return.prepare',
+      'plugin.webhook.endpoint.read',
+      SESSION_TOOLS_CALL_ACTION_ID_V1,
+    ];
+
+    if (!reference) throw new Error('Expected the authored profile reference');
+    const boundProfile = bindApprovalProfileV1([], reference);
+    const effective = resolveProfiledActionsSettingsV1(account, reference, {
+      boundProfile,
+      context: { surface: 'agent', sessionApprovalConsents: { sessionId: 'session', rows: [
+        { actionId: 'computer.clipboard.read', audience: 'agent', mode: 'allowed' },
+      ] } },
+    }).settings;
+
+    for (const actionId of ['session.list', 'registries.items.read']) {
+      expect(isActionEnabledByActionsSettings(actionId, effective, { surface: 'agent' })).toBe(true);
+    }
+    for (const actionId of refused) {
+      expect(readActionAudiencePolicy(effective, actionId, 'agent').enabled, actionId).toBe(false);
+    }
+  });
+
+  it('keeps Account Off and Ask for reads that the built-in admits', () => {
+    let account = setActionAudiencePolicy(normalizeActionsSettingsV1({ v: 1 }), 'session.list', 'agent', 'off');
+    account = setActionAudiencePolicy(account, 'discussion.list', 'agent', 'ask_first');
+    const context = { surface: 'agent', sessionApprovalConsents: { sessionId: 'session', rows: [
+      { actionId: 'discussion.list', audience: 'agent', mode: 'allowed' },
+    ] } } as const;
+    const { settings } = resolveProfiledActionsSettingsV1(account, READ_ONLY_APPROVAL_PROFILE_ID, { context });
+    expect(readActionAudiencePolicy(settings, 'session.list', 'agent').enabled).toBe(false);
+    expect(readActionAudiencePolicy(settings, 'discussion.list', 'agent')).toMatchObject({ enabled: true, mode: 'ask_first' });
+  });
+
+  it('applies an Off default only to unlisted Actions and preserves legacy inheritance', () => {
+    const selected = 'session.list';
+    const omitted = 'discussion.list';
+    const account = normalizeActionsSettingsV1({ v: 1 });
+    const disabled = 'session.status.get';
+    const legacy = { id: 'legacy-profile', name: 'Legacy', actions: {
+      [selected]: { enabled: true },
+      [disabled]: { enabled: false },
+    } };
+    const selectedOnly = { ...legacy, id: 'selected-profile', unlistedDefault: 'off' as const };
+    for (const profile of [legacy, selectedOnly]) {
+      const resolve = (actionId: string) => resolveProfiledActionsSettingsV1(account, profile.id, {
+        actionId,
+        boundProfile: { profile, resolution: { status: 'available', requestedId: profile.id } },
+      }).settings;
+      expect(isActionEnabledByActionsSettings(selected, resolve(selected), { surface: 'agent' })).toBe(true);
+      expect(readActionAudiencePolicy(resolve(disabled), disabled, 'agent').enabled).toBe(false);
+      expect(readActionAudiencePolicy(resolve(omitted), omitted, 'agent').enabled).toBe(profile !== selectedOnly);
+    }
+  });
+
   it('uses the host-bound profile and reports a revoked catalog row as missing', () => {
     const account = setActionAudiencePolicy(normalizeActionsSettingsV1({ v: 1 }), actionId, 'agent', 'ask_first');
     const profile: ApprovalProfileV1 = { id: 'bound-profile', name: 'Picked profile',

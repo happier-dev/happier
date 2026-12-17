@@ -169,6 +169,12 @@ export const SIMULATOR_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runt
 });
 
 export const SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  returnsContent: {
+    'devices.simulator.accessibility.snapshot': 'screen_capture',
+    'devices.simulator.screenshot.capture': 'screen_capture',
+    'devices.simulator.list': 'none',
+    'devices.simulator.stream.snapshot': 'screen_capture',
+  } as const,
   approvalPolicies: {
     'devices.simulator.lease.acquire': {
       agentDefaultForInput: input => {

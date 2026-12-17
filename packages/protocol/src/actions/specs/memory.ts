@@ -80,7 +80,7 @@ export const MemoryEnsureUpToDateOutputSchema = lazyZodSchema(() => z.looseObjec
 function createMemoryActionSpecs() {
   return Object.freeze([
   {
-    id: 'memory.search', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'memory.search', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Search memory',
     sideEffectClass: 'read',
     description: 'Search the selected daemon memory index by global, Session, or qualified Project scope. In Voice, omit query.scope to search the bound Session’s Project. Supply global scope for cross-Session search. Project search requires explicit support from that daemon and never falls back to global search.',
@@ -185,7 +185,7 @@ function createMemoryActionSpecs() {
     inputHints: { title: 'Clear memory index', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'search.conversations', approval: {result: 'required'}, title: 'Search conversations across machines',
+    id: 'search.conversations', returnsContent: 'none', approval: {result: 'required'}, title: 'Search conversations across machines',
     description: 'Search the machines in scope through the connected app conversation-search owner; omitted machineIds selects all machines in scope.',
     sideEffectClass: 'read', safety: 'safe', executionPlacement: 'client', placements: [],
     bindings: { mcpToolName: 'search_conversations', sdkMethod: 'conversationSearch.search' },
@@ -202,7 +202,7 @@ function createMemoryActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'memory.get_window', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'memory.get_window', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Get memory window',
     sideEffectClass: 'read',
     description: 'Fetch and decrypt a transcript window (used to verify/quote a memory hit).',

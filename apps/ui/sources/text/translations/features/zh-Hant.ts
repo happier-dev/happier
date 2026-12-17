@@ -3924,6 +3924,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             detail: {
                 whatItCanDo: '它能做什麼',
                 whatItCanDoDescription: '此權杖可以代表你執行的動作。其他一切都會被拒絕。',
+                readOnlyActions: '唯讀動作',
                 everyAction: '為 External API 與 SDK 啟用的所有動作',
                 wholeGroup: '整個群組',
                 where: '範圍',

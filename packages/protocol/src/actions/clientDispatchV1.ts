@@ -4,7 +4,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURR
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
-import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
+import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ApprovalExecutionOriginCallerV1Schema, ApprovalExecutionOriginV1Schema } from '../approvals/approvalRequestV1.js';
 import { ExternalActionTargetV1Schema } from './externalActionApi.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';

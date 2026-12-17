@@ -20,6 +20,7 @@ export const ACTION_POLICY_SPECS = lazyActionSpecArray(() => Object.freeze([
     safety: id === 'actions.policy.get' ? 'safe' : 'danger', sideEffectClass: id === 'actions.policy.get' ? 'read' : 'write',
     requiredAuthority: id === 'actions.policy.get' ? 'account_automation' : 'present_user',
     executionPlacement: 'account', placements: [],
+    ...(id === 'actions.policy.get' ? { returnsContent: 'none' as const } : {}),
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     inputSchema: ActionPolicyInputSchemas[id], outputSchema: ActionPolicyOutputSchemas[id],
@@ -80,6 +81,7 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
         ? 'Change the requested app or Voice preference directly using an anchor returned by settings.list. For a scalar preference, send the anchor and value and omit key. Use key only when the setting owner requires one. Settings retain their existing approval. Local preferences belong to the answering client.'
         : 'Read or reset a setting, or request a settings operation through its owner. Operations retain their human interaction and credential trust requirements. Local preferences belong to the answering client.',
     safety: id === 'settings.set' || id === 'settings.reset' ? 'danger' : 'safe',
+    returnsContent: 'none',
     sideEffectClass: id === 'settings.set' || id === 'settings.reset' || id === 'settings.invoke' ? 'write' : 'read',
     requiredAuthority: 'account_automation', executionPlacement: id === 'settings.invoke' ? 'client' : 'account', placements: [],
     executionPlacements: id === 'settings.list' ? ['account'] : id === 'settings.invoke' ? ['client'] : ['account', 'client'],

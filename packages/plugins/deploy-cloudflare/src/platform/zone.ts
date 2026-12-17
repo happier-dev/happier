@@ -65,7 +65,7 @@ export const zoneActions = {
     title: 'Read selected Cloudflare tunnel zone', description: 'Read whether the explicitly selected zone can supply an automatic public tunnel DNS route.',
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
     scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
-    dangerLevel: 'safe', readOnly: true,
+    dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: selectedZoneInput, resultSchema: selectedZoneResult,
     hostAccess: ['tunnel.manage', 'cloudflare-api'],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'tunnel.manage' }],

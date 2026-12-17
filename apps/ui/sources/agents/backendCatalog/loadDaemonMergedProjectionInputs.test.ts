@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { isReadOnlyProfileActionDefinitionV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
 import { defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
@@ -1053,6 +1054,74 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', ...params, accountLifetime: successor.lifetime })).toMatchObject({ kind: 'ready' });
         expect.soft(bundleLocales(replies.at(-1))).toEqual(['de', 'en']);
         expect(replies).toHaveLength(3);
+        expect(fixture.registry.activatedPluginIds.size).toBe(0);
+    });
+
+    it('admits daemon Action content classifications on cold, warm and mounted reads', async () => {
+        const { RpcHandlerManager } = await import(new URL('../../../../cli/src/api/rpc/RpcHandlerManager.ts', import.meta.url).href);
+        const { registerDaemonContributionRegistryProjectionHandler } = await import(new URL('../../../../cli/src/rpc/handlers/daemonContributionRegistryProjection.ts', import.meta.url).href);
+        const { createAuthoredAdmittedPluginRuntimeFixture } = await import(new URL('../../../../cli/src/plugins/testkit/admittedRuntime.ts', import.meta.url).href);
+        const { createPluginManifestV2Fixture } = await import(new URL('../../../../cli/src/plugins/testkit/manifestV2Fixture.ts', import.meta.url).href);
+        const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
+        const pluginId = 'acme.projected-content';
+        const classifications = { metadata: 'none', files: 'files' } as const;
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ coldStart: true, plugins: [{
+            manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
+                actions: Object.entries(classifications).map(([id, returnsContent]) => ({
+                    id, title: id, scopes: ['global'], surfaces: ['ui'],
+                    execution: { target: 'daemon' as const }, dangerLevel: 'safe' as const,
+                    placementBindings: [], readOnly: true, returnsContent,
+                })),
+            } }),
+            files: { 'daemon.mjs': 'export function activate() { throw new Error("Projection must stay cold"); }' },
+        }] });
+        onTestFinished(() => fixture.dispose());
+        const account = createAccountLifetime('account-a');
+        onTestFinished(() => account.retire());
+        const rpc = new RpcHandlerManager({ scopePrefix: projectionScope.machineId, encryptionMode: 'plain', logger: () => {} });
+        registerDaemonContributionRegistryProjectionHandler(rpc, {
+            resolveRuntimeRegistry: async () => fixture.registry,
+            resolveGeneration: async () => fixture.registry.generation,
+            resolveInstalledPackages: async () => [],
+            resolveServerFeaturesSnapshot: () => undefined,
+            resolvePluginProjectionExecutionOriginContext: () => ({
+                machineId: projectionScope.machineId, serverIdentityId: 'srv_projected_content',
+            }),
+        });
+        let deferredReads = 0;
+        let mountedReads = 0;
+        network.setRpcAckResponder(async request => {
+            const payload = request.payload as { deferredSections?: boolean; selection?: string };
+            if (payload.deferredSections) deferredReads += 1;
+            if (payload.selection === 'mountedActions') mountedReads += 1;
+            return { ok: true, result: await rpc.invokeLocal(request.method, request.payload) };
+        });
+
+        const assertActions = (answer: Awaited<ReturnType<typeof loadDaemonMergedProjectionCacheEntry>>) => {
+            expect(answer).toMatchObject({ kind: 'ready' });
+            if (answer?.kind !== 'ready') throw new Error('Browser projection rejected the daemon response');
+            const actions = answer.inputs.pluginProjectionV2?.actionsById;
+            for (const [localId, returnsContent] of Object.entries(classifications)) {
+                const id = `${pluginId}/${localId}`;
+                expect(actions?.[id]).toMatchObject({ id: localId, readOnly: true, returnsContent });
+                expect(isReadOnlyProfileActionDefinitionV1({
+                    id, safety: 'safe', sideEffectClass: 'read', returnsContent: actions?.[id]?.returnsContent,
+                }, false)).toBe(localId === 'metadata');
+            }
+        };
+        const params = { ...projectionScope, accountLifetime: account.lifetime };
+        assertActions(await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['actionsById'] }));
+        assertActions(await loadDaemonMergedProjectionCacheEntry({ ...params, sections: 'complete' }));
+        assertActions(await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['actionsById'], reuseFreshReady: true }));
+        assertActions(await loadDaemonMergedProjectionCacheEntry({ ...params, sections: 'complete', mountedActions: {
+            callers: [{
+                pluginId, occurrenceId: fixture.registry.readPluginOccurrenceId!(pluginId),
+                sourceCustody: fixture.registry.readPluginSourceCustody!(pluginId),
+            }],
+            actions: Object.keys(classifications).map(localId => ({ pluginId, localId })),
+        } }));
+        expect(deferredReads).toBeGreaterThan(0);
+        expect(mountedReads).toBeGreaterThan(0);
         expect(fixture.registry.activatedPluginIds.size).toBe(0);
     });
 

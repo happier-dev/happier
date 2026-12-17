@@ -839,6 +839,7 @@ function buildActionsById(
             ...(action.definition.approvalScope === undefined ? {} : { approvalScope: action.definition.approvalScope }),
             ...(action.definition.confirmationWhen === undefined ? {} : { confirmationWhen: action.definition.confirmationWhen }),
             ...(action.definition.readOnly === undefined ? {} : { readOnly: action.definition.readOnly }),
+            ...(action.definition.returnsContent === undefined ? {} : { returnsContent: action.definition.returnsContent }),
             ...(action.definition.confirmation
                 ? { confirmation: action.definition.confirmation }
                 : {}),

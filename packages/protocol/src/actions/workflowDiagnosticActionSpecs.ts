@@ -25,7 +25,7 @@ type WorkflowDiagnosticActionSpec = {
   }>;
 }[keyof WorkflowDiagnosticActionSchemas];
 export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticActionSpec[] = lazyActionSpecArray(() => [{
-  ...readMetadata, id: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, approval: { result: 'required' },
+  ...readMetadata, id: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, returnsContent: 'none', approval: { result: 'required' },
   title: 'Backtest metric anomaly', description: 'Evaluate thirty days of complete Data View periods using the Workflow anomaly or prior-period percentage change policy.',
   bindings: { mcpToolName: 'workflow_anomaly_backtest', voiceClientToolName: 'workflow_anomaly_backtest' },
   inputSchema: WorkflowAnomalyBacktestInputV1Schema, outputSchema: WorkflowAnomalyBacktestResultV1Schema,
@@ -50,7 +50,7 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
     { path: 'observation', title: 'Supplied Event facts', widget: 'json', required: true }] },
   cli: { commands: [{ path: ['workflow', 'trigger', 'test'], visibility: 'canonical' }] },
 }, {
-  ...readMetadata, id: 'workflow.starters.list', approval: {result: 'required'}, title: 'List starter workflow templates',
+  ...readMetadata, id: 'workflow.starters.list', returnsContent: 'none', approval: {result: 'required'}, title: 'List starter workflow templates',
   description: 'List named starter workflow templates in examples. By default returns compact template summaries without full definitions (definitionsIncluded: false); use workflow.starters.resolve with a returned key to prepare a full template for a selected Session, or pass includeDefinitions: true. Supports optional query, limit and cursor paging. Listing creates no saved definition, trigger or Run.',
   bindings: { mcpToolName: 'workflow_starters_list', voiceClientToolName: 'workflow_starters_list' },
   inputSchema: WorkflowStartersListInputV1Schema, outputSchema: WorkflowStartersListResultV1Schema,
@@ -65,7 +65,7 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
   },
   cli: { commands: [{ path: ['workflow', 'starters', 'list'], visibility: 'canonical' }] },
 }, {
-  ...readMetadata, id: 'workflow.starters.resolve', approval: {result: 'required'}, title: 'Resolve workflow starter',
+  ...readMetadata, id: 'workflow.starters.resolve', returnsContent: 'none', approval: {result: 'required'}, title: 'Resolve workflow starter',
   description: 'Materialize an unsaved starter with the explicitly selected Session and optional timezone. Session-bound seeds require a selection; this does not save or execute them.',
   bindings: { mcpToolName: 'workflow_starters_resolve', voiceClientToolName: 'workflow_starters_resolve' },
   inputSchema: WorkflowStartersResolveInputV1Schema, outputSchema: WorkflowStartersResolveResultV1Schema,

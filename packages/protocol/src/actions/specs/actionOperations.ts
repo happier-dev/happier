@@ -18,7 +18,7 @@ import { ManagedResourceTargetV1Schema } from '../../machines/managed/actionsV1.
 import { DeploymentIdentifierV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 export { ActionOperationAddressV1Schema, ActionOperationAddressV1ProtocolSchema } from '../operations/addressV1.js';
 
-import { ACTION_OPERATION_ACTION_IDS_V1, ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, type ActionOperationActionIdV1 } from '../operations/actionIdsV1.js';
+import { ACTION_OPERATION_ACTION_IDS_V1, ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1, type ActionOperationActionIdV1 } from '../operations/actionIdsV1.js';
 export { ACTION_OPERATION_ACTION_IDS_V1, type ActionOperationActionIdV1 } from '../operations/actionIdsV1.js';
 export const ActionOperationActionIdV1Schema = lazyZodSchema(() => z.enum(ACTION_OPERATION_ACTION_IDS_V1));
 
@@ -192,6 +192,7 @@ function createActionOperationActionSpecs() {
   invocationServerIdForInput: actionInputServerId(ActionOperationActionInputSchemasV1[id], input => input.serverId),
   id, approval: { result: 'required' }, approvalPolicy: { uiConfirmation: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 ? 'policy' : 'direct' }, title: titles[id], description: summaries[id],
   safety: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'danger' : 'safe',
+  returnsContent: id === PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1 ? 'clipboard' : 'none',
   sideEffectClass: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'write' : 'read',
   executionPlacement: id === 'projects.execution.output.open' ? 'client' : 'machine', placements: [],
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },

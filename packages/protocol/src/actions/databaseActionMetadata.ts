@@ -26,7 +26,7 @@ export function projectDatabaseReadAccessCreateApprovalRecoveryV1(
 }
 
 type Metadata = Pick<PluginActionContributionV2,
-    'title' | 'description' | 'dangerLevel' | 'readOnly' | 'placementBindings' | 'confirmation' | 'confirmationWhen'
+    'title' | 'description' | 'dangerLevel' | 'readOnly' | 'returnsContent' | 'placementBindings' | 'confirmation' | 'confirmationWhen'
     | 'approvalScope' | 'approvalInputCustody' | 'secretInputPaths' | 'operation'> & Readonly<{
         /** Owner-local operand metadata; the plugin declaration projection strips it. */
         automationSubject?: Readonly<{ kind: 'database'; field: 'target' }>;
@@ -37,7 +37,7 @@ type Metadata = Pick<PluginActionContributionV2,
         permissionChanging?: true;
     }>;
 
-const read = { dangerLevel: 'safe', readOnly: true, placementBindings: [] } satisfies Omit<Metadata, 'title'>;
+const read = { dangerLevel: 'safe', readOnly: true, returnsContent: 'none', placementBindings: [] } satisfies Omit<Metadata, 'title'>;
 const write = { dangerLevel: 'writesRemote', readOnly: false } as const;
 /** A structure or row read of the selected target. Machine Use admits only the carrier: the connection and
  * worktree resolvers still admit the requester's own grant or Worktree, and Environment targets keep their own path. */
@@ -50,7 +50,7 @@ const oneTimeConnection = 'oneTimeConnection.**';
 const oneTimeConnectionInput = { secretInputPaths: [oneTimeConnection] } satisfies Pick<Metadata, 'secretInputPaths'>;
 // Pending approval reviews show SQL. Live-only custody clears it on settlement.
 const confidentialStatementInput = ['statement.parameters.[].value', oneTimeConnection];
-const selectedExport = { ...read, approvalInputCustody: 'live_only',
+const selectedExport = { ...read, returnsContent: 'download', approvalInputCustody: 'live_only',
     secretInputPaths: ['result.rows.[].cells.[].value', 'result.rows.[].identity.**.value.value', 'result.completeness.continuation.**.value.value'],
 } satisfies Omit<Metadata, 'title'>;
 
@@ -172,19 +172,19 @@ const databaseActionDeclarations = {
         confirmation: { title: 'Dismiss this database finding?' },
     },
     [database.DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1]: { ...read, title: 'Prepare database brief' },
-    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...read, machineAdmission: 'use', title: 'Read database capture status',
+    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...read, returnsContent: 'none', machineAdmission: 'use', title: 'Read database capture status',
         description: 'Read the configured capabilities and retained capture coverage for the selected Environment or worktree.' },
-    [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...read, title: 'List captured queries',
+    [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'List captured queries',
         description: 'Page through captured database query summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: { ...read, title: 'Read captured query',
+    [database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'Read captured query',
         description: 'Read retained detail for one captured query. Select kind "log" to read the body of a retained application log.' },
-    [database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1]: { ...read, title: 'List captured traces',
+    [database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'List captured traces',
         description: 'Page through captured trace summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: { ...read, title: 'Read captured trace',
+    [database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'Read captured trace',
         description: 'Read the waterfall for one retained trace. Select evidence "application" for app spans and correlated logs. Agents need an exact Worktree database target to read database evidence.' },
-    [database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1]: { ...read, title: 'List captured logs',
+    [database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'List captured logs',
         description: 'Page through retained log summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1]: { ...read, title: 'List captured endpoints',
+    [database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'List captured endpoints',
         description: 'Read aggregated endpoint activity within the requested source and time range, or inspect one named endpoint.' },
     [database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1]: {
         description: 'Delete the retained telemetry in the selected Environment or worktree capture partition.',
@@ -208,32 +208,32 @@ const databaseActionDeclarations = {
             confirmLabel: 'Turn on capture',
         },
     },
-    [database.TELEMETRY_METRICS_READ_ACTION_ID_V1]: { ...read, title: 'Read selected telemetry metrics',
+    [database.TELEMETRY_METRICS_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read selected telemetry metrics',
         description: 'Read a service’s selected measure and capture coverage over the requested Environment and time window.' },
-    [database.TELEMETRY_COSTS_READ_ACTION_ID_V1]: { ...read, title: 'Read selected app LLM cost operands' },
-    [database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1]: { ...read, title: 'Check saved key flow',
+    [database.TELEMETRY_COSTS_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read selected app LLM cost operands' },
+    [database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Check saved key flow',
         description: 'Evaluate the threshold of one saved key-flow check against its collector’s retained samples.' },
-    [database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1]: { ...read, title: 'List product event names' },
-    [database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1]: { ...read, title: 'List product event properties' },
-    [database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1]: { ...read, title: 'Read product analytics overview' },
-    [database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1]: { ...read, title: 'Read product event trends' },
-    [database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1]: { ...read, title: 'Read a product event breakdown' },
-    [database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1]: { ...read, title: 'Read product event retention',
+    [database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'List product event names' },
+    [database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'List product event properties' },
+    [database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read product analytics overview' },
+    [database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read product event trends' },
+    [database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read a product event breakdown' },
+    [database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read product event retention',
         description: 'Read UTC daily cohorts and trailing 1-, 7-, and 30-day active actor counts for the selected Environment and window.' },
-    [database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1]: { ...read, title: 'Read live product events' },
-    [database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1]: { ...read, title: 'Export product events' },
+    [database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read live product events' },
+    [database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1]: { ...read, returnsContent: 'download', title: 'Export product events' },
     [database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1]: {
         ...write, dangerLevel: 'destructive', approvalScope: 'environment', title: 'Delete an actor’s product events',
         confirmation: { title: 'Delete this actor’s product events?' },
     },
-    [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, title: 'Read the product funnel' },
+    [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read the product funnel' },
     [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1]: {
         ...write, title: 'Save the product funnel',
         confirmation: { title: 'Save this Environment’s product funnel?' },
     },
-    [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, title: 'Compare retained deployment windows' },
-    [database.TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1]: { ...read, title: 'Read regression check time' },
-    [database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1]: { ...read, title: 'Read exception occurrences' },
+    [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Compare retained deployment windows' },
+    [database.TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read regression check time' },
+    [database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'Read exception occurrences' },
     // Native issue edits go to the collector's single writer. A person commits the change in issue detail.
     [database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1]: {
         ...write, title: 'Edit a Happier exception', placementBindings: ['secondary'],

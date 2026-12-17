@@ -101,6 +101,7 @@ function readAdmittedTargetDefinition(target: ResolvedActionAdmittedTarget): Tar
         ...(declaration.personOnly ? { personOnly: declaration.personOnly } : {}),
         dangerLevel: declaration.dangerLevel,
         ...(declaration.readOnly === undefined ? {} : { readOnly: declaration.readOnly }),
+        ...(declaration.returnsContent === undefined ? {} : { returnsContent: declaration.returnsContent }),
         ...(declaration.approvalScope === undefined ? {} : { approvalScope: declaration.approvalScope }),
         ...(declaration.confirmationWhen === undefined ? {} : { confirmationWhen: declaration.confirmationWhen }),
         ...(declaration.sessionTarget === undefined ? {} : { sessionTarget: declaration.sessionTarget }),

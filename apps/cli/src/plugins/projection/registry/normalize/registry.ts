@@ -322,6 +322,7 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
     ...(definition.secretInputPaths === undefined ? {} : { secretInputPaths: definition.secretInputPaths }),
     ...(definition.readOnly === undefined ? {} : { readOnly: definition.readOnly,
       sideEffectClass: projectPluginActionReadOnlySideEffectClass(definition.readOnly) }),
+    ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.operation ? { operation: definition.operation } : {}),
     scopes: definition.scopes,
     ...(definition.placementBindings ? { placementBindings: [...definition.placementBindings] } : {}),

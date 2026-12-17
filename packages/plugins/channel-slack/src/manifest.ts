@@ -116,7 +116,7 @@ function createSlackPlugin() {
       [SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
         title: 'Watch a Slack conversation for Workflows', surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         dangerLevel: 'safe',
-        readOnly: true,
+        readOnly: true, returnsContent: 'none' as const,
         inputSchema: SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
         resultSchema: SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA, inputHints: SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: setupSlackAutomationMessageSource,

@@ -446,6 +446,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       cli: true,
       rpc: false,
     },
+    returnsContent: actionId === 'plugins.dev.publication.inspect' ? 'files' : 'none',
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',
     ...(isPreparation ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(actionId === 'plugins.dev.publish' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'policy' as const }, irreversible: true as const } : {}),

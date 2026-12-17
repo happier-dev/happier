@@ -57,3 +57,6 @@ export const ActionPromptingSchema = lazyZodSchema(() => z.strictObject({
   agentGuidance: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ActionPrompting = z.infer<typeof ActionPromptingSchema>;
+/** Computer content returned by an Action, separate from Account encryption. */
+export const ActionReturnsContentV1Schema = lazyZodSchema(() => z.enum(['none', 'files', 'clipboard', 'download', 'screen_capture']));
+export type ActionReturnsContentV1 = z.infer<typeof ActionReturnsContentV1Schema>;

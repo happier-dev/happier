@@ -55,7 +55,7 @@ export const taskSubjectListAction = {
   placementBindings: [],
   execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
   dangerLevel: 'safe',
-  readOnly: true,
+  readOnly: true, returnsContent: 'none' as const,
   inputSchema: PluginSubjectKindListInputV1Schema,
   resultSchema: PluginSubjectKindListResultV1Schema,
   async run(input: unknown, context: PluginAccountActionContext) {

@@ -1725,6 +1725,7 @@ export type PluginInvocableActionSpec = Readonly<{
   bindings?: ParsedActionSpec['bindings'];
   outputSchema?: ParsedActionSpec['outputSchema'];
   sideEffectClass?: ParsedActionSpec['sideEffectClass'];
+  returnsContent?: ParsedActionSpec['returnsContent'];
   examples?: ParsedActionSpec['examples'];
   prompting?: ParsedActionSpec['prompting'];
   toolExposure?: ParsedActionSpec['toolExposure'];
@@ -2237,7 +2238,7 @@ export function getActionContextualDefaults(
  * (see `actionCatalog.ts`, which guards every use with `params.surface && …`). That is a
  * different question from "may an unknown caller reach this Action".
  */
-export function isActionSpecSurfacedOn(spec: ActionSpec, surface: keyof ActionSurfaces | null | undefined): boolean {
+export function isActionSpecSurfacedOn(spec: Pick<ActionSpec, 'surfaces'>, surface: keyof ActionSurfaces | null | undefined): boolean {
   if (!surface) return false;
   return spec.surfaces[surface] === true;
 }

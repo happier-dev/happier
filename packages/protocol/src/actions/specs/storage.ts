@@ -104,7 +104,7 @@ type MachineStorageActionSpec<Id extends MachineStorageActionId> =
 function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_IDS[number]>([id, title, description, rpcMethod, sideEffectClass, safety, voiceArgs]:
   readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?]): MachineStorageActionSpec<Id> {
   return {
-    ...base, id, approval: { result: 'required' }, title, description, safety, sideEffectClass,
+    ...base, id, approval: { result: 'required' }, title, description, safety, sideEffectClass, returnsContent: 'none',
     ...(id === 'machines.storage.docker.prune' ? { contextualDefaults: { machineId: 'current_session_machine' } } : {}),
     ...(id === 'machines.storage.docker.prune' || isProjectCheckoutRemovalActionIdV1(id) ? { operation: {
       version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },

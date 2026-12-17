@@ -326,6 +326,7 @@ function createMcpServerActionSpecsV1() {
     'Add a machine configuration after choosing its environment and header values.', { danger: true, direct: true }), approvalInputCustody: 'live_only' as const },
   { ...mcpSpec('mcp.found.list', 'Detect MCP servers on a machine',
     'Look for MCP servers already set up for the agents on a machine.', { read: true, machine: true }),
+    returnsContent: 'none',
     cli: { acceptsServerId: true, flagAliases: [{ path: 'providers', aliases: ['--provider'] },
       { path: 'directory', aliases: ['--dir'] }, { path: 'machineId', aliases: ['--machine'] }],
       commands: [{ path: ['mcp', 'found'], visibility: 'canonical' as const },

@@ -190,7 +190,7 @@ export function mergeTargetedContributionManifestDeclarations(params: Readonly<{
 
 /** The canonical targeted-admission projection of a normalized Action declaration. */
 export function projectTargetedContributionActionDefinition(definition: PluginActionContributionV2): Readonly<
-    Pick<PluginActionContributionV2, 'id' | 'inputSchema' | 'inputHints' | 'connectedAccountPurposeBindings' | 'dangerLevel'> & {
+    Pick<PluginActionContributionV2, 'id' | 'inputSchema' | 'inputHints' | 'connectedAccountPurposeBindings' | 'dangerLevel' | 'returnsContent'> & {
         outputSchema?: PluginActionContributionV2['resultSchema'];
         contributionSurfaces: PluginActionContributionV2['surfaces'];
     }
@@ -206,6 +206,7 @@ export function projectTargetedContributionActionDefinition(definition: PluginAc
         }),
         contributionSurfaces: definition.surfaces,
         dangerLevel: definition.dangerLevel,
+        ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     }) as ReturnType<typeof projectTargetedContributionActionDefinition>;
 }
 

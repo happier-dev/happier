@@ -160,6 +160,7 @@ function domainAction(operation: Operation, title: string, confirmation?: string
   return {
     ...railwayAccountAction,
     title, dangerLevel: write ? 'writesRemote' : 'safe', readOnly: !write,
+    ...(write ? {} : { returnsContent: 'none' as const }),
     ...(confirmation ? { confirmation: { title: confirmation } } : {}),
     inputSchema: railwayRoleInput(roleInput.jsonSchema),
     resultSchema: DeploymentTargetDomainResultV1ProtocolSchema.jsonSchema,

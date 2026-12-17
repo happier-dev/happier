@@ -31,7 +31,7 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import type { StoredCredentials } from '@/persistence';
 import { createHappierMcpServer } from './createHappierMcpServer';
 
-type Outcome = 'asked' | 'ran' | `other:${string}`;
+type Outcome = 'asked' | 'ran' | 'refused' | `other:${string}`;
 
 /**
  * A plugin-contributed Account Action that the Session runner executes in its own process
@@ -44,7 +44,7 @@ async function withRunnerPluginHost(
     host: Readonly<{
       actionId: string;
       seedRows: (boundSessionId: string, mode: 'allowed' | 'ask_first') => void;
-      call: (sessionId: string) => Promise<Outcome>;
+      call: (sessionId: string, readOnly?: true) => Promise<Outcome>;
     }>,
   ) => Promise<void>,
 ) {
@@ -112,12 +112,12 @@ async function withRunnerPluginHost(
           }),
         );
       },
-      call: async (sessionId) => {
+      call: async (sessionId, readOnly) => {
         const turn = new AbortController();
         const client = Object.assign(
           createMutableApiSessionClientFixture({
             sessionId,
-            metadata: createTestMetadata(),
+            metadata: { ...createTestMetadata(), ...(readOnly ? { approvalProfileId: 'builtin:read_only' } : {}) },
             overrides: {
               getServerBinding: () => ({ serverId, serverUrl }),
               getServerFeaturesSnapshot: () => ({
@@ -170,11 +170,19 @@ async function withRunnerPluginHost(
           }),
         );
         try {
+          if (readOnly) {
+            const metadataRead = await runWithServerHttpBaseUrl(serverUrl, () =>
+              runtime.executeTool({ toolName: 'action_spec_get', args: { id: 'session.list', includeOutputSchema: false } }),
+            );
+            expect(metadataRead).toMatchObject({ ok: true });
+          }
           return await Promise.race([
             asked,
             pending.then((result): Outcome =>
               result.ok && JSON.stringify(result.result).includes(sessionId)
                 ? 'ran'
+                : !result.ok && (result.errorCode === 'plugin_action_unavailable' || result.errorCode === 'action_disabled')
+                  ? 'refused'
                 : `other:${JSON.stringify(result)}`,
             ),
           ]);
@@ -227,4 +235,12 @@ it('applies the calling Session\'s "Allowed" over the Account "Ask first", and o
       expect(await host.call('consent-plugin-caller')).toBe('asked');
     },
   );
+});
+
+it('runs a direct metadata tool and refuses an undeclared plugin Action under a Read-only Session', async () => {
+  await withRunnerPluginHost(normalizeActionsSettingsV1({ v: 1 }), async host => {
+    expect(await host.call('read-only-session-control')).toBe('ran');
+    host.seedRows('read-only-session', 'allowed');
+    expect(await host.call('read-only-session', true)).toBe('refused');
+  });
 });

@@ -135,6 +135,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
   const repositoryScopedDefinition = actionId === WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 || actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1
     || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 || actionId === WORKFLOW_VALIDATE_ACTION_ID_V1;
   return {
+    returnsContent: actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1 ? 'files' : 'none',
     id: actionId,
     ...(actionId === WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 ? {
       requesterAccountContentDemandForInput: () => false,

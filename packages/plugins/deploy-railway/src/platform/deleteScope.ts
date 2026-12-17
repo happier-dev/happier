@@ -63,7 +63,7 @@ function scopeActions(kind: 'project' | 'environment'): Record<string, AccountAc
   const deleteId = `${kind}-delete`;
   return {
     [previewId]: {
-      ...common, readOnly: true, dangerLevel: 'safe',
+      ...common, readOnly: true, returnsContent: 'none', dangerLevel: 'safe',
       title: `Preview Railway ${kind} deletion`,
       description: `List the Railway resources affected by deleting this ${kind}. Happier Links using it are not checked. Then invoke ${railwayIdentity.id}/actions/${deleteId} with the returned scope and lists.`,
       inputSchema: actionObject(inputFields),

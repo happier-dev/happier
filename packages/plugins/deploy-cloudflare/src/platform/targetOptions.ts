@@ -167,7 +167,7 @@ async function read(input: Input, context: DeploymentContext) {
 
 export const targetOptionsRead = {
   title: 'Read Cloudflare target choices', execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
-  scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [], dangerLevel: 'safe', readOnly: true,
+  scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   hostAccess: ['cloudflare-workers', 'cloudflare-pages', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }], inputSchema,
   async run(value: JsonValue, context: PluginAccountActionContext) {

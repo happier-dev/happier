@@ -25,6 +25,7 @@ const read = {
   execution: { ...TELEMETRY_ACCOUNT_EXECUTION, invokingUi: true },
   dangerLevel: 'safe',
   readOnly: true,
+  returnsContent: 'none',
 } as const;
 const readIssues = { ...read, hostAccess: ['account-storage'] } as const;
 

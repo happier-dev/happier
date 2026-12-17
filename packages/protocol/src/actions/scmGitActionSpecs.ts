@@ -262,7 +262,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.status.snapshot', approval: {result: 'required'},
+    id: 'scm.status.snapshot', returnsContent: 'none', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacementForInput: sessionScmExecutionPlacement,
     title: 'Status snapshot',
@@ -303,7 +303,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.diff.file', approval: {result: 'required'},
+    id: 'scm.diff.file', returnsContent: 'files', approval: {result: 'required'},
     title: 'Diff file',
     description: "Diff a file in the explicitly selected source-control repository. Set area:'both' to discover reviewUnits for selected working-tree discard; copy selected reviewUnits[].key values unchanged into scm.change.discard entries[].changeKeys. Keys are opaque; do not reconstruct them from diff text.",
     safety: 'safe',
@@ -323,7 +323,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.file.read', approval: { result: 'required' },
+    id: 'scm.file.read', returnsContent: 'files', approval: { result: 'required' },
     title: 'Read file at revision',
     description: 'Read the exact bytes of a comparison blob, a committed file or the before side of a source-control file.',
     safety: 'safe', placements: [],
@@ -343,7 +343,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     ] },
   }),
   defineScmActionSpec({
-    id: 'scm.blame.get', approval: { result: 'required' },
+    id: 'scm.blame.get', returnsContent: 'files', approval: { result: 'required' },
     title: 'Blame file',
     description: 'Read committed and uncommitted line ranges in the selected source-control repository.',
     safety: 'safe',
@@ -363,7 +363,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.diff.commit', approval: {result: 'required'},
+    id: 'scm.diff.commit', returnsContent: 'files', approval: {result: 'required'},
     title: 'Diff commit',
     description: 'Diff commit in the explicitly selected source-control repository.',
     safety: 'safe',
@@ -544,7 +544,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.history.entries', approval: {result: 'required'},
+    id: 'scm.history.entries', returnsContent: 'none', approval: {result: 'required'},
     title: 'Entry history',
     description: 'Read actual last-touch commits for demanded entries in the explicitly selected repository.',
     safety: 'safe',
@@ -563,7 +563,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     ] },
   }),
   defineScmActionSpec({
-    id: 'scm.log.list', approval: {result: 'required'},
+    id: 'scm.log.list', returnsContent: 'none', approval: {result: 'required'},
     title: 'Log list',
     description: 'Log list in the explicitly selected source-control repository.',
     safety: 'safe',
@@ -1079,7 +1079,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.stash.show', approval: {result: 'required'},
+    id: 'scm.stash.show', returnsContent: 'files', approval: {result: 'required'},
     title: 'Stash show',
     description: 'Stash show in the explicitly selected source-control repository.',
     safety: 'safe',
@@ -1785,7 +1785,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.diffSummary.capture', approval: {result: 'required'},
+    id: 'scm.diffSummary.capture', returnsContent: 'files', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacementForInput: sessionScmExecutionPlacement,
     examples: { voice: { argsExample: '{"cwd":"/repo","source":{"kind":"workingTree"}}' } },
@@ -1898,7 +1898,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
   ScmActionSpecDefinition<'scm.diffSummary.discuss', typeof ScmDiffSummaryDiscussInputSchema, typeof ScmDiffSummaryResultResponseSchema>,
 ] = lazyActionSpecArray(() => [
   defineScmActionSpec({
-    id: 'scm.diffSummary.result.list', approval: {result: 'required'}, title: 'List saved change explanations',
+    id: 'scm.diffSummary.result.list', returnsContent: 'none', approval: {result: 'required'}, title: 'List saved change explanations',
     description: 'Read permitted saved results, storage usage and available seven-day cost records from the selected machine.',
     safety: 'safe', placements: [], sideEffectClass: 'read',
     bindings: { rpcMethod: 'scm.diffSummary.result.list', sdkMethod: 'scm.diffSummary.result.list', mcpToolName: 'scm_diff_summary_result_list', voiceClientToolName: 'listScmDiffSummaryResults' },
@@ -2041,7 +2041,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     ] },
   }),
   defineScmActionSpec({
-    id: 'scm.diffSummary.result.read', approval: {result: 'required'}, title: 'Read saved change explanation',
+    id: 'scm.diffSummary.result.read', returnsContent: 'files', approval: {result: 'required'}, title: 'Read saved change explanation',
     examples: { voice: { argsExample: '{"cwd":"/repo","resultId":"result-main"}' } },
     description: 'Read the current saved result and revision from its owning machine.',
     safety: 'safe', placements: [], sideEffectClass: 'read',

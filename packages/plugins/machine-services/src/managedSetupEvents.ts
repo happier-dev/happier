@@ -20,7 +20,7 @@ async function readMachine(context: PluginInvocationContext, config: { homeId: s
 }
 export const managedSetupEventActions = { [`${eventId}/setup`]: {
     title: 'Choose managed Machine', execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
-    surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true,
+    surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: setup, resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, source.jsonSchema),
     async run(input: unknown, context: PluginInvocationContext) {
         const config = source.parse({ ...setup.parse(input), observingSince: context.invokedAtMs });

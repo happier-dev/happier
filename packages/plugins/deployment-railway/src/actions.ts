@@ -48,6 +48,7 @@ function action<T>(title: string, description: string, fields: Record<string, Pl
   run: Runner<T>, options: { fields?: ActionInputHints['fields']; write?: true; optional?: string[] } = {}): AccountAction {
   return {
     ...common, title, description, resultSchema, readOnly: !options.write,
+    ...(options.write ? {} : { returnsContent: 'none' as const }),
     dangerLevel: options.write ? 'writesRemote' as const : 'safe' as const,
     ...(options.write ? { confirmation: { title } } : {}),
     ...(options.fields ? { inputHints: { fields: options.fields } } : {}),
@@ -78,6 +79,7 @@ function removalAction(observeOnly: boolean): AccountAction {
     description: observeOnly ? 'Confirm whether the recorded Railway database service still exists after removal.'
       : 'Delete the selected Railway database service and keep its attached storage volume.',
     readOnly: observeOnly, dangerLevel: observeOnly ? 'safe' as const : 'destructive' as const,
+    ...(observeOnly ? { returnsContent: 'none' as const } : {}),
     ...(!observeOnly ? { confirmation: { title: 'Delete this Railway database service?' } } : {}),
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema, nativeSelectorSchema),
     resultSchema: (observeOnly ? DeploymentTargetRoleResultV1ProtocolSchema : DeploymentTargetDataRemovalResultV1ProtocolSchema).jsonSchema,
@@ -93,7 +95,7 @@ export const teardownPreviewAction: AccountAction = {
   ...common,
   title: 'Check Railway database volume removal',
   description: 'Identify the storage volume the selected Railway database service will leave behind.',
-  readOnly: true,
+  readOnly: true, returnsContent: 'none',
   dangerLevel: 'safe',
   inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1['projects.teardownPreview'].jsonSchema, nativeSelectorSchema),
   resultSchema: DeploymentTargetTeardownVolumePreviewV1ProtocolSchema.jsonSchema,
@@ -163,7 +165,7 @@ export function engineActions(engine: Engine): Record<string, AccountAction> {
       }), context)),
     [ids.options]: {
       ...common, title: `List Railway ${label} picker options`,
-      description: `List choices for one ${label} setup field within the selected Railway workspace, project or environment.`, readOnly: true, dangerLevel: 'safe' as const,
+      description: `List choices for one ${label} setup field within the selected Railway workspace, project or environment.`, readOnly: true, returnsContent: 'none' as const, dangerLevel: 'safe' as const,
       inputSchema: closed({ credentialRef: base.properties!.credentialRef!, credentialPrincipal: base.properties!.credentialPrincipal!,
         fieldPath: status('workspaceId', 'providerAccountId', 'railwayEnvironmentId', 'serviceId'), ...scope, cursor: text, query: { type: 'string' } },
       ['credentialRef', 'credentialPrincipal', 'fieldPath']),

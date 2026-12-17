@@ -98,6 +98,8 @@ type ResolveActionSettingsTargetControlStateParams = Readonly<{
     actionId: ActionSettingsActionId;
     targetId: ActionSettingsTargetId;
     target?: ActionSettingsTargetDefinition;
+    /** A catalog entry already selected this target against its effective settings. */
+    selected?: boolean;
     available?: boolean;
     /** The Source Control preference, which is the UI default of the remote pull and push Actions. */
     scmRemoteConfirmPolicy?: unknown;
@@ -134,7 +136,7 @@ export function resolveActionSettingsTargetControlState(
         return { kind: 'unavailable', value: 'off' };
     }
 
-    const selected = getActionSettingsTargetPreferenceSelected({
+    const selected = params.selected ?? getActionSettingsTargetPreferenceSelected({
         settings: params.settings,
         actionId: params.actionId,
         targetId: params.targetId,

@@ -70,6 +70,7 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     ...(definition.execution === undefined ? {} : { execution: definition.execution }),
     ...(execution.success ? { executionPlacement: resolvePluginActionExecutionPlacementV2(execution.data) } : {}),
     ...(definition.sideEffectClass === undefined ? {} : { sideEffectClass: definition.sideEffectClass }),
+    ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
   } satisfies ActionDefinitionV1;
   return Object.freeze({ ...projected, automation: projectActionAutomationChoices(projected) });

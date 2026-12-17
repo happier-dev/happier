@@ -6,7 +6,7 @@ import { isFirstPromptForkTarget, SessionForkPointSchema, type SessionForkPoint 
 import { HappierReplayWireMaxSeedCharsSchema } from './replaySeedBudget.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { SpawnSessionErrorDetailSchema } from './spawnSession.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { readSessionCreationCorrespondence } from './creation/sessionCreationCorrespondenceV1.js';
 import { readSessionDirectoryKind } from './metadata/sessionDirectoryV1.js';
 import { FIRST_PROMPT_FORK_STRATEGY } from './metadata/sessionForkV1.js';

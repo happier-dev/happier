@@ -4013,6 +4013,7 @@ const apiTokenSettingsTranslations = { de: translated({
             detail: {
                 whatItCanDo: 'Was er kann',
                 whatItCanDoDescription: 'Aktionen, die dieser Token für dich ausführen kann. Alles andere wird abgelehnt.',
+                readOnlyActions: 'Schreibgeschützte Aktionen',
                 everyAction: 'Jede für External API & SDK aktivierte Aktion',
                 wholeGroup: 'Ganze Gruppe',
                 where: 'Wo',

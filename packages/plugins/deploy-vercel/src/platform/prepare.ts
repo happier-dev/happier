@@ -35,7 +35,7 @@ export const projectPrepareAction: ProjectAccountAction = {
   scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
-  dangerLevel: 'safe', readOnly: true, inputSchema: projectPrepareInputSchema, resultSchema: projectPrepareResultSchema,
+  dangerLevel: 'safe', readOnly: true, returnsContent: 'none', inputSchema: projectPrepareInputSchema, resultSchema: projectPrepareResultSchema,
   inputHints: targetInputHints,
   async run(input: JsonValue, context: VercelAccountIo) {
     // Canonical shared custody and product input were validated by Action admission.

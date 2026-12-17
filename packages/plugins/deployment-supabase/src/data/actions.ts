@@ -13,7 +13,7 @@ function action(operation: Operation, title: string, description: string, readOn
     dangerLevel: readOnly ? 'safe' as const : operation === 'branches-delete' || operation === 'projects-delete' ? 'destructive' as const : operation === 'connections-save' ? 'writesLocal' as const : 'writesRemote' as const,
     hostAccess: ['supabase-api', 'deploy-manage'],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy-manage' }],
-    ...(!readOnly ? { confirmation: { title } } : {}),
+    ...(readOnly ? { returnsContent: 'none' as const } : { confirmation: { title } }),
     run: (input: JsonValue, context: PluginAccountActionContext) => run(operation, input, context) };
 }
 export const dataActions = {

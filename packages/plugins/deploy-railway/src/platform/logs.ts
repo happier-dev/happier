@@ -24,7 +24,7 @@ function logsAction(kind: 'build' | 'runtime', field: 'buildLogs' | 'deploymentL
     ...railwayAccountAction,
     title: `Read the selected Railway ${kind} logs`,
     dangerLevel: 'safe',
-    readOnly: true,
+    readOnly: true, returnsContent: 'files',
     inputSchema: railwayRoleInput(schema.jsonSchema),
     resultSchema: output.jsonSchema,
     async run(raw: JsonValue, context: PluginAccountActionContext): Promise<ReturnType<typeof output.parse>> {

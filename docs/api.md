@@ -892,12 +892,17 @@ the approved Action itself. Tokens may decide their own requests. Conversational
 admitted independently, and Send also implies answering; answer-only authority
 never grants `session.message.send`.
 
-Persisted grants, embed configuration and authentication-evidence snapshots read
-known fields recursively and discard unknown fields through the shared stored-read
-schema projection. Invalid known fields still fail closed; request admission and
-new writes retain their canonical strict schemas. Grant attenuation uses the same
-conversational Action admission as execution, including Send's one-way implication
-of question-answer authority.
+A Read only grant uses `approvalProfile: { profileId: 'builtin:read_only' }`
+with `actions: null`. This ceiling follows the built-in profile at each new
+admission. To keep a particular Action selected by ID, use an explicit Action
+list instead of a profile binding. The Machine checks the current declaration of
+a contributed Action before it runs.
+
+Grant reads and writes use a strict schema so an unknown restriction cannot
+disappear when a credential reopens. Other stored configuration and
+authentication-evidence fields retain their shared stored-read projection. Grant
+attenuation uses the same conversational Action admission as execution, including
+Send's one-way implication of question-answer authority.
 
 `POST /v1/auth/sessions/sign-out-everywhere` uses the authenticated
 person-class credential's Account. In 0.3 development, the optional

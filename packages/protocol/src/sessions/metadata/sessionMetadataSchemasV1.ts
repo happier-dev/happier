@@ -13,7 +13,7 @@ import {
   SessionWorkStateV1Schema,
 } from '../work/state/sessionWorkStateV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
 import { BotTemplateInstanceSchema } from '../../bots/templates/templateInstanceV1.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';

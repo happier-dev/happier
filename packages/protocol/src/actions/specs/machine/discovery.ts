@@ -74,7 +74,7 @@ function createMachineDiscoveryActionSpecs() {
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: MACHINE_LIST_ACTION_ID_V1, executionPlacement: 'account', approval: {result: 'required'},
+    id: MACHINE_LIST_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'List machines',
     sideEffectClass: 'read',
     retrySafe: true,

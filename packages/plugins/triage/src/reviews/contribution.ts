@@ -12,7 +12,7 @@ export const REVIEW_DESCRIPTOR_V1: TriageSourceDescriptorV1 = { v: 1, purpose: '
     accountDataInstance: REVIEW_ACCOUNT_DATA_INSTANCE_V1,
     kinds: [{ id: 'review', workflowSubject: 'issue', displayName: 'Review', pluralDisplayName: 'Reviews' }] };
 const read = { surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [], dangerLevel: 'safe',
-    execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true }, readOnly: true } as const;
+    execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true }, readOnly: true, returnsContent: 'none' as const } as const;
 export const REVIEW_ACTIONS_V1 = {
     [REVIEW_SOURCE_LIST_INSTANCES_ACTION_ID_V1]: { ...read, title: 'Discover Reviews', description: 'Read the built-in Review source.',
         inputSchema: protocol.operations.listInstances.declaration.input.schema, resultSchema: protocol.operations.listInstances.declaration.resultSchema,

@@ -93,7 +93,7 @@ async function options(input: OptionsInput, context: VercelAccountIo,
 export const targetOptionsAction: PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>> = {
   title: 'Read Vercel target options', execution, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
-  dangerLevel: 'safe', readOnly: true,
+  dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
     credentialRef: base.credentialRef!, credentialPrincipal: base.credentialPrincipal!,
     fieldPath: { type: 'string', enum: [...paths] }, providerAccountId: { type: 'string', minLength: 1 },

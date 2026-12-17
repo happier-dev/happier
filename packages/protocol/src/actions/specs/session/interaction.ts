@@ -310,7 +310,7 @@ function createSessionInteractionActionSpecs() {
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'attentionStanding' },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.permission.remote.pending.list', executionPlacement: 'session', approval: {result: 'none'},
+    id: 'session.permission.remote.pending.list', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'none'},
     title: 'List remotely mediated permission requests',
     sideEffectClass: 'read',
     description: 'List the caller mediator’s current permission requests for one exact source authority.',

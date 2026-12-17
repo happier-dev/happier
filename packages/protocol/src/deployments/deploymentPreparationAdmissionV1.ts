@@ -17,7 +17,7 @@ import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, 
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../local/services/actionIdsV1.js';
 import { DeploymentNewProjectV1Schema, DeploymentCatalogAppDefinitionInputV1Schema, hasOneDeploymentProjectV1 } from './storedAppInputV1.js';
-import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
 
 export function deploymentPreparationOperationForActionV1(value: string): 'prepare' | 'template' | 'catalog' | 'setup' | 'create' | 'targetCheck' | undefined {
   // Adopting a watched service is an Environment-creating root: it spends Create's preparation admission.

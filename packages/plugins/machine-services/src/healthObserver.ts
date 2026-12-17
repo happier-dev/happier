@@ -487,7 +487,7 @@ export const checkNowHealthActions = {
 export const savedHealthActions = Object.fromEntries(HEALTH_CHECK_KINDS_V1.map(kind => [savedBuiltinHealthCheckActionId(kind), {
     title: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}`,
     scopes: ['machine', 'global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
-    dangerLevel: 'safe' as const, readOnly: true, execution: { target: 'daemon' as const },
+    dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const, execution: { target: 'daemon' as const },
     inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
     async run(value: unknown, context: PluginInvocationContext): Promise<HealthCheckResultV1> {
         const selector = SavedHealthCheckSelectorV1ProtocolSchema.parse(value);

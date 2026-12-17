@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ApiTokenGrantV1Schema } from './apiTokenGrant.js';
+import { ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';

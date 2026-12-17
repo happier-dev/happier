@@ -47,7 +47,7 @@ function createMachineAgentIsolationActionSpecs() {
     inputSchema: MachineAgentIsolationStatusInputV1Schema, outputSchema: MachineAgentIsolationOwnStatusV1Schema,
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'agent-isolation', 'status'], visibility: 'canonical' }] },
     inputHints: { fields: fields.filter(field => field.path !== 'enabled') } },
-  { id: 'machines.agentIsolation.preview', title: 'Review Agent isolation',
+  { id: 'machines.agentIsolation.preview', returnsContent: 'none', title: 'Review Agent isolation',
     description: 'Reads the exact workspace and process effects on the target Machine before changing Agent isolation.',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [], surfaces,
     approval: { result: 'required' }, toolExposure: { agent: 'discoverable_only' },

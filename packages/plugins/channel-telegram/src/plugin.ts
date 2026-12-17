@@ -372,7 +372,7 @@ function createTelegramPluginDefinition() {
       description: 'Resolves a Telegram chat to immutable source facts for a Workflow Event.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
       dangerLevel: 'safe',
-      readOnly: true,
+      readOnly: true, returnsContent: 'none' as const,
       inputSchema: TELEGRAM_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
       resultSchema: TELEGRAM_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],

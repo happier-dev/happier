@@ -476,7 +476,7 @@ function createAgentCatalogActionSpecs() {
     outputSchema: AgentsModelsListOutputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'agents.config_options.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'agents.config_options.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List agent config options',
     sideEffectClass: 'read',
     description: 'List configurable option definitions for an agent backend without exposing current values. Supply modelId to include that model’s declared options and allowed values alongside session-wide options. Omit serverId; the authenticated host binds the Home.',
@@ -508,7 +508,7 @@ function createAgentCatalogActionSpecs() {
     outputSchema: lazyZodSchema(() => inventoryOutputWithProbeObservation(AgentConfigOptionsProbeObservationSchema)),
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'agents.session_modes.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'agents.session_modes.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List agent session modes',
     sideEffectClass: 'read',
     description: 'List session modes available for an agent backend. Omit serverId; the authenticated host binds the Home.',
@@ -539,7 +539,7 @@ function createAgentCatalogActionSpecs() {
     outputSchema: lazyZodSchema(() => inventoryOutputWithProbeObservation(AgentSessionModesProbeObservationSchema)),
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.spawn.profiles.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'sessions.spawn.profiles.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List spawn profiles',
     sideEffectClass: 'read',
     description: 'List Agent launch profile references available for new sessions without exposing secret bindings.',
@@ -570,7 +570,7 @@ function createAgentCatalogActionSpecs() {
     inputSchema: SpawnProfilesListInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.spawn.connected_services.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'sessions.spawn.connected_services.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List spawn connected services',
     sideEffectClass: 'read',
     description: 'List connected-service references available for new sessions without exposing credentials. Omit serverId; the authenticated host binds the Home.',
@@ -602,7 +602,7 @@ function createAgentCatalogActionSpecs() {
     inputSchema: SpawnConnectedServicesListInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.spawn.mcp_servers.preview', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'sessions.spawn.mcp_servers.preview', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Preview spawn MCP servers',
     sideEffectClass: 'read',
     description: 'Preview MCP servers that would be available to a new session.',

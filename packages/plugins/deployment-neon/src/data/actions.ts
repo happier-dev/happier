@@ -8,7 +8,7 @@ import { DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-
 export const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const common = { execution: accountExecution, scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [],
   hostAccess: ['neon-api', provider.purpose], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: provider.purpose }] } as const;
-const read = { ...common, dangerLevel: 'safe', readOnly: true } as const;
+const read = { ...common, dangerLevel: 'safe', readOnly: true, returnsContent: 'none' } as const;
 const write = { ...common, dangerLevel: 'writesRemote', readOnly: false } as const;
 function context(value: PluginAccountActionContext): provider.Context {
   if (!value.services.http) throw new PluginError({ code: 'client_required' });

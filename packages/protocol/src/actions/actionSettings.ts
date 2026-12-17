@@ -19,6 +19,8 @@ import {
 import { ActionUiPlacementSchema, type ActionUiPlacement } from './actionUiPlacements.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1, type ReadOnlyActionDefinitionV1 } from './actionReadOnlyProfile.js';
+export type { ReadOnlyActionDefinitionV1 } from './actionReadOnlyProfile.js';
 
 const ActionSurfaceKeySchema = lazyZodSchema(() => z.keyof(ActionSurfaceSchema));
 const MachineApprovalProfilesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), ApprovalProfileIdV1Schema));
@@ -229,6 +231,8 @@ export const ActionsSettingsV1Schema = lazyZodSchema(() => z.pipe(z.looseObject(
 export type ActionsSettingsV1 = Readonly<{
   v: 1;
   actions: Record<string, ActionSettingsOverride>;
+  /** Runtime overlays from the profile resolver. Account settings never store these. */
+  profileActionDefaults?: readonly ApprovalProfileActionDefaultV1[];
   approvalWaivedSurfaces?: Record<string, ActionSurfaceKey[]>;
   pluginHostCaptureApprovalWaived?: string[];
   scopedApprovalPreferences?: ActionScopedApprovalPreferenceV1[];
@@ -378,11 +382,13 @@ export function tightenActionsSettingsV1(retained: ActionsSettingsV1, current: A
   const foreignEntries = union(Object.keys(keptForeign), Object.keys(nowForeign))
     .flatMap(id => { const choice = strictest(keptForeign[id], nowForeign[id]); return choice ? [[id, choice] as const] : []; });
   const pluginWaivers = both(retained.pluginHostCaptureApprovalWaived, current.pluginHostCaptureApprovalWaived);
+  const profileActionDefaults = union(retained.profileActionDefaults, current.profileActionDefaults);
   const { approvalWaivedSurfaces: _waived, pluginHostCaptureApprovalWaived: _pluginWaived,
     scopedApprovalPreferences: _scoped, callerSurfacePolicies, ...rest } = current;
   return {
     ...rest,
     actions,
+    ...(profileActionDefaults.length > 0 ? { profileActionDefaults } : {}),
     ...(Object.keys(approvalWaivedSurfaces).length > 0 ? { approvalWaivedSurfaces } : {}),
     ...(pluginWaivers.length > 0 ? { pluginHostCaptureApprovalWaived: pluginWaivers } : {}),
     ...(scoped.size > 0 ? { scopedApprovalPreferences: [...scoped.values()] } : {}),
@@ -459,6 +465,7 @@ export type ActionEnablementContext = Readonly<{
   surface?: keyof ActionSurfaces | null;
   callerSurface?: ActionCallerSurfaceV1;
   placement?: ActionUiPlacement | null;
+  actionDefinition?: ReadOnlyActionDefinitionV1;
 }>;
 
 export function isActionSettingsOptInPlacement(placement: ActionUiPlacement): boolean {
@@ -470,8 +477,20 @@ export function isActionEnabledByActionsSettings(
   settings: ActionsSettingsV1,
   ctx?: ActionEnablementContext,
 ): boolean {
-  const override = settings.actions[actionId];
-  if (override?.enabled === false) return false;
+  return isActionGloballyEnabledByActionsSettingsV1(actionId, settings, ctx?.actionDefinition)
+    && isActionEnabledOnContextV1(actionId, settings, settings.actions[actionId], ctx);
+}
+
+export function readActionSettingsEnablementV1(actionId: ActionSettingsActionId, settings: ActionsSettingsV1,
+  context: ActionEnablementContext): Readonly<{ actionEnabled: boolean; enabled: boolean }> {
+  const actionEnabled = isActionGloballyEnabledByActionsSettingsV1(actionId, settings, context.actionDefinition);
+  return { actionEnabled, enabled: actionEnabled && isActionEnabledOnContextV1(actionId, settings, settings.actions[actionId], context) };
+}
+
+/** Surface and placement selection after the caller has resolved Action-wide enablement. */
+export function isActionEnabledOnContextV1(actionId: ActionSettingsActionId,
+  settings: Pick<ActionsSettingsV1, 'callerSurfacePolicies'>, override: ActionSettingsOverride | undefined,
+  ctx?: ActionEnablementContext): boolean {
   if (ctx?.callerSurface === 'foreign_session_html') {
     const mode = settings.callerSurfacePolicies?.foreign_session_html?.[actionId];
     if (mode !== 'allowed' && mode !== 'ask_first') return false;
@@ -486,4 +505,10 @@ export function isActionEnabledByActionsSettings(
   }
   if (placement && override?.disabledPlacements?.includes(placement)) return false;
   return true;
+}
+
+export function isActionGloballyEnabledByActionsSettingsV1(actionId: ActionSettingsActionId, settings: ActionsSettingsV1,
+  definition?: ReadOnlyActionDefinitionV1): boolean {
+  return settings.actions[actionId]?.enabled !== false
+    && (settings.profileActionDefaults?.every(profile => isActionAllowedByProfileDefaultV1(profile, actionId, definition)) ?? true);
 }

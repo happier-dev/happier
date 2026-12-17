@@ -13,6 +13,7 @@ import { DeploymentEnvironmentGetResultV1Schema } from '../deployments/deploymen
 import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { executeActionOperationActionV1 } from './executor/actionOperationActions.js';
 import { ActionOperationGetV2RequestSchema } from './operations/v1.js';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 
 function context(ids: string[], sessions = ['s1']): ActionExecutorContext {
   return {
@@ -25,6 +26,24 @@ function context(ids: string[], sessions = ['s1']): ActionExecutorContext {
 }
 
 describe('ActionExecutor API token grant admission', () => {
+  it('keeps safe metadata in a Read-only token and refuses Actions returning sensitive content', () => {
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: 'builtin:read_only' as const } };
+    const refused = [
+      'daemon.filesystem.listRoots',
+      'computer.clipboard.read',
+      'browser.automation.download',
+      'computer.capture',
+      'session.workspace.return.prepare',
+    ];
+
+    expect(evaluateApiTokenGrantV1({ grant, actionId: 'session.list' })).toEqual({ ok: true });
+    expect(evaluateApiTokenGrantV1({ grant, actionId: 'registries.items.read' })).toEqual({ ok: true });
+    for (const actionId of refused) {
+      expect(evaluateApiTokenGrantV1({ grant, actionId }), actionId)
+        .toEqual({ ok: false, reason: 'action_not_granted' });
+    }
+  });
+
   it.each([
     { credentialRestricted: false, hostRestricted: false },
     { credentialRestricted: true, hostRestricted: false },

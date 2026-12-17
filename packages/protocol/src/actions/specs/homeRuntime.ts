@@ -45,6 +45,7 @@ function createHomeRuntimeActionSpecsV1() {
     ...(id === 'home.runtime.restart' || id === 'relay.runtime.restart'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === 'relay.runtime.personal_home.claim' ? { irreversible: true as const } : {}),
+    returnsContent: 'none',
     safety: danger ? 'danger' : 'safe', sideEffectClass: read ? 'read' : danger ? 'danger' : 'write',
     requiredAuthority: 'account_automation', executionPlacement: id === 'home.runtime.restart' ? 'machine' : 'client',
     placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: id === 'home.runtime.restart', rpc: false },

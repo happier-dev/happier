@@ -28,7 +28,7 @@ const jiraCreateFieldTitles = {
 export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.listIssueSubjects]: {
         execution: ACCOUNT_EXECUTION, title: 'List Jira issue subjects', surfaces: ['plugin', 'ui'],
-        readOnly: true, dangerLevel: 'safe', hostAccess: access,
+        readOnly: true, returnsContent: 'none', dangerLevel: 'safe', hostAccess: access,
         inputSchema: PluginSubjectKindListInputV1Schema.jsonSchema, resultSchema: PluginSubjectKindListResultV1Schema.jsonSchema,
         run: (raw: unknown, context: PluginAccountActionContext) => listTriageIssueSubjectPageV1(raw, context, {
             source: { pluginId: JIRA_PLUGIN_ID, localId: JIRA_SOURCE_ID }, scan: scanJiraSource,

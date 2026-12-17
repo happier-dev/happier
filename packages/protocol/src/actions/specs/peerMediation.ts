@@ -67,6 +67,10 @@ export const PEER_MEDIATION_RUNTIME_ACTION_OUTPUT_SCHEMAS = Object.freeze({
 } as const satisfies Readonly<Record<PeerMediationRuntimeActionId, z.ZodMiniType>>);
 
 export const PEER_MEDIATION_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  returnsContent: {
+    'peerMediation.observability.snapshot': 'none',
+    'peerMediation.observability.subscribe': 'none',
+  } as const,
   titles: PEER_MEDIATION_RUNTIME_ACTION_TITLES,
   descriptions: PEER_MEDIATION_RUNTIME_ACTION_DESCRIPTIONS,
   inputSchemas: PEER_MEDIATION_RUNTIME_ACTION_INPUT_SCHEMAS,

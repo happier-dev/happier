@@ -708,7 +708,22 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   agentGuidance: typeof BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE;
   inputSchemas: typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS;
   outputSchemas: typeof BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS;
+  returnsContent: NonNullable<RuntimeActionSpecFamily['returnsContent']>;
 }> = Object.freeze({
+  returnsContent: {
+    'browser.extensions.list': 'none',
+    'browser.view.list': 'none',
+    'browser.diagnostics.snapshot': 'screen_capture',
+    'browser.diagnostics.getProperties': 'screen_capture',
+    'browser.automation.status': 'none',
+    'browser.automation.snapshot': 'screen_capture',
+    'browser.automation.queryElements': 'screen_capture',
+    'browser.automation.waitFor': 'none',
+    'browser.automation.timeline.get': 'none',
+    'browser.automation.clipboardRead': 'clipboard',
+    'browser.automation.download': 'download',
+    'browser.automation.getInteractionState': 'none',
+  },
   originalExecution: Object.fromEntries(BROWSER_BRIDGE_ACTION_IDS.map(actionId => [actionId, {
     daemonIngressSurfaces: ['cli'] as const,
   }])),

@@ -68,7 +68,7 @@ export function listReadableApprovalProfilesV1(resources: readonly ArtifactShari
 }
 
 export function bindApprovalProfileV1(rows: readonly ReadableApprovalProfileV1[], requestedId: string): BoundApprovalProfileV1 {
-  const profile = rows.find(row => row.id === requestedId)?.profile ?? getBuiltInApprovalProfileV1(requestedId);
+  const profile = getBuiltInApprovalProfileV1(requestedId) ?? rows.find(row => row.id === requestedId)?.profile ?? null;
   return { profile, resolution: { status: profile ? 'available' : 'missing', requestedId } };
 }
 

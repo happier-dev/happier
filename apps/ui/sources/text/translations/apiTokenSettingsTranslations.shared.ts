@@ -211,6 +211,7 @@ export const english = {
         detail: {
             whatItCanDo: 'What it can do',
             whatItCanDoDescription: 'Actions this token can run for you. Everything else is refused.',
+            readOnlyActions: 'Read-only actions',
             everyAction: 'Every action enabled for External API & SDK',
             wholeGroup: 'Whole group',
             where: 'Where',

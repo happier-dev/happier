@@ -4,7 +4,7 @@ import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 export {
   resolveDefaultSessionApprovalProfileIdForSource,
   type SessionOriginSourceKindV1,
-} from '../actions/approvalProfiles.js';
+} from '../actions/approvalProfileIdV1.js';
 import { AutomationSubjectV1Schema, AutomationSubjectStructuralV1Schema, checkAutomationSubjectStructuralV1 } from './automationSubjectV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationPullRequestTriggerSchema } from './pullRequestTrigger.js';

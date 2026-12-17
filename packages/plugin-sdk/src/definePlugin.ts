@@ -294,6 +294,7 @@ type ActionContribution = Readonly<{
     dangerLevel: 'safe' | 'writesLocal' | 'writesRemote' | 'externalSideEffect' | 'destructive';
     /** Only matching normalized operands are admitted to a Resource's read-only Action seam. */
     readOnly?: boolean | InputPredicate;
+    returnsContent?: PublicActionContribution['returnsContent'];
     /** Conditional default over normalized input, optionally scoped to present-user UI. */
     confirmationWhen?: ActionConfirmationWhen;
     confirmation?: PluginActionAuthorConfirmation;
@@ -347,6 +348,10 @@ export type PluginActionDeclaration = Readonly<{
     hostAccess?: readonly string[];
     priority?: number;
     readOnly?: boolean | InputPredicate;
+    /** What this Action hands back from a computer: files, clipboard, downloads or screen.
+     * It doesn't say whether the result holds encrypted Account content; transcripts and
+     * conversation search return `none`. Never use it to decide decryption. */
+    returnsContent?: PublicActionContribution['returnsContent'];
     /** Explicit user approval settings take precedence over this conditional default. */
     confirmationWhen?: ActionConfirmationWhen;
     confirmation?: PluginActionAuthorConfirmation;

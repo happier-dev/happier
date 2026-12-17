@@ -49,7 +49,7 @@ export const WorkflowEffectActionOutputSchemasV1 = {
 
 export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
   {
-    id: 'workflow.discussion.round.project', approval: { result: 'required' }, title: 'Read Discussion round outcomes',
+    id: 'workflow.discussion.round.project', returnsContent: 'none', approval: { result: 'required' }, title: 'Read Discussion round outcomes',
     description: 'Project completed participant outcomes in the current accepted Workflow frame. Pass and next speakers come from exact reply custody, never prose.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'workflow_discussion_round_project', voiceClientToolName: 'workflow_discussion_round_project', rpcMethod: 'workflow.discussion.round.project' },

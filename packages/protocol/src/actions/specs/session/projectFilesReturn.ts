@@ -66,12 +66,12 @@ const common = {
   | 'originalExecution' | 'requesterAccountContentDemandForInput' | 'requiredAuthority' | 'placements' | 'surfaces' | 'inputHints'>;
 const returnExecution = { ...common.originalExecution, daemonIngressSurfaces: ['ui'] } as const;
 export const SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 = [
-  { ...common, id: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, title: 'Capture copied Session files',
+  { ...common, id: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, returnsContent: 'files', title: 'Capture copied Session files',
     description: 'Export this admitted Session project into its requester private finite transfer stage.',
     sideEffectClass: 'read', safety: 'safe', approval: { result: 'none' },
     bindings: { rpcMethod: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, mcpToolName: 'session_workspace_return_capture' },
     inputSchema: SessionWorkspaceReturnCaptureInputV1Schema, outputSchema: SessionWorkspaceReturnCaptureResultV1Schema },
-  { ...common, id: SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, title: 'Review changes to bring back',
+  { ...common, id: SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, returnsContent: 'files', title: 'Review changes to bring back',
     originalExecution: returnExecution,
     description: 'Capture the copied Session project and review every changed file before choosing what returns to the host.',
     sideEffectClass: 'read', safety: 'safe', approval: { result: 'none' },

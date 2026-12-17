@@ -38,6 +38,13 @@ throw new PluginError({
 });
 ```
 
+In 0.3 development source, set `returnsContent` to describe what the Action hands
+back from a computer. Use `files`, `clipboard`, `download`, or `screen` when the
+result carries that content. A plugin Action must declare `returnsContent: 'none'` and
+be a safe read or have no effect to qualify for the built-in Read only profile.
+Account content uses its existing encryption rules. Never use `returnsContent`
+to decide decryption.
+
 ### Plugin subject identities (0.3 development source)
 
 Declare domain identities, such as tickets, in `definePlugin({ subjectKinds: ... })`.

@@ -16,7 +16,7 @@ export const GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTIONS_V1 = {
     title: 'Read deployment review target',
     description: 'Resolves the exact repository in a deployment review locator without selecting an account or monitoring Machine.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
-    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const,
+    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     inputSchema: GithubDeploymentReviewTargetInputV1Schema.jsonSchema,
     resultSchema: GithubDeploymentReviewTargetResultV1Schema.jsonSchema,
     hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],

@@ -117,6 +117,7 @@ export type TargetActionDefinition = Readonly<{
     personOnly?: PluginActionPresentUserGatePolicy['personOnly'];
     dangerLevel: PluginActionDangerLevelV2;
     readOnly?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['readOnly'];
+    returnsContent?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['returnsContent'];
     approvalScope?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['approvalScope'];
     sessionTarget?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['sessionTarget'];
     scopes: readonly string[];
@@ -491,6 +492,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             && previous.registration.inputParser === registration.inputParser
             && previous.registration.resultParser === registration.resultParser
             && sameStrictJsonValue(previous.registration.definition.readOnly, registration.definition.readOnly)
+            && previous.registration.definition.returnsContent === registration.definition.returnsContent
             && sameStrictJsonValue(previous.registration.definition.inputSchema, registration.definition.inputSchema)
             && sameStrictJsonValue(previous.registration.definition.resultSchema, registration.definition.resultSchema);
     }
@@ -515,6 +517,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 dangerLevel: registration.definition.dangerLevel,
                 ...(registration.definition.approvalScope === undefined ? {} : { approvalScope: registration.definition.approvalScope }),
                 ...(registration.definition.readOnly === undefined ? {} : { readOnly: registration.definition.readOnly }),
+                ...(registration.definition.returnsContent === undefined ? {} : { returnsContent: registration.definition.returnsContent }),
                 ...(registration.definition.sessionTarget === undefined ? {} : { sessionTarget: registration.definition.sessionTarget }),
                 scopes: Object.freeze([...registration.definition.scopes]),
                 surfaces: Object.freeze([...registration.definition.surfaces]),

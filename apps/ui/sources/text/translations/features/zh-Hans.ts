@@ -3903,6 +3903,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             detail: {
                 whatItCanDo: '它能做什么',
                 whatItCanDoDescription: '此令牌可以代表你执行的操作。其他一切都会被拒绝。',
+                readOnlyActions: '只读操作',
                 everyAction: '为 External API 与 SDK 启用的所有操作',
                 wholeGroup: '整个分组',
                 where: '范围',

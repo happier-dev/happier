@@ -74,7 +74,7 @@ import {
   createActionInputHintsSchemas,
 } from '../actions/actionInputHints.js';
 import { ActionOperationDeclarationV1Schema } from '../actions/operations/v1.js';
-import { ActionToolExposureSchema } from '../actions/metadata.js';
+import { ActionReturnsContentV1Schema, ActionToolExposureSchema } from '../actions/metadata.js';
 import { ActionSessionTargetDeclarationV1Schema } from '../actions/sessionTargetV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema as CanonicalQualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
@@ -1392,6 +1392,7 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   confirmation: zMini.optional(PluginActionConfirmationV2Schema),
   confirmationWhen: zMini.optional(PluginActionConfirmationWhenV2Schema),
   readOnly: zMini.optional(zMini.union([zMini.boolean(), InputPredicateSchema])),
+  returnsContent: zMini.optional(ActionReturnsContentV1Schema),
   available: z.optional(z.boolean()),
   /**
    * Read-only canonical Action policy facts. This additive field is absent

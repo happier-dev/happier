@@ -473,6 +473,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
             }
             const availability = resolveDiscoveredPluginActionAvailability({
               actionId, surfaces: definition.surfaces, surface, actionsSettings: executorContext.actionsSettings,
+              actionDefinition: definition,
             });
             if (!availability.available) {
               return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };

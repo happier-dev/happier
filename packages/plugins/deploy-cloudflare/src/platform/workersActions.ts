@@ -68,7 +68,7 @@ function previewDeployment(input: Pick<CloudflareRoleInput<DeploymentTargetPrepa
 }
 
 /** Connect / Check again is the only native trigger/repository inspection. */
-export const workersPrepare: PreparationAction = { ...common, title: 'Prepare the selected Cloudflare Worker', dangerLevel: 'safe', readOnly: true,
+export const workersPrepare: PreparationAction = { ...common, title: 'Prepare the selected Cloudflare Worker', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
   inputSchema: workerPrepareInput, resultSchema: workerLinkSchema,
   async run(value: JsonValue, context: CloudflareAccountIo) {
     const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection> & {
@@ -188,7 +188,7 @@ export const workerActions = {
   'workers-deploy': { ...workersAddressCommon, title: 'Deploy the reviewed commit to Cloudflare Workers', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Deploy this reviewed commit to Cloudflare Workers?' }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: CloudflareAccountIo) => deploy(value as unknown as CloudflareRoleInput<DeploymentTargetDeployInputV1, WorkerSelection>, context) },
-  'workers-observe': { ...workersAddressCommon, title: 'Observe the selected Cloudflare Worker deployment', dangerLevel: 'safe', readOnly: true,
+  'workers-observe': { ...workersAddressCommon, title: 'Observe the selected Cloudflare Worker deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: cloudflareRoleSchema(inputs.observe.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: async (value: JsonValue, context: CloudflareAccountIo) => {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetObserveInputV1, WorkerSelection>;

@@ -7,6 +7,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemp
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
   API_TOKEN_FULL_GRANT_V1 as full, ApiTokenGrantV1Schema,
+  StoredApiTokenGrantV1Schema,
   evaluateApiTokenGrantV1 as evaluate, isApiTokenGrantWithinV1 as within,
   isModelRefGrantedV1, isPermissionModeGrantedV1, isOriginAllowedByApiTokenGrantV1,
   resolveApiTokenSessionCapabilityCeilingV1,
@@ -63,6 +64,38 @@ describe('API token grant admission', () => {
       after: { ok: true },
     });
   }, 120_000);
+
+  it('stores Read-only as the one live Action ceiling and attenuates children', () => {
+    const readOnly = ApiTokenGrantV1Schema.parse({ ...full, approvalProfile: { profileId: 'builtin:read_only' } });
+    const limited = (id: string) => grant({ actions: { families: [], ids: [id] } });
+    for (const schema of [ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema]) {
+      expect(schema.parse(readOnly)).toEqual(readOnly);
+      expect(schema.safeParse({ ...readOnly, approvalProfile: { profileId: 'saved-profile' } }).success).toBe(false);
+      expect(schema.safeParse({ ...readOnly, actions: limited('session.list').actions }).success).toBe(false);
+    }
+    expect(within(readOnly, full)).toBe(true);
+    expect(within(readOnly, readOnly)).toBe(true);
+    expect(within(limited('session.list'), readOnly)).toBe(true);
+    expect(within(full, readOnly)).toBe(false);
+    expect(within(limited('scm.file.read'), readOnly)).toBe(false);
+    expect(within(limited('example.read/actions/inspect'), readOnly)).toBe(false);
+    expect(within(readOnly, limited('session.list'))).toBe(false);
+  });
+
+  it('defers a qualified Read-only invocation only at pre-open and uses the current definition at execution', () => {
+    const readOnly = ApiTokenGrantV1Schema.parse({ ...full, approvalProfile: { profileId: 'builtin:read_only' } });
+    const id = 'example.read/actions/inspect';
+    const input = { actionId: 'action.invoke', contributedQualifiedId: id };
+    expect(evaluate({ ...input, grant: readOnly, contributedActionAdmission: 'pre_open' }).ok).toBe(true);
+    expect(evaluate({ ...input, grant: readOnly }).ok).toBe(false);
+    const first = { id, safety: 'safe', sideEffectClass: 'read', returnsContent: 'none' } as const;
+    const changed = { ...first, returnsContent: 'files' } as const;
+    for (const [definition, allowed] of [[first, true], [changed, false]] as const) {
+      const request = { ...input, contributedDefinition: definition };
+      expect(evaluate({ ...request, grant: readOnly }).ok).toBe(allowed);
+      expect(evaluate({ ...request, grant: grant({ actions: { families: [], ids: [id] } }) }).ok).toBe(true);
+    }
+  });
 
   it('projects only an exact preset/controller pair and excludes acquisition custody', () => {
     const acquisition = { selection: { kind: 'preset' as const, homeId: 'home', id: 'preset', revision: 3 },
@@ -561,6 +594,17 @@ describe('monotonic child attenuation', () => {
     expect(within(connected, consented)).toBe(true);
     expect(within(consented, consented)).toBe(true);
     expect(ApiTokenGrantV1Schema.safeParse({ ...full, oauth: { ...binding, encryptedContent: true } }).success).toBe(false);
+
+    const readOnly = grant({ oauth: binding, approvalProfile: { profileId: 'builtin:read_only' } });
+    for (const consent of [{ encryptedContent: 'via_home' }, { encryptedContentProof: 'example-consent-proof' }] as const) {
+      const authorized = { ...readOnly, oauth: { ...binding, ...consent } };
+      expect(ApiTokenGrantV1Schema.parse(authorized)).toEqual(authorized);
+      const reopened = StoredApiTokenGrantV1Schema.parse(authorized);
+      expect(reopened).toEqual(authorized);
+      expect(within(reopened, readOnly)).toBe(false);
+      expect(within(readOnly, reopened)).toBe(true);
+      expect(within(reopened, reopened)).toBe(true);
+    }
   });
 
   it('every accepted nullable transition admits only parent outcomes', () => {

@@ -196,6 +196,7 @@ const definitions = {
       run: async (input, context) => (await import('./securityAlerts/reads.js')).listGithubCodeScanningLocations(input, context),
     },
 [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.readLocation]: {
+      returnsContent: 'files',
       readOnly: true,
       title: 'Read code scanning location evidence', description: 'Revalidates a selected provider instance and reads its code at the exact immutable commit.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [],
@@ -255,6 +256,7 @@ const definitions = {
       run: async (input, context) => (await import('./detailOperations.js')).listGithubTimeline(input, context),
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles]: {
+      returnsContent: 'files',
       readOnly: true,
       title: 'Read a GitHub changed-file page',
       description: 'Reads one bounded page of the files one pull request changes, with their'
@@ -336,7 +338,7 @@ export const GITHUB_ACCOUNT_READ_ACTIONS = Object.fromEntries(
         ? context.services.actions.observe(native, input, () => invalidate(), { signal: context.signal })
         : observeRead(input, invalidate, context);
     };
-    return [id, { ...declaration, execution: GITHUB_ACCOUNT_EXECUTION, run: accountRun,
+    return [id, { returnsContent: 'none', ...declaration, execution: GITHUB_ACCOUNT_EXECUTION, run: accountRun,
       // Account admission already captures and retires the exact purpose lifetime.
       // The native observer additionally registers with its daemon credential owner.
       ...(observeRead === undefined ? {} : { observeRead: accountObserver }),
@@ -349,7 +351,7 @@ export const GITHUB_NATIVE_READ_ACTIONS: Readonly<Record<string, NativeReadDefin
   Object.entries<ReadDefinition>(definitions).map(([id, definition]) => {
     const { nativeRun, nativeObserveRead, ...declaration } = definition;
     return [githubNativeReadActionId(id), {
-      ...declaration, ...(nativeRun === undefined ? {} : { run: nativeRun }),
+      returnsContent: 'none', ...declaration, ...(nativeRun === undefined ? {} : { run: nativeRun }),
       ...(nativeObserveRead === undefined ? {} : { observeRead: nativeObserveRead }),
       execution: { target: 'daemon' }, surfaces: ['plugin'], placementBindings: [],
     } satisfies NativeReadDefinition];

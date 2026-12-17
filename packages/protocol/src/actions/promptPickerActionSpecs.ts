@@ -88,7 +88,7 @@ function createPromptPickerActionSpecs() {
   bindings: { mcpToolName: 'ui_prompts_picker_apply' },
   inputSchema: UiPromptPickerApplyInputSchema, outputSchema: UiPromptPickerApplyOutputSchema,
 }, {
-  id: 'ui.prompts.history', approval: { result: 'required' },
+  id: 'ui.prompts.history', returnsContent: 'none', approval: { result: 'required' },
   clientPresenter: 'session',
   cli: { commands: [] },
   title: 'Read Sent-before history',

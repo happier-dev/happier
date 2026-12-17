@@ -621,7 +621,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'targets', 'resolve'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: SESSION_STATUS_GET_ACTION_ID_V1, executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: SESSION_STATUS_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get session status',
@@ -660,7 +660,7 @@ function createSessionStateActionSpecs() {
     cli: SESSION_STATUS_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.work_state.get', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.work_state.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Get session work state',
     description: 'Get the normalized current goal, task, and todo snapshot for a session.',
     safety: 'safe',
@@ -686,7 +686,7 @@ function createSessionStateActionSpecs() {
     inputSchema: SessionIdRequiredInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.goal.get', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.goal.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get session goal',

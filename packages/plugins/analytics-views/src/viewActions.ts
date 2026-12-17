@@ -47,7 +47,7 @@ export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
 const common = {
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
 } as const;
-const readOnly = { ...common, dangerLevel: 'safe', readOnly: true } as const;
+const readOnly = { ...common, dangerLevel: 'safe', readOnly: true, returnsContent: 'none' } as const;
 const write = { ...common, dangerLevel: 'writesRemote' } as const;
 
 export function createAnalyticsViewActions(queryReadAction: PluginContributionRef, connectionReadAction: PluginContributionRef) {

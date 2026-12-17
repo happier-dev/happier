@@ -15,6 +15,7 @@ export const PLUGIN_COLLECTION_SHARING_ACTION_SPECS_V1: readonly PreNormalizedAc
     const mutation = isPluginCollectionSharingMutationActionIdV1(id);
     return {
       id, title: titles[id], description: 'Read or edit logical contributed Collection rows and manage their sharing through the answering client’s Account-bound Collection owner.',
+      returnsContent: 'none',
       approval: { result: 'required' }, safety: mutation ? 'danger' : 'safe', sideEffectClass: mutation ? 'write' : 'read',
       ...(mutation ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
       requiredAuthority: 'account_automation', executionPlacement: 'client', placements: [],

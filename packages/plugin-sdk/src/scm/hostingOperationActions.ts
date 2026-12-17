@@ -53,6 +53,7 @@ export function createHostingProviderOperationActions<const TOperations extends 
       description: `Execute the hosting provider ${operation} operation.`,
       surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [], dangerLevel: writes ? 'writesRemote' : 'safe', readOnly: !writes,
+      ...(writes ? {} : { returnsContent: 'none' as const }),
       ...(writes ? { confirmation: operation === 'createRepository'
         ? { title: 'Create this repository?', body: 'Create the requested repository on the selected hosting provider with the reviewed owner, name and visibility.', confirmLabel: 'Create repository' }
         : { title: 'Create this pull request?', body: 'Create the requested pull request on the selected hosting provider with the reviewed branches, title and description.', confirmLabel: 'Create pull request' } } : {}),

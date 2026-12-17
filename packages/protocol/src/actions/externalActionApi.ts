@@ -12,7 +12,7 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMachinePresetStructureV1.js';
-import { ApiTokenSessionPresetAcquisitionV1Schema } from '../auth/apiTokenGrant.js';
+import { ApiTokenSessionPresetAcquisitionV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ManagedMachinePresetPrepareInputV1Schema, ManagedMachinePresetRevisionInputV1Schema } from '../machines/managed/managedMachinePresetRevisionV1.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema, ExternalActionTargetRefusalCodeSchema, ExternalActionTargetRefusalPhaseSchema } from './externalActionHttpError.js';
@@ -48,7 +48,8 @@ import { DeploymentPreparationAdmissionV1Schema, isDeploymentPreparationActionId
   type DeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
 export { DeploymentPreparationAdmissionV1Schema, isDeploymentPreparationActionIdV1, projectDeploymentPreparationAdmissionV1, deploymentPreparationOperationForActionV1,
   type DeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, hasApiTokenUsageAppCallsScopeV1 } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from '../auth/apiTokenActionIdsV1.js';
+import { ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, hasApiTokenUsageAppCallsScopeV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { DatabaseAgentLevelV1Schema } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { DatabaseAccessSummaryV1Schema } from '../databases/databaseAccessSummaryV1.js';

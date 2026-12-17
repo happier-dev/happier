@@ -14,6 +14,7 @@ export type ActionSettingsEntryStatusTarget = Readonly<{
     id: ActionSettingsTargetId;
     state: ActionSettingsTargetState;
     definition: ActionSettingsTargetDefinition;
+    selected?: boolean;
 }>;
 
 export type ActionSettingsEntryStatusSummary = Readonly<{
@@ -73,6 +74,7 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
             actionId: params.actionId,
             targetId: target.id,
             target: target.definition,
+            selected: target.selected,
             available: true,
             scmRemoteConfirmPolicy: params.scmRemoteConfirmPolicy,
         });
@@ -95,7 +97,8 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
         // (opt-in placements start off), or an approval other than the inherited default. A target that can't
         // skip review asks first by default, so that is no choice (WAVE-ACCEPT-1118D).
         const startsOn = getActionSettingsTargetDefaultSelected({
-            settings: params.settings, actionId: params.actionId, targetId: target.id, target: target.definition,
+            account: params.profilePreview?.account ?? params.settings,
+            actionId: params.actionId, targetId: target.id, target: target.definition,
         });
         const on = controlState.value !== 'off';
         const departs = params.settings.actions[params.actionId]?.enabled === false || on !== startsOn

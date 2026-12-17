@@ -10,6 +10,7 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
 function createIntentReadSpec() {
   return {
     id: PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
+    returnsContent: 'none',
     title: 'Read an Account plugin intent',
     description: 'Read the selected plugin intent, including the current writable Collection versions and contract digests.',
     approval: { result: 'none' },

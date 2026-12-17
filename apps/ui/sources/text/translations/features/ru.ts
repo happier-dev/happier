@@ -4011,6 +4011,7 @@ const apiTokenSettingsTranslations = { ru: translated({
             detail: {
                 whatItCanDo: 'Что он может',
                 whatItCanDoDescription: 'Действия, которые этот токен может выполнять за вас. Всё остальное отклоняется.',
+                readOnlyActions: 'Действия только для чтения',
                 everyAction: 'Все действия, включённые для External API & SDK',
                 wholeGroup: 'Вся группа',
                 where: 'Где',

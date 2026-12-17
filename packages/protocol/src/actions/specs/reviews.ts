@@ -144,7 +144,7 @@ function createReviewActionSpecs(): readonly [
     inputSchema: ReviewListRequestV1Schema, outputSchema: ReviewListResponseV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'review.get', executionPlacement: 'account', requiredAuthority: 'account_automation',
+    id: 'review.get', returnsContent: 'none', executionPlacement: 'account', requiredAuthority: 'account_automation',
     approval: { result: 'required' }, title: 'Read Review', safety: 'safe', sideEffectClass: 'read',
     description: 'Read authorized Review metadata, requested people, verdicts and needs-you facts in one snapshot.',
     placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
@@ -421,7 +421,7 @@ export const ReviewEnginesListInputSchema = lazyZodSchema(() => z.looseObject({
 function createReviewEngineDiscoveryActionSpecs() {
   return Object.freeze([
   {
-    id: REVIEW_ENGINES_LIST_ACTION_ID_V1, executionPlacement: 'session', approval: {result: 'required'},
+    id: REVIEW_ENGINES_LIST_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli'] },
     title: 'List review engines',
     sideEffectClass: 'read',

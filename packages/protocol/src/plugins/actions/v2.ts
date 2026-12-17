@@ -17,7 +17,7 @@ import {
 } from './vocabulary.js';
 import type { ActionDefinitionSlashV1 } from '../../actions/actionDefinitionV1.js';
 import { ActionContextualDefaultsSchema } from '../../actions/contextualDefaults.js';
-import { ActionToolExposureSchema, type ActionExecutionPlacement } from '../../actions/metadata.js';
+import { ActionReturnsContentV1Schema, ActionToolExposureSchema, type ActionExecutionPlacement } from '../../actions/metadata.js';
 import { InputPredicateSchema } from '../../inputs/inputPredicates.js';
 import { ActionOperationDeclarationV1Schema } from '../../actions/operations/v1.js';
 import { ActionSessionTargetDeclarationV1Schema, isActionSessionReadSetV1 } from '../../actions/sessionTargetV1.js';
@@ -662,6 +662,10 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   priority: z.optional(z.number().check(z.int())),
   dangerLevel: PluginActionDangerLevelV2Schema,
   readOnly: z.optional(z.union([z.boolean(), InputPredicateSchema])),
+  // What this Action hands back from a computer: files, clipboard, downloads or screen.
+  // It doesn't say whether the result holds encrypted Account content; transcripts and
+  // conversation search return `none`. Never use it to decide decryption.
+  returnsContent: z.optional(ActionReturnsContentV1Schema),
   confirmation: z.optional(PluginActionConfirmationV2Schema),
   confirmationWhen: z.optional(PluginActionConfirmationWhenV2Schema),
 }).check(z.superRefine((value, ctx) => {

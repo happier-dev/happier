@@ -327,6 +327,11 @@ function describeLocalServiceControlApprovalSummary(verb: 'Stop' | 'Restart') {
 }
 
 export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  returnsContent: {
+    'localServices.inventory.list': 'none',
+    'localServices.preview.status': 'none',
+    'localServices.publicPreview.status': 'none',
+  } as const,
   originalExecution: {
     'localServices.actions.copyUrl': { daemonIngressSurfaces: ['cli'] },
     'localServices.actions.stopManaged': { requesterCredentials: 'none' },

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { ActionSurfaceSchema } from './metadata.js';
-import { ApprovalProfileResolutionV1Schema } from './approvalProfiles.js';
+import { ApprovalProfileResolutionV1Schema } from './approvalProfileIdV1.js';
 
 /** Host-only confirmation ownership; result custody remains in ActionApproval. */
 export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({

@@ -51,6 +51,7 @@ type HomeDomainActionRowInput<
   description: string;
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
+  returnsContent?: PreNormalizedActionSpec['returnsContent'];
   cliPath: readonly string[];
   inputSchema: TInputSchema;
   /** Sealed effect grammar when the Action input describes authored plaintext. */
@@ -164,6 +165,7 @@ export function homeDomainActionRow<
       rpc: false,
     },
     sideEffectClass: spec.sideEffectClass,
+    ...(spec.returnsContent === undefined ? {} : { returnsContent: spec.returnsContent }),
     inputHints: spec.inputHints ?? { fields: [] },
     inputSchema: spec.inputSchema,
     outputSchema: spec.outputSchema,

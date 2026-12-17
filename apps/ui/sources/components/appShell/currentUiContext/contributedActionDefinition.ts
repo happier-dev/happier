@@ -46,5 +46,6 @@ export function projectedActionToDefinition(action: PluginProjectedActionV2, pro
         ...(action.approvalScope === undefined ? {} : { approvalScope: action.approvalScope }),
         ...(subjectKind.ok && subjectKind.subjectKind?.kind === 'plugin' ? { subjectKindDefinition: subjectKind.subjectKind.definition } : {}),
         ...(sideEffectClass ? { sideEffectClass } : {}),
+        ...(action.returnsContent === undefined ? {} : { returnsContent: action.returnsContent }),
     });
 }

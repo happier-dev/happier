@@ -252,7 +252,7 @@ function createWorkspaceSyncActionSpecs() {
     inputSchema: WorkspaceSyncRelationshipsListActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.conflicts.list', executionPlacement: 'account', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'workspace.sync.conflicts.list', returnsContent: 'none', executionPlacement: 'account', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'List workspace sync conflicts',
     description: 'Read one bounded conflict page for a linked workspace relationship. Pages keep their cursor; coverage can be partial.',
     safety: 'safe',
@@ -282,7 +282,7 @@ function createWorkspaceSyncActionSpecs() {
     inputSchema: WorkspaceSyncConflictsListActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.conflict.inspect', executionPlacement: 'account', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'workspace.sync.conflict.inspect', returnsContent: 'files', executionPlacement: 'account', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Inspect workspace sync conflict',
     description: 'Inspect the current endpoint versions of a linked workspace path. Reads current bytes, not history; coverage can be partial.',
     safety: 'safe',

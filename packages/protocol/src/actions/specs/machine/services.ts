@@ -268,7 +268,7 @@ function createMachineServiceActionSpecs() {
   ] },
 },
 {
-  id: 'machines.services.logs.read', title: 'Read service logs', approval: { result: 'required' },
+  id: 'machines.services.logs.read', returnsContent: 'files', title: 'Read service logs', approval: { result: 'required' },
   automationPrimarySubject: { kind: 'machine', field: 'machineId' },
   approvalScope: { subjectKinds: ['machine', 'environment'] },
   originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },

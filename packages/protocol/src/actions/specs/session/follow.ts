@@ -91,7 +91,7 @@ function createSessionFollowActionSpecs() {
     serverTransport: { method: 'PUT', path: SESSION_FOLLOW_HTTP_PATHS_V1.preferences },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'follow.list', approval: {result: 'none'},
+    id: 'follow.list', returnsContent: 'none', approval: {result: 'none'},
     sessionTarget: { field: 'receiver.sessionId', cardinality: 'one' },
     sideEffectClass: 'read',
     title: 'List followed sessions',
@@ -179,7 +179,7 @@ export const SESSION_FOLLOW_ACTION_SPECS: ReturnType<typeof createSessionFollowA
 function createSessionFollowRelationActionSpecs() {
   return Object.freeze([
   {
-    id: 'follow.get', approval: {result: 'required'},
+    id: 'follow.get', returnsContent: 'none', approval: {result: 'required'},
     sessionTarget: { field: 'receiver.sessionId', cardinality: 'one' },
     title: 'Get Session Follow',
     description: 'Get Session Follow for the authenticated Account.',

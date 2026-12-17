@@ -8,6 +8,11 @@ import type { ActionSpec } from './specs/definition.js';
 
 export const TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS = ['session.user_action.answer'] as const;
 
+// Rejecting or cancelling an approval never authorizes its requested effect.
+export function isApprovalWithdrawalDecisionV1(decision: unknown): boolean {
+  return decision === 'reject' || decision === 'cancel';
+}
+
 /** Classification only; the Action schema admits operands before routing or execution. */
 export function isProjectSetupTrustRequestV1(actionId: string, input: unknown): boolean {
   return actionId === 'projects.prepare' && typeof input === 'object' && input !== null

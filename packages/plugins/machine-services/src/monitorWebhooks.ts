@@ -38,7 +38,7 @@ const settled = (disposition: 'accepted' | 'ignored') => ({ kind: 'settled' as c
 const readAction = (kind: MonitorKind) => ({
     title: `Read saved ${monitorDefinitions[kind].title}`, execution: { target: 'daemon' as const },
     scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
-    dangerLevel: 'safe' as const, readOnly: true,
+    dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
     async run(value: unknown, context: PluginInvocationContext): Promise<HealthCheckResultV1> {
         const selector = SavedHealthCheckSelectorV1ProtocolSchema.parse(value);

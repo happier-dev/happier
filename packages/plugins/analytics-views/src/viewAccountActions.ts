@@ -35,7 +35,7 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
     return {
         [ANALYTICS_VIEW_ACTION_IDS.create]: createViewAction,
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {
-            ...accountAction, title: 'Read analytics view series', dangerLevel: 'safe', readOnly: true,
+            ...accountAction, title: 'Read analytics view series', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
             inputSchema: AnalyticsViewSeriesInputV1Schema,
             resultSchema: WorkflowMetricSeriesResultV1ProtocolSchema,
             run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext) {

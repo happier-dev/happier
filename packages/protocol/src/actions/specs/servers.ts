@@ -13,7 +13,7 @@ export const ServersListInputSchema = lazyZodSchema(() => z.looseObject({
 function createServerDiscoveryActionSpecs() {
   return Object.freeze([
   {
-    id: SERVERS_LIST_ACTION_ID_V1, executionPlacement: 'client', approval: {result: 'required'},
+    id: SERVERS_LIST_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'client', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     cli: { commands: [] },
     title: 'List servers',

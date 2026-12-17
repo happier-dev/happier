@@ -5,7 +5,7 @@ import { ApprovalInputCustodySchema } from '../../approvals/approvalInputCustody
 import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 import { ActionSessionTargetDeclarationV1Schema } from '../sessionTargetV1.js';
 import { ActionAutomationPrimarySubjectV1Schema } from '../actionDefinitionV1.js';
-import { ActionPromptingSchema } from '../metadata.js';
+import { ActionPromptingSchema, ActionReturnsContentV1Schema } from '../metadata.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ApprovalNarrowing } from '../../approvals/approvalNarrowing.js';
 import type { ActionCompletionDeclaration } from '../actionCompletion.js';
@@ -417,6 +417,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
       transport: z.optional(z.enum(['host', 'plugin', 'rpc', 'api'])),
     })),
   sideEffectClass: z.optional(z.enum(['none', 'read', 'write', 'external', 'danger'])),
+  returnsContent: z.optional(ActionReturnsContentV1Schema),
   /** A definitive transient failure can be retried without repeating an effect. */
   retrySafe: z.optional(z.boolean()),
   /** This Action mutates workspace files or repository state. Coordination writes do not. */
@@ -722,6 +723,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   projectSessionConfirmation?: ParsedActionSpec['projectSessionConfirmation'];
   execution?: ParsedActionSpec['execution'];
   sideEffectClass?: ParsedActionSpec['sideEffectClass'];
+  returnsContent?: ParsedActionSpec['returnsContent'];
   retrySafe?: ParsedActionSpec['retrySafe'];
   workspaceWrite?: ParsedActionSpec['workspaceWrite'];
   examples?: ParsedActionSpec['examples'];

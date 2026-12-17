@@ -83,7 +83,7 @@ const setupAction = (event: TaskEvent) => ({
   surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
   placementBindings: [],
   dangerLevel: 'safe' as const,
-  readOnly: true,
+  readOnly: true, returnsContent: 'none' as const,
   inputHints: { submitLabel: 'Use this source', fields: [
     { path: 'serverId', title: 'Home', widget: 'select' as const,
       inputType: { hostType: 'homeId' as const }, required: true },

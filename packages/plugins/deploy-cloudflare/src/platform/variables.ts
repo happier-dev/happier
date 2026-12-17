@@ -465,7 +465,7 @@ function action(product: Product, operation: 'read' | 'sync') {
   return { ...pagesCommon, hostAccess: [`cloudflare-${product}`, 'deploy.manage'],
     title: `${write ? 'Synchronize' : 'List'} Cloudflare ${product} variables`,
     dangerLevel: write ? 'writesRemote' as const : 'safe' as const, readOnly: !write,
-    ...(write ? { confirmation: { title: 'Synchronize these Cloudflare variables?' } } : {}),
+    ...(write ? { confirmation: { title: 'Synchronize these Cloudflare variables?' } } : { returnsContent: 'none' as const }),
     inputSchema: cloudflareRoleSchema(inputs[`variables.${operation}`].jsonSchema, product),
     resultSchema: (write ? syncOutput : readOutput).jsonSchema,
     async run(raw: JsonValue, context: VariablesContext): Promise<JsonValue> {

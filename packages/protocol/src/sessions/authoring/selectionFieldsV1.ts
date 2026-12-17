@@ -6,7 +6,7 @@ import { AcpConfigOptionOverridesV1Schema } from '../metadata/metadataOverridesV
 import { WindowsRemoteSessionLaunchModeSchema } from '../metadata/windowsRemoteSessionLaunchMode.js';
 import { WindowsTerminalWindowNameSchema } from '../metadata/windowsTerminalWindowName.js';
 import { SessionAuthoringTerminalV1Schema } from './creationFieldsV1.js';
-import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/projectSessionDefaultsSelectionV1.js';
 

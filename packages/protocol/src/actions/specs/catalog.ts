@@ -103,7 +103,7 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
 function createActionCatalogActionSpecs() {
   return Object.freeze([
   {
-    id: 'action.spec.search', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'action.spec.search', returnsContent: 'none', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
     title: 'Search action specs',
     sideEffectClass: 'read',
     description: 'Search available Happier action specs by name, description, bindings, and field hints.',
@@ -158,7 +158,7 @@ function createActionCatalogActionSpecs() {
     inputSchema: ActionSpecSearchInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'action.spec.get', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'action.spec.get', returnsContent: 'none', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
     title: 'Get action spec',
     sideEffectClass: 'read',
     description: 'Get a Happier action spec, hints, examples and invoking Session context. Agent, MCP and CLI results reference named schemaSections: retrieve a section only with the same id and a returned schemaPath of /inputSchema/definitions/<name> or /outputSchema/definitions/<name>; omit schemaPath for the root schema. Never invent JSON Pointer paths or metadata/property leaves. Nothing is truncated. Section-local # references resolve against the original inputSchema or outputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to {kind:"home"} for Home. Never guess serverId/accountId.',
@@ -205,7 +205,7 @@ export const ACTION_CATALOG_ACTION_SPECS: ReturnType<typeof createActionCatalogA
 function createActionOptionsActionSpecs() {
   return Object.freeze([
   {
-    id: 'action.options.resolve', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'action.options.resolve', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Resolve action options',
     sideEffectClass: 'read',
     description: 'Resolve valid options for one Action field or one declared workflow/widget input. Provide actionId and fieldPath, consumer and fieldPath, or a direct optionsSourceId. Use workflows.builtins.available to list built-in Workflows without reading the saved library. A consumer always requires fieldPath.',

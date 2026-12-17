@@ -637,7 +637,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     bindings: { mcpToolName: 'teams_setup_run' },
   } as const satisfies PreNormalizedActionSpec,
   {
-    id: 'teams.credentials.usage.export', approval: {result: 'required'}, title: 'Export Team credential usage',
+    id: 'teams.credentials.usage.export', returnsContent: 'none', approval: {result: 'required'}, title: 'Export Team credential usage',
     description: 'Build CSV file bytes on the keyholding client from the authorized Team credential usage projection, preserving the selected ranked-row scope and measurement coverage. Saving and sharing remain explicit client operations.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'client',
     placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },

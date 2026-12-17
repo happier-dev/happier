@@ -211,6 +211,7 @@ function themeImportCarriesCss(input: unknown): boolean {
 
 function createThemeActionSpecs() {
   return THEME_ACTION_ID_LIST.map((id): Omit<PreNormalizedActionSpec, 'id'> & { id: ThemeActionId } => ({
+    returnsContent: 'none',
     id, title: titles[id], description: id === THEME_ACTION_IDS.getCustomCss || id === THEME_ACTION_IDS.setCustomCss
       ? 'Read or change the personal stylesheet that follows this account across devices.'
       : 'Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.',

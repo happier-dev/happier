@@ -66,6 +66,9 @@ function readRuntimeActionAgentMachineReach(actionId: RuntimeActionIdV1, sideEff
 }
 const RUNTIME_ACTION_DESCRIPTIONS = mergeRuntimeActionTextMaps((family) => family.descriptions);
 const RUNTIME_ACTION_AGENT_GUIDANCE = mergeRuntimeActionTextMaps((family) => family.agentGuidance);
+const RUNTIME_ACTION_RETURNS_CONTENT: NonNullable<RuntimeActionSpecFamily['returnsContent']> = Object.freeze(
+  Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.returnsContent ?? {})),
+);
 const RUNTIME_ACTION_ORIGINAL_EXECUTION: NonNullable<RuntimeActionSpecFamily['originalExecution']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.originalExecution ?? {})),
 );
@@ -185,6 +188,7 @@ function createRuntimeActionSpecFor<
     },
     sideEffectClass,
     ...(agentMachineReach ? { agentMachineReach } : {}),
+    ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     outputSchema: params.outputSchema,
     inputSchema: params.inputSchema,
     ...(actionId === 'browser.profile.logins.import' ? {

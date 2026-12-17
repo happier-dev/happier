@@ -39,7 +39,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
     }
 
     function action<I extends Address, O>(
-        metadata: Pick<PluginActionDefinition, 'title' | 'dangerLevel' | 'readOnly'>, schema: AnalyticsActionSchemas<I, O>,
+        metadata: Pick<PluginActionDefinition, 'title' | 'dangerLevel' | 'readOnly' | 'returnsContent'>, schema: AnalyticsActionSchemas<I, O>,
         fields: typeof inputFields,
         run: (input: I, context: PluginInvocationContext) => Promise<O>,
     ): PluginActionDefinition {
@@ -85,7 +85,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         schema: AnalyticsActionSchemas<I, O>, fields: typeof inputFields,
         run: (input: I, selected: Awaited<ReturnType<typeof selection>>) => Promise<O>,
     ) {
-        return action({ title, dangerLevel: 'safe', readOnly: true }, schema, fields, async (input, context) => {
+        return action({ title, dangerLevel: 'safe', readOnly: true, returnsContent: 'none' }, schema, fields, async (input, context) => {
             if (input.since >= input.until) throw new PluginError({ code: 'invalid_parameters' });
             return run(input, await selection(input, context, id));
         });

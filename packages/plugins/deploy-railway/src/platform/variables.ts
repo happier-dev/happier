@@ -174,7 +174,7 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
 }
 
 export const variableActions = {
-  'variables-read': { ...railwayAccountAction, title: 'Read Railway variable metadata', dangerLevel: 'safe', readOnly: true,
+  'variables-read': { ...railwayAccountAction, title: 'Read Railway variable metadata', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: railwayRoleInput(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
     run: (input: JsonValue, context: RailwayAccountIo) => read(input as unknown as Read, context) },
   'variables-sync': { ...railwayAccountAction, title: 'Synchronize the reviewed Railway variables', dangerLevel: 'writesRemote', readOnly: false,

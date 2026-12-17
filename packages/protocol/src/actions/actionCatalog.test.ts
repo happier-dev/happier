@@ -15,7 +15,7 @@ import {
   SerializedActionDefinitionV1Schema,
 } from '../index.js';
 import { z } from 'zod/mini';
-import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery } from './actionCatalog.js';
+import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery, projectActionOutputJsonSchema } from './actionCatalog.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/githubAppsActionIdsV1.js';
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
@@ -26,6 +26,8 @@ import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler
 import { createActionExecutor } from './actionExecutor.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema } from './actionDefinitionV1.js';
 import type { ActionsSettingsV1 } from './actionSettings.js';
+import { getBuiltInApprovalProfileV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveApprovalProfileActionDefaultV1 } from './approvalProfiles.js';
+import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from './notificationConfigurationActionIds.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -36,6 +38,75 @@ import {
 } from './actionIdsDatabaseV1.js';
 
 describe('actionCatalog action-definition adapter', () => {
+  const contentFields = new Set([
+    'base64', 'bytesBase64', 'contentBase64', 'dataBase64', 'diff', 'fileContents',
+    'patch', 'screenshot', 'thumbnail', 'unifiedDiff',
+  ]);
+  const computerContentFields = new Set(['content', 'text', 'media', 'captureMedia', 'nodes', 'lines', 'entries', 'properties']);
+
+  // This is a heuristic for review, not proof of what a handler returns. A new
+  // result with different field names can still carry computer content.
+  function needsContentDeclaration(output: unknown, placement: ActionSpec['executionPlacement']): boolean {
+    if (!output) return true;
+    function inspect(schema: unknown): boolean {
+      if (schema === true) return true;
+      if (!schema || typeof schema !== 'object') return false;
+      const { $schema: _dialect, ...fields } = schema;
+      if (Object.keys(fields).length === 0) return true;
+      return Object.entries(fields).some(([key, value]) => {
+        if (key === 'properties' && value && typeof value === 'object') {
+          return Object.entries(value).some(([name, child]) => contentFields.has(name)
+            || (placement !== 'account' && computerContentFields.has(name)) || inspect(child));
+        }
+        if (key === '$defs' || key === 'definitions' || key === 'patternProperties') {
+          return Boolean(value && typeof value === 'object' && Object.values(value).some(inspect));
+        }
+        if (key === 'allOf' || key === 'anyOf' || key === 'oneOf' || key === 'prefixItems') {
+          return Array.isArray(value) && value.some(inspect);
+        }
+        // An open map describes extensible records; the heuristic still visits
+        // every named value and every array element declared by the schema.
+        return key === 'items' && inspect(value);
+      });
+    }
+    return inspect(output);
+  }
+
+  it.each([
+    ['clipboard', z.object({ ok: z.boolean(), text: z.string() })],
+    ['capture', z.object({ media: z.string() })],
+    ['browser object properties', z.object({ properties: z.array(z.object({ name: z.string(), value: z.string() })) })],
+    ['nested untyped result', z.object({ result: z.object({ value: z.unknown() }) })],
+  ] as const)('flags a synthetic undeclared %s result', (_name, outputSchema) => {
+    const spec = { executionPlacement: 'machine' as const, outputSchema };
+    const output = projectActionOutputJsonSchema(spec.outputSchema, { target: 'draft-7', reused: 'ref' });
+    expect(needsContentDeclaration(output, spec.executionPlacement)).toBe(true);
+  });
+
+  const readOnly = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
+  it.each(['browser.diagnostics.getProperties', 'browser.diagnostics.snapshot'])(
+    'keeps page content from %s outside Read only',
+    actionId => {
+      if (!readOnly) throw new Error('Missing built-in Read only profile');
+      const definition = projectActionDefinitionSummaryForExternalDiscovery(
+        serializeActionSpec(getActionSpec(actionId), { includeOutputSchema: false }),
+      );
+      expect(definition.returnsContent).toBe('screen_capture');
+      expect(isActionAllowedByProfileDefaultV1(resolveApprovalProfileActionDefaultV1(readOnly), actionId)).toBe(false);
+    },
+  );
+
+  const safeReads = listActionSpecs().filter(spec => (
+    spec.safety === 'safe' && (spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none')
+    && readOnly?.actions?.[spec.id]?.enabled !== false
+  ));
+  it.each(safeReads)('requires an explicit content declaration for $id if its result can carry content', spec => {
+    const output = projectActionOutputJsonSchema(spec.outputSchema, { target: 'draft-7', reused: 'ref' });
+    if (!needsContentDeclaration(output, spec.executionPlacement)) return;
+    const definition = projectActionDefinitionSummaryForExternalDiscovery(serializeActionSpec(spec, { includeOutputSchema: false }));
+    expect(definition).toHaveProperty('returnsContent');
+  });
+
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {
     const id = NOTIFICATION_NOTIFY_ME_ACTION_ID;
     const result = await createActionExecutor({}).execute('action.spec.get', { id, includeOutputSchema: false },

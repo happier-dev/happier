@@ -309,7 +309,7 @@ export const railwayLifecycleActions = {
     confirmation: { title: 'Deploy this reviewed commit to Railway?' },
     inputSchema: railwayRoleInput(inputs.deploy.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: RailwayAccountIo) => deploy(value as unknown as DeploymentTargetDeployInputV1, context) },
-  observe: { ...railwayAccountAction, title: 'Observe the selected Railway deployment', dangerLevel: 'safe', readOnly: true,
+  observe: { ...railwayAccountAction, title: 'Observe the selected Railway deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: railwayRoleInput(inputs.observe.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: RailwayAccountIo) => observe(value as unknown as DeploymentTargetObserveInputV1, context) },
   rollback: { ...railwayAccountAction, title: 'Roll back the selected Railway deployment', dangerLevel: 'writesRemote', readOnly: false,
@@ -326,7 +326,7 @@ type RailwayInspectAction = Omit<Extract<PluginActionDeclaration, { execution: {
 export const railwayInspectAction: RailwayInspectAction = { ...railwayAccountAction, title: 'Check the selected Railway service',
   description: "Read the selected Railway service and verify its repository and environment before linking it for deploys.",
   surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
-  dangerLevel: 'safe', readOnly: true, inputSchema: { ...preparation, properties: {
+  dangerLevel: 'safe', readOnly: true, returnsContent: 'none', inputSchema: { ...preparation, properties: {
     ...preparation.properties, repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema,
     railwayEnvironmentId: railwayEnvironmentOptionSchema,
   } }, inputHints: optionsInputHints, resultSchema: railwayLinkContentSchema, run: inspect };

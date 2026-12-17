@@ -122,6 +122,13 @@ export const COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS: ComputerRuntimeActionOutput
 });
 
 export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  returnsContent: {
+    'computer.targets.list': 'screen_capture',
+    'computer.target.get': 'none',
+    'computer.capture': 'screen_capture',
+    'computer.query': 'screen_capture',
+    'computer.clipboard.read': 'clipboard',
+  } as const,
   confirmationFacts: computerRecording.confirmationFacts,
   // Reading another Machine's screen is covered; ending a recording is a Stop.
   agentMachineReach: { readsShowMachine: true, exceptions: {

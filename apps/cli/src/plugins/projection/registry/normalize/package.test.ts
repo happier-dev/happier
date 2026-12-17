@@ -18,6 +18,14 @@ import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/pl
 import { loadPluginAuthorSourceModule } from '@/plugins/runtime/loadPluginModule';
 import { resolvePluginAuthorWorkspaceLoadOptions } from '@/plugins/authoring/hostSdkResolution';
 import { loadCurrentBundledPluginLocatorResult } from '../builtIn/locators';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { DESIGN_ACTION_IDS } from '../../../../../../../packages/plugins/design/src/actions/designActionIds';
+import { projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 
 it.each(['database-workbench', 'telemetry'] as const)(
   'admits published and every %s source contribution through the host loader and contextual registry normalizer',
@@ -109,6 +117,96 @@ it('keeps conditional mutations visible in the static Action effect catalog', as
     return [action.identity.localId, action.definition.sideEffectClass];
   }));
   expect(effects).toEqual({ conditional: 'external', read: 'read', effect: 'external', undeclared: undefined });
+});
+
+it('runs the Design blend under a Read-only token and runs extract only when explicitly selected', async () => {
+  const pluginRootPath = fileURLToPath(new URL('../../../../../../../packages/plugins/design/', import.meta.url));
+  const entryPath = `${pluginRootPath}src/index.ts`;
+  const { manifest: authoredManifest, activate } = await import('../../../../../../../packages/plugins/design/src/manifest');
+  const manifest = normalizePluginManifestV2(authoredManifest);
+  const design: LoadedPlugin = {
+    pluginId: manifest.id, pluginRootPath, manifestPath: `${pluginRootPath}src/manifest.ts`,
+    daemonEntryPath: entryPath, devDaemonEntryPath: entryPath, manifest,
+    sourceSpec: { kind: 'bundled', locator: '@happier-dev/plugins-design', trustPolicy: 'local_trusted', installPolicy: 'link' },
+  };
+  const unknown = loaded('example.read-metadata', { actions: [{
+    id: 'read', title: 'Read an unspecified result', dangerLevel: 'safe', readOnly: true,
+    execution: { target: 'daemon' }, surfaces: ['mcp'], scopes: ['global'],
+  }] });
+  const registry = buildPluginContributionRegistry({ loadedPlugins: [design, unknown] });
+  const definitions = [design, unknown].flatMap(plugin => plugin.manifest.contributes.actions.map(declaration => ({
+    pluginId: plugin.pluginId, localId: declaration.id,
+    definition: projectDaemonContributedActionDefinition(plugin.manifest, declaration),
+  })));
+  const builtIn = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: 'builtin:read_only' as const } };
+  const expected = [
+    { pluginId: manifest.id, localId: DESIGN_ACTION_IDS.blend, allowed: true },
+    { pluginId: manifest.id, localId: DESIGN_ACTION_IDS.extract, allowed: false },
+    { pluginId: unknown.pluginId, localId: 'read', allowed: false },
+  ];
+
+  for (const { pluginId, localId, allowed } of expected) {
+    const row = registry.actions.find(action => action.identity?.pluginId === pluginId && action.identity.localId === localId);
+    assert(row, `Expected projected Action ${pluginId}/${localId}`);
+    const definition = definitions.find(action => action.pluginId === pluginId && action.localId === localId)?.definition;
+    assert(definition);
+    expect(definition.returnsContent).toBe(row.definition.returnsContent);
+    const input = {
+      actionId: ACTION_INVOKE_ACTION_ID_V1,
+      contributedQualifiedId: definition.id,
+      contributedDefinition: definition,
+    };
+    const selected = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [definition.id] } };
+    expect(evaluateApiTokenGrantV1({ ...input, grant: selected }), definition.id).toEqual({ ok: true });
+    expect(evaluateApiTokenGrantV1({ ...input, grant: builtIn }).ok, definition.id).toBe(allowed);
+  }
+
+  const extract = definitions.find(action => action.pluginId === manifest.id && action.localId === DESIGN_ACTION_IDS.extract);
+  assert(extract);
+  const fileReads: string[] = [];
+  const kit = await createPluginTestkit({ manifest: authoredManifest, module: { activate }, services: {
+    worktreeEnvironment: {
+      async readDotenv() { throw new Error('Unexpected dotenv read'); },
+      async listDotenv() { throw new Error('Unexpected dotenv listing'); },
+      async readFiles({ paths }) {
+        fileReads.push(...paths);
+        return paths.map(path => path === 'DESIGN.md' ? new TextEncoder().encode('Use plain language.') : undefined);
+      },
+    },
+  } });
+  try {
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      listContributedActionDefinitions: (selection) => definitions
+        .map(row => row.definition).filter(definition => !selection?.id || selection.id === definition.id),
+      invokeContributedAction: async ({ action, input }) => {
+        assert(action.pluginId === manifest.id);
+        return { ok: true, result: await kit.invokeAction(action.localId, (input ?? null) as JsonValue) };
+      },
+    });
+    const context: ActionExecutorContext = {
+      surface: 'cli', authority: 'account_automation',
+      externalActionCredential: { accountId: 'requester', principalId: 'token', credentialId: 'token', grant: builtIn },
+    };
+    const run = (localId: string, input: unknown, grant: ApiTokenGrantV1) => executor.execute(ACTION_INVOKE_ACTION_ID_V1,
+      { action: { pluginId: manifest.id, localId }, input },
+      { ...context, externalActionCredential: { ...context.externalActionCredential!, grant } });
+    const checkout = { projectKey: 'project', workspace: {
+      serverId: 'requester-home', workspaceId: 'checkout', machineId: 'requester-machine', rootPath: '/project',
+    } };
+    const input = { kind: 'repo', file: 'DESIGN.md', checkout };
+    expect(await run(DESIGN_ACTION_IDS.extract, input, builtIn)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(fileReads).toEqual([]);
+    const extracted = await run(DESIGN_ACTION_IDS.extract, input,
+      { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [extract.definition.id] } });
+    assert(extracted.ok, JSON.stringify(extracted));
+    expect(extracted.result).toMatchObject({ evidence: { source: 'repo' } });
+    const { evidence } = extracted.result as { evidence: unknown };
+    expect(await run(DESIGN_ACTION_IDS.blend, { evidence: [evidence] }, builtIn)).toMatchObject({
+      ok: true, result: { designMarkdown: expect.stringContaining('Use plain language.') },
+    });
+    expect(fileReads).toEqual(['DESIGN.md']);
+  } finally { await kit.dispose(); }
 });
 
 function bundledAgentWithConnectedAccounts(

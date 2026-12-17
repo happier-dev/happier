@@ -37,7 +37,7 @@ export const lifecycleActions = {
     inputSchema: vercelRoleSchema(inputs.deploy.jsonSchema),
     // Ordinary Action admission already validated this exact canonical schema.
     run: (input: JsonValue, ctx: VercelAccountIo) => deploy(input as unknown as DeployInput, ctx) },
-  observe: { ...common, title: 'Observe the selected Vercel deployment', dangerLevel: 'safe', readOnly: true,
+  observe: { ...common, title: 'Observe the selected Vercel deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs.observe.jsonSchema),
     run: async (input: JsonValue, ctx: VercelAccountIo) => {
       const selection = input as unknown as DeploymentTargetObserveInputV1;

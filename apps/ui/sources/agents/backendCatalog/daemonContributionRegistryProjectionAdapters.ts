@@ -368,6 +368,8 @@ export type PluginProjectionAction = Readonly<{
     /** Smaller values present before larger values within each semantic placement. */
     priority: number | null;
     dangerLevel: PluginProjectedActionV2['dangerLevel'];
+    readOnly?: PluginProjectedActionV2['readOnly'];
+    returnsContent?: PluginProjectedActionV2['returnsContent'];
     confirmation: PluginActionConfirmationV2 | null;
     confirmationWhen?: PluginProjectedActionV2['confirmationWhen'];
     /** Daemon-projected canonical action policy facts; never UI-synthesized. */
@@ -462,6 +464,8 @@ function mapV2Action(action: PluginProjectedActionV2): PluginProjectionAction {
         slash: action.slash ?? null,
         priority: action.priority ?? null,
         dangerLevel: action.dangerLevel,
+        ...(action.readOnly === undefined ? {} : { readOnly: action.readOnly }),
+        ...(action.returnsContent === undefined ? {} : { returnsContent: action.returnsContent }),
         confirmation: action.confirmation ?? null,
         ...(action.confirmationWhen === undefined ? {} : { confirmationWhen: action.confirmationWhen }),
         ...(action.authorization ? { authorization: action.authorization } : {}),

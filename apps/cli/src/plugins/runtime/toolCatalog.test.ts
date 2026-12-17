@@ -3,19 +3,22 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { resolveDiscoveredPluginActionAvailability } from '@/agent/tools/happierTools/actionToolCatalog';
+import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import { projectExecutablePluginToolCatalog, projectOccurrenceBoundExecutablePluginToolCatalog } from './toolCatalog';
 
 const pluginId = 'acme.review.plugin';
 const inputSchema = { type: 'object', properties: { scope: { type: 'string' } }, required: ['scope'], additionalProperties: false };
 const resultSchema = { type: 'object', properties: { completed: { type: 'boolean' } }, required: ['completed'], additionalProperties: false };
 
-async function createFixture(visible = true) {
+async function createFixture(visible = true, returnsContent?: 'none' | 'files') {
   return createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
     manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [{
       id: 'review-start', title: { key: 'review.start', fallback: '{name} Review Start', params: { name: 'Acme' } },
       description: 'Review changes', scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'],
       execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema, resultSchema,
+      ...(returnsContent === undefined ? {} : { readOnly: true, returnsContent }),
       inputHints: { fields: [{ path: 'scope', title: 'Scope', widget: 'text' }] },
       tool: { name: 'acme_review_start', title: { key: 'review.tool.title', fallback: 'Review {scope}', params: { scope: 'changes' } }, description: 'Start a review',
         examples: { mcp: { argsExample: '{"scope":"diff"}' } },
@@ -27,6 +30,27 @@ async function createFixture(visible = true) {
 }
 
 describe('Action-owned executable tool catalog', () => {
+  it.each(['none', 'files', undefined] as const)('uses the admitted definition (%s) in a Read only Session tool list', async (returnsContent) => {
+    const fixture = await createFixture(true, returnsContent);
+    try {
+      const account = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [`${pluginId}/actions/review-start`]: { toolExposureModes: { agent: 'direct' } },
+      } });
+      const view = createSessionActionSettingsView({ getActionsSettings: () => account },
+        () => ({ approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID }), 'agent');
+      const pluginToolCatalog = projectExecutablePluginToolCatalog(fixture.registry);
+      const toolNames = (actionsSettings: typeof account) => createHappierToolInventory({ surface: 'agent',
+        registry: fixture.registry.contributes, pluginToolCatalog, actionsSettings,
+        sessionToolsBootstrap: true }).tools.map(tool => tool.name);
+      expect(toolNames(account)).toContain('acme_review_start');
+      const readOnly = toolNames(view.getActionsSettings());
+      expect(readOnly.includes('acme_review_start')).toBe(returnsContent === 'none');
+      expect(toolNames(account)).toContain('tools_call');
+      expect(readOnly).not.toContain('tools_call');
+      expect(readOnly).toContain('action_spec_get');
+    } finally { await fixture.dispose(); }
+  });
+
   it('uses the canonical discoverable default and per-Action exposure override', () => {
     const request = { actionId: `${pluginId}/actions/review-start`, surface: 'mcp' as const,
       surfaces: { agent: true, mcp: true, cli: true, ui: false, voice: false, rpc: false, api: true, plugin: false } };

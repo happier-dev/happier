@@ -91,7 +91,7 @@ export const pagesLifecycleActions = {
       }
       return pagesResult(await createPagesDeployment(input, new FormData(), io));
     } },
-  'pages-observe': { ...pagesCommon, title: 'Observe the selected Cloudflare Pages deployment', dangerLevel: 'safe', readOnly: true,
+  'pages-observe': { ...pagesCommon, title: 'Observe the selected Cloudflare Pages deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: cloudflareRoleSchema(inputs.observe.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetObserveInputV1, PagesSelection>;

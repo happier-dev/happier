@@ -36,7 +36,7 @@ import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '../providers/ids.js';
 import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { ProjectSourcesReadInputV1Schema } from '../projects/sources/projectSourceRefV1.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 
 /**
  * The Run owner's own accepted provider-model selection, attested with its

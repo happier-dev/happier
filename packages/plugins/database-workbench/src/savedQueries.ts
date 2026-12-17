@@ -184,6 +184,7 @@ export const readSavedDatabaseQueryAction = {
     description: 'Read one revision of a saved query that you can access.',
     dangerLevel: 'safe',
     readOnly: true,
+    returnsContent: 'none',
     inputSchema: SavedDatabaseQueryRefV1Schema,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
     async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
@@ -295,6 +296,7 @@ export const listSavedDatabaseQueriesAction = {
     title: 'List saved database queries',
     dangerLevel: 'safe',
     readOnly: true,
+    returnsContent: 'none',
     inputSchema: listQueriesInput,
     resultSchema: listQueriesResult,
     async run(input: JsonValue, context: PluginInvocationContext): Promise<ReturnType<typeof listQueriesResult.parse>> {

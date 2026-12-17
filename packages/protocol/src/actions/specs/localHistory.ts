@@ -66,7 +66,7 @@ function define<const Id extends LocalHistoryActionId>(
 ): LocalHistoryActionSpec<Id> {
   const inputSchema = LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1[id];
   return {
-    id, title, description, sideEffectClass, safety: 'safe', executionPlacement: 'machine', placements: [],
+    id, title, description, sideEffectClass, returnsContent: 'none', safety: 'safe', executionPlacement: 'machine', placements: [],
     approval: { result: 'required', ...(sideEffectClass === 'write' ? { flow: 'deferred' } : {}) },
     ...(review ? {
       safetyForInput: (input: unknown) => review(input) ? 'danger' as const : 'safe' as const,

@@ -218,7 +218,9 @@ function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>)
     const actions = props.token.grant.actions;
     return (
         <ItemGroup title={t('settingsApiTokens.detail.whatItCanDo')} description={t('settingsApiTokens.detail.whatItCanDoDescription')}>
-            {actions === null ? (
+            {props.token.grant.approvalProfile ? (
+                <Item title={t('settingsApiTokens.detail.readOnlyActions')} mode="info" showChevron={false} />
+            ) : actions === null ? (
                 <Item title={t('settingsApiTokens.detail.everyAction')} mode="info" showChevron={false} />
             ) : (
                 <>

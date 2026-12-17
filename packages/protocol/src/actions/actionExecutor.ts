@@ -1178,10 +1178,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }).settings;
   };
   const isActionEnabledWithoutSurface = (id: ActionId | QualifiedPluginActionId, ctx: ActionExecutorContext,
-    readSettings = readHostActionsSettings) => {
+    readSettings = readHostActionsSettings, definition?: ActionDefinitionSummaryV1) => {
     const settings = readAvailabilitySettings(id, ctx, readSettings);
     return (!settings && !ctx.callerSurface) || isActionEnabledByActionsSettings(id,
-      settings ?? { v: 1, actions: {} }, { placement: ctx.placement, callerSurface: ctx.callerSurface });
+      settings ?? { v: 1, actions: {} }, { placement: ctx.placement, callerSurface: ctx.callerSurface, actionDefinition: definition });
   };
   // A missing or unknown caller surface is unavailable, never a wildcard (fail closed).
   const isActionEnabled = (spec: ActionSpec, ctx: ActionExecutorContext) =>
@@ -1211,9 +1211,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const identity = parseQualifiedPluginActionId(definition.id);
     if (!identity) return false;
     const actionId = formatQualifiedPluginActionId(identity);
-    return !credentialScopeFailure(actionId, ctx, undefined, true)
+    return !credentialScopeFailure(actionId, ctx, undefined, true, undefined, false, false, undefined, definition)
       && (resolveAvailabilityForContext(definition, ctx, false, undefined, readSettings)?.available
-        ?? isActionEnabledWithoutSurface(actionId, ctx, readSettings));
+        ?? isActionEnabledWithoutSurface(actionId, ctx, readSettings, definition));
   };
   const getContributedActionDefinition = (
     id: string,
@@ -1225,9 +1225,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const definition = resolved === undefined
       ? listContributedActionDefinitions({ id: formatQualifiedPluginActionId(identity) }).find((candidate) => candidate.id === id) ?? null
       : resolved;
-    return definition && resolveAvailabilityForContext(definition, ctx)?.reason !== 'unsupported_surface'
-      ? definition
-      : null;
+    if (!definition) return null;
+    // Declaration lookup needs the surface shape. Admission applies the requester's policy separately.
+    const surface = parseActionSurfaceKey(actionPolicyContext(definition.id, ctx).surface);
+    return surface === null || isActionSpecSurfacedOn(definition, surface) ? definition : null;
   };
 
   // Discovery owns the current declaration. The dispatch wrapper merely
@@ -1426,6 +1427,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     hostInternal = false,
     targetOnly = false,
     targetOverride?: null,
+    knownDefinition?: ActionDefinitionSummaryV1,
   ): ActionExecuteFailure | null {
     const grant = ctx.externalActionCredential?.grant;
     if (!grant) return null;
@@ -1474,12 +1476,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && typeof action.pluginId === 'string' && typeof action.localId === 'string'
       ? formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId })
       : parseQualifiedPluginActionId(actionId) !== null ? actionId : undefined;
+    const contributedDefinition = grant.approvalProfile && contributedQualifiedId
+      ? knownDefinition ?? getContributedActionDefinition(contributedQualifiedId, ctx) : undefined;
     if (discovery) {
       // Before operand resolution only the Action ceiling is knowable. The
       // concrete operand reaches the full grant owner once, below.
       return isApiTokenGrantActionAllowedV1(grant,
         rootInputAction ?? (contributedQualifiedId && actionId !== 'action.invoke' ? 'action.invoke' : actionId),
-        contributedQualifiedId && !reviewedRoot && !deploymentRoot ? contributedQualifiedId : undefined)
+        contributedQualifiedId && !reviewedRoot && !deploymentRoot ? contributedQualifiedId : undefined, contributedDefinition)
         ? null : { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
           details: { reason: 'action_not_granted', actionId } };
     }
@@ -1503,7 +1507,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const result = evaluateScope({
       grant: actionId === 'approval.request.decide' ? { ...grant, targets: null } : grant,
       actionId: rootInputAction ?? (contributedQualifiedId && actionId !== 'action.invoke' ? 'action.invoke' : actionId),
-      ...(contributedQualifiedId && !reviewedRoot && !deploymentRoot ? { contributedQualifiedId } : {}),
+      ...(contributedQualifiedId && !reviewedRoot && !deploymentRoot ? { contributedQualifiedId, contributedDefinition } : {}),
       ...((actionId === 'session.spawn_new' || actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) && input !== undefined
         ? { spawnInput: input } : {}),
       ...(actionId === 'session.spawn_new' && ctx.surface === 'api'

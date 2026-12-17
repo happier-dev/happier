@@ -1,11 +1,14 @@
 import { expect, it } from 'vitest';
+import { isReadOnlyProfileActionDefinitionV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
 import {
     DaemonProjectionDeferredSectionsResponseSchema,
     DaemonProjectionSectionBodyResponseSchema,
     DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleDaemonProjectionSections,
-    DAEMON_PROJECTION_SECTION_FRAME_BYTES, computeDaemonProjectionSectionDigest,
+    DAEMON_PROJECTION_SECTION_FRAME_BYTES, computeDaemonProjectionSectionDigest, type PluginProjectionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { parseDaemonContributionRegistryProjectionDescribeResponse } from '../../../../ui/sources/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
+import { readDeferredProjection } from '../../../../ui/sources/sync/ops/machineProjectionSections';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -124,5 +127,78 @@ it('advertises exact Search Action bodies in the narrow Search section', async (
         const assembled = reassembleDaemonProjectionSections(index, bodies)?.response;
         expect(JSON.stringify(assembled)).not.toContain(`${pluginId}/unrelated`);
         expect(fixture.registry.activatedPluginIds.size).toBe(0);
+    } finally { invalidateDaemonContributionRegistryProjectionCache(); await fixture.dispose(); }
+});
+
+
+it('keeps daemon Action classifications through browser admission on full, deferred and mounted reads', async () => {
+    const pluginId = 'acme.projected-content';
+    const machineId = 'content-machine';
+    const classifications = { metadata: 'none', files: 'files' } as const;
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ coldStart: true, plugins: [{
+        manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
+            actions: Object.entries(classifications).map(([id, returnsContent]) => ({
+                id, title: id, scopes: ['global'], surfaces: ['ui'],
+                execution: { target: 'daemon' as const }, dangerLevel: 'safe' as const,
+                placementBindings: [], readOnly: true, returnsContent,
+            })),
+        } }), files: { 'daemon.mjs': 'export function activate() {}' },
+    }] });
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
+    registerDaemonContributionRegistryProjectionHandler(rpc, {
+        resolveRuntimeRegistry: async () => fixture.registry,
+        resolveGeneration: async () => fixture.registry.generation,
+        resolveInstalledPackages: async () => [],
+        resolveServerFeaturesSnapshot: () => undefined,
+        resolvePluginProjectionExecutionOriginContext: () => ({ machineId, serverIdentityId: 'srv_projected_content' }),
+    });
+    const read = (extra: object = {}) => rpc.invokeLocal(
+        RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { machineId, ...extra });
+    const metadataId = `${pluginId}/metadata`;
+    const filesId = `${pluginId}/files`;
+    const assertProfileClassification = (projection: PluginProjectionV2) => {
+        const actions = projection.actionsById;
+        expect(actions[metadataId]).toMatchObject({ id: 'metadata', readOnly: true, returnsContent: 'none' });
+        expect(actions[filesId]).toMatchObject({ id: 'files', readOnly: true, returnsContent: 'files' });
+        for (const [id, allowed] of [[metadataId, true], [filesId, false]] as const) {
+            expect(isReadOnlyProfileActionDefinitionV1({ id, safety: 'safe', sideEffectClass: 'read',
+                returnsContent: actions[id]?.returnsContent }, false)).toBe(allowed);
+        }
+    };
+    const readFull = async (request?: object) => {
+        const accepted = parseDaemonContributionRegistryProjectionDescribeResponse(await read(request));
+        if (!accepted) throw new Error('Browser rejected the daemon projection response');
+        assertProfileClassification(accepted.projection);
+        return accepted;
+    };
+    const sections = ['actionsById'];
+    const readDeferredActions = async (held: ReadonlyMap<string, readonly string[]> = new Map()) => {
+        const request = { deferredSections: true, sectionBindingOverlay: true };
+        const manifest = DaemonProjectionDeferredSectionsResponseSchema.parse(await read({
+            ...request, ...(held.size === 0 ? { sectionDemand: sections } : {}),
+        }));
+        return await readDeferredProjection({
+            manifest, sections, held,
+            read: (digest, offset, includeDigests) => read({ ...request, sectionRead: { digest, offset, includeDigests } }),
+        });
+    };
+    try {
+        invalidateDaemonContributionRegistryProjectionCache();
+        const cold = await readDeferredActions();
+        assertProfileClassification(cold.projection);
+        const full = await readFull();
+        expect(cold.projectionDigest).toBe(full.projectionDigest);
+        await expect(read({ knownProjectionDigest: full.projectionDigest }))
+            .resolves.toMatchObject({ protocolVersion: 1, unchanged: true, projectionDigest: full.projectionDigest });
+        const warm = await readDeferredActions(cold.sectionBodies);
+        assertProfileClassification(warm.projection);
+        expect(warm.projectionDigest).toBe(cold.projectionDigest);
+        expect(warm.projection.actionsById).toEqual(cold.projection.actionsById);
+        const occurrenceId = fixture.registry.readPluginOccurrenceId!(pluginId);
+        const sourceCustody = fixture.registry.readPluginSourceCustody!(pluginId);
+        expect(occurrenceId).toBeDefined();
+        expect(sourceCustody).toBeDefined();
+        await readFull({ selection: 'mountedActions', callers: [{ pluginId, occurrenceId, sourceCustody }],
+            actions: Object.keys(classifications).map(localId => ({ pluginId, localId })) });
     } finally { invalidateDaemonContributionRegistryProjectionCache(); await fixture.dispose(); }
 });

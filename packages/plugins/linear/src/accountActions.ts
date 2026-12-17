@@ -27,7 +27,7 @@ const linearCreateFieldTitles = {
 export const LINEAR_ACCOUNT_ACTIONS = {
     [LINEAR_ACTIONS.listIssueSubjects]: {
         execution: ACCOUNT_EXECUTION, title: 'List Linear issue subjects', surfaces: ['plugin', 'ui'],
-        readOnly: true, dangerLevel: 'safe', hostAccess,
+        readOnly: true, returnsContent: 'none', dangerLevel: 'safe', hostAccess,
         inputSchema: PluginSubjectKindListInputV1Schema.jsonSchema, resultSchema: PluginSubjectKindListResultV1Schema.jsonSchema,
         run: (raw: unknown, context: PluginAccountActionContext) => listTriageIssueSubjectPageV1(raw, context, {
             source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID }, scan: scanLinearSource,

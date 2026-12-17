@@ -18,6 +18,7 @@ export function binding<K extends ForgeCiOperationIdV1>(operation: K, title: str
     ...(download ? { operation: { version: 1 as const, visibility: 'activity' as const, progress: 'indeterminate' as const,
       presentation: { onStart: 'activity' as const } } } : {}),
     ...(dangerLevel === 'safe' ? { readOnly: true as const } : {}),
+    returnsContent: download ? 'download' as const : media ? 'files' as const : 'none' as const,
     ...(operation === 'listRuns' ? { observeRead: ((_input, invalidate, context) =>
       context.services.connectedAccounts.watch(GITHUB_CONNECTED_ACCOUNT_PURPOSE, invalidate)) satisfies PluginActionReadObserver } : {}),
     ...(dangerLevel === 'safe' || confirmation !== undefined ? {} : { confirmationWhen: { presentUserUi: false as const } }),

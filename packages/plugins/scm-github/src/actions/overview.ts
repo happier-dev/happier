@@ -46,7 +46,7 @@ export const GITHUB_OVERVIEW_TARGET_ACTIONS_V1 = {
     title: 'Read GitHub branch HEAD',
     description: 'Resolves the requested repository branch, or its default branch, to an exact current GitHub commit.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
-    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const,
+    placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     execution: GITHUB_ACCOUNT_EXECUTION,
     inputSchema: GithubOverviewTargetInputV1Schema.jsonSchema, resultSchema: GithubOverviewTargetResultV1Schema.jsonSchema,
     hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],

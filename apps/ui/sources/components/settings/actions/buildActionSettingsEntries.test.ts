@@ -9,6 +9,7 @@ import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contribut
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { READ_ONLY_APPROVAL_PROFILE_ID, resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import { buildActionSettingsContributedActions, buildActionSettingsEntries } from './buildActionSettingsEntries';
 
@@ -36,6 +37,14 @@ describe('buildActionSettingsEntries', () => {
         }
     });
 
+    it('shows unlisted content reads Off and metadata reads On in Read only', () => {
+        const { settings } = resolveProfiledActionsSettingsV1(DEFAULT_ACTIONS_SETTINGS_V1, READ_ONLY_APPROVAL_PROFILE_ID);
+        const entries = buildActionSettingsEntries({ query: '', settings,
+            availability: { executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+                sessionHandoffEnabled: true, voiceShareDeviceInventory: true } });
+        expect(entries.find(entry => entry.actionId === 'scm.file.read')).toMatchObject({ enabled: false });
+        expect(entries.find(entry => entry.actionId === 'session.list')).toMatchObject({ enabled: true });
+    });
     it('preserves declared confirmation defaults from daemon projection through settings, including explicit Ask', async () => {
         const { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
         const { getActionTargetApprovalPolicy } = await import('./actionSettingsTargetApproval');

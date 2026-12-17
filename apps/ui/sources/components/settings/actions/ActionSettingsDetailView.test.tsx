@@ -213,6 +213,40 @@ function renderedProps(component: React.ElementType): Array<Record<string, unkno
 
 
 describe('ActionSettingsDetailView', () => {
+    it('checks Read only defaults per matched Action, independent of how many targets it has', async () => {
+        const approvalProfiles = await import('@happier-dev/protocol/actions/approvalProfiles');
+        const readOnly = await import('@happier-dev/protocol/actions/actionReadOnlyProfile');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        await readApprovalProfileCatalog(await captureLazyActionAccountContext(account.scope.serverId));
+        const allowsAction = vi.spyOn(readOnly, 'isActionAllowedByProfileDefaultV1');
+        const resolveDefault = vi.spyOn(approvalProfiles, 'resolveApprovalProfileActionDefaultV1');
+        onTestFinished(() => { allowsAction.mockRestore(); resolveDefault.mockRestore(); });
+
+        await renderScreen(<ActionsSettingsView target={{ kind: 'profile', id: approvalProfiles.READ_ONLY_APPROVAL_PROFILE_ID }} />);
+        const actionCount = () => renderedProps(Item).filter(
+            item => typeof item.testID === 'string' && item.testID.startsWith('settings-actions:action:'),
+        ).length;
+        await vi.waitFor(() => expect(actionCount()).toBeGreaterThan(1_000));
+        const catalogSize = actionCount();
+        expect(allowsAction).toHaveBeenCalled();
+
+        for (const query of ['browser.automation', 'browser.automation.download']) {
+            allowsAction.mockClear();
+            resolveDefault.mockClear();
+            const search = renderedProps(CompactSearchField)[0]?.onChangeText as (text: string) => void;
+            await React.act(async () => { search(query); });
+            const matched = actionCount();
+            expect(matched).toBeGreaterThan(0);
+            expect(matched).toBeLessThan(catalogSize);
+            console.info(`Read only search "${query}": ${matched} rows, ${allowsAction.mock.calls.length} checks, ${resolveDefault.mock.calls.length} default resolutions`);
+            // A matched Action can be checked for enablement and profile attribution. Resource
+            // grouping can also classify it once by the built-in profile.
+            expect(allowsAction.mock.calls.length, `${query} with ${matched} rows`).toBeLessThanOrEqual(3 * matched);
+            expect(resolveDefault.mock.calls.length, query).toBeLessThanOrEqual(1);
+        }
+    });
+
     it('reports profile helper refusals once through the real policy writer', async () => {
         const { useActionPolicyWriter } = await import('./useActionPolicyWriter');
         const { createApprovalProfileFromStart, renameApprovalProfile, confirmDeleteApprovalProfile,

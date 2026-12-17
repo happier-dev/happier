@@ -56,7 +56,7 @@ export const LINEAR_PLUGIN = definePlugin({
         ...LINEAR_ACCOUNT_ACTIONS,
         [LINEAR_ACTIONS.automationSetup]: {
           title: 'Watch a Linear team', description: 'Trigger on an issue assignment or a comment mention in one team.',
-          surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true,
+          surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
           inputSchema: LinearAutomationSetupInputSchema.jsonSchema,
           resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(
             LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION, LinearAutomationSourceConfigSchema.jsonSchema),
@@ -65,7 +65,7 @@ export const LINEAR_PLUGIN = definePlugin({
           run: setupLinearAutomationSource,
         },
         [LINEAR_ACTIONS.automationIssueRead]: {
-          title: 'Read an issue for a Linear webhook', surfaces: ['plugin'], readOnly: true, dangerLevel: 'safe',
+          title: 'Read an issue for a Linear webhook', surfaces: ['plugin'], readOnly: true, returnsContent: 'none', dangerLevel: 'safe',
           inputSchema: LinearWebhookIssueReadInputSchema.jsonSchema,
           resultSchema: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA,
           hostAccess: [LINEAR_PURPOSE, 'linear-graphql'],

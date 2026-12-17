@@ -232,7 +232,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
 ...INTERNAL_TASK_ACTIONS_V1,
 ...REVIEW_ACTIONS_V1,
 [TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'List tasks',
         description: 'Reads the current task kinds from configured sources through the shared list window.',
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
@@ -455,7 +455,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageSetFixPullRequestActionHandler(),
       },
 [TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'Read the fix pull requests',
         description: 'Reads the pull requests linked as fixes for one issue or error group.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -468,7 +468,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadFixPullRequestsActionHandler(),
       },
 [TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'Read the pinned entries',
         description: 'Reads one bounded page of the entries the user pinned, newest first.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -567,7 +567,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         }),
       },
 [TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'Read the sources you configured',
         description: 'Reads the pull-request, issue and error-group sources the calling source has configured, so it can change or remove one.',
         // Host automated callers may discover admitted sources. Plugin callers
@@ -582,7 +582,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadConfiguredSourceInstancesActionHandler(),
       },
 [TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'Read the durable facts of one entry',
         description: 'Reads the configured connection and linked Sessions for an exact entry. First resolve a GitHub issue or pull request URL with entries/resolve-resource-v1, or search entries/search-v1. Pass v:1, its entryRef and sourceInstanceId from sourceInstance.sourceInstanceId. On kind read, result.instance is the configured instance required by source read and mutation Actions. The localRef uses kindId, collisionScope and entryId from entryRef; routingToken comes from the resolved locator. Non-secret configuration: instance.configuration.token contains source-selection data, not a credential. Copy the entire returned instance unchanged into source read and mutation Action inputs; never replace its configuration with [REDACTED]. Credentials are acquired internally through the account binding. Keep configuration contents out of user-facing prose. No mounted UI is required.',
         // Explicit reads select any admitted source in the invoking Account,
@@ -636,7 +636,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         observeRead: createTriageReadPullRequestStatusObserver(),
       },
 [TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'Read the saved views',
         description: 'Reads the saved filter and order views. Select one on this device with ui/mounted-v1 selectSavedView.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -670,7 +670,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageAdministerSavedViewActionHandler(),
       },
 [TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1]: {
-        readOnly: true,
+        readOnly: true, returnsContent: 'none',
         title: 'Read the configured actions',
         description: 'Reads the configured set of things a reader can start from a pull request, issue or error group.',
         // The editor and external handoff surfaces read this same Account owner.

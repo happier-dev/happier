@@ -12,7 +12,7 @@ import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_BINDINGS_ROLE_V1
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { DeploymentRollbackIntentInputV1Schema } from '../../deployments/deploymentDeployIntentV1.js';
-import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { computeActionInputApprovalDigestV1 } from '../actionInputApprovalDigestV1.js';
 
 /** Contributed teardown preview: a read-only provider child of the teardown root (runtime target). */
 export const DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'teardownPreview';

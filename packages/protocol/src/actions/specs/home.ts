@@ -434,7 +434,7 @@ function createHomeGovernanceActionSpecs() {
     ] },
   }),
   homeDomainActionRow({
-    id: 'home.accounts.get', approval: {result: 'required'},
+    id: 'home.accounts.get', returnsContent: 'none', approval: {result: 'required'},
     approvalPresentation: HOME_ACCOUNT_APPROVAL,
     title: 'Get Home Account',
     description: 'Read one person as Home administration sees them: role, status, sign-in facts, Teams, counts and recent administration events.',
@@ -572,7 +572,7 @@ function createHomeGovernanceActionSpecs() {
     },
   }),
   homeDomainActionRow({
-    id: 'home.settings.get', mcp: true, approval: {result: 'required'},
+    id: 'home.settings.get', returnsContent: 'none', mcp: true, approval: {result: 'required'},
     title: 'Get Home settings',
     description: 'Read the effective server configuration of this Home with each value\'s source. Secrets report presence only.',
     safety: 'safe',
@@ -651,7 +651,7 @@ function createHomeGovernanceActionSpecs() {
     inputHints: { fields: [approvalField('to', 'Send to', { required: true })] },
   }),
   homeDomainActionRow({
-    id: 'home.audit.list', approval: {result: 'required'},
+    id: 'home.audit.list', returnsContent: 'none', approval: {result: 'required'},
     title: 'List Home administration activity',
     description: 'Page through this Home\'s administration events, newest first, optionally about one target.',
     safety: 'safe',

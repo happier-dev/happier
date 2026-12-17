@@ -63,6 +63,7 @@ export function createPluginSettingsAdministrationActionSpec(
       rpc: false,
       ...(isSecretMutation ? { api: false as const } : {}),
     },
+    returnsContent: 'none',
     sideEffectClass: isRead ? 'read' : 'write',
     outputSchema: PluginSettingsAdministrationActionOutputV1Schema,
     inputSchema: PluginSettingsAdministrationActionInputSchemasV1[actionId],

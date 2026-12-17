@@ -66,6 +66,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
     },
     [BITBUCKET_TRIAGE_ACTION_IDS.resolveResource]: {
       readOnly: true,
+      returnsContent: 'none',
       title: 'Resolve a Bitbucket pull request link',
       description: 'Resolves a Bitbucket Cloud pull request URL through its configured workspace.',
       surfaces: sources.operations.resolveResource.declaration.surfaces,

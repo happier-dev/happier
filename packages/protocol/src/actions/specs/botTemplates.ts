@@ -75,6 +75,7 @@ export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & R
         },
         inputSchema: id === 'template.instantiate' ? instantiateReviewSchema : updateReviewSchema },
     } : {}),
+    returnsContent: id === 'template.export_file' ? 'download' : 'none',
     sideEffectClass: id === 'template.open' || id === 'template.preview' || id === 'template.export_file' || id === 'template.updates.diff' ? 'read' : 'write',
     requiredAuthority: 'account_automation', executionPlacement: id === 'template.open' ? 'client' : 'account', placements: [],
     ...(isBotTemplatePluginReadActionIdV1(id) ? { originalExecution: { nativePurpose: 'machine_npm_profile_acquisition' as const } } : {}),

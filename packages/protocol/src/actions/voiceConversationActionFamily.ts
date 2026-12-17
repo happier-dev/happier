@@ -279,6 +279,7 @@ function createVoiceConversationActionSpecs() {
     || id === 'ui.voice_global.setup.microphone.permission.request'
     || id === 'ui.voice_global.history.clear' || id === 'ui.voice_global.say.start'
     || id === 'ui.voice_global.brief.request' || id === 'ui.voice_global.brief.retry' ? 'danger' : 'safe',
+  returnsContent: 'none',
   sideEffectClass: id === 'ui.voice_global.get' || id === 'ui.voice_global.conversations.list' || (isVoiceHistoryActionId(id) && id !== 'ui.voice_global.history.clear') ? 'read' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'client',
   placements: VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS.includes(id) ? ['command_palette'] : [],

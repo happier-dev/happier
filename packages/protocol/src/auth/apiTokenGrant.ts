@@ -1,18 +1,17 @@
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
+  ApiTokenGrantOriginV1Schema, isApiTokenDeploymentGrantV1,
+  hasApiTokenUsageAppCallsScopeV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
+export * from './apiTokenGrantSchemaV1.js';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
-import { z } from '../zodRuntimePolicy.js';
 import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
-import { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
+import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ActionIdFamilyV1Schema, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ExternalActionTargetV1 } from '../actions/externalActionApi.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
-import { CanonicalHttpOriginSchema } from '../http/canonicalHttpOrigin.js';
-import { ProviderAgentTargetKeySchema } from '../providers/ids.js';
 import type { SessionModelRefV2 } from '../providers/selection/v2.js';
 import { isNativeAutomaticModelSelectionInputV1, type ProviderBoundModelRef } from '../providers/selection/v1.js';
 import type { SocketRpcSessionWriteAuthorityV1 } from '../rpc/index.js';
@@ -22,7 +21,7 @@ import { SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema, 
 import type { SessionPermissionMode } from '../sessions/metadata/sessionPermissionModes.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
-import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewTargetedAuthoringInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewTargetedAuthoringInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -30,28 +29,13 @@ import type { ActionExecutionPlacement } from '../actions/metadata.js';
 import { readLoadedActionSpecLookup } from '../actions/lazyActionSpecValue.js';
 import { isSessionStateFieldActionId } from '../actions/sessionStateFieldActions.js';
 import { isWidgetSessionBoardRootActionIdV1 } from '../widgets/instanceIdsV1.js';
-import { ManagedPresetSelectionV1Schema } from '../machines/managed/managedConfigurationV1.js';
-import { ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
 import type { ManagedAcquireInputV1 } from '../machines/managed/actionsV1.js';
 import type { UsageQueryBatchInput } from '../inputs/usageQuery.js';
 import { usageAppCallsSourceId } from '../usage/usageVocabularyV1.js';
 import { isUsagePrivateRecapActionIdV1, USAGE_EXPORT_ACTION_ID_V1, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
+import { getBuiltInApprovalProfileV1, resolveApprovalProfileActionDefaultV1 } from '../actions/approvalProfiles.js';
+import { isActionAllowedByProfileDefaultV1, type ReadOnlyActionDefinitionV1 } from '../actions/actionReadOnlyProfile.js';
 
-/** Exact non-content preset route captured by Session root admission. */
-export const ApiTokenSessionPresetAcquisitionV1Schema = lazyZodSchema(() => z.strictObject({
-  selection: ManagedPresetSelectionV1Schema,
-  controller: ManagedControllerV1Schema,
-}));
-export type ApiTokenSessionPresetAcquisitionV1 = z.infer<typeof ApiTokenSessionPresetAcquisitionV1Schema>;
-
-/** Prompt-free admission projection; ordinary Session input retains private custody. */
-export const ApiTokenSessionSpawnAdmissionV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.pick(SessionSpawnNewInputV2BaseSchema, {
-  executionTarget: true, agentTarget: true, directory: true, organizationPlacement: true,
-  modelSelection: true, permissionMode: true, connectedServices: true,
-}), { agentTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.agentTarget),
-  managedPresetAcquisition: z.optional(ApiTokenSessionPresetAcquisitionV1Schema),
-  machineSetupRequested: z.optional(z.literal(true)) })));
-export type ApiTokenSessionSpawnAdmissionV1 = z.infer<typeof ApiTokenSessionSpawnAdmissionV1Schema>;
 export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
   options: Readonly<{ managedPresetAcquisition?: ManagedAcquireInputV1 }> = {}): ApiTokenSessionSpawnAdmissionV1 {
   const canonical = SessionSpawnNewTargetedAuthoringInputV2Schema.parse(input);
@@ -77,93 +61,6 @@ export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
   });
 }
 
-export const ApiTokenGrantOriginV1Schema = lazyZodSchema(() => CanonicalHttpOriginSchema.check(z.refine((value) => {
-  // Zod runs refinements after a dirty superRefine; invalid input must stay a typed refusal.
-  if (!CanonicalHttpOriginSchema.safeParse(value).success) return false;
-  const url = new URL(value);
-  return url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-}, 'Grant origins require HTTPS, except HTTP on loopback.')));
-
-const GrantIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
-const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
-
-
-/** Exact authority that can carry the person's saved deployment choice. */
-export function isApiTokenDeploymentGrantV1(grant: Readonly<{
-  approve: boolean;
-  create: unknown;
-  actions: Readonly<{ families: readonly string[]; ids: readonly string[] }> | null;
-  targets: Readonly<{ sessions: readonly string[]; machines: readonly string[]; environments?: readonly string[] }> | null;
-}>): boolean {
-  const actions = grant.actions;
-  return !grant.approve && grant.create === null
-    && actions !== null && actions.families.length === 0
-    && actions.ids.length === API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.length
-    && API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.every(id => actions.ids.includes(id))
-    && grant.targets !== null && grant.targets.sessions.length === 0 && grant.targets.machines.length === 0
-    && grant.targets.environments?.length === 1;
-}
-
-export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  actions: z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })),
-  targets: z.nullable(z.strictObject({
-    sessions: z.array(GrantIdSchema), machines: z.array(GrantIdSchema),
-    /** Historical restricted grants without this field grant no Environment. */
-    environments: z.optional(z.array(DeploymentIdentifierV1Schema)),
-  })),
-  /** Exact workflow.trigger.run_now operand restriction; absent/null is unrestricted. */
-  automationIds: z.optional(z.nullable(z.array(GrantIdSchema).check(z.minLength(1)))),
-  /** OAuth 2.1 resource/scope binding when minted through an OAuth flow; absent on ordinary PATs. */
-  oauth: z.optional(z.strictObject({
-    resource: GrantIdSchema,
-    scope: GrantIdSchema,
-    /**
-     * The person lets this connection read and change their encrypted content through their Home,
-     * opened by their own Machine. Written only by Connect and Manage; absent means no consent.
-     */
-    encryptedContent: z.optional(z.literal('via_home')),
-    /**
-     * The person's app proves the consent with its Account content key
-     * (`createRemoteAssistantConsentProofV1`). Home stores and forwards it; the daemon checks it.
-     */
-    encryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
-  })),
-  approve: z.boolean(),
-  /** Absent means Ask. Only an exact single-Environment deployment grant may save Automatic. */
-  deployApproval: z.optional(z.literal('automatic')),
-  origins: z.array(ApiTokenGrantOriginV1Schema),
-  models: CallerInputConstraintsV1Schema.shape.models,
-  permissionModes: CallerInputConstraintsV1Schema.shape.permissionModes,
-  create: z.nullable(z.strictObject({
-    machineId: GrantIdSchema,
-    agentTargetKey: ProviderAgentTargetKeySchema,
-    directory: z.literal('managed'),
-    placement: SessionOrganizationPlacementV1Schema,
-    connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
-  })),
-}).check(z.superRefine((value, context) => {
-  const lists: ReadonlyArray<readonly [readonly string[], readonly (string | number)[]]> = [
-    [value.origins, ['origins']],
-    ...(value.actions ? [[value.actions.families, ['actions', 'families']], [value.actions.ids, ['actions', 'ids']]] as const : []),
-    ...(value.targets ? [[value.targets.sessions, ['targets', 'sessions']], [value.targets.machines, ['targets', 'machines']]] as const : []),
-    ...(value.targets?.environments ? [[value.targets.environments, ['targets', 'environments']]] as const : []),
-    ...(value.models ? [[value.models.map(modelKey), ['models']]] as const : []),
-    ...(value.permissionModes ? [[value.permissionModes, ['permissionModes']]] as const : []),
-    ...(value.automationIds ? [[value.automationIds, ['automationIds']]] as const : []),
-  ];
-  for (const [list, path] of lists) if (new Set(list).size !== list.length) context.addIssue({ code: 'custom', path: [...path], message: 'Grant entries must be unique.' });
-  if (value.actions && !value.actions.families.length && !value.actions.ids.length) context.addIssue({ code: 'custom', path: ['actions'], message: 'A restricted action grant must be nonempty.' });
-  if (value.targets && !value.targets.sessions.length && !value.targets.machines.length && !value.targets.environments?.length) context.addIssue({ code: 'custom', path: ['targets'], message: 'A restricted target grant must be nonempty.' });
-  if (value.create && value.targets && !value.targets.machines.includes(value.create.machineId)) {
-    context.addIssue({ code: 'custom', path: ['create', 'machineId'], message: 'The creation machine must belong to the grant targets.' });
-  }
-  if (value.deployApproval === 'automatic' && !isApiTokenDeploymentGrantV1(value)) {
-    context.addIssue({ code: 'custom', path: ['deployApproval'], message: 'Automatic deployment requires an exact single-Environment deployment grant.' });
-  }
-})));
-export type ApiTokenGrantV1 = z.infer<typeof ApiTokenGrantV1Schema>;
-
 /** The existing grant owns the saved choice; Environment content never invalidates it. */
 export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   deployment?: Readonly<{ environmentId: string; deployApproval?: 'automatic' | 'ask' }> | null): ApiTokenGrantV1 {
@@ -175,22 +72,7 @@ export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   const { deployApproval: _previous, ...base } = grant;
   return deployment?.deployApproval === 'automatic' ? { ...base, deployApproval: 'automatic' } : base;
 }
-// Grants carry authority: stored reads must not erase an unknown restriction.
-defineStoredReadProjection(ApiTokenGrantV1Schema, () => ApiTokenGrantV1Schema);
-export const StoredApiTokenGrantV1Schema = createStoredReadSchema(ApiTokenGrantV1Schema);
-
-export const API_TOKEN_FULL_GRANT_V1: ApiTokenGrantV1 = Object.freeze({
-  v: 1, actions: null, targets: null, approve: false, origins: [], models: null, permissionModes: null, create: null,
-});
-
-export function isApiTokenGrantRestrictedV1(grant: ApiTokenGrantV1): boolean {
-  return grant.actions !== null || grant.targets !== null || grant.models !== null || grant.permissionModes !== null || grant.create !== null || grant.automationIds != null || grant.oauth !== undefined;
-}
-
-/** App accounting can spend the parent Account scope or its named Environment scope. */
-export function hasApiTokenUsageAppCallsScopeV1(grant: ApiTokenGrantV1): boolean {
-  return grant.targets === null || !!grant.targets.environments?.length;
-}
+const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
 
 /** Applies the admitted credential's Environment scope before any usage operands are read. */
 export function projectApiTokenUsageQueryV1(
@@ -222,13 +104,26 @@ export function projectApiTokenUsageQueryV1(
 
 const DISCOVERY_IDS: ReadonlySet<string> = new Set(API_TOKEN_DISCOVERY_ACTION_IDS_V1);
 const APPROVAL_OBSERVATION_IDS: ReadonlySet<string> = new Set(API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1);
-function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string, contributedActionAdmission?: 'pre_open'): boolean {
+function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
+  contributedActionAdmission?: 'pre_open', contributedDefinition?: ReadOnlyActionDefinitionV1 | null): boolean {
   // Send includes answering agent questions; exact answer grants remain narrower.
   if (actionId === 'session.user_action.answer' && actionGranted(grant, SESSION_MESSAGE_SEND_ACTION_ID_V1)) return true;
   if (DISCOVERY_IDS.has(actionId)) return true;
   if ((DECISION_ACTION_IDS as readonly string[]).includes(actionId)) return grant.approve;
   if (APPROVAL_OBSERVATION_IDS.has(actionId)) return grant.approve;
-  if (actionId === 'action.invoke') {
+  if (grant.approvalProfile) {
+    const profile = getBuiltInApprovalProfileV1(grant.approvalProfile.profileId);
+    if (!profile) return false;
+    const qualifiedId = actionId === ACTION_INVOKE_ACTION_ID_V1 ? contributedQualifiedId
+      : parseQualifiedPluginActionId(actionId) !== null ? actionId : undefined;
+    if (actionId === ACTION_INVOKE_ACTION_ID_V1 || qualifiedId !== undefined) {
+      if (contributedActionAdmission === 'pre_open') return true;
+      return qualifiedId !== undefined && contributedDefinition?.id === qualifiedId
+        && isActionAllowedByProfileDefaultV1(resolveApprovalProfileActionDefaultV1(profile), qualifiedId, contributedDefinition);
+    }
+    return isActionAllowedByProfileDefaultV1(resolveApprovalProfileActionDefaultV1(profile), actionId);
+  }
+  if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
     if (grant.actions === null) return contributedQualifiedId !== undefined || contributedActionAdmission === 'pre_open';
     if (contributedQualifiedId !== undefined) return !!grant.actions?.ids.includes(contributedQualifiedId);
     return contributedActionAdmission === 'pre_open'
@@ -239,8 +134,9 @@ function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQual
 }
 
 /** Whether the grant lets a token call this Action at all (operand restrictions are checked separately). */
-export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string): boolean {
-  return actionGranted(grant, actionId, contributedQualifiedId);
+export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
+  contributedDefinition?: ReadOnlyActionDefinitionV1 | null): boolean {
+  return actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition);
 }
 
 export function isApiTokenGrantTargetMemberV1(grant: ApiTokenGrantV1, target?: ExternalActionTargetV1 | null, targetMachineId?: string | null): boolean {
@@ -276,6 +172,7 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   grant: ApiTokenGrantV1;
   actionId: string;
   contributedQualifiedId?: string;
+  contributedDefinition?: ReadOnlyActionDefinitionV1 | null;
   /** Host-only opaque ingress/currentness stage. Execution must supply the resolved identity. */
   contributedActionAdmission?: 'pre_open';
   /** Identifies which canonical owner projected the Session creation operand. */
@@ -292,7 +189,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   targetMachineId?: string | null;
 }>): { ok: true } | { ok: false; reason: ApiTokenGrantDenialReasonV1; deniedActionId?: string } {
   const { grant, actionId, target } = input;
-  if (!actionGranted(grant, actionId, input.contributedQualifiedId, input.contributedActionAdmission)) return { ok: false, reason: 'action_not_granted' };
+  if (!actionGranted(grant, actionId, input.contributedQualifiedId, input.contributedActionAdmission, input.contributedDefinition)) {
+    return { ok: false, reason: 'action_not_granted' };
+  }
   // Scope Usage evidence before dispatch, including Actions that run on a
   // client. The public price catalog supplies reference data for App calls.
   if (grant.targets?.environments?.length && ACTION_ID_FAMILIES_V1.usage.some(id => id === actionId)
@@ -412,13 +311,15 @@ export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiToken
     || !subset(child.models?.map(modelKey) ?? null, parent.models?.map(modelKey) ?? null)
     || !subset(child.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null,
       parent.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null)) return false;
-  if (parent.actions !== null) {
-    if (child.actions === null) return false;
+  if (parent.actions !== null || parent.approvalProfile !== undefined) {
+    if (child.actions === null && (!child.approvalProfile
+      || child.approvalProfile.profileId !== parent.approvalProfile?.profileId)) return false;
     const ordinaryIdWithin = (id: string) => (DECISION_ACTION_IDS as readonly string[]).includes(id)
       || APPROVAL_OBSERVATION_IDS.has(id)
       || actionGranted(parent, id);
-    if (!child.actions.ids.every(ordinaryIdWithin)
-      || !child.actions.families.every((family: ActionIdFamilyV1) => parent.actions!.families.includes(family) || (ACTION_ID_FAMILIES_V1[family] as readonly string[]).every(ordinaryIdWithin))) return false;
+    if (child.actions && (!child.actions.ids.every(ordinaryIdWithin)
+      || !child.actions.families.every((family: ActionIdFamilyV1) => parent.actions?.families.includes(family)
+        || (ACTION_ID_FAMILIES_V1[family] as readonly string[]).every(ordinaryIdWithin)))) return false;
   }
   if (parent.targets !== null && (child.targets === null
     || !subset(child.targets.sessions, parent.targets.sessions)

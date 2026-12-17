@@ -112,6 +112,7 @@ export function resolveApiTokenOperationErrorMessageKey(error: unknown): Transla
 export type ApiTokenAccessSummaryPart =
     | Readonly<{ kind: 'full' }>
     | Readonly<{ kind: 'allActions' }>
+    | Readonly<{ kind: 'readOnlyActions' }>
     | Readonly<{ kind: 'actions'; names: readonly string[]; more: number }>
     | Readonly<{ kind: 'automations'; name: string | null; count: number }>
     | Readonly<{ kind: 'targets'; sessions: number; machines: number; environments: number }>
@@ -141,7 +142,9 @@ export function buildApiTokenAccessSummaryParts(params: Readonly<{
 }>): readonly ApiTokenAccessSummaryPart[] {
     const { grant } = params.token;
     const parts: ApiTokenAccessSummaryPart[] = [];
-    if (grant.actions !== null) {
+    if (grant.approvalProfile) {
+        parts.push({ kind: 'readOnlyActions' });
+    } else if (grant.actions !== null) {
         const names = [
             ...grant.actions.families.map((family) => params.names.familyName(family) ?? family),
             ...grant.actions.ids.map((id) => params.names.actionName(id) ?? id),
@@ -201,6 +204,7 @@ function formatSummaryDate(at: string): string {
 export function formatApiTokenAccessSummaryPart(part: ApiTokenAccessSummaryPart): string {
     switch (part.kind) {
         case 'full': return t('settingsApiTokens.summary.full');
+        case 'readOnlyActions': return t('settingsApiTokens.detail.readOnlyActions');
         case 'allActions': return t('settingsApiTokens.summary.allActions');
         case 'actions': return part.more > 0
             ? t('settingsApiTokens.summary.namesAndMore', { names: part.names.join(', '), count: part.more })

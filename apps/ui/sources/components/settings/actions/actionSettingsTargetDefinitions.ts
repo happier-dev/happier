@@ -27,7 +27,10 @@ export type ActionSettingsTargetSource = Readonly<{
     placements: readonly ActionUiPlacement[];
     slash?: unknown;
     requiredAuthority?: ActionSpec['requiredAuthority'];
-    contributedAction?: Pick<PluginActionPresentUserGatePolicy, 'dangerLevel' | 'confirmation' | 'confirmationWhen'>;
+    contributedAction?: Pick<PluginActionPresentUserGatePolicy, 'dangerLevel' | 'confirmation' | 'confirmationWhen'> & Readonly<{
+        readOnly?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['readOnly'];
+        returnsContent?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['returnsContent'];
+    }>;
     /** A real Resource permission target, not an executable Action declaration. */
     resource?: true;
 }>;

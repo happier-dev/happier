@@ -4037,6 +4037,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             detail: {
                 whatItCanDo: 'Ce qu’il peut faire',
                 whatItCanDoDescription: 'Actions que ce jeton peut exécuter pour toi. Tout le reste est refusé.',
+                readOnlyActions: 'Actions en lecture seule',
                 everyAction: 'Toutes les actions activées pour l’API externe et le SDK',
                 wholeGroup: 'Groupe entier',
                 where: 'Où',

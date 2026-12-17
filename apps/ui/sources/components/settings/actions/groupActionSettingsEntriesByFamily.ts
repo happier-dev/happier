@@ -5,8 +5,8 @@ import {
     resolveActionSettingsPlacement,
     type ActionSettingsFamily,
 } from './actionSettingsFamily';
-import { AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getBuiltInApprovalProfileV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveApprovalProfileActionDefaultV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isActionAllowedByProfileDefaultV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSettingsEntry } from './buildActionSettingsEntries';
 import type { TranslationKey } from '@/text';
@@ -68,13 +68,13 @@ export function groupActionSettingsEntriesByFamily(
             return [];
         }
         if (ACTION_SETTINGS_FAMILY_SPLIT[family] === 'safety') {
+            const profile = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
+            const defaultPolicy = profile && resolveApprovalProfileActionDefaultV1(profile);
             const reading: ActionSettingsEntry[] = [];
             const changing: ActionSettingsEntry[] = [];
             for (const entry of familyEntries) {
-                const spec = entry.kind === 'host' ? getActionSpec(entry.actionId) : null;
-                const readOnly = spec?.safety === 'safe'
-                    && (spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none')
-                    && !AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS.some((id) => id === entry.actionId);
+                const readOnly = entry.kind === 'host' && defaultPolicy !== null
+                    && isActionAllowedByProfileDefaultV1(defaultPolicy, entry.actionId);
                 (readOnly ? reading : changing).push(entry);
             }
             return ([

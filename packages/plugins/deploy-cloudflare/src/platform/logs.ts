@@ -14,7 +14,7 @@ import { cloudflareRoleSchema } from './targetSelection.js';
  * API schema observed 2026-11-10: result {data:[{line,ts}],total,includes_container_logs}.
  */
 export const pagesLogsActions = {
-  'pages-build-logs-read': { ...pagesCommon, title: 'Read the selected Cloudflare Pages build logs', dangerLevel: 'safe', readOnly: true,
+  'pages-build-logs-read': { ...pagesCommon, title: 'Read the selected Cloudflare Pages build logs', dangerLevel: 'safe', readOnly: true, returnsContent: 'files',
     inputSchema: cloudflareRoleSchema(inputs['logs.build'].jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     async run(raw: JsonValue, context: PluginAccountActionContext): Promise<ReturnType<typeof output.parse>> {
       // The role owner already admitted the retained receipt and provider scope.
@@ -46,7 +46,7 @@ export const pagesLogsActions = {
  * Schema observed 2026-11-12: result {cursor?,lines?:Array<Array<number|string>>,truncated?}.
  */
 export const workersLogsActions = {
-  'workers-build-logs-read': { ...workersCommon, title: 'Read the selected Cloudflare Worker build logs', dangerLevel: 'safe', readOnly: true,
+  'workers-build-logs-read': { ...workersCommon, title: 'Read the selected Cloudflare Worker build logs', dangerLevel: 'safe', readOnly: true, returnsContent: 'files',
     inputSchema: cloudflareRoleSchema(inputs['logs.build'].jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     async run(raw: JsonValue, context: PluginAccountActionContext): Promise<ReturnType<typeof output.parse>> {
       const input = raw as unknown as ReturnType<typeof inputs['logs.build']['parse']>;

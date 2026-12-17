@@ -356,7 +356,7 @@ export const ExternalSessionTakeoverActionInputSchema = lazyZodSchema(() => Exte
 function createExternalSessionActionSpecs() {
   return Object.freeze([
   {
-    id: 'sessions.external.candidates.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'sessions.external.candidates.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List external session candidates',
     description: 'List attachable external session candidates through the external-session machine RPC.',
     safety: 'safe',

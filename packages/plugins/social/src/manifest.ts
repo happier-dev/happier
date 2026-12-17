@@ -22,7 +22,7 @@ import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from '
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };
-const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true };
+const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const };
 const effect = { ...global, dangerLevel: 'externalSideEffect' as const };
 const network = 'social-api';
 const workspace = 'social-media';
@@ -112,7 +112,7 @@ export const actions = {
         inputSchema: prepareMediaInput, run: prepareMedia,
     },
     [ids.mediaPreview]: {
-        ...safe, hostAccess: [workspace], title: 'Preview an attached Social image',
+        ...safe, returnsContent: 'files', hostAccess: [workspace], title: 'Preview an attached Social image',
         inputSchema: previewImageInput, run: previewImage,
     },
     [ids.publish]: {

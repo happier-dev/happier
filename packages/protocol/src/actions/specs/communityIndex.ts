@@ -93,7 +93,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     method: 'GET', path: `${listing}/engagement`, inputSchema: CommunityIndexSlugParamsV1Schema,
     outputSchema: CommunityIndexEngagementV1Schema }),
   homeDomainActionRow({ id: ids.following, title: 'List followed Store creators',
-    description: 'Read live Community listings from creators you follow.', cliPath: ['store', 'following', 'list'],
+    returnsContent: 'none', description: 'Read live Community listings from creators you follow.', cliPath: ['store', 'following', 'list'],
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${root}/following`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexFollowingV1Schema }),
   { ...homeDomainActionRow({ ...presentUserReport, id: ids.report, title: 'Report Store listing',

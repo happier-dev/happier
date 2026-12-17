@@ -7,7 +7,7 @@ import {
 } from '../backends/targets/backendTargetRefV2.js';
 import { LlmTaskRunnerConfigV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import {
   HappierReplayRecentMessagesCountSchema,
   HappierReplayWireMaxSeedCharsSchema,

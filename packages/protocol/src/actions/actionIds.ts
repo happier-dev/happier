@@ -1424,6 +1424,16 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
 
 type ActionFamilyId = (typeof ACTION_ID_FAMILIES_V1)[keyof typeof ACTION_ID_FAMILIES_V1][number];
 
+const FILE_CONTENT_ACTION_IDS: ReadonlySet<string> = new Set([
+  ...ACTION_ID_FAMILIES_V1.filesystem,
+  ...ACTION_ID_FAMILIES_V1.workspace_file_search,
+  ...ACTION_ID_FAMILIES_V1.code_intelligence,
+]);
+
+export function actionFamilyReturnsFileContentV1(id: string): boolean {
+  return FILE_CONTENT_ACTION_IDS.has(id);
+}
+
 export const ACTION_IDS: readonly ActionFamilyId[] = Object.freeze(Object.values(ACTION_ID_FAMILIES_V1).flat());
 
 /** Only these Machine roots prepare their existing deployment Environment access. */

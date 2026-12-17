@@ -129,7 +129,7 @@ export const PROMPT_DOCUMENT_ACTION_SPECS: ReturnType<typeof createPromptDocumen
 function createPromptInvocationActionSpecs() {
   return Object.freeze([
   {
-    id: 'prompts.invocations.list', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'prompts.invocations.list', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'List prompt invocations',
     sideEffectClass: 'read',
     description:
@@ -155,7 +155,7 @@ function createPromptInvocationActionSpecs() {
     inputSchema: PromptInvocationsListInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'prompts.invocation.resolve', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'prompts.invocation.resolve', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'Resolve a prompt invocation',
     sideEffectClass: 'read',
     description:

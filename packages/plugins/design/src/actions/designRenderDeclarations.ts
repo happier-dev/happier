@@ -58,7 +58,7 @@ function declaration(title: string, cli: string[], input: typeof lintInput | typ
     return {
         title, cli: { path: ['design', ...cli] }, execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
-        readOnly: true, dangerLevel: 'safe',
+        readOnly: true, dangerLevel: 'safe', returnsContent: 'none',
         ...(input === stylesInput ? {} : { hostAccess: [designCheckoutAccess.id] }),
         inputSchema: designActionJsonSchema(input),
         run() {
@@ -71,6 +71,7 @@ const pdfRead = { op: 'eq', path: 'format', value: 'pdf' } as const;
 export const designRenderActions = {
     [DESIGN_ACTION_IDS.screenshot]: {
         ...declaration('Capture a Design frame', ['screenshot'], captureInput),
+        returnsContent: 'screen_capture',
         readOnly: pdfRead, dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false, default: { op: 'not', predicate: pdfRead }, cli: { op: 'not', predicate: pdfRead } },
         confirmation: { title: 'Save a Design screenshot?' },

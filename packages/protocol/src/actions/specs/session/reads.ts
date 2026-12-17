@@ -280,7 +280,7 @@ function createSessionReadActionSpecs() {
     inputSchema: SessionCatalogListInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.history.get', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.history.get', returnsContent: 'none', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Get session history',
     description: 'DEPRECATED: use session_events_get. Returns diagnostic session events with cleaner pagination.',
     safety: 'safe',
@@ -320,7 +320,7 @@ function createSessionReadActionSpecs() {
     inputSchema: SessionHistoryGetInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.input.result.get', executionPlacement: 'session', sideEffectClass: 'read', approval: { result: 'required' },
+    id: 'session.input.result.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: { result: 'required' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get Session input result',
     description: 'Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).',
@@ -335,7 +335,7 @@ function createSessionReadActionSpecs() {
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.transcript.get', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'session.transcript.get', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     originalExecution: { accountEncryptionCurrentness: true },
     title: 'Get session transcript',
     sideEffectClass: 'read',
@@ -395,7 +395,7 @@ function createSessionReadActionSpecs() {
     } satisfies ActionSpecSurfaceBindings,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.events.get', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.events.get', returnsContent: 'none', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Get session events',
     description: 'Inspect raw session events (tool calls, tool results, token counts, lifecycle, permission, stream, session events) for diagnostics. Use session_transcript_get for normal transcript reading.',
     safety: 'safe',
@@ -472,7 +472,7 @@ export const SESSION_READ_ACTION_SPECS: ReturnType<typeof createSessionReadActio
 function createSessionDiscoveryActionSpecs() {
   return Object.freeze([
   {
-    id: 'session.list', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approval: {result: 'required'},
+    id: 'session.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approval: {result: 'required'},
     title: 'List sessions',
     sideEffectClass: 'read',
     description: 'List recent sessions the user can target.',
@@ -528,7 +528,7 @@ function createSessionDiscoveryActionSpecs() {
     cli: SESSION_LIST_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.activity.get', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', approval: {result: 'required'},
+    id: 'session.activity.get', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     title: 'Get session activity',
     sideEffectClass: 'read',
@@ -577,7 +577,7 @@ function createSessionDiscoveryActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.messages.recent.get', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.messages.recent.get', returnsContent: 'none', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get recent messages',
     description: 'DEPRECATED: Read recent messages in a Session. For semantic messages and clearer pagination, use the Session transcript Action.',

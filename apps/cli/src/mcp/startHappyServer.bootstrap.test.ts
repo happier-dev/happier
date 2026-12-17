@@ -7,9 +7,12 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
-import { AccountSettingsSchema, type AccountSettings } from '@happier-dev/protocol';
+import { AccountSettingsSchema, FeaturesResponseSchema, type AccountSettings } from '@happier-dev/protocol';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
@@ -30,6 +33,7 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 }));
 
 import { resolveRunnerMcpServers } from './runtime/resolveRunnerMcpServers';
+import { supportsSessionMcpLocalTransport } from './runtime/sessionMcpLocalContext';
 import { registerHappierSessionAgentToolRpc } from './sessionAgentToolRpc';
 import { sessionMcpAgentTransport, sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 
@@ -46,7 +50,7 @@ function bootstrap(accountSettings: AccountSettings | null = null, session: Para
     getWorkDepth: () => 0,
     getActiveTurnPermissionWitness: () => ({ turnId: 'offline-bootstrap-turn', workDepth: 0,
         causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } }),
-})) {
+}), scriptRunnerEnabled = false) {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     return resolveRunnerMcpServers({
@@ -54,10 +58,56 @@ function bootstrap(accountSettings: AccountSettings | null = null, session: Para
         credentials: { token: 'offline-session-fixture', encryption: null },
         accountCredentials: null,
         accountSettings,
+        scriptRunnerEnabled,
         ...(accountSettings ? { actionsSettingsProvider: createActionSettingsProvider({ accountSettings }) } : {}),
         machineId: 'offline-machine', directory: '/tmp/offline-child-bootstrap', env: { NODE_ENV: 'test' },
     });
 }
+
+it('lists and executes permitted Happier Actions through a Read-only Session bootstrap', async () => {
+    daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, codeMode: { enabled: true } } }, capabilities: {} });
+    const sessionId = 'read-only-bootstrap';
+    const turn = new AbortController();
+    const session = Object.assign(createMutableApiSessionClientFixture({
+        sessionId,
+        metadata: createTestMetadata({ permissionMode: 'default', approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID }),
+        overrides: {
+            getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }),
+            getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
+        },
+    }), {
+        getActiveTurnAdmissionWitness: () => ({
+            inputId: 'read-only-input', turnId: 'read-only-turn', userMessageSeq: 1, userMessageSeqs: [1], signal: turn.signal,
+            agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
+        }),
+    });
+    const runtime = await bootstrap(AccountSettingsSchema.parse({}), session, true);
+    const client = new Client({ name: 'read-only-bootstrap', version: '1' });
+    try {
+        await client.connect(sessionMcpTestTransport(runtime.happierMcpServer));
+        const tools = (await client.listTools()).tools.map(tool => tool.name);
+        expect(tools).toEqual(expect.arrayContaining(['action_execute', 'action_spec_get']));
+        if (supportsSessionMcpLocalTransport()) expect(tools).toEqual(expect.arrayContaining(['tools_search', 'tools_describe']));
+        expect(tools).not.toContain('tools_call');
+        const actionId = 'action.spec.get';
+        const result = await client.callTool({ name: 'action_execute', arguments: {
+            actionId, input: { id: actionId, includeOutputSchema: false },
+        } });
+        expect(result, JSON.stringify(result.content)).toMatchObject({ isError: false });
+        expect(JSON.stringify(result.content)).toContain(actionId);
+        const refused = await client.callTool({ name: 'action_execute', arguments: {
+            actionId: SESSION_TOOLS_CALL_ACTION_ID_V1, input: { source: 'connected-mcp', tool: 'change' },
+        } });
+        expect(refused, JSON.stringify(refused.content)).toMatchObject({ isError: true });
+        expect(JSON.stringify(refused.content)).toContain('action_disabled');
+    } finally {
+        turn.abort();
+        await client.close();
+        runtime.happierMcpServer.stop();
+    }
+});
 
 it('discovers and dispatches refreshed long plugin names through the actual Agent stdio bridge', async () => {
     const originalName = 'acme_' + 'long_'.repeat(10) + 'echo';

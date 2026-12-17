@@ -392,7 +392,7 @@ function createSubagentActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: SESSION_SUBAGENTS_GET_ACTION_ID, executionPlacement: 'session', approval: {result: 'required'},
+    id: SESSION_SUBAGENTS_GET_ACTION_ID, returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     title: 'Get session subagent',
     description: 'Read one Session child using the operand returned by list, even when the child has no Session id. Use the returned sidechain id and cursor to read earlier messages through the Session transcript Action.',
     safety: 'safe',
@@ -445,7 +445,7 @@ function createSubagentActionSpecs() {
     outputSchema: NativeSubagentControlResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.subagents.watch', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'sessions.subagents.watch', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     title: 'Watch session subagents',
     description: 'Register the bounded host subagent watcher path and return its initial typed projection snapshot.',
     safety: 'safe',

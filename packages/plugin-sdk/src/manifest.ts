@@ -662,6 +662,7 @@ export interface PluginManifest {
       cli?: PluginActionDeclaration['cli'];
       toolExposure?: PluginActionDeclaration['toolExposure'];
       readOnly?: PluginActionDeclaration['readOnly'];
+      returnsContent?: PluginActionDeclaration['returnsContent'];
       confirmVerb?: PluginLocalizedStringV2;
       irreversible?: true;
     }>)[];
@@ -799,6 +800,7 @@ export type PluginContributes = Readonly<{
     cli?: PluginActionDeclaration['cli'];
     toolExposure?: PluginActionDeclaration['toolExposure'];
     readOnly?: PluginActionDeclaration['readOnly'];
+    returnsContent?: PluginActionDeclaration['returnsContent'];
     confirmVerb?: PluginLocalizedStringV2;
     irreversible?: true;
   }>)[];

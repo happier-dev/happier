@@ -44,7 +44,7 @@ export const savedHealthTransitionSourceSchema = SavedHealthTransitionSourceV1Pr
 export type SavedHealthTransitionSource = SavedHealthTransitionSourceV1;
 export const savedHealthTransitionActions = Object.fromEntries([HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT].map(event => [`${event}/setup`, {
     title: 'Choose a health check', execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
-    surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true,
+    surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputHints: { submitLabel: 'Use this source', fields: [
         { path: 'serverId', title: 'Home', widget: 'select' as const,
             inputType: { hostType: 'homeId' as const }, required: true },

@@ -14,6 +14,7 @@ import {
   ActionSurfaceSchema,
   ActionToolExposureSchema,
   ActionPromptingSchema,
+  ActionReturnsContentV1Schema,
 } from './metadata.js';
 import { ActionSafetySchema } from './safety.js';
 import { ActionOperationDeclarationV1Schema } from './operations/v1.js';
@@ -136,6 +137,10 @@ export const ActionDefinitionSummaryV1Schema = lazyZodSchema(() => z.looseObject
     outputSchema: z.optional(LooseJsonObjectSchema),
     execution: z.optional(ActionExecutionDescriptorV1Schema),
     sideEffectClass: z.optional(z.enum(['none', 'read', 'write', 'external', 'danger'])),
+    // What this Action hands back from a computer: files, clipboard, downloads or screen.
+    // It doesn't say whether the result holds encrypted Account content; transcripts and
+    // conversation search return `none`. Never use it to decide decryption.
+    returnsContent: z.optional(ActionReturnsContentV1Schema),
     automation: z.optional(ActionAutomationChoicesV1Schema),
     operation: z.optional(ActionOperationDeclarationV1Schema),
   }));

@@ -197,6 +197,7 @@ function createManagedMachineActionSpecs() {
           : effect ? `${titles[actionId]} on the retained resource through its admitted operation; acceptance does not confirm a native effect.`
             : `${titles[actionId]} on the exact Home without starting or waking compute.`,
     safety: effect ? 'danger' : 'safe',
+    returnsContent: 'none',
     sideEffectClass: effect ? 'danger' : 'read',
     executionPlacement: account ? 'account' : 'machine',
     ...(isManagedAccountOrMachineControlActionIdV1(actionId)
@@ -272,6 +273,7 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
         : id === MACHINE_PRESET_CREATE_ACTION_ID_V1
           ? 'Save retained Setup as a new preset from a signed-in Account. API tokens cannot use retained Setup capture. Pass the Machine and desiredRevision from Setup Plan, and the selected source references without setup or presetContentOverride.'
           : 'Preset changes affect future machines only.'}`,
+      returnsContent: 'none',
       safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'danger', placements: [],
       ...(read ? presetReadApprovalCustody : {}),
       bindings: { mcpToolName: `machines_presets_${verb}`, voiceClientToolName: `machines_presets_${verb}` },

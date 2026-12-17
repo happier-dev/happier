@@ -585,7 +585,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   || definition.executionPlacement !== 'machine'
                   || Boolean(savedSecretOperationContext && !snapshot)
                   || Boolean(actionContext?.approvalProfileId && boundApprovalProfile === undefined)
-                  || Boolean(grant && !isApiTokenGrantActionAllowedV1(grant, 'action.invoke', actionId))
+                  || Boolean(grant && !isApiTokenGrantActionAllowedV1(grant, 'action.invoke', actionId, definition))
                   || !surface
                   || (!effectiveSettings && Boolean(actionContext?.callerSurface))
                   || !resolveActionSurfaceAvailability({

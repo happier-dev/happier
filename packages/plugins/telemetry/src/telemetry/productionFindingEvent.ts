@@ -38,6 +38,7 @@ export const productionFindingEventParts = {
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
         dangerLevel: 'safe' as const,
         readOnly: true,
+        returnsContent: 'none' as const,
         inputSchema: setupInputSchema,
         resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(sourceContractVersion, configSchema.jsonSchema),
         async run(input: unknown, context: PluginInvocationContext) {

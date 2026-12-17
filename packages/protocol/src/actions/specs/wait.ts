@@ -56,7 +56,7 @@ export const WAIT_CLI_PROJECTION = {
 function createWaitActionSpecs() {
   return Object.freeze([
   {
-    id: 'wait', approval: {result: 'required'},
+    id: 'wait', returnsContent: 'none', approval: {result: 'required'},
     title: 'Wait for work',
     description: 'Observe an existing Home-qualified handle without polling or stopping its work. Prefer notifyParentOnCompletion or Follow for parent delivery. Reuse the same handle after an observation timeout.',
     sideEffectClass: 'read',

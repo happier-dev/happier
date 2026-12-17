@@ -17,7 +17,7 @@ export const GITHUB_STAR_ACTIONS_V1 = {
     title: 'Get Happier’s GitHub star status',
     surfaces: ['ui', 'agent', 'mcp', 'cli'],
     dangerLevel: 'safe',
-    readOnly: true,
+    readOnly: true, returnsContent: 'none',
     inputSchema: defineProtocolObject({}, { policy: 'closed' }),
     resultSchema: GithubStarStatusResultProtocolSchema,
     run: async (_input: JsonValue, context: PluginInvocationContext) =>

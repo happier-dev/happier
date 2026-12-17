@@ -48,6 +48,7 @@ export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.fr
   }),
   { ...homeDomainActionRow({
     id: HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1,
+    returnsContent: 'none',
     title: 'Read hosted Data View result',
     description: 'Read the retained result of a hosted Data View Run.',
     safety: 'safe', sideEffectClass: 'read',

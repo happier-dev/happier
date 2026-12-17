@@ -79,7 +79,7 @@ export type ActionSurfaceAvailabilityContext = Readonly<{
   sessionMemoryEnabled?: boolean;
   requireToolBinding?: boolean | null;
   /** Admitted contributed declarations use the same policy as built-in specs. */
-  definition?: Readonly<{
+  definition?: import('./actionReadOnlyProfile.js').ReadOnlyActionDefinitionV1 & Readonly<{
     id: string;
     description?: string | null;
     surfaces: ActionSurfaces;
@@ -157,10 +157,11 @@ function getSettingsState(
   surface: keyof ActionSurfaces,
   settings?: ActionsSettingsV1 | null,
   callerSurface?: ActionCallerSurfaceV1,
+  actionDefinition?: ActionSurfaceAvailabilityContext['definition'],
 ): ActionSurfaceSettingsState {
   if (!settings && !callerSurface) return 'unknown';
   const effectiveSettings: ActionsSettingsV1 = settings ?? { v: 1, actions: {} };
-  const context = { surface, callerSurface };
+  const context = { surface, callerSurface, actionDefinition };
   if (!isActionEnabledByActionsSettings(actionId, effectiveSettings, context)) {
     return 'disabled';
   }
@@ -220,12 +221,12 @@ export function resolveActionSurfaceAvailability(params: Readonly<{
     };
   }
 
-  const settingsState = getSettingsState(settingsActionId, params.surface, params.settings, params.callerSurface);
+  const settingsState = getSettingsState(settingsActionId, params.surface, params.settings, params.callerSurface, spec);
   const disabledBySettings = settingsState === 'disabled'
     || (params.placement != null
       && Boolean(params.settings || params.callerSurface)
       && !isActionEnabledByActionsSettings(settingsActionId, params.settings ?? { v: 1, actions: {} }, {
-        surface: params.surface, placement: params.placement, callerSurface: params.callerSurface,
+        surface: params.surface, placement: params.placement, callerSurface: params.callerSurface, actionDefinition: spec,
       }));
   if (disabledBySettings) {
     return {

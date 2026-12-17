@@ -3,7 +3,7 @@ import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, t
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { HostReviewedChildrenPlanV1 } from '../../actions/executor/types.js';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../../actions/externalActionApi.js';
-import { computeActionInputApprovalDigestV1 } from '../../actions/decisionAuthority.js';
+import { computeActionInputApprovalDigestV1 } from '../../actions/actionInputApprovalDigestV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '../../projects/openProjectV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';

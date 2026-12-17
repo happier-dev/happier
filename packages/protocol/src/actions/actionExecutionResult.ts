@@ -8,7 +8,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { isPluginError } from '../plugins/errorPredicate.js';
-import { ApprovalProfileResolutionV1Schema } from './approvalProfiles.js';
+import { ApprovalProfileResolutionV1Schema } from './approvalProfileIdV1.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';

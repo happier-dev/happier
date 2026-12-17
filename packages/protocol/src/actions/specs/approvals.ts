@@ -71,7 +71,7 @@ function createApprovalRequestActionSpecs(): readonly [
 ] {
   return Object.freeze([
   {
-    id: 'approval.request.list', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    id: 'approval.request.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
     prompting: { voiceHotPath: true },
     title: 'List approval requests',
     description: 'List approval queue entries from targeted approval artifact headers, with the Automation and Discussion each request belongs to.',
@@ -114,7 +114,7 @@ function createApprovalRequestActionSpecs(): readonly [
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'approval.request.get', executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    id: 'approval.request.get', returnsContent: 'none', executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
     prompting: { voiceHotPath: true },
     title: 'Get approval request',
     description: 'Fetch one approval request by approval artifact id.',

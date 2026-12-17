@@ -19,11 +19,12 @@ const tokenInput = z.strictObject({
 });
 
 export const designExportActions = {
-    [ids.exportCode]: defineDesignAccountAction(ids.exportCode, 'Export Design code', codeInput, false, readDesignFrameCode, { settings: true }),
+    [ids.exportCode]: defineDesignAccountAction(ids.exportCode, 'Export Design code', codeInput, false, readDesignFrameCode,
+        { settings: true, returnsContent: 'files' }),
     [ids.exportTokens]: defineDesignAccountAction(ids.exportTokens, 'Export Design tokens', tokenInput, false, async (input, context) => {
         const source = await openDesignExportSource(context, input.ref, input.revision);
         return source.kind === 'system'
             ? exportDesignTokens(input.format, source.system.tokenModes, source.system)
             : exportDesignTokens(input.format, source.tokenModes);
-    }),
+    }, { returnsContent: 'files' }),
 };

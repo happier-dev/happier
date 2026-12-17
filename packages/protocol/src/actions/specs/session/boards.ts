@@ -35,6 +35,7 @@ export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = la
     : 'Replay a Board intent through its canonical Artifact. Supports create, delete, update, add_items, remove_item, set_positions, board_inputs to set Board-wide widget bindings, and board_inputs_reset to reset them; agent moves do not prune positions.',
   // An aggregate intent can delete a Board, so mutation approval uses the shared danger policy.
   safety: id === 'boards.list' ? 'safe' : 'danger',
+  returnsContent: 'none',
   sideEffectClass: id === 'boards.list' ? 'read' : 'danger',
   executionPlacement: 'account', requiredAuthority: 'account_automation',
   placements: [],
@@ -66,7 +67,7 @@ type SessionBoardActionSpec = {
 
 export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = lazyActionSpecArray(() => Object.freeze([
   {
-    id: 'session.board.get', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'session.board.get', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     title: 'Read Session visuals',
     description: 'Read shared Session visuals and Board placement: item identities, exact revisions, and current Session capabilities. Exact itemIds return full item content.',
     safety: 'safe',

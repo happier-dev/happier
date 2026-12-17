@@ -4,6 +4,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { ApprovalProfileActionDefaultV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
 import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -39,8 +40,9 @@ import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
 import { useActionSettingsAvailability } from './useActionSettingsAvailability';
 import { ApprovalProfilePageHeader } from './ApprovalProfilePageHeader';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
-import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileSetsAction, useActionSettingsForTarget,
+import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileControlsAction, useActionSettingsForTarget,
     type ActionSettingsTarget } from './actionSettingsTarget';
+import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -86,6 +88,7 @@ function buildActionSettingsVirtualizedSegments(params: Readonly<{
     const entriesById = new Map(params.entries.map((entry) => [entry.actionId, entry]));
     const isProfile = params.target.kind === 'profile';
     const profilePreview = params.profile ? { account: params.account, profile: params.profile } : undefined;
+    const actionDefault = params.settings.profileActionDefaults?.[0];
     return params.sections.flatMap((section) => {
         const items: ActionSettingsVirtualizedItem[] = section.entries.map((entry) => ({
             kind: 'action',
@@ -94,7 +97,8 @@ function buildActionSettingsVirtualizedSegments(params: Readonly<{
                 getActionSettingsEntryStatusText(entry, params.settings, params.scmRemoteConfirmPolicy, profilePreview),
                 params.target,
                 params.profile,
-                entry.actionId,
+                actionDefault,
+                entry,
             ),
             showsShortcut: !isProfile && !parseQualifiedPluginResourcePolicyId(entry.actionId),
             isProfile,
@@ -309,9 +313,12 @@ const EMPTY_SEGMENTS: readonly ActionSettingsVirtualizedSegment[] = Object.freez
 
 /** In a profile, each row says whose answer it shows: the Account's until this profile changes it. */
 function presentTargetStatus(statusText: string, target: ActionSettingsTarget, profile: ApprovalProfileV1 | null,
-    actionId: ActionSettingsActionId): string {
+    actionDefault: ApprovalProfileActionDefaultV1 | undefined, entry: ActionSettingsEntry): string {
     if (target.kind === 'account') return statusText;
-    if (approvalProfileSetsAction(profile, actionId)) {
+    const definition = entry.kind === 'contributed' && actionDefault !== undefined
+        ? readActionSettingsEnablementDefinition(entry.actionId, entry.targets[0]?.definition.contributedAction)
+        : undefined;
+    if (approvalProfileControlsAction(profile, actionDefault, entry.actionId, definition)) {
         return statusText ? t('workflows.triggers.guided.profile.profileValue', { value: statusText })
             : t('workflows.triggers.guided.profile.thisProfile');
     }

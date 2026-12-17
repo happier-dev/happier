@@ -1,5 +1,6 @@
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import Fastify from "fastify";
+import { Server } from "socket.io";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
@@ -36,7 +37,7 @@ import { auth } from "@/app/auth/auth";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
-import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
+import { createExternalActionDaemonDispatcher, type ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1 } from "@happier-dev/protocol/teams/actionIdsV1";
@@ -99,6 +100,53 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("uses the issued Read-only bearer for a safe read and refuses file content", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const issue = async (grant: unknown) => auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Read-only Actions"),
+            grant: ApiTokenGrantV1Schema.parse(grant),
+        });
+        const app = createComposedParityApp(createExternalActionDaemonDispatcher({ io: new Server() }));
+        registerAccountUsageRoutes(app);
+        const call = (token: string, actionId: ActionId, input: object, machineId?: string) => app.inject({
+            method: "POST", url: `/v1/actions/${actionId}`,
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, requestId: crypto.randomUUID(), input,
+                ...(machineId ? { target: { kind: "machine", machineId } } : {}) },
+        });
+
+        try {
+            const full = await issue(API_TOKEN_FULL_GRANT_V1);
+            const fullList = await call(full.token, USAGE_PRICE_ACTION_IDS.get, {});
+            expect(fullList.statusCode, fullList.body).toBe(200);
+            expect(fullList.json()).toMatchObject({ execution: { ok: true } });
+
+            const readOnly = ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: "builtin:read_only" },
+            });
+            await auth.updateApiToken({ accountId: account.id, tokenId: full.tokenId, grant: readOnly });
+            const reopened = await auth.listApiTokens(account.id, { tokenId: full.tokenId });
+            expect(reopened).toMatchObject([{ tokenId: full.tokenId, grant: readOnly }]);
+            const listed = await call(full.token, USAGE_PRICE_ACTION_IDS.get, {});
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json()).toMatchObject({ execution: { ok: true } });
+
+            const refused = await call(full.token, "scm.file.read", {
+                cwd: "/fixture", path: "README.md", selector: { commit: "a".repeat(40) },
+            }, "fixture-machine");
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: "credential_scope_denied" });
+
+            await auth.revokeApiToken({ accountId: account.id, tokenId: full.tokenId });
+            const revoked = await call(full.token, USAGE_PRICE_ACTION_IDS.get, {});
+            expect(revoked.statusCode, revoked.body).toBe(401);
+        } finally {
+            await app.close();
+        }
     });
 
     it("preserves browser bridge status and its refusal message over HTTP and remote MCP", async () => {

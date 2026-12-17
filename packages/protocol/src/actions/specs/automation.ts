@@ -43,6 +43,7 @@ export function createAutomationEventActionSpec(actionId: AutomationEventActionI
       cli: false,
       rpc: false,
     },
+    returnsContent: 'none',
     sideEffectClass: readOnly ? 'read' : 'write',
     outputSchema: AutomationEventActionOutputSchemasV1[actionId],
     inputSchema: AutomationEventActionInputSchemasV1[actionId],

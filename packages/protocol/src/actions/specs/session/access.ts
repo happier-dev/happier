@@ -19,7 +19,7 @@ function createSessionAccessActionSpecs() {
   const teamContextSummary = 'Set or clear the primary Team. Existing grants stay in place, and the selected Team gains access if its policy requires it.';
   return Object.freeze([
   {
-    id: 'session.access.grants.list', approval: {result: 'none'},
+    id: 'session.access.grants.list', returnsContent: 'none', approval: {result: 'none'},
     title: 'List Session access',
     safety: 'safe',
     requiredAuthority: 'account_automation',
