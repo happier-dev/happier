@@ -26,6 +26,16 @@ function request(operation: unknown) {
 }
 
 describe('Agent runtime daemon-owned session facets protocol', () => {
+  const attachedRunCapabilityDemand = {
+    runId: 'attached-run', agentId: 'opencode', directory: '/workspace',
+    capabilitySelection: { skills: {
+      v: 1,
+      forceIncludeSkillIds: ['private-review'],
+      forceExcludeSkillIds: [],
+      excludeNativeSkillNames: [],
+    } },
+    projectContext: { projectRef: { serverId: 'home', projectKey: 'private-project' } },
+  };
   it.each([false, true])('transports the follow owner refusal classification (%s)', retryable => {
     const response = { ok: true, result: {
       kind: 'external_session.follow.open', followId: 'follow-refusal',
@@ -108,11 +118,29 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     }).success).toBe(false);
   });
 
+  it('keeps an ordinary selected MCP demand bare while requiring the complete attached Run scope', () => {
+    const parentOperation = { kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(parentOperation)).operation).toEqual(parentOperation);
+
+    const partialAttachedOperation = {
+      kind: 'admitted_facts.read',
+      demand: { kind: 'selected_mcp', runId: 'attached-run' },
+    };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request(partialAttachedOperation)).success).toBe(false);
+
+    const attachedWithoutOccurrence = {
+      kind: 'admitted_facts.read',
+      demand: { kind: 'selected_mcp', ...attachedRunCapabilityDemand },
+    };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request(attachedWithoutOccurrence)).success).toBe(false);
+  });
+
   it('admits approval policy and annotations for selected Session relays without connection credentials', () => {
-    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } };
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_mcp', ...attachedRunCapabilityDemand,
+      executionRunOccurrenceId: 'attached-occurrence' } };
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
     expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({
-      ...operation, demand: { ...operation.demand, selection: ['sibling'] },
+      ...operation, demand: { ...operation.demand, credentials: { token: 'sibling' } },
     })).success).toBe(false);
     const readFacts = (facts: unknown) => AgentRuntimeDaemonServiceResponseV1Schema.safeParse({
       ok: true, result: { kind: 'admitted_facts', facts },
@@ -132,6 +160,24 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     expect(readFacts({ ...mcp, mcpServers: { fixture: { ...relay,
       env: { ...relay.env, UPSTREAM_TOKEN: 'unexpected' },
     } } })).toBe(false);
+  });
+
+  it('admits only selected Session Skill metadata', () => {
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_skills', ...attachedRunCapabilityDemand } };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({
+      ...operation, demand: { ...operation.demand, credentials: { token: 'sibling' } },
+    })).success).toBe(false);
+    const readFacts = (facts: unknown) => AgentRuntimeDaemonServiceResponseV1Schema.safeParse({
+      ok: true, result: { kind: 'admitted_facts', facts },
+    }).success;
+    const delivery = { pluginRoot: '/admitted', skillsRoot: '/admitted/skills',
+      items: [{ skillId: 'skill', name: 'fixture', digest: 'digest', directory: '/admitted/skills/fixture' }],
+      nativeDisables: [] };
+    const skills = { kind: 'selected_skills', plan: { plan: 'session_dir', items: [],
+      nativeDisables: [], diagnostics: [] }, delivery, indexItems: [] };
+    expect(readFacts(skills)).toBe(true);
+    expect(readFacts({ ...skills, delivery: { ...delivery, items: [{ ...delivery.items[0], files: [] }] } })).toBe(false);
   });
 
   it('admits only rendered prompt text for the tracked Session Project', () => {

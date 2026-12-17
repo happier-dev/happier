@@ -287,6 +287,7 @@ export type CreateHappierMcpServerOptions = Readonly<{
   happierToolsEnabled?: boolean;
   /** Session transport authentication; does not grant Account-wide Action authority. */
   sessionCredentials?: StoredCredentials | null;
+  savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   /** Account-scoped Action authority. Existing callers default this from credentials. */
   credentials?: StoredCredentials | null;
   /** Host-owned requester custody, independent of the captured local login file. */
@@ -551,8 +552,7 @@ function createHappierMcpToolRuntime(
     {
       actionsSettingsProvider: actionSettingsProvider,
       ...(connectedAccountAuthenticationHost ? { connectedAccountAuthenticationHost } : {}),
-      ...(connectedAccountAuthenticationHost?.savedSecretOperationContext
-        ? { savedSecretOperationContext: connectedAccountAuthenticationHost.savedSecretOperationContext } : {}),
+      savedSecretOperationContext: connectedAccountAuthenticationHost?.savedSecretOperationContext ?? opts?.savedSecretOperationContext,
       ...(!credentials ? { readAgentStartPolicy: (signal?: AbortSignal) =>
         readCurrentRunnerAgentStartPolicyV1(client.sessionId, signal, environment) } : {}),
       token: sessionCredentials?.token ?? '',
@@ -726,6 +726,7 @@ function createHappierMcpToolRuntime(
       executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => await executionRuns.wait(request, options)),
 
       ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+      ...(client.readAdmittedSkill ? { skillsRead: client.readAdmittedSkill } : {}),
 
       ...(credentials
         ? {}

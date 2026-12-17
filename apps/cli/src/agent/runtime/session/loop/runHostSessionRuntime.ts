@@ -157,7 +157,7 @@ import type { McpServerIdentity } from '@/mcp/runtime/assignMcpWireNames';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { readAppliedSessionSkillDelivery } from '@/prompts/skills/runtime/reapplySessionSkills';
 import { resolveCapabilityApplyAgentFacts } from '@/session/runtime/capabilityApplyFacts';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
@@ -3002,9 +3002,13 @@ async function runHostedSessionRuntime(
         const facts = await daemonTurnContributionsBridge?.readAdmittedFacts?.(demand, signal);
         signal?.throwIfAborted();
         startupRegistrationLifetime.signal.throwIfAborted();
-        if (!facts) throw new Error('requester_admitted_facts_unavailable');
+        if (!facts) throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+          message: 'Requester Session facts are unavailable' });
         return facts;
       }
+      : undefined,
+    releaseAdmittedFacts: protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+      ? daemonTurnContributionsBridge?.releaseAdmittedFacts
       : undefined,
     readAgentExecutionContext: async (signal?: AbortSignal) => {
       signal?.throwIfAborted();
@@ -3044,7 +3048,8 @@ async function runHostedSessionRuntime(
         separationRequired: source.identity.separationRequired },
       isolationEnabled: config.machineMetadata.agentIsolation?.enabled === true };
     },
-  } satisfies Pick<AccountSettingsSnapshotResolver, 'readOperationContext' | 'readAgentExecutionContext'>);
+  } satisfies Pick<AccountSettingsSnapshotResolver,
+    'readOperationContext' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
   let runnerSkills: RunnerSkillsResult | null = null;
   let activeAgentCompositionToolSelection: AgentCompositionToolSelection | null = null;
   const traceCapabilityPreparation = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
@@ -3093,10 +3098,7 @@ async function runHostedSessionRuntime(
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
-      getCurrentSessionSkillItems: () => runnerSkills && !runnerSkills.unavailable
-        ? runnerSkills.plan.items.filter(item => item.state === 'delivered')
-          .map(({ skillId, name, digest }) => ({ skillId, name, digest }))
-        : null,
+      getCurrentSessionSkillItems: () => readRunnerDeliveredSkillItems(runnerSkills),
       getCurrentResolvedRoles: sessionRoleContext.readResolvedRoles,
       getPluginMcpRuntimeRegistry: () => config.pluginMcpRuntimeRegistry ?? config.pluginRuntimeRegistryLease?.registry ?? null,
       getPluginMcpPort: () => daemonTurnContributionsBridge?.pluginMcp ?? null,

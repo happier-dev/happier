@@ -87,7 +87,7 @@ type ResourceResultSchema = typeof ListResourcesResultSchema | typeof ReadResour
 
 export type ManagedSessionMcpToolsBridge = SessionMcpCustomToolsBridge & Readonly<{
   listNative: (source: string, signal?: AbortSignal) => Promise<ListToolsResult>;
-  readPreparedApprovalSettings?: (source: string, witness: unknown, signal: AbortSignal) => Promise<McpToolApprovalSettings | null>;
+  readPreparedApprovalSettings?: (source: string, request: unknown, signal: AbortSignal) => Promise<McpToolApprovalSettings | null>;
   callNative: (request: CustomCallInput, signal?: AbortSignal) => Promise<ManagedCallResult>;
   readNativeResources: <Result>(source: string, signal: AbortSignal, schema: ResourceResultSchema,
     request: (client: NativeResourceClient, signal: AbortSignal) => Promise<Result>,
@@ -417,11 +417,11 @@ export function createManagedMcpNativeRequestServer(input: Readonly<{
       (client, signal) => client.listResourceTemplates(request.params, { signal }),
       result => ({ ...result, resourceTemplates: result.resourceTemplates.filter(template => !isReservedAppResource(template.uriTemplate, template.mimeType)) }))));
   server.server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
-    const witness = request.params?._meta?.[SESSION_MCP_APPROVAL_SETTINGS_META_KEY];
-    if (witness === undefined || !input.bridge.readPreparedApprovalSettings) {
+    const approvalRequest = request.params?._meta?.[SESSION_MCP_APPROVAL_SETTINGS_META_KEY];
+    if (approvalRequest === undefined || !input.bridge.readPreparedApprovalSettings) {
       return await invokeSelectedProfile(() => input.bridge.listNative(input.source, extra.signal));
     }
-    const settings = await input.bridge.readPreparedApprovalSettings(input.source, witness, extra.signal);
+    const settings = await input.bridge.readPreparedApprovalSettings(input.source, approvalRequest, extra.signal);
     return { tools: [], _meta: { [SESSION_MCP_APPROVAL_SETTINGS_META_KEY]: settings } };
   });
   server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {

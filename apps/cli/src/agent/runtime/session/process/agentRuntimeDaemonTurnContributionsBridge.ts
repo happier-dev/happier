@@ -14,7 +14,7 @@ import type {
     SessionPendingExecutionRunEnqueueByMachineRequestV2,
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
-import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from './agentRuntimeDaemonServiceProtocol';
+import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand, RunnerAdmittedFactsReleaseDemand } from './agentRuntimeDaemonServiceProtocol';
 
 type DaemonAgentRuntimePromptContributions = Extract<
     AgentRuntimeDaemonTurnContributionsResultV1,
@@ -43,6 +43,7 @@ export type DaemonAgentRuntimeTurnContributionsBridge = Readonly<{
         signal: AbortSignal,
     ): Promise<import('./workflowOriginDaemonProtocol').WorkflowOriginDaemonResult>;
     readAdmittedFacts?(demand: RunnerAdmittedFactsDemand, signal?: AbortSignal): Promise<RunnerAdmittedFacts>;
+    releaseAdmittedFacts?(demand: RunnerAdmittedFactsReleaseDemand, signal?: AbortSignal): Promise<void>;
     observeConnectedAccountIdentity?(observation: Extract<AgentSessionRuntimeEventV1,
         { kind: 'connected-account-identity-observed' }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
     pluginMcp?: import('@/mcp/runtime/pluginMcpPort').PluginMcpPort;

@@ -24,6 +24,7 @@ import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionT
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { CurrentProcessPluginActionExecutionAttempt, OccurrenceBoundActionExecutorContext } from '@/session/actions/createDaemonPluginActionExecutor';
 import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/actionToolCatalog';
+import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 
 type ActionExecutor = Readonly<{
   execute(actionId: ActionId, input: unknown, context?: OccurrenceBoundActionExecutorContext): Promise<ActionExecuteResult>;
@@ -119,6 +120,13 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       }
       const requestedSessionId = input && typeof input === 'object' && 'sessionId' in input
         && typeof input.sessionId === 'string' ? input.sessionId.trim() : params.client.sessionId;
+      // A delivered skill belongs to the current native Session or Run plan.
+      // A protected attached Run's reader carries its host-selected item to
+      // the daemon. The regular reader holds the Account operation in-process.
+      if (actionId === SKILL_READ_ACTION_ID_V1 && requestedSessionId === params.client.sessionId
+        && (params.client.readAdmittedSkill || (!voiceRun && params.hasAccountAuthority && params.client.getCurrentSessionSkillItems))) {
+        return await params.base.execute(actionId, input, context);
+      }
       let needsSessionTargetTransport = false;
       if ((!params.hasAccountAuthority || path) && spec?.sessionTarget && input && typeof input === 'object' && !Array.isArray(input)) {
         const operand = readActionSessionTargetField(input as Readonly<Record<string, unknown>>, spec.sessionTarget.field);

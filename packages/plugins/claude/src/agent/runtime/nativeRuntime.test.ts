@@ -1,5 +1,5 @@
 import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -691,6 +691,17 @@ describe('createClaudeNativeRuntime', () => {
 
   it.each(['assistant', 'result-only', 'retained', 'retained-policy-refusal'])('preserves final assistant text from the real detached SDK stream before completion (%s)', async (textSource) => {
     const sdk = createSdkExecFixture();
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-detached-skill-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const pluginRoot = join(directory, 'private-plugin');
+    const skillsRoot = join(pluginRoot, 'skills');
+    const skillDirectory = join(skillsRoot, 'contract-skill');
+    const finalText = 'QA-FIN41E BACKGROUND DONE. No tools or files.';
+    await mkdir(skillDirectory, { recursive: true });
+    await mkdir(join(pluginRoot, '.claude-plugin'));
+    await writeFile(join(pluginRoot, '.claude-plugin', 'plugin.json'), '{"name":"happier"}');
+    await writeFile(join(skillDirectory, 'SKILL.md'), finalText);
+    let deliveredSkill: string | undefined;
     const retained = textSource.startsWith('retained');
     const launches: Parameters<ExecService['clients']['spawn']>[0][] = [];
     const requestApproval = vi.fn<PluginServices['interactions']['requestApproval']>(async () => ({
@@ -711,6 +722,10 @@ describe('createClaudeNativeRuntime', () => {
       systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
       clients: { spawn: async (spec: Parameters<ExecService['clients']['spawn']>[0]) => {
         launches.push(spec);
+        const argv = spec.launch.args;
+        const nativeRoot = argv[argv.indexOf('--plugin-dir') + 1];
+        expect(nativeRoot).toBe(pluginRoot);
+        deliveredSkill = await readFile(join(nativeRoot, 'skills', 'contract-skill', 'SKILL.md'), 'utf8');
         const handle = await sdk.service.spawnClient({ launch: { kind: 'agent-cli', agentId: 'claude' },
           transport: { kind: 'stdio', framing: { kind: 'strict-lf-json' } }, protocol: { kind: 'json-stream' } });
         return {
@@ -730,7 +745,10 @@ describe('createClaudeNativeRuntime', () => {
     } as unknown as ExecService;
     const runtime = createClaudeNativeRuntime({ openSession: vi.fn<ClaudeNativeSessionFactory>(),
       resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false });
-    const request = { kind: 'create' as const, runId: 'detached-final-text', cwd: '/tmp/claude-project',
+    const request = { kind: 'create' as const, runId: 'detached-final-text', cwd: directory,
+      skills: { pluginRoot, skillsRoot, nativeDisables: [], items: [{
+        skillId: 'contract:skill', name: 'contract-skill', directory: skillDirectory, digest: `sha256:${'a'.repeat(64)}`,
+      }] },
       profile: { pluginId: 'happier.agent.claude', localId: 'default' },
       input: { text: 'Return the background result' }, localInputId: 'detached-input',
       configuration: AgentSessionConfigurationSnapshotV1Schema.parse({ mode: { value: null, updatedAtMs: 1 },
@@ -767,8 +785,8 @@ describe('createClaudeNativeRuntime', () => {
     } else {
       (execution as AgentExecutionRunRuntime).watch(event => observed.push(event));
     }
-    const finalText = 'QA-FIN41E BACKGROUND DONE. No tools or files.';
     try {
+      expect(deliveredSkill).toBe(finalText);
       await sdk.emit({ type: 'assistant', uuid: 'thinking-row', session_id: 'detached-native', parent_tool_use_id: null,
         message: { id: 'split-message', role: 'assistant', stop_reason: 'end_turn',
           content: [{ type: 'thinking', thinking: '', signature: 'native-signature' }] } });
@@ -786,7 +804,7 @@ describe('createClaudeNativeRuntime', () => {
           session_id: 'detached-native', task_type: 'local_agent', is_backgrounded: true });
       }
       await sdk.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'detached-native',
-        uuid: 'final-result', result: finalText, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
+        uuid: 'final-result', result: deliveredSkill, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
       if (retained) {
         await vi.waitFor(() => expect(conversationEvents).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-1' })));
         const conversation = execution as AgentExecutionRunConversationRuntimeV1;

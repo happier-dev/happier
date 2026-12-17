@@ -260,6 +260,12 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                     message: 'Requester Session facts are unavailable' });
                 return await bridge.readAdmittedFacts(demand, signal);
             },
+            async releaseAdmittedFacts(demand, signal) {
+                const bridge = requireClaimed().daemonTurnContributionsBridge;
+                if (!bridge?.releaseAdmittedFacts) throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                    message: 'Requester Session facts are unavailable' });
+                await bridge.releaseAdmittedFacts(demand, signal);
+            },
             async readTeamCredentialFailureEvidence(params) {
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
                 return await bridge?.readTeamCredentialFailureEvidence?.(params) ?? null;
@@ -1268,6 +1274,27 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             message: 'Requester Session facts are unavailable' });
                     }
                     return response.result.facts;
+                },
+                async releaseAdmittedFacts(demand, signal) {
+                    const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+                        authority: expectedAuthority,
+                        createRequest: token => ({ v: 1,
+                            context: { token, sessionId: expectedAuthority.sessionId,
+                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            operation: { kind: 'admitted_facts.release', demand } }),
+                        signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
+                    });
+                    if (!response.ok) {
+                        const { code, message, failureCause } = response.error;
+                        const retryable = response.error.retryable ?? classifyServerEndpointError({
+                            code: failureCause?.errorCode, status: failureCause?.httpStatus,
+                        }, { featureAbsentStatusCodes: [501] }).retryable;
+                        throw new PluginError({ code, message, retryable, ...(failureCause ? { failureCause } : {}) });
+                    }
+                    if (response.result.kind !== 'admitted_facts.released') {
+                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                            message: 'Requester Session facts are unavailable' });
+                    }
                 },
                 pluginMcp: pluginMcp.port,
                 mcpRequestAuth,

@@ -725,7 +725,7 @@ describe('canonical review Run comments', () => {
     expect(started[0]?.resumeHandle ?? null).toEqual(mode === 'resumable' ? initial.resumeHandle : null);
     if (mode === 'saved-work') {
       expect(started[0]?.intentInput).toMatchObject({ reviewRetryFromRunId: initial.runId });
-      expect(started[0]).toHaveProperty('retainedProjectSourceRef', projectSourceRef);
+      expect(started[0]).toHaveProperty('retainedProjectContext', { sourceRef: projectSourceRef });
       expect(started[0]?.projectContext).toBeUndefined();
       expect(started[0]?.requesterWorkAttributionV1).toEqual(initial.requesterWorkAttributionV1);
       const state = projectExecutionRunPublicState(initial);
@@ -733,7 +733,7 @@ describe('canonical review Run comments', () => {
       expect(JSON.stringify(state)).not.toContain(fixture.rootPath);
     } else {
       expect(started[0]?.intentInput).not.toHaveProperty('reviewRetryFromRunId');
-      expect(started[0]).not.toHaveProperty('retainedProjectSourceRef');
+      expect(started[0]).not.toHaveProperty('retainedProjectContext');
     }
     const prompt = ReviewProfile.buildPrompt({ ...initial, intentInput: started[0]?.intentInput });
     expect(prompt).toContain('"reviewId":"stable-review"');

@@ -8,7 +8,9 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { BackendRuntimeOwnerResolution, ResolvedCliEngineRegistry } from '../engineRegistryTypes';
-import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
+import { createStablePluginExecService, type HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { accountSettingsParse, ActionsSettingsV1Schema, createActionExecutor, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
@@ -70,6 +72,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } 
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
 import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
+import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { NativeAgentSessionInteractionHostBinding } from '../engineRegistryTypes';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -106,6 +109,7 @@ function createContributions(delivery: AgentSessionCapabilities['delivery'] = ['
   primary: 'sessions' | 'executionRuns';
   workspaceWrites?: 'deny';
   localId?: string;
+  toolDelivery?: 'unsupported';
 }>) {
   const identity = { pluginId: AGENT_ID, localId: policy?.localId ?? AGENT_ID };
   const agentId = policy?.localId ? resolveContributedAgentRoutingId({ ...identity, provenance: 'external' }) : AGENT_ID;
@@ -132,7 +136,7 @@ function createContributions(delivery: AgentSessionCapabilities['delivery'] = ['
         runtime: { kind: 'custom' },
         primary: policy?.primary ?? 'sessions',
         capabilities: {
-          tools: { delivery: 'native_mcp' },
+          tools: { delivery: policy?.toolDelivery ?? 'native_mcp' },
           ...(policy?.primary === 'executionRuns' ? { executionRuns: {
             open: ['create'], checkpoint: false, stop: true,
             ...(policy.workspaceWrites ? { workspaceWrites: policy.workspaceWrites } : {}),
@@ -565,7 +569,9 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
   );
 
   it('binds native consent to the configured backend of a detached Run', async () => {
-    const { backend, agent } = createContributions(['newTurn', 'steer', 'followUp']);
+    const { backend, agent } = createContributions(['newTurn', 'steer', 'followUp'], {
+      primary: 'sessions', toolDelivery: 'unsupported',
+    });
     let state: AgentState = {};
     const store = new AgentStateRequestStore({ logPrefix: '[DetachedConsent]', target: {
       scopeId: 'detached-consent', readState: () => state,
@@ -1023,12 +1029,33 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
   });
 
   it('constructs a truthful execution-run context only for explicit detached scope', async () => {
-    const { backend, agent, contributes } = createContributions();
+    const { backend, agent } = createContributions();
     const sessionOpen = vi.fn();
+    const executeMcpChild = `
+      if (process.env.WILSON_TOKEN !== 'synthetic-token') process.exit(1);
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { method, id, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const result = method === 'initialize'
+          ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+          : { tools: [{ name: 'inspect', inputSchema: { type: 'object' } }] };
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+      });
+    `;
+    let readNativeRequester: ((signal: AbortSignal) => Promise<Awaited<ReturnType<typeof readMcpExecutionSource>>>) | undefined;
     let openedContext: AgentExecutionRunRuntimeContextV1 | null = null;
     const readOpenedContext = (): AgentExecutionRunRuntimeContextV1 | null => openedContext;
     const executionRunOpen = vi.fn(async (request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => {
       openedContext = context;
+      if (request.kind !== 'create') throw new Error('Expected to open the bounded Run');
+      const config = request.mcpServers?.wilson_brief;
+      if (!config) throw new Error('Expected the admitted Project MCP relay');
+      expect(config.env).not.toHaveProperty('WILSON_TOKEN');
+      const client = new Client({ name: 'native-agent-fixture', version: '1' });
+      try {
+        await client.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env: config.env }));
+        expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['inspect']);
+      } finally { await client.close(); }
       let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
       return {
         async send(input) {
@@ -1046,9 +1073,20 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const adapter = await resolveBackendRuntimeCore({
       backend,
       agent,
-      // This direct runtime fixture supplies the real catalog projection used
-      // for Agent delivery admission without activating unrelated plugin services.
-      runtimeRegistry: { contributes },
+      runtimeRegistry: null,
+      createNativeAgentInvocationServices: async ({ signal, isOccurrenceCurrent }) => {
+        const source = await readNativeRequester?.(signal);
+        if (!source || source.kind !== 'requester' || source.identity.kind === 'owner_person') {
+          throw new Error('Expected admitted Agent source custody');
+        }
+        return { ...createUnavailablePluginServices(), exec: createStablePluginExecService({
+          signal, isOccurrenceCurrent,
+          agentIsolation: { requesterIdentity: source.identity,
+            read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+          async resolveExecutable() { throw new Error('The native process is a test boundary'); },
+          async resolvePath() { throw new Error('No filesystem Action is used'); },
+        }) };
+      },
       executionSurfaces: createEmptyBackendExecutionSurfaces(),
       runtimeOwner: {
         backendId: AGENT_ID,
@@ -1060,25 +1098,25 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           open: sessionOpen,
           executionRunContextV1: { openConversation: executionRunOpen },
         },
-      } as unknown as AgentRuntime,
+      } satisfies AgentRuntime,
       nativeAgentRuntimeIdentity: {
         pluginId: AGENT_ID,
         pluginVersion: '1.0.0',
         agentId: AGENT_ID,
-        generation: 'agent-generation',
+        occurrenceId: 'agent-generation',
         isCurrent: () => true,
       },
-    } as never);
+    });
 
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       mcpServerCatalog: await loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => ({
         status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, bindings: [{
           id: 'wilson-brief-all', serverId: 'wilson-brief', enabled: true,
-          target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1,
+          target: { t: 'project', projectKey: 'admitted-project' }, createdAt: 1, updatedAt: 1,
         }], servers: [{
           id: 'wilson-brief', name: 'wilson-brief', transport: 'stdio',
-          stdio: { command: process.execPath, args: ['--version'] },
+          stdio: { command: process.execPath, args: ['-e', executeMcpChild] },
           env: { WILSON_TOKEN: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:wilson-token' } },
           createdAt: 1, updatedAt: 1,
         }] } },
@@ -1122,22 +1160,17 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const ownerSnapshot = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
       serverHttpBaseUrl: 'https://detached-run-owner.test', readCredentials: async () => ({ token: ownerToken, encryption: null }),
       isOwnerCurrent: () => true, onSettings: () => {} });
-    let qualifiedSource: ReturnType<typeof readMcpExecutionSource> | undefined;
-    const resolveOwnerSnapshot = Object.assign(ownerSnapshot, {
-      readAgentExecutionContext: vi.fn(async (signal?: AbortSignal) => {
-        qualifiedSource ??= readMcpExecutionSource({ credentials: sourceCredentials,
-          sessionId: 'detached-source-parent', machineId: 'machine', serverHttpBaseUrl: 'https://detached-run-owner.test',
-          signal: sourceFixture.signal }).then(source => qualifyMcpExecutionSourceForHost(source, sourceFixture.signal));
-        const source = await qualifiedSource;
-        signal?.throwIfAborted();
-        if (source.kind !== 'requester' || source.identity.kind === 'owner_person') throw new Error('Expected admitted Agent source custody');
-        return { requesterIdentity: source.identity, isolationEnabled: false };
-      }),
-    });
+    readNativeRequester = vi.fn(signal => readMcpExecutionSource({ credentials: sourceCredentials,
+      sessionId: 'detached-source-parent', machineId: 'machine', serverHttpBaseUrl: 'https://detached-run-owner.test',
+      signal }).then(source => qualifyMcpExecutionSourceForHost(source, signal)));
+    // The real admission reader supplies the operation before native open.
+    await ownerSnapshot();
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
 
     const runtime = adapter?.runtimeCore.createExecutionRunBackend({
       scope: 'detached',
-      cwd: '/run/detached',
+      cwd: sourceFixture.directory,
       runId: 'run-detached',
       controllerOccurrenceId: 'run-detached-occurrence',
       callId: 'run-detached-call',
@@ -1146,11 +1179,10 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       permissionMode: 'default',
       start: { intent: 'agent', runClass: 'bounded', retentionPolicy: 'resumable',
         instructions: 'Check the supplied goal and most recent turn.', localInputId: 'judge-input',
-        resultContract: { kind: 'json', schema: { type: 'object', properties: { verdict: { enum: ['progress', 'no_progress', 'done'] } }, required: ['verdict'], additionalProperties: false } },
-        capabilitySelection: { mcp: {
-        v: 1, managedServersEnabled: false, forceIncludeServerIds: ['wilson-brief'], forceExcludeServerIds: [],
-      } } },
-      machineId: 'machine', resolveAccountSettingsSnapshot: resolveOwnerSnapshot,
+        resultContract: { kind: 'json', schema: { type: 'object', properties: { verdict: { enum: ['progress', 'no_progress', 'done'] } }, required: ['verdict'], additionalProperties: false } } },
+      machineId: 'machine',
+      projectContext: { projectRef: { serverId: 'detached-run-owner', projectKey: 'admitted-project' } },
+      resolveAccountSettingsSnapshot: ownerSnapshot,
     } as never);
     const messages: import('@/agent/core/AgentMessage').AgentMessage[] = [];
     runtime?.subscribeMessages(message => messages.push(message));
@@ -1162,7 +1194,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     try {
       expect(sessionOpen).not.toHaveBeenCalled();
       expect(executionRunOpen).toHaveBeenCalledOnce();
-      expect(resolveOwnerSnapshot.readAgentExecutionContext).toHaveBeenCalledOnce();
+      expect(readNativeRequester).toHaveBeenCalled();
       await expect(runtime?.waitForTurnCompletion?.()).resolves.toBeUndefined();
       const output = messages.filter(message => message.type === 'model-output').map(message => message.textDelta ?? message.fullText ?? '').join('');
       const openedRun = executionRunOpen.mock.calls[0]?.[0];
@@ -1170,16 +1202,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(decodeExecutionRunProfileResult(output, openedRun.resultContract))
         .toEqual({ ok: true, value: { verdict: 'done' } });
       expect(executionRunOpen.mock.calls[0]?.[0]).toMatchObject({ localInputId: 'judge-input', resultContract: { kind: 'json' } });
-      const mcpServers = executionRunOpen.mock.calls[0]?.[0].mcpServers;
-      expect(Object.keys(mcpServers ?? {})).toEqual(['wilson_brief']);
-      const server = mcpServers?.wilson_brief;
-      expect(server?.env).not.toHaveProperty('WILSON_TOKEN');
-      const configPath = server?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-      if (!configPath) throw new Error('Expected owned secure MCP launcher configuration');
-      const launcherConfig: unknown = JSON.parse(await readFile(configPath, 'utf8'));
-      expect(launcherConfig).toMatchObject({
-        command: process.execPath, args: ['--version'], env: { WILSON_TOKEN: 'synthetic-token' },
-      });
+      expect(Object.keys(openedRun.mcpServers ?? {})).toEqual(expect.arrayContaining(['wilson_brief']));
       const observedContext = readOpenedContext();
       if (!observedContext) throw new Error('Expected detached Execution Run context');
       expect(observedContext).toMatchObject({
@@ -1190,7 +1213,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(observedContext.executionRun.services).not.toHaveProperty('transcripts');
     } finally {
       await runtime?.dispose();
-      await resolveOwnerSnapshot.dispose();
+      await ownerSnapshot.dispose();
     }
   });
 
@@ -1406,7 +1429,13 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       mcpServersStrictMode: true,
     });
     // The daemon's admitted-facts read is the process boundary for guest's facts.
-    const readAdmittedFacts = vi.fn(async () => guestSelectedMcp);
+    const guestSelectedSkills = SelectedSkillsFactsSchema.parse({
+      kind: 'selected_skills', plan: { plan: 'index', items: [], nativeDisables: [], diagnostics: [] },
+      indexItems: [{ skillId: 'selected', name: 'guest-private-review', digest: 'a'.repeat(64), description: 'Guest only',
+        disableModelInvocation: false, userInvocable: true }],
+    });
+    const readAdmittedFacts = vi.fn(async (demand: { kind: string }) =>
+      demand.kind === 'selected_skills' ? guestSelectedSkills : guestSelectedMcp);
     const guestSettingsRead = vi.fn(async (): Promise<never> => {
       throw new Error('An attached Run must not reopen the protected requester settings');
     });
@@ -1537,8 +1566,8 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         bridge.waitForTerminal(started.runId).then(() => { throw new Error(`Run ended before native open: ${JSON.stringify(bridge.get(started.runId)?.error)}`); })]);
       const servers = (request.mcpServers ?? {}) as Record<string, unknown>;
       expect(Object.hasOwn(servers, 'guestDocs')).toBe(receivesGuestCapabilities);
-      expect(readAdmittedFacts.mock.calls.length > 0).toBe(receivesGuestCapabilities);
       expect(skillIndex.includes('guest-private-review')).toBe(receivesGuestCapabilities);
+      expect(readAdmittedFacts.mock.calls.length > 0).toBe(receivesGuestCapabilities);
       // Everyone's Run keeps the tools this Session serves itself.
       const connection = await connectSessionMcpClient(sessionContext!);
       try { expect((await connection.client.listTools()).tools.map(tool => tool.name)).toContain('action_spec_get'); }

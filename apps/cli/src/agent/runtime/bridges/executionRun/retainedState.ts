@@ -22,6 +22,7 @@ import { AgentSessionModelSelectionSourceV1Schema } from '@happier-dev/protocol/
 import { ReviewOutputSelectionSchema } from '@happier-dev/protocol/reviews/reviewNarration';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
+import { QualifiedProjectKeyV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
@@ -46,6 +47,7 @@ const RetainedRunStateSchema = z.strictObject({
   runReportPolicy: z.optional(FollowPolicyV1Schema),
   effectiveEngine: z.optional(z.strictObject({ agentId: z.string().check(z.minLength(1)), modelId: z.optional(z.string()) })),
   launch: z.optional(z.strictObject({
+    projectRef: z.optional(QualifiedProjectKeyV1Schema),
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
     runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
     reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),

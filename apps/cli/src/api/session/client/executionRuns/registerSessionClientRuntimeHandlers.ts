@@ -40,7 +40,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { refuseMcpExecutionSource, type McpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
-import { resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { resolveDeliveredSkillReadItemV1 } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
@@ -51,7 +52,12 @@ import { applyRunnerMcpSessionContext, type RunnerMcpSessionWithContext } from '
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
 import type { NativeAgentSessionInteractionHostBinding, NativeAgentSessionRunToolBindingRequest } from '@/agent/runtime/registry/engineRegistryTypes';
-import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import {
+    REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+    type RunnerAdmittedFacts,
+    type RunnerAdmittedFactsDemand,
+    type RunnerAdmittedFactsReleaseDemand,
+} from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -410,10 +416,10 @@ export function registerSessionClientRuntimeHandlers(
     }, Object.getOwnPropertyDescriptors({
         readOperationContext: () => disposed ? null
             : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null,
-        get readAdmittedFacts() {
+        get readAdmittedFacts(): AccountSettingsSnapshotResolver['readAdmittedFacts'] {
             const read = disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readAdmittedFacts;
             if (!read) return undefined;
-            return async (demand, signal) => {
+            return async (demand: RunnerAdmittedFactsDemand, signal?: AbortSignal): Promise<RunnerAdmittedFacts> => {
                 const resolver = await readRunAccountResolver(signal);
                 const currentRead = resolver.readAdmittedFacts;
                 if (!currentRead) {
@@ -425,6 +431,20 @@ export function registerSessionClientRuntimeHandlers(
                 return facts;
             };
         },
+        get releaseAdmittedFacts(): AccountSettingsSnapshotResolver['releaseAdmittedFacts'] {
+            const release = disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.releaseAdmittedFacts;
+            if (!release) return undefined;
+            return async (demand: RunnerAdmittedFactsReleaseDemand, signal?: AbortSignal): Promise<void> => {
+                const resolver = await readRunAccountResolver(signal);
+                const currentRelease = resolver.releaseAdmittedFacts;
+                if (!currentRelease) {
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Session facts are unavailable' });
+                }
+                await currentRelease(demand, signal);
+                assertRunAccountResolverCurrent(resolver, signal);
+            };
+        },
         readAgentExecutionContext: async (signal?: AbortSignal) => {
             const resolver = await readRunAccountResolver(signal);
             const context = await resolver.readAgentExecutionContext?.(signal);
@@ -433,7 +453,7 @@ export function registerSessionClientRuntimeHandlers(
             return context;
         },
     } satisfies Pick<AccountSettingsSnapshotResolver,
-        'readOperationContext' | 'readAdmittedFacts' | 'readAgentExecutionContext'>));
+        'readOperationContext' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>));
     const resolveOwnerAccountSettings = async (): Promise<AccountSettings | null> => {
         return (await resolveOwnerAccountSettingsSnapshot())?.settings ?? null;
     };
@@ -443,6 +463,30 @@ export function registerSessionClientRuntimeHandlers(
     // person requested in this Session, or work without a recorded requester, never reads them.
     const isProtectedSessionContributor = (requesterAccountId: string | undefined) => Boolean(protectedRequesterLaunch
         && isProtectedSessionContributorRun(protectedRequesterLaunch.projection.accountId, requesterAccountId));
+    const resolveProtectedVoicePromptPreparation: ExecutionRunRpcHandlerContext['resolveProtectedVoicePromptPreparation'] =
+        protectedRequesterLaunch ? async ({ sessionId, requesterAccountId, authorization, signal }) => {
+            const projection = protectedRequesterLaunch.projection;
+            const unavailable = () => new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                message: 'Requester Voice prompt is unavailable' });
+            if (sessionId !== params.sessionId || authorization && authorization.binding.serverIdentityId !== projection.homeServerIdentityId) {
+                throw unavailable();
+            }
+            if (isProtectedSessionContributor(requesterAccountId)) {
+                // A contributor reads their own prompt, through their own signed admission only.
+                const requester = authorization && authorization.binding.accountId === requesterAccountId
+                    ? readRequesterAccountActionContext(authorization) : undefined;
+                if (!authorization || !requester || !await requester.savedSecretOperationContext.isCurrent(signal)) throw unavailable();
+                const { resolveCliVoicePromptPreparation } = await import('@/agent/prompts/library/resolveCliVoicePromptStackBlocks');
+                return await resolveCliVoicePromptPreparation({ sessionId, signal,
+                    serverId: authorization.binding.serverIdentityId, serverUrl: requester.serverHttpBaseUrl,
+                    credentials: requester.credentials, operationContext: requester.savedSecretOperationContext });
+            }
+            const resolver = await readRunAccountResolver(signal);
+            const facts = await resolver.readAdmittedFacts?.({ kind: 'session_voice_prompt' }, signal);
+            assertRunAccountResolverCurrent(resolver, signal);
+            if (facts?.kind !== 'session_voice_prompt') throw unavailable();
+            return facts.preparation;
+        } : undefined;
     const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
         protectedRequesterLaunch ? async (context) => {
             const signal = context?.signal;
@@ -626,20 +670,64 @@ export function registerSessionClientRuntimeHandlers(
                 // A contributor's Run gets this Session's tools without its
                 // requester's selected MCP servers, their saved secrets or Skills.
                 const contributorRun = isProtectedSessionContributor(request.requesterAccountId);
-                const managedMcpExplicitlyEmpty = contributorRun
-                    || hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot());
-                const agentToolCapabilities = request.agentCatalogEntry;
-                const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, agentToolCapabilities ?? null);
+                const managedMcpExplicitlyEmpty = contributorRun || (request.capabilitySelection?.mcp
+                    ? hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: request.capabilitySelection.mcp })
+                    : hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot()));
+                const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, request.agentCatalogEntry ?? null);
                 const agentAcceptsUserMcp = agentReceivesUserMcpServersV1(agentToolsDelivery);
                 const readAdmittedFacts = resolveRunAccountSettingsSnapshot.readAdmittedFacts;
                 const usesDaemonAdmittedFacts = readAdmittedFacts !== undefined;
                 const readsRequesterAccount = !contributorRun && !usesDaemonAdmittedFacts;
+                const admittedMcpOccurrence = usesDaemonAdmittedFacts
+                    && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty
+                    ? request.readCurrentRunOccurrence(request.runId) : null;
+                if (usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty && !admittedMcpOccurrence) {
+                    throw new PluginError({ code: 'mcp_request_auth_not_active', message: 'MCP request-auth is unavailable' });
+                }
+                const admittedFactsDemand = {
+                    runId: request.runId,
+                    agentId: request.agentId,
+                    directory: request.cwd,
+                    ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
+                    ...(request.projectContext ? { projectContext: request.projectContext } : {}),
+                };
                 const readAdmittedMcp = usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty;
                 const admittedManagedMcp = readAdmittedMcp
-                    ? await readAdmittedFacts!({ kind: 'selected_mcp' }, request.signal)
+                    ? await readAdmittedFacts!({ kind: 'selected_mcp', ...admittedFactsDemand,
+                        ...(admittedMcpOccurrence ? { executionRunOccurrenceId: admittedMcpOccurrence.occurrenceId } : {}) }, request.signal)
                     : undefined;
                 if (readAdmittedMcp && admittedManagedMcp?.kind !== 'selected_mcp') {
-                    throw new Error('requester_admitted_facts_unavailable');
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Session facts are unavailable' });
+                }
+                const releaseAdmittedFacts = resolveRunAccountSettingsSnapshot.releaseAdmittedFacts;
+                let releaseAdmittedMcpPromise: Promise<void> | null = null;
+                const releaseAdmittedMcp = async () => {
+                    if (!admittedManagedMcp?.preparationId) return;
+                    if (!releaseAdmittedFacts) {
+                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                            message: 'Requester Session facts are unavailable' });
+                    }
+                    releaseAdmittedMcpPromise ??= releaseAdmittedFacts({ kind: 'selected_mcp', runId: request.runId,
+                        preparationId: admittedManagedMcp.preparationId }).catch(error => {
+                        releaseAdmittedMcpPromise = null;
+                        throw error;
+                    });
+                    await releaseAdmittedMcpPromise;
+                };
+                if (admittedManagedMcp?.preparationId && !releaseAdmittedFacts) {
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Session facts are unavailable' });
+                }
+                try {
+                const readAdmittedSkills = usesDaemonAdmittedFacts && !contributorRun && agentToolsDelivery !== 'unsupported';
+                const admittedSkills = readAdmittedSkills
+                    ? await readAdmittedFacts!({ kind: 'selected_skills', ...admittedFactsDemand,
+                        ...(admittedManagedMcp?.preparationId ? { mcpPreparationId: admittedManagedMcp.preparationId } : {}) }, request.signal)
+                    : undefined;
+                if (readAdmittedSkills && admittedSkills?.kind !== 'selected_skills') {
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Session facts are unavailable' });
                 }
                 const context = ownerCredentials && !managedMcpExplicitlyEmpty && readsRequesterAccount
                     ? await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(request.signal) : null;
@@ -669,6 +757,21 @@ export function registerSessionClientRuntimeHandlers(
                     enqueueSessionEventCommitted: (...args) => parentSessionForTools.enqueueSessionEventCommitted(...args),
                     getMetadataSnapshot: () => parentSessionForTools.getMetadataSnapshot(),
                     getBackendTarget: () => parentSessionForTools.getBackendTarget?.() ?? null,
+                    ...(admittedSkills?.kind === 'selected_skills' && readAdmittedFacts ? {
+                        async readAdmittedSkill({ signal, ...input }: Parameters<NonNullable<HappyMcpSessionClient['readAdmittedSkill']>>[0]) {
+                            const notFound = { ok: false as const, errorCode: 'not_found', error: 'not_found' };
+                            if (!request.isCurrent() || request.signal.aborted || (input.sessionId && input.sessionId !== params.sessionId)) return notFound;
+                            const item = resolveDeliveredSkillReadItemV1(input, readRunnerDeliveredSkillItems(runSkills));
+                            if (!item) return notFound;
+                            const fact = await readAdmittedFacts({ kind: 'selected_skill_body', request: input, item },
+                                signal ? AbortSignal.any([request.signal, signal]) : request.signal);
+                            if (fact?.kind !== 'selected_skill_body') {
+                                throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                                    message: 'Requester Session facts are unavailable' });
+                            }
+                            return fact.outcome.ok ? fact.outcome.result : fact.outcome;
+                        },
+                    } : {}),
                     getPluginMcpRuntimeRegistry: () => parentSessionForTools.getPluginMcpRuntimeRegistry?.() ?? null,
                     getMcpRequestAuthPort: () => parentSessionForTools.getMcpRequestAuthPort?.(),
                     readDaemonPluginToolCatalog: parentSessionForTools.readDaemonPluginToolCatalog,
@@ -685,15 +788,15 @@ export function registerSessionClientRuntimeHandlers(
                         ? { mode: 'plain' as const }
                         : { mode: 'e2ee' as const, ctx: transcriptQueryContext },
                 } satisfies HappyMcpSessionClient, {
-                    getCurrentSessionSkillItems: () => request.isCurrent() && !request.signal.aborted && runSkills && !runSkills.unavailable
-                        ? runSkills.plan.items.filter(item => item.state === 'delivered')
-                            .map(({ skillId, name, digest }) => ({ skillId, name, digest }))
+                    getCurrentSessionSkillItems: () => request.isCurrent() && !request.signal.aborted
+                        ? readRunnerDeliveredSkillItems(runSkills)
                         : null,
                     getCurrentSessionLocation: () => ({
                         path: workingDirectory,
                         machineId: sessionMachineId,
                     }),
                 });
+                const agentToolCapabilities = request.agentCatalogEntry;
                 const resolved = await resolveRunnerMcpServers({
                     mcpToolCallIdMetaKey: agentToolCapabilities?.mcpToolCallIdMetaKey,
                     session: parentMcpSession,
@@ -723,9 +826,12 @@ export function registerSessionClientRuntimeHandlers(
                     ...(agentToolsDelivery !== 'unsupported' && process.platform !== 'win32' && typeof process.getuid === 'function'
                         ? { localTransport: { agentUid: process.getuid() } } : {}),
                     mcpPermissionHandler: request.mcpPermissionHandler,
-                    // The parent Session directory owns the configured server selection.
-                    directory: workingDirectory,
+                    // The Run's admitted selection and Project own resource choice;
+                    // parent metadata remains only the default when they are absent.
+                    directory: request.cwd,
                     sessionMetadata: parentSessionForTools.getMetadataSnapshot() ?? null,
+                    ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
+                    ...(request.projectContext ? { projectContext: request.projectContext } : {}),
                     executionRun: {
                         ...request,
                         // The host carries a raw mode token; the canonical Session
@@ -750,6 +856,8 @@ export function registerSessionClientRuntimeHandlers(
                 const getMcpToolContext = capturedMcpAccount && capturedMcpAccount.readSnapshot()?.scopeKey === accountSettingsSnapshot?.scopeKey
                     ? () => ({ mcpServerIdentities: resolved.mcpServerIdentities ?? {},
                         catalog: capturedMcpAccount.readSnapshot()?.mcpServerCatalog ?? null })
+                    // A protected Run knows only its admitted identities. Its relay decides each call.
+                    : admittedManagedMcp ? () => ({ mcpServerIdentities: resolved.mcpServerIdentities ?? {}, catalog: null })
                     : undefined;
                 const mcpToolControl = agentToolCapabilities?.mcpToolControl;
                 const resolveMcpToolPolicy = () => {
@@ -759,17 +867,23 @@ export function registerSessionClientRuntimeHandlers(
                     : undefined;
                 };
                 const mcpToolPolicy = admittedManagedMcp ? resolved.mcpToolPolicy : resolveMcpToolPolicy();
-                runSkills = ownerCredentials && !contributorRun ? await resolveRunnerSkills({
+                runSkills = admittedSkills
+                    ? { plan: admittedSkills.plan, ...(admittedSkills.delivery ? { delivery: admittedSkills.delivery } : {}),
+                        indexItems: admittedSkills.indexItems } satisfies RunnerSkillsResult
+                    : runAccountOperationContext ? await resolveRunnerSkills({
                     ownerKey: `${params.sessionId}/runs/${request.runId}`,
                     agentId: request.agentId, machineId: sessionMachineId, directory: request.cwd,
                     sessionMetadata: parentSessionForTools.getMetadataSnapshot() ?? null,
-                    credentials: ownerCredentials, accountSnapshot: accountSettingsSnapshot,
-                    ...(ownerAccountOperationContext ? { operationContext: ownerAccountOperationContext } : {}),
+                    credentials: runAccountOperationContext.credentials, accountSnapshot: accountSettingsSnapshot,
+                    operationContext: runAccountOperationContext,
+                    ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
+                    ...(request.projectContext ? { projectContext: request.projectContext } : {}),
                     agentHasActionChannel: agentToolsDelivery !== 'unsupported',
                     isCurrent: async () => request.isCurrent()
-                        && (!ownerAccountOperationContext || await ownerAccountOperationContext.isCurrent()),
+                        && await runAccountOperationContext.isCurrent(request.signal),
                 }) : null;
                 if (runSkills) await publishRunnerSkillNotice(parentSessionForTools, runSkills);
+                const inheritedProject = admittedSkills ? admittedSkills.inheritedProject : runSkills?.reach?.inheritedProject;
                 const skillIndex = runSkills?.plan.plan === 'index'
                     ? renderSkillIndexV1(runSkills.indexItems, params.sessionId) : '';
                 return {
@@ -797,20 +911,51 @@ export function registerSessionClientRuntimeHandlers(
                         },
                     } : {}),
                     ...(runSkills?.delivery ? { skills: runSkills.delivery } : {}),
-                    ...(runSkills?.delivery && ownerCredentials && runtimeAccountId ? {
+                    ...(runSkills?.delivery && runAccountOperationContext && runtimeAccountId ? {
                         observeSkillUse: async (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
                             if (!request.isCurrent() || request.signal.aborted || !runSkills?.delivery
-                                || ownerAccountOperationContext && !await ownerAccountOperationContext.isCurrent()) return;
+                                || !await runAccountOperationContext.isCurrent(request.signal)) return;
                             await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
                                 skillDelivery: runSkills.delivery,
                                 usageAccount: { accountId: runtimeAccountId, serverHttpBaseUrl: approvalServerApiUrl } });
                         },
                     } : {}),
                     ...(skillIndex ? { skillIndex } : {}),
+                    ...(inheritedProject ? { inheritedProject } : {}),
                     resolveMcpToolNaming: resolved.resolveMcpToolNaming,
                     supportedSessionReadActions: resolved.happierMcpServer.supportedSessionReadActions,
-                    dispose: () => resolved.happierMcpServer.stop(),
+                    dispose: async () => {
+                        let stopError: unknown;
+                        try {
+                            await resolved.happierMcpServer.stop();
+                        } catch (error) {
+                            stopError = error;
+                        }
+                        let releaseError: unknown;
+                        try {
+                            await releaseAdmittedMcp();
+                        } catch (error) {
+                            releaseError = error;
+                        }
+                        if (stopError) {
+                            if (releaseError) logger.warnLocalFile('[Session] Attached managed MCP release failed', {
+                                sessionId: params.sessionId, runId: request.runId, phase: 'binding_dispose',
+                            });
+                            throw stopError;
+                        }
+                        if (releaseError) throw releaseError;
+                    },
                 };
+                } catch (error) {
+                    try {
+                        await releaseAdmittedMcp();
+                    } catch {
+                        logger.warnLocalFile('[Session] Attached managed MCP release failed', {
+                            sessionId: params.sessionId, runId: request.runId, phase: 'binding_preparation',
+                        });
+                    }
+                    throw error;
+                }
             }),
         }
         : null;
@@ -1446,6 +1591,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         resolveAccountSettingsSnapshot: resolveRunAccountSettingsSnapshot,
         ...(readProtectedRunSettings ? { readProtectedRunSettings } : {}),
+        ...(resolveProtectedVoicePromptPreparation ? { resolveProtectedVoicePromptPreparation } : {}),
         get savedSecretOperationContext() { return ownerAccountOperationContext; },
         actionsSettingsProvider,
         actionApprovalDeps: createExecutionRunRpcApprovalDeps({

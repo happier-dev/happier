@@ -33,6 +33,9 @@ const ManagedMcpIdentitySchema = z.strictObject({
 
 export const SelectedMcpFactsSchema = z.strictObject({
   kind: z.literal('selected_mcp'),
+  /** Daemon-local lifetime handle for an attached Run preparation. Ordinary
+   * Session facts intentionally have no child-owned release binding. */
+  preparationId: z.optional(nonEmptyString),
   mcpServers: z.record(nonEmptyString, ManagedMcpRelaySchema),
   mcpServerIdentities: z.record(nonEmptyString, ManagedMcpIdentitySchema),
   /** Present when Code Mode was enabled at selection. Maps deferred relay names to display names. */

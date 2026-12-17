@@ -7,10 +7,12 @@ import { resolveCliVoicePromptStackBlocks, resolveCliVoicePromptPreparation } fr
 import { configuration } from '@/configuration';
 import { classifyHomeReadPreparationError } from './homeReadPreparationError';
 import { logger } from '@/ui/logger';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   commitActivePromptLibraryCatalog, commitActiveProfileCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -92,6 +94,57 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       .not.toHaveProperty('preparedInstructionsFor');
   });
   afterEach(() => { clearActiveAccountSettingsSnapshot(); withdrawActiveProjectAccountRowsSnapshot(); vi.restoreAllMocks(); });
+  it('opens the enrolled requester’s Voice row while a different Account is installed', async () => {
+    const accountId = 'voice-requester';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null };
+    const makeSnapshot = (token: string) => ({ source: 'network' as const, settings: accountSettingsParse({}),
+      rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }) });
+    const installed = makeSnapshot('installed-account');
+    setActiveAccountSettingsSnapshot(installed);
+    let current = true;
+    const serverUrl = 'https://requester-voice.example.test';
+    const serverId = configuration.activeServerId;
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: serverUrl,
+      snapshot: makeSnapshot(credentials.token), isCurrent: async () => current });
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const { hostname, pathname } = new URL(String(url));
+      expect(hostname).toBe('requester-voice.example.test');
+      expect(config?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
+      if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
+        settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      if (pathname === '/v2/sessions/target') return { status: 200, data: { session: {
+        id: 'target', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null,
+        encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
+        pendingCount: 0, pendingVersion: 0, share: null, dataEncryptionKey: null, metadata: JSON.stringify({
+          work: { memoryEnabled: false, sessionRolesV1: { roleId: 'builder', overrides: {}, notes: 'Admitted Voice role',
+            sessionRoles: { builder: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' } } } },
+        }),
+      } } };
+      if (pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'voice', revision: 1,
+        content: { t: 'plain', v: { key: 'voice', value: { v: 1, scope: { kind: 'voice' }, entries: [entry('requester-voice')] } } },
+      }, ...PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== 'voice').map(key => ({ key, revision: 1, content: null }))] } };
+      throw new Error(`Unexpected protected Voice read ${pathname}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      expect(String(url)).toBe(`${serverUrl}/v1/artifacts/read`);
+      expect(config?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
+      return artifactReadResponse(body, id => id === 'requester-voice' ? { id, ownerAccountId: accountId,
+        access: 'owner', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Requester voice' }),
+        body: encodePlainArtifactStoredContent({ body: doc('requester-voice', 'Requester instructions').body }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } : null);
+    });
+    const prepare = () => resolveCliVoicePromptPreparation({ credentials, operationContext, serverId, machineId: 'machine', sessionId: 'target' });
+    const result = await prepare();
+    expect(result.systemAppendBlocks).toEqual(['Requester instructions', expect.stringContaining('Admitted Voice role')]);
+    current = false;
+    await expect(prepare()).rejects.toMatchObject({ reason: 'unavailable' });
+  });
+
   it('refuses a real hidden Voice control Session whose target binding is missing or malformed', async () => {
     const hidden = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
     const logs = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
@@ -444,26 +497,29 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
         settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
-      if (path.startsWith('/v1/artifacts/')) {
-        bodyRequests.push(path);
-        if (path === '/v1/artifacts/private-second') {
-          clearActiveAccountSettingsSnapshot();
-          retirementObserved = true;
-          return { status: 503, data: { error: 'unavailable' } };
-        }
-        if (path === '/v1/artifacts/private-first') return { status: 200, data: {
-          id: 'private-first', ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-          header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Private first' }),
-          body: encodePlainArtifactStoredContent({ body: doc('private-first', 'Private first content').body }),
-          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
-          seq: 1, createdAt: 1, updatedAt: 1,
-        } };
-      }
       throw new Error(`Unexpected Voice Artifact GET ${path}`);
+    });
+    // The current Home batches body reads and returns an independent result for each requested Artifact.
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      expect(path).toBe('/v1/artifacts/read');
+      const { artifactIds } = ArtifactReadBatchInputV1Schema.parse(body);
+      bodyRequests.push(...artifactIds);
+      const response = artifactReadResponse(body, id => id === 'private-first' ? { id, ownerAccountId: accountId,
+        access: 'owner', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Private first' }),
+        body: encodePlainArtifactStoredContent({ body: doc('private-first', 'Private first content').body }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } : null);
+      const { items } = ArtifactReadBatchResponseV1Schema.parse(response.data);
+      clearActiveAccountSettingsSnapshot();
+      retirementObserved = true;
+      return { ...response, data: { items: items.map(item => item.artifactId === 'private-second'
+        ? { artifactId: item.artifactId, ok: false, error: 'artifact_access_unavailable', status: 500, retryable: true } : item) } };
     });
     const error = await resolveCliVoicePromptStackBlocks({ credentials, serverId: configuration.activeServerId,
       scope: { serverId: configuration.activeServerId, accountId } }).then(() => null, (reason: unknown) => reason);
-    expect(bodyRequests).toEqual(['/v1/artifacts/private-first', '/v1/artifacts/private-second']);
+    expect(bodyRequests).toEqual(['private-first', 'private-second']);
     expect(retirementObserved).toBe(true);
     expect(error).toBeInstanceOf(PromptStackPreparationError);
     expect(error).toMatchObject({ status: 'preparation_pending', reason: 'unavailable', admittedEntries: [] });

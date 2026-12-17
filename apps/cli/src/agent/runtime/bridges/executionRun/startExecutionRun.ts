@@ -248,7 +248,7 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester' | 'retainedProjectSourceRef'> {
+  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester' | 'retainedProjectContext'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
@@ -257,7 +257,7 @@ export function omitExecutionRunRoleCompositionContext(
     reviewNarration: _reviewNarration,
     requesterWorkAttributionV1: _requesterWorkAttributionV1,
     nativeRequester: _nativeRequester,
-    retainedProjectSourceRef: _retainedProjectSourceRef,
+    retainedProjectContext: _retainedProjectContext,
     ...startParams
   } = params;
   return startParams;
@@ -339,6 +339,7 @@ type StartExecutionRunArgs = Readonly<{
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     connectedServicesDefaultServiceIds?: readonly string[];
+    projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
     start?: ExecutionRunBackendStartContext;
   }) => ExecutionRunHostRuntime;
   /** Resolve the value-free overlay before this owner publishes a Run. */
@@ -763,9 +764,10 @@ async function startAdmittedExecutionRunInWorkspace(
     typeof args.params.modelId === 'string' && args.params.modelId.trim().length > 0
       ? args.params.modelId.trim()
       : undefined;
-  const projectSourceRef = args.params.projectContext?.sourceRef ?? args.params.retainedProjectSourceRef;
+  const projectContext = args.params.retainedProjectContext ?? args.params.projectContext;
   const launch = {
-    ...(args.params.sessionId === null && projectSourceRef ? { projectSourceRef } : {}),
+    ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
+    ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
     ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
     ...(args.params.reviewOutputSelection !== undefined
       ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),
@@ -949,6 +951,7 @@ async function startAdmittedExecutionRunInWorkspace(
         ...(args.params.connectedServicesDefaultServiceIds && args.params.connectedServicesDefaultServiceIds.length > 0
           ? { connectedServicesDefaultServiceIds: args.params.connectedServicesDefaultServiceIds }
           : {}),
+        ...(projectContext ? { projectContext } : {}),
         start: backendStartContext = {
           ...startParams,
           ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
@@ -1235,6 +1238,7 @@ async function startAdmittedExecutionRunInWorkspace(
                 ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
                 : {}),
               ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
+              ...(projectContext ? { projectContext } : {}),
               start: {
                 ...startParams,
                 profileId: profileId ?? undefined,

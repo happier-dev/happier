@@ -12970,6 +12970,18 @@ export async function startDaemonSessionControlRuntime(
       managedConsumerCredential?: string;
     }>
   >();
+  // An attached Run owns this opaque preparation handle. The parent Session's
+  // registered cleanup remains the fallback when the Run cannot retire it.
+  const selectedMcpPreparationReleaseById = new Map<
+    string,
+    Readonly<{
+      sessionId: string;
+      runId: string;
+      tracked: TrackedSession;
+      source: import('../agentRuntime/readAdmittedSessionCapabilitySource').AdmittedSessionCapabilitySource;
+      cleanup: () => Promise<void>;
+    }>
+  >();
   // A brokered Session endpoint is this daemon process's tunnel listener,
   // pinned to the resource revision it opened at. Absent: never opened here.
   const sessionBrokeredTeamEndpointCurrentness = new WeakMap<TrackedSession, 'current' | 'not_current'>();
@@ -13754,7 +13766,8 @@ export async function startDaemonSessionControlRuntime(
           context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1],
         ): Promise<AgentRuntimeDaemonServiceResponseV1> {
           const { sessionId, runner, trackedSession } = context;
-          if (request.operation.kind === 'admitted_facts.read' || request.operation.kind === 'workflow_origin.delivery') {
+          if (request.operation.kind === 'admitted_facts.read' || request.operation.kind === 'admitted_facts.release'
+            || request.operation.kind === 'workflow_origin.delivery') {
             const operation = request.operation;
             const unavailable = { ok: false as const, error: { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
               message: 'Requester Session facts are unavailable' } };
@@ -13787,6 +13800,15 @@ export async function startDaemonSessionControlRuntime(
             if (currentOrigin?.machineId !== bootstrap.attribution.machineId
               || currentOrigin.serverIdentityId !== bootstrap.homeServerIdentityId || !await isCurrent()) return unavailable;
             const serverHttpBaseUrl = normalizeServerHttpBaseUrl(bootstrap.serverHttpBaseUrl);
+            if (operation.kind === 'admitted_facts.release') {
+              const preparation = selectedMcpPreparationReleaseById.get(operation.demand.preparationId);
+              if (!preparation || preparation.sessionId !== sessionId || preparation.runId !== operation.demand.runId
+                || preparation.tracked !== trackedSession || !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)) {
+                return unavailable;
+              }
+              await preparation.cleanup();
+              return { ok: true as const, result: { kind: 'admitted_facts.released' as const } };
+            }
             if (operation.kind === 'workflow_origin.delivery') {
               const signal = context.signal;
               if (!signal) return unavailable;
@@ -13868,6 +13890,24 @@ export async function startDaemonSessionControlRuntime(
                 demand, sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
               }));
             }
+            if (demand.kind === 'session_voice_prompt') {
+              const signal = context.signal;
+              if (!await bootstrap.isCurrent(signal)) return unavailable;
+              try {
+                const { resolveCliVoicePromptPreparation } = await import('@/agent/prompts/library/resolveCliVoicePromptStackBlocks');
+                const { savedSecretOperationContext: operationContext } = bootstrap;
+                const preparation = await resolveCliVoicePromptPreparation({ sessionId, signal, machineId: params.machineId,
+                  credentials: operationContext.credentials, operationContext, serverId: bootstrap.attribution.serverId,
+                  serverUrl: serverHttpBaseUrl });
+                return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, preparation } } };
+              } catch (error) {
+                signal?.throwIfAborted();
+                const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
+                if (!(error instanceof PromptStackPreparationError)) throw error;
+                return { ok: false, error: { code: error.code, message: error.message,
+                  retryable: error.code === 'preparation_pending', failureCause: projectActionFailureCauseV1(error) } };
+              }
+            }
             if (demand.kind === 'selected_mcp') {
               const signal = context.signal;
               // Requester custody above belongs to the tracked Session, whether
@@ -13904,8 +13944,14 @@ export async function startDaemonSessionControlRuntime(
               try {
                 if (!isRuntimeCurrent()) return unavailable;
                 const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionMcp({
-                  sessionId, bootstrap, signal, isCurrent, machineId: params.machineId, directory: context.invocationContext.cwd,
-                  agentId: context.retainedAgent.agentId, registry: registry.registry,
+                  sessionId, bootstrap, signal, isCurrent, machineId: params.machineId,
+                  directory: demand.directory ?? context.invocationContext.cwd,
+                  agentId: demand.agentId ?? context.retainedAgent.agentId, registry: registry.registry,
+                  ...(demand.capabilitySelection ? { capabilitySelection: demand.capabilitySelection } : {}),
+                  ...(demand.projectContext ? { projectContext: demand.projectContext } : {}),
+                  ...(demand.runId && demand.executionRunOccurrenceId ? { executionRunOccurrence: {
+                    runId: demand.runId, occurrenceId: demand.executionRunOccurrenceId,
+                  } } : {}),
                   lifetime: resourceSignal,
                   readServerFeaturesSnapshot: () => readServerFeaturesSnapshotForRead({
                     serverUrl: serverHttpBaseUrl, signal, readOwner: params.resolveServerFeaturesSnapshot,
@@ -13931,9 +13977,20 @@ export async function startDaemonSessionControlRuntime(
                   },
                 }));
                 if (!prepared) return unavailable;
+                const preparationId = demand.runId ? randomUUID() : null;
+                let unregister: (() => void) | null = null;
+                let cleanupPromise: Promise<void> | null = null;
                 const cleanup = async () => {
-                  lifetime.abort();
-                  try { await prepared.dispose(); } finally { await registry.release(); }
+                  cleanupPromise ??= (async () => {
+                    lifetime.abort();
+                    try { await prepared.dispose(); } finally { await registry.release(); }
+                    if (preparationId) selectedMcpPreparationReleaseById.delete(preparationId);
+                    unregister?.();
+                  })().catch(error => {
+                    cleanupPromise = null;
+                    throw error;
+                  });
+                  await cleanupPromise;
                 };
                 const registered = registerSessionSpawnResourceCleanup({
                   trackingKey: trackedSession.trackingKey, label: demand.kind,
@@ -13945,8 +14002,15 @@ export async function startDaemonSessionControlRuntime(
                   await prepared.dispose();
                   return unavailable;
                 }
+                unregister = registered;
+                if (preparationId) selectedMcpPreparationReleaseById.set(preparationId, {
+                  sessionId, runId: demand.runId!, tracked: trackedSession, source: prepared.source, cleanup,
+                });
                 keep = true;
-                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: prepared.facts } };
+                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+                  ...prepared.facts,
+                  ...(preparationId ? { preparationId } : {}),
+                } } };
               } catch (error) {
                 if (!isPluginError(error)) throw error;
                 return { ok: false as const, error: {
@@ -13958,6 +14022,50 @@ export async function startDaemonSessionControlRuntime(
                   lifetime.abort();
                   await registry.release();
                 }
+              }
+            }
+            if (demand.kind === 'selected_skill_body') {
+              const signal = context.signal;
+              if (!signal || !trackedSession.hostedSession) return unavailable;
+              const { readAdmittedSessionSkillBody } = await import('../agentRuntime/prepareAdmittedSessionSkills');
+              const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionSkillBody({
+                sessionId, bootstrap, signal, demand,
+              }));
+              return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, outcome } } };
+            }
+            if (demand.kind === 'selected_skills') {
+              const signal = context.signal;
+              if (!signal || !trackedSession.hostedSession) return unavailable;
+              const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
+              const mcpPreparation = demand.mcpPreparationId
+                ? selectedMcpPreparationReleaseById.get(demand.mcpPreparationId) : undefined;
+              const source = mcpPreparation?.tracked === trackedSession && mcpPreparation.runId === demand.runId
+                ? mcpPreparation.source : undefined;
+              try {
+                const facts = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionSkills({
+                  sessionId,
+                  bootstrap,
+                  signal,
+                  isCurrent,
+                  runId: demand.runId,
+                  source,
+                  machineId: params.machineId,
+                  directory: demand.directory,
+                  agentId: demand.agentId,
+                  agentHasActionChannel: true,
+                  ...(params.skillStore ? { skillStore: params.skillStore } : {}),
+                  ...(demand.capabilitySelection ? { capabilitySelection: demand.capabilitySelection } : {}),
+                  ...(demand.projectContext ? { projectContext: demand.projectContext } : {}),
+                }));
+                if (!facts) return unavailable;
+                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts } };
+              } catch (error) {
+                signal.throwIfAborted();
+                const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
+                if (!isPluginError(error) && !(error instanceof PromptStackPreparationError)) throw error;
+                return { ok: false, error: { code: error.code, message: error.message,
+                  retryable: isPluginError(error) ? error.retryable : error.code === 'preparation_pending',
+                  failureCause: projectActionFailureCauseV1(error, 'skills.prepare') } };
               }
             }
             if (demand.kind !== 'workspace_worker_preferences') return unavailable;

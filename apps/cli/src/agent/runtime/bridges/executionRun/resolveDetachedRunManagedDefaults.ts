@@ -22,7 +22,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   machineId: string | null;
   agentSandbox: Pick<ManagedAgentSandboxContext, 'machineIsolation' | 'machineIsolationPolicy' | 'nativeSandboxAvailable'>;
 }>) {
-  if (params.retainedProjectSourceRef) return null;
+  if (params.retainedProjectContext) return null;
   const bootstrap = params.projectLaunchContext?.requester?.bootstrap;
   const requester = readRequesterAccountActionContext(readRunRequesterAuthorization(params.projectLaunchContext?.ingress));
   const credentials = bootstrap?.credentials ?? requester?.credentials ?? params.promptCredentials;

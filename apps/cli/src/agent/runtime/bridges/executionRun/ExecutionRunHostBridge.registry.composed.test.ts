@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -12,7 +13,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return createBundledPluginPublicationFsFixture(actual);
 });
 
-import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
+import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -605,6 +606,47 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       await stop(fixture, started.runId);
       await wait(fixture, started.runId);
     } });
+  });
+
+  it.each([
+    { name: 'keeps its chosen Project', chosen: true, inProjectA: true, movedTo: null, opened: 'skill-child', reopened: 'skill-child' },
+    // Its Project alone gives `skill-parent`; the Run selected the other skill instead.
+    { name: 'keeps its selected skill', chosen: false, selected: 'skill-child', inProjectA: true, movedTo: null,
+      opened: 'skill-child', reopened: 'skill-child' },
+    { name: 'keeps the Project it inherited after its Session moves', chosen: false, inProjectA: true, movedTo: 'checkout-b',
+      opened: 'skill-parent', reopened: 'skill-parent' },
+    // Its retained record names no Project, the same shape as a Run saved before Projects were recorded.
+    { name: 'has no recorded Project from its current Session', chosen: false, inProjectA: false, movedTo: 'checkout-a',
+      opened: null, reopened: 'skill-parent' },
+  ])('reopens an attached Run that $name', async ({ chosen, inProjectA, movedTo, selected, opened, reopened }) => {
+    await runRequesterAttributionCase('ordinary accepted marker', true, { resume: true, parentRuntime: true,
+      projectWorkspaces: ({ serverId, machineId, directory }) => ['a', 'b'].map(name => ({ id: `checkout-${name}`, serverId, machineId,
+        rootPath: join(realpathSync(directory), ...(name === 'a' && inProjectA ? [] : [`elsewhere-${name}`])),
+        projectKey: `project-${name}`, createdAtMs: 1 })),
+      skillRules: [['skill-parent', 'project-a'], ['skill-child', 'project-b']].map(([skillId, projectKey]) => ({
+        id: skillId, skillId, target: { t: 'project', projectKey }, enabled: true, createdAt: 1, updatedAt: 1 })),
+      run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const projectSkills = (index: number) => (native.opens[index]?.skills?.items ?? []).map(item => item.skillId)
+          .filter(skillId => skillId === 'skill-parent' || skillId === 'skill-child');
+        const started = await fixture.start({ runClass: 'long_lived', retentionPolicy: 'resumable',
+          ...(selected ? { capabilitySelection: { skills: { forceIncludeSkillIds: [selected], forceExcludeSkillIds: ['skill-parent'] } } } : {}),
+          ...(chosen ? { projectContext: { projectRef: {
+            serverId: fixture.requesterWorkAttributionV1.serverId, projectKey: 'project-b',
+          } } } : {}) });
+        await native.waitForOpens(1);
+        expect(projectSkills(0)).toEqual(opened ? [opened] : []);
+        expect(await stop(fixture, started.runId)).toMatchObject({ ok: true });
+        await wait(fixture, started.runId);
+        await native.whenDisposed();
+        if (movedTo) await fixture.session.updateMetadata(metadata => ({ ...metadata, workspaceId: movedTo }));
+        const resumed = await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, { runId: started.runId, resume: true }, presentUser);
+        expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
+        await native.waitForOpens(2);
+        expect(native.opens[1]).toMatchObject({ kind: 'resume' });
+        expect(projectSkills(1)).toEqual([reopened]);
+      } });
   });
 
   it('settles resumed bounded inputs through canonical completion without a new Run', async () => {

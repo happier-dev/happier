@@ -5,6 +5,8 @@ import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
+export type AdmittedSessionCapabilitySource = NonNullable<Awaited<ReturnType<typeof readAdmittedSessionCapabilitySource>>>;
+
 export async function readAdmittedSessionCapabilitySource(input: Readonly<{
   sessionId: string;
   bootstrap: AdmittedRequesterSessionBootstrap;

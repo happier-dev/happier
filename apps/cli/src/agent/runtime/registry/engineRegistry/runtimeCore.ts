@@ -839,6 +839,11 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         runToolBinding = runScope && host.composeRunToolBinding
                                             ? await host.composeRunToolBinding({
                                                 mcpPermissionHandler: executionPermissionHandler,
+                                                unlistedTools: options.start?.unlistedTools,
+                                                ...(options.start?.capabilitySelection
+                                                    ? { capabilitySelection: options.start.capabilitySelection }
+                                                    : {}),
+                                                ...(options.projectContext ? { projectContext: options.projectContext } : {}),
                                                 runId: runScope.runId,
                                                 ...(runScope.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
                                                 ...(runScope.requesterAccountId ? { requesterAccountId: runScope.requesterAccountId } : {}),
@@ -867,6 +872,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 runToolBinding.supportedSessionReadActions,
                                                 runtimeSignal,
                                             );
+                                            if (runToolBinding.inheritedProject) runScope?.retainInheritedProject(runToolBinding.inheritedProject);
                                         }
                                         publications = createNativeAgentSessionPublications({
                                             agentId: nativeIdentity.agentId,
@@ -1117,6 +1123,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 ...(options.start?.capabilitySelection
                                     ? { capabilitySelection: options.start.capabilitySelection }
                                     : {}),
+                                ...(options.projectContext ? { projectContext: options.projectContext } : {}),
                                 ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
                                 transformAgentRequest: transformNativeAgentRequest,
                                 ...(params.resolveNativeAgentAcpHostLaunch

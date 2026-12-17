@@ -80,7 +80,8 @@ import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/sess
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { dispatchPluginHookEvent } from '@/plugins/runtime/hooks/execution/dispatchPluginHookEvent';
 import { resolveAgentCompositionThroughRuntimeRegistry, resolvePluginToolPromptContributionsThroughRuntimeRegistry,
@@ -146,6 +147,11 @@ type AdmittedSessionRunOptions = Readonly<{
   runtimePluginIds?: readonly string[];
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
+  /** The Account's checkouts and their Projects, read from the Home on each request. */
+  projectWorkspaces?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
+    readonly import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1[];
+  /** Stored rules for the fixture's `skill-parent` and `skill-child` items. */
+  skillRules?: readonly import('@happier-dev/protocol/reach/reachRuleV1').SkillRuleV1[];
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
   parentRuntime?: boolean;
   /** Home reports the parent as hosted, so a Session-bound Start does not resume it. */
@@ -535,10 +541,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   home.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async () => McpServerCatalogRowReadResponseV1Schema.parse({
     status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
   }));
-  // This Account has no Project association. Skills must observe that actual
-  // Home response rather than treating an unsupported Project route as empty.
-  const projectRows = ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', rows: [], coverage: 'complete' });
-  home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, async () => projectRows);
+  // Without checkouts this Account has no Project association. Skills must observe that
+  // actual Home response rather than treating an unsupported Project route as empty.
+  for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request =>
+    projectAccountRowsReadHttpResponse((options?.projectWorkspaces?.({ serverId: attribution.serverId,
+      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref)), request.url, request.body).data);
   {
     // Fresh host Agent-start admission reads real Account Role sources and
     // their canonical private catalog before supplying the child context.
@@ -555,7 +562,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
     home.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({
       status: 'listed', rows: skillsScenario ? PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
-        content: { t: 'plain', v: key === 'skill-rules' ? { key, value: { v: 1, rules: [
+        content: { t: 'plain', v: key === 'skill-rules' ? { key, value: { v: 1, rules: options?.skillRules ?? [
           { id: 'parent', skillId: 'skill-parent', target: { t: 'allMachines' }, agentId: 'claude', enabled: true, createdAt: 1, updatedAt: 1 },
           { id: 'child', skillId: 'skill-child', target: { t: 'workspace', machineId: attribution.machineId, workspaceRoot: runDirectory },
             agentId: `${agentIdentity.pluginId}/${agentIdentity.localId}`, enabled: true, createdAt: 1, updatedAt: 1 },

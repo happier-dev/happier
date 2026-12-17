@@ -724,10 +724,24 @@ describe('runner skill resolution', () => {
     expect(result.plan.items[0]).toMatchObject({ state: 'unavailable', reason: 'native_scan_failed' });
     expect(result.plan.diagnostics).toHaveLength(1);
   });
+  it('opens a detached Run without private skill demand and refuses an explicitly selected skill without its Account', async () => {
+    const { input } = await fixture();
+    const detached = { ...input, ownerKey: 'runs/signed-run', sessionMetadata: null,
+      credentials: null, accountSnapshot: null };
+    const ordinary = await resolveRunnerSkills(detached);
+    expect(ordinary).toMatchObject({ plan: { items: [] }, indexItems: [] });
+    expect(ordinary.unavailable).toBeUndefined();
+    await expect(resolveRunnerSkills({ ...detached,
+      capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['library'],
+        forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
+    })).resolves.toMatchObject({ unavailable: true, unavailableReason: 'requester_account_context_unavailable' });
+  });
+
   it('requires Account credentials but delivers known demand independently of partial inventory', async () => {
     const { input, artifacts, store } = await fixture();
     const scoped = await resolveRunnerSkills({ ...input, credentials: null }, { artifacts: { ...artifacts, list: async () => { throw new Error('must_not_read'); } } });
     expect(scoped.delivery).toBeUndefined();
+    expect(scoped).toMatchObject({ unavailable: true, unavailableReason: 'requester_account_context_unavailable' });
     const resolved = await resolveRunnerSkills(input, { artifacts: { ...artifacts, list: async () => ({ items: [], coverage: 'partial' }) },
       ensureSessionDir: value => store.ensureSkillSessionDir(value) });
     expect(resolved.delivery?.items).toEqual([expect.objectContaining({ skillId: 'library', name: 'sample' })]);

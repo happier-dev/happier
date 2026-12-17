@@ -730,7 +730,7 @@ it.each(['bounded', 'retained', 'finite'] as const)('follows the child native so
             },
         } as never,
         sessionOwnedRunScope: { runId: 'host-voice-run', workDepth: 1, sidechainId: 'child-sidechain',
-            readCurrentRunOccurrence: () => null, publishSupportedSessionReadActions() {},
+            readCurrentRunOccurrence: () => null, publishSupportedSessionReadActions() {}, retainInheritedProject() {},
             projectRunTranscriptSession: () => ({ sessionId: 'session-parent', requiresDurableTurnCompletionMarker: true,
                 updateMetadata: vi.fn(), enqueueAgentMessageCommitted: runWrites, enqueueUserTextMessageCommitted: runUserWrites }),
         },

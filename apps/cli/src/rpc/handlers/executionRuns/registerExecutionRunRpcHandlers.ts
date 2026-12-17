@@ -158,6 +158,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   resolveAccountSettings?: (actionId?: ActionId) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   readProtectedRunSettings?: (context?: RpcActionExecutorContext) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
+  resolveProtectedVoicePromptPreparation?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveProtectedVoicePromptPreparation'];
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */
   resolveAccountSettingsSnapshot?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveAccountSettingsSnapshot'];
   resolveManagedPurposeBindingIntent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveManagedPurposeBindingIntent'];
@@ -224,6 +225,7 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    resolveProtectedVoicePromptPreparation: ctx.resolveProtectedVoicePromptPreparation,
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {
       const credentials = await ctx.readPromptCredentials?.();
       return await resolveCliVoicePromptPreparation({ credentials, sessionId, signal,

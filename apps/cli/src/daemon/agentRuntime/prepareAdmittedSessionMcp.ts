@@ -1,3 +1,5 @@
+import { z } from 'zod/mini';
+
 import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import {
   AgentRuntimeDaemonServiceTurnWitnessV1Schema,
@@ -15,10 +17,11 @@ import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSess
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { logger } from '@/ui/logger';
 
-import { readAdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
+import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
 
 type SelectedMcpFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>;
+const PreparedApprovalRequestSchema = z.strictObject({ toolName: z.string(), turn: AgentRuntimeDaemonServiceTurnWitnessV1Schema });
 type McpPreparationInput = Parameters<typeof resolveRunnerMcpServers>[0];
 
 /** Prepare upstream connections using the incumbent managed MCP resolver. The
@@ -28,6 +31,10 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   isCurrent(): Promise<boolean>;
   directory: string;
   agentId: string;
+  capabilitySelection?: McpPreparationInput['capabilitySelection'];
+  projectContext?: McpPreparationInput['projectContext'];
+  /** Canonical attached Run occurrence used only for OAuth issuance. */
+  executionRunOccurrence?: Readonly<{ runId: string; occurrenceId: string }>;
   lifetime: AbortSignal;
   readServerFeaturesSnapshot(): Promise<ReturnType<NonNullable<McpPreparationInput['session']['getServerFeaturesSnapshot']>>>;
   isPlacementIsolated: boolean;
@@ -38,13 +45,15 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   toolControl?: McpPreparationInput['mcpToolControl'];
   requestAuth?: ReturnType<NonNullable<McpPreparationInput['session']['getMcpRequestAuthPort']>>;
   publishNotice: NonNullable<McpPreparationInput['publishAdmittedCapabilityNotice']>;
-}>): Promise<Readonly<{ facts: SelectedMcpFacts; dispose(): Promise<void> }> | null> {
+}>): Promise<Readonly<{ facts: SelectedMcpFacts; source: AdmittedSessionCapabilitySource; dispose(): Promise<void> }> | null> {
   const { bootstrap, sessionId, machineId, directory, agentId, lifetime } = input;
   const source = await readAdmittedSessionCapabilitySource(input);
   if (!source) return null;
-  if (hasExplicitlyEmptyManagedMcpSelection(source.metadata)) {
+  if (input.capabilitySelection?.mcp
+    ? hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: input.capabilitySelection.mcp })
+    : hasExplicitlyEmptyManagedMcpSelection(source.metadata)) {
     return { facts: { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {}, mcpServersStrictMode: false },
-      dispose: async () => {} };
+      source, dispose: async () => {} };
   }
   if (!await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
   const operationContext = bootstrap.savedSecretOperationContext;
@@ -76,6 +85,12 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     },
     credentials: bootstrap.credentials, accountCredentials: bootstrap.credentials, accountSettings: snapshot.settings,
     operationContext, sessionMetadata: source.metadata, agentId, machineId, directory,
+    ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
+    ...(input.projectContext ? { projectContext: input.projectContext } : {}),
+    ...(input.executionRunOccurrence ? { requestAuthExecutionRun: {
+      ...input.executionRunOccurrence, signal: lifetime,
+      isCurrent: () => !lifetime.aborted && !input.signal.aborted,
+    } } : {}),
     pluginMcpRuntimeRegistry: input.registry, mcpToolControl: input.toolControl, includeHappierMcpServer: false,
     agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
     publishAdmittedCapabilityNotice: input.publishNotice,
@@ -88,17 +103,22 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
       const identity = selectHostRequesterExecutionIdentity({ sessionRequester: bootstrap.attribution,
         sessionRequesterHomeServerIdentityId: homeServerIdentityId, hostHomeServerIdentityId: homeServerIdentityId,
         sessionCustodianAccountId: operationContext.machineAdmission?.custodianAccountId });
-      return { kind: 'requester', identity, credentials: bootstrap.credentials, hostHomeServerIdentityId: homeServerIdentityId };
+      return { kind: 'requester', identity, credentials: bootstrap.credentials, hostHomeServerIdentityId: homeServerIdentityId,
+        ...(operationContext.machineAdmission?.custodianAccountId !== undefined
+          ? { admittedSessionCustodianAccountId: operationContext.machineAdmission.custodianAccountId }
+          : {}) };
     },
-    async readPreparedApprovalSettings(source, witness, signal) {
+    async readPreparedApprovalSettings(source, rawRequest, signal) {
       const identities = publishedFacts?.mcpServerIdentities;
-      if (!identities || !Object.hasOwn(identities, source) || !await isAdmittedTurn(witness, signal)) return null;
+      const request = PreparedApprovalRequestSchema.safeParse(rawRequest);
+      if (!identities || !Object.hasOwn(identities, source) || !request.success
+        || !await input.authorizeTurn(request.data.turn, signal)) return null;
       const cached = operationContext.readSnapshot()?.mcpServerCatalog;
       const revision = bootstrap.readLaunchCatalogRevisions?.().mcp;
       const current = revision !== undefined && cached?.status === 'ready' && cached.revision === revision
         ? cached : await createCliMcpServerStoreForOperation({ operationContext, serverId: serverBinding.serverId, signal })
           .readCatalogForOperation();
-      return projectMcpToolApprovalSettings(current, { [source]: identities[source]! });
+      return projectMcpToolApprovalSettings(current, { [source]: identities[source]! }, request.data.toolName);
     },
     async authorizePreparedRelay(request, signal) {
       const { [SESSION_MCP_ADMITTED_TURN_META_KEY]: rawWitness, ...metadata } = request.requestMetadata ?? {};
@@ -125,7 +145,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
       ...(result.admittedOnDemandServers ? { onDemandServers: result.admittedOnDemandServers } : {}),
       mcpToolApprovalSettings: projectMcpToolApprovalSettings(operationContext.readSnapshot()?.mcpServerCatalog ?? null, identities),
       mcpServersStrictMode: result.mcpServersStrictMode ?? snapshot.settings.mcpServersStrictMode === true });
-    return { facts: publishedFacts, dispose };
+    return { facts: publishedFacts, source, dispose };
   } catch (error) {
     await disposeUnpublished();
     throw error;

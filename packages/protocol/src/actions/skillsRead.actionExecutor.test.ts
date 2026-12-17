@@ -42,7 +42,7 @@ describe('skills.read Action', () => {
     await executor.execute('skills.read', { skillId: 'selected' }, { surface: 'ui' });
     await executor.execute('skills.read', { name: 'unknown', sessionId: 'session' }, { surface: 'mcp' });
     await executor.execute('skills.read', { skillId: 'selected', sessionId: 'session', file: 'missing' }, { surface: 'mcp' });
-    expect(recorded).toEqual(['selected']);
+    expect(recorded).toEqual(['selected', 'selected']);
   });
 
   it('rejects a read whose owning session plan retired before recording', async () => {
@@ -103,5 +103,20 @@ describe('skills.read Action', () => {
       expect(await executor.execute('skills.read', { skillId: 'generic' }, { surface: 'ui' }))
         .toMatchObject({ ok: false, errorCode: 'not_found' });
     }
+  });
+
+  it('fails closed when an addressed Session has no delivered skill plan', async () => {
+    let reads = 0;
+    const result = await library.readSkillInLibrary({
+      request: { skillId: 'selected', sessionId: 'session-without-plan' },
+      store: { read: async () => {
+        reads++;
+        return { id: 'selected', revision: { headerVersion: 1, bodyVersion: 1 },
+          header: { v: 1, kind: 'prompt_bundle.v2', title: 'Review', bundleSchemaId: 'skills.skill_md_v1' },
+          body: JSON.stringify(body) };
+      } },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'not_found' });
+    expect(reads).toBe(0);
   });
 });

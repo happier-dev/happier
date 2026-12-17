@@ -4686,7 +4686,7 @@ describe('VoiceAgentManager', () => {
     } as any);
 
     expect(backend.prompts[0]).toContain('Voice stack block');
-    expect(seenArgs).toEqual([{ profileId: 'work', sessionId: 'session-1', signal: expect.any(AbortSignal) }]);
+    expect(seenArgs).toEqual([{ voiceAgentId: started.voiceAgentId, profileId: 'work', sessionId: 'session-1', signal: expect.any(AbortSignal) }]);
   });
 
   it('resolves and forwards voice prompt stack blocks into the first seeded turn when bootstrap is skipped', async () => {

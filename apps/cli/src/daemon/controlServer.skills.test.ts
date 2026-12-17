@@ -65,6 +65,26 @@ it('serves the real authenticated skill store and rejects unknown authority fiel
         expect(delivery.items).toEqual([{ skillId: 'guide', name: 'guide', digest: payload.items[0]!.digest,
           directory: join(delivery.skillsRoot, 'source-guide') }]);
         expect(await readFile(join(delivery.items[0]!.directory, 'SKILL.md'), 'utf8')).toBe('Route-delivered skill');
+        // Detached Runs are their own folder owner. No synthetic parent Session
+        // process identity may be supplied to the authenticated daemon route.
+        const detached = await app.inject({ method: 'POST', url: '/skills/session-dir',
+            headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, ownerKey: 'runs/detached-run' } });
+        expect(detached.statusCode).toBe(200);
+        expect(EnsureSkillSessionDirResultSchema.parse(detached.json()).pluginRoot)
+            .toBe(join(happyHomeDir, 'skills', 'runs', 'detached-run'));
+        const detachedRelease = await app.inject({ method: 'POST', url: '/skills/session-dir/release',
+            headers: { 'x-happier-daemon-token': 'secret' }, payload: { ownerKey: 'runs/detached-run' } });
+        expect(detachedRelease.statusCode).toBe(200);
+        await expect(lstat(join(happyHomeDir, 'skills', 'runs', 'detached-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const detachedWithParentIdentity = await app.inject({ method: 'POST', url: '/skills/session-dir',
+            headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, ownerKey: 'runs/detached-run',
+                startupIdentity: { pid: process.pid, metadata: { hostPid: process.pid, path: happyHomeDir } } } });
+        expect(detachedWithParentIdentity.statusCode).toBe(503);
+        expect(detachedWithParentIdentity.json()).toMatchObject({ errorCode: 'skills_unavailable', cause: 'skill_session_identity_mismatch' });
+        const attachedWithoutParentIdentity = await app.inject({ method: 'POST', url: '/skills/session-dir',
+            headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, ownerKey: 'session-one/runs/attached-run' } });
+        expect(attachedWithoutParentIdentity.statusCode).toBe(503);
+        expect(attachedWithoutParentIdentity.json()).toMatchObject({ errorCode: 'skills_unavailable', cause: 'skill_parent_identity_missing' });
         const rejected = await app.inject({ method: 'POST', url: '/skills/session-dir', headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, force: true } });
         expect(rejected.statusCode).toBe(400);
         const traversal = await app.inject({ method: 'POST', url: '/skills/session-dir', headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, ownerKey: '../escape' } });
@@ -290,7 +310,7 @@ it.each(['registered', 'untracked index parent'] as const)('does not recreate an
         const transports = { artifacts };
         const live = await resolveRunnerSkills(input, transports);
         expect(live.unavailable).toBeUndefined();
-        expect(live.delivery?.items).toEqual([expect.objectContaining({ skillId: 'library', name: 'guide' })]);
+        expect(live.delivery?.items).toEqual(expect.arrayContaining([expect.objectContaining({ skillId: 'library', name: 'guide' })]));
         expect(await readFile(join(live.delivery!.skillsRoot, 'guide', 'references', 'note.md'), 'utf8')).toBe('Run supporting file');
         expect(deliveredRunIdentity?.pid).toBe(pid);
         expect(deliveredRunIdentity?.metadata.path).toBe(metadata.path);

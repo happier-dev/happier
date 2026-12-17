@@ -1,33 +1,151 @@
 import { expect, it, vi } from 'vitest';
-import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createAttachedManagedRunControlTransport, createAttachedManagedRunFixture } from '@/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.testkit';
+import axios from 'axios';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
 
-it('composes daemon-admitted selected MCP for an attached protected Run without reopening requester settings', async () => {
-  const sessionId = 'protected-parent';
+it('composes daemon-admitted selected MCP for an attached protected Run and retires only its preparation', async () => {
+  const sessionId = 'parent-session';
   const runId = 'protected-attached-run';
-  const token = `header.${Buffer.from(JSON.stringify({ sub: 'protected-requester' })).toString('base64url')}.signature`;
-  const credentials = { token, encryption: null } as const;
-  const metadata = createTestMetadata({ path: process.cwd(), machineId: 'protected-machine' });
-  const admittedManagedMcp = SelectedMcpFactsSchema.parse({
-    kind: 'selected_mcp',
-    mcpServers: {
-      docs: { command: 'fixture-docs', args: ['mcp-relay'], env: { HAPPIER_SESSION_MCP_REGISTRATION_ID: 'a'.repeat(64) } },
-    },
-    mcpServerIdentities: { docs: { serverId: 'docs-server', serverTitle: 'Protected docs', managedDispatch: true } },
-    mcpToolApprovalSettings: { docs: { policy: { default: 'ask', overrides: {} },
-      tools: [{ name: 'read', annotations: { readOnlyHint: true } }] } },
-    mcpToolPolicy: { docs: { unlisted: 'ask', tools: { read: 'ask' } } },
-    mcpServersStrictMode: true,
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', includeBundledDeclarations: true });
+  const requester = fixture.requester;
+  if (!requester) throw new Error('Expected actual issued requester');
+  const sessionReads = vi.mocked(fetchSessionById);
+  const home = vi.mocked(axios.get);
+  const homeRead = home.getMockImplementation();
+  const homePost = vi.mocked(axios.post);
+  const homeWrite = homePost.getMockImplementation();
+  if (!homeRead || !homeWrite) throw new Error('Expected requester Home boundary');
+  const skillId = 'guest-review-skill';
+  const skillMd = '---\nname: guest-review\ndescription: Check the release.\n---\nOnly the admitted requester can open these instructions.';
+  const guestAuthorization = `Bearer ${requester.bootstrap.credentials.token}`;
+  const artifactFor = (id: string, ownerAccountId: string, markdown: string) => ({ id, ownerAccountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+    header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: id, bundleSchemaId: 'skills.skill_md_v1' }),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
+      { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(markdown).toString('base64') },
+    ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+  const artifact = artifactFor(skillId, 'guest', skillMd);
+  // The Session's checkout is in `guest-project` for the guest and in `owner-project` for the installed Account.
+  const projectSkills = [['guest-parent', 'guest-project'], ['guest-chosen', 'guest-chosen-project'],
+    ['owner-parent', 'owner-project'], ['owner-chosen', 'guest-chosen-project']] as const;
+  const projectArtifacts = projectSkills.map(([id]) => artifactFor(id, id.split('-')[0]!,
+    `---\nname: ${id}\ndescription: ${id} instructions\n---\n${id}`));
+  const artifactsOf = (actor: string) => [artifact, ...projectArtifacts]
+    .filter(row => row.ownerAccountId === (actor === guestAuthorization ? 'guest' : 'owner'));
+  const skillReaders: string[] = [];
+  const promptReaders: string[] = [];
+  const journalServerId = 'release-journal';
+  const journalServerName = 'release_journal';
+  const journalTool = formatMcpToolWireNameV1(journalServerName, 'read_journal');
+  const journalCatalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{
+    id: journalServerId, name: journalServerName, transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
+    remote: { url: 'https://tools.example.test/mcp', headers: {} }, tools: { default: 'ask', overrides: {} },
+  }], bindings: [] });
+  const projectReaders = new Set<string>();
+  homePost.mockImplementation(async (url: string, input, config) => {
+    const { pathname } = new URL(url);
+    if (pathname.startsWith(PROJECT_ACCOUNT_ROWS_ROUTE_V1)) {
+      const actor = String(config?.headers?.Authorization ?? '');
+      projectReaders.add(actor);
+      const serverId = Reflect.get(input ?? {}, 'serverId') ?? 'home';
+      const person = actor === guestAuthorization ? 'guest' : 'owner';
+      return projectAccountRowsReadHttpResponse([createPlainProjectAccountRefRow({
+        id: `${person}-checkout`, serverId, machineId: fixture.fixture.machineId, rootPath: fixture.directory,
+        projectKey: `${person}-project`, createdAtMs: 1,
+      }), createPlainProjectAccountRefRow({
+        id: `${person}-other-checkout`, serverId, machineId: fixture.fixture.machineId, rootPath: `${fixture.directory}-other`,
+        projectKey: 'guest-chosen-project', createdAtMs: 1,
+      })], url, input);
+    }
+    if (pathname !== '/v1/artifacts/read') return await homeWrite(url, input, config);
+    const actor = String(config?.headers?.Authorization ?? '');
+    skillReaders.push(actor);
+    const requested: readonly string[] = Reflect.get(input ?? {}, 'artifactIds') ?? [];
+    return { status: 200, data: { items: requested.map(artifactId => {
+      const found = artifactsOf(actor).find(row => row.id === artifactId);
+      return found ? { artifactId, ok: true, artifact: found, recipientCensus: null }
+        : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+    }) } };
   });
-  const readAdmittedFacts = vi.fn(async () => admittedManagedMcp);
+  home.mockImplementation(async (url: string, config) => {
+    const { pathname } = new URL(url);
+    if (pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+      expect(config?.headers?.Authorization).toBe(guestAuthorization);
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: journalCatalog } } };
+    }
+    if (pathname.startsWith('/v1/artifacts/')) {
+      const actor = String(config?.headers?.Authorization ?? '');
+      skillReaders.push(actor);
+      const found = artifactsOf(actor).find(row => pathname === `/v1/artifacts/${row.id}`);
+      return found ? { status: 200, data: found } : { status: 404, data: {} };
+    }
+    if (pathname === '/v1/account/entity-rows/prompt-library') {
+      const actor = String(config?.headers?.Authorization ?? '');
+      promptReaders.push(actor);
+      const person = actor === guestAuthorization ? 'guest' : 'owner';
+      return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1, content: { t: 'plain', v: key === 'skill-rules' ? { key, value: { v: 1,
+          rules: projectSkills.filter(([id]) => id.startsWith(person)).map(([id, projectKey]) => ({
+            id, skillId: id, target: { t: 'project', projectKey }, enabled: true, createdAt: 1, updatedAt: 1 })),
+        } } : emptyPromptLibraryRecordV1(key) },
+      })) } };
+    }
+    return await homeRead(url, config);
+  });
+  const transport = await createAttachedManagedRunControlTransport(fixture);
+  const token = fixture.credentials.token;
+  const metadata = createTestMetadata({ path: fixture.directory, machineId: fixture.fixture.machineId });
+  const readDemands: unknown[] = [];
+  const releasedDemands: Parameters<NonNullable<AccountSettingsSnapshotResolver['releaseAdmittedFacts']>>[0][] = [];
+  const readAdmittedFacts: NonNullable<AccountSettingsSnapshotResolver['readAdmittedFacts']> = async (demand, signal) => {
+    readDemands.push(demand);
+    const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority, signal,
+      createRequest: token => ({ v: 1, context: { token, sessionId },
+        operation: { kind: 'admitted_facts.read', demand },
+      }),
+    });
+    if (!response.ok) throw new PluginError({ ...response.error, message: `${response.error.code}: ${response.error.message}` });
+    if (response.result.kind !== 'admitted_facts' || response.result.facts.kind !== demand.kind) {
+      throw new PluginError({ code: 'requester_admitted_facts_unavailable', message: 'Requester Session facts are unavailable' });
+    }
+    return response.result.facts;
+  };
+  const releaseAdmittedFacts: NonNullable<AccountSettingsSnapshotResolver['releaseAdmittedFacts']> = async (demand, signal) => {
+    releasedDemands.push(demand);
+    const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority, signal,
+      createRequest: token => ({ v: 1, context: { token, sessionId },
+        operation: { kind: 'admitted_facts.release', demand },
+      }),
+    });
+    if (!response.ok) throw new PluginError(response.error);
+    if (response.result.kind !== 'admitted_facts.released') {
+      throw new PluginError({ code: 'requester_admitted_facts_unavailable', message: 'Requester Session facts are unavailable' });
+    }
+  };
   const privateSettingsRead = vi.fn(async (): Promise<never> => {
     throw new Error('Protected attached MCP must not reopen requester settings');
   });
-  const protectedResolver = Object.assign(privateSettingsRead, { readAdmittedFacts });
+  const protectedResolver: AccountSettingsSnapshotResolver = Object.assign(privateSettingsRead,
+    { readAdmittedFacts, releaseAdmittedFacts });
   let host: NativeAgentSessionInteractionHostBinding | undefined;
   const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
     setExecutionRunWorkerUpdateSource: source => {
@@ -38,12 +156,12 @@ it('composes daemon-admitted selected MCP for an attached protected Run without 
   const registration = registerSessionClientRuntimeHandlers({
     rpcHandlerManager: session.rpcHandlerManager,
     token,
-    serverId: 'protected-home',
-    serverUrl: 'https://protected-home.test',
+    serverId: 'home',
+    serverUrl: 'https://home.test',
     session,
     sessionRuntimeControls: { resolveAccountSettingsSnapshot: protectedResolver },
-    readOwnerAccountCredentials: async () => credentials,
-    metadataPath: process.cwd(),
+    readOwnerAccountCredentials: async () => fixture.credentials,
+    metadataPath: fixture.directory,
     metadata,
     sessionId,
     getSessionMetadata: () => metadata,
@@ -61,37 +179,126 @@ it('composes daemon-admitted selected MCP for an attached protected Run without 
   if (!agent?.catalogEntry) throw new Error('Missing bundled OpenCode catalog entry');
   const lifetime = new AbortController();
   const witness = { inputId: 'protected-input', turnId: 'protected-turn', userMessageSeq: null, userMessageSeqs: [] };
+  const capabilitySelection: NonNullable<Parameters<NonNullable<NativeAgentSessionInteractionHostBinding['composeRunToolBinding']>>[0]['capabilitySelection']> = {
+    mcp: { forceIncludeServerIds: [journalServerId] }, skills: { forceIncludeSkillIds: [skillId] },
+  };
+  const requestFor = (candidateRunId: string, signal: AbortSignal, selection = capabilitySelection) => ({
+    runId: candidateRunId,
+    agentId,
+    agentCatalogEntry: agent.catalogEntry,
+    workDepth: 0,
+    cwd: fixture.directory,
+    capabilitySelection: selection,
+    signal,
+    isCurrent: () => !signal.aborted,
+    getPermissionMode: () => 'default',
+    readActiveTurnAdmissionWitness: () => witness,
+    readCurrentRunOccurrence: (id: string) => id === candidateRunId
+      ? { runId: candidateRunId, occurrenceId: 'protected-occurrence', sidechainId: 'protected-sidechain', runtimeLifetimeSignal: signal,
+        isCurrent: () => !signal.aborted, readActiveTurnAdmissionWitness: () => witness }
+      : null,
+  });
   try {
     if (!host?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
-    const binding = await host.composeRunToolBinding({
-      runId,
-      agentId,
-      agentCatalogEntry: agent.catalogEntry,
-      workDepth: 0,
-      cwd: process.cwd(),
-      signal: lifetime.signal,
-      isCurrent: () => !lifetime.signal.aborted,
-      getPermissionMode: () => 'default',
-      readActiveTurnAdmissionWitness: () => witness,
-      readCurrentRunOccurrence: id => id === runId
-        ? { runId, occurrenceId: 'protected-occurrence', sidechainId: 'protected-sidechain', runtimeLifetimeSignal: lifetime.signal,
-          isCurrent: () => !lifetime.signal.aborted, readActiveTurnAdmissionWitness: () => witness }
-        : null,
-    });
+    const request = requestFor(runId, lifetime.signal);
+    sessionReads.mockClear();
+    const binding = await host.composeRunToolBinding(request);
+    // MCP and skills for one Run share the Session source its MCP preparation admitted.
+    expect(sessionReads.mock.calls.map(([read]) => read)).toEqual([
+      expect.objectContaining({ sessionId, token: requester.bootstrap.credentials.token }),
+    ]);
+    const relay = binding.sessionMcpContext;
     try {
-      expect(readAdmittedFacts).toHaveBeenCalledOnce();
-      expect(readAdmittedFacts).toHaveBeenCalledWith({ kind: 'selected_mcp' }, lifetime.signal);
+      expect(readDemands).toEqual([
+        { kind: 'selected_mcp', runId, executionRunOccurrenceId: 'protected-occurrence', agentId, directory: fixture.directory, capabilitySelection },
+        { kind: 'selected_skills', runId, agentId, directory: fixture.directory, capabilitySelection, mcpPreparationId: expect.any(String) },
+      ]);
       expect(privateSettingsRead).not.toHaveBeenCalled();
-      expect(binding.mcpServers?.docs?.args).toEqual(['mcp-relay']);
-      expect(binding.mcpServerIdentities).toMatchObject({ docs: { serverId: 'docs-server', managedDispatch: true } });
-      expect(binding.mcpServersStrictMode).toBe(true);
-      expect(binding.mcpToolPolicy).toEqual(admittedManagedMcp.mcpToolPolicy);
+      expect(binding.skillIndex).toContain('guest-review');
+      // The Run keeps the requester's Project, read with the requester's own credential.
+      expect(binding.inheritedProject).toMatchObject({ projectKey: 'guest-project' });
+      expect([...projectReaders]).toEqual([guestAuthorization]);
+      expect(promptReaders).toEqual([guestAuthorization]);
+      expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
+      expect(binding.mcpServers).toHaveProperty(journalServerName);
+      const permissions = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Protected Run fixture]' });
+      const runPermission = createRunScopedExecutionPermissionHandler({
+        runId, controllerOccurrenceId: 'protected-occurrence', handler: permissions,
+        toolPolicy: { permissionMode: 'read-only' },
+        mcpToolPolicy: { permissionMode: 'read-only', readContext: () => binding.getMcpToolContext?.() ?? null },
+        readInteractionMode: () => 'deterministic',
+      });
+      // The native provider may reach the installed relay. The relay owns selected-tool approval.
+      const nativeChoices = createMcpPermissionChoices('mcp.tool', null);
+      expect(runPermission.handler.getImmediateDecision?.('journal-control', journalTool, {}, { nativeChoices }))
+        .toMatchObject({ decision: 'approved', nativeChoice: { requirementId: nativeChoices.requirementId } });
+      await runPermission.dispose('Native relay decision observed');
+      if (!relay) throw new Error('Expected a real Run relay');
+      const accountReadsBeforeToolCall = skillReaders.length;
+      const readBody = (sessionContext: NonNullable<typeof relay>, skillId: string) =>
+        callSessionMcpTool({ source: 'happier', toolName: 'skills_read', args: { skillId }, sessionContext });
+      const selectedBody = await readBody(relay, skillId);
+      expect(selectedBody, JSON.stringify(selectedBody)).toMatchObject({ ok: true, result: { skillId, skillMd } });
+      expect(skillReaders.slice(accountReadsBeforeToolCall)).toEqual([guestAuthorization]);
+      const accountReadsAfterSelectedToolCall = skillReaders.length;
+      await expect(readBody(relay, 'happier:workflows')).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+      const siblingLifetime = new AbortController();
+      const sibling = await host.composeRunToolBinding(requestFor('protected-sibling-run', siblingLifetime.signal, {
+        ...capabilitySelection, skills: { forceIncludeSkillIds: ['happier:hatch-pet'], forceExcludeSkillIds: [skillId, 'guest-parent'] },
+      }));
+      try {
+        if (!sibling.sessionMcpContext) throw new Error('Expected sibling relay');
+        await expect(readBody(sibling.sessionMcpContext, skillId)).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+      } finally {
+        siblingLifetime.abort();
+        await sibling.dispose();
+      }
+      expect(skillReaders).toHaveLength(accountReadsAfterSelectedToolCall);
     } finally {
       lifetime.abort();
       await binding.dispose();
     }
+    if (!relay) throw new Error('Expected the retired relay address');
+    const readsBeforeRetiredRelay = skillReaders.length;
+    await expect(callSessionMcpTool({ source: 'happier', toolName: 'skills_read', args: { skillId },
+      sessionContext: relay })).resolves.toMatchObject({ ok: false, errorCode: 'mcp_socket_access_unavailable' });
+    expect(skillReaders).toHaveLength(readsBeforeRetiredRelay);
+    const retired = releasedDemands.find(demand => demand.runId === runId);
+    expect(retired).toMatchObject({ kind: 'selected_mcp', runId, preparationId: expect.any(String) });
+    if (!retired) throw new Error('Expected exact preparation release');
+    await expect(releaseAdmittedFacts(retired))
+      .rejects.toMatchObject({ code: 'requester_admitted_facts_unavailable' });
+    await expect(fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_home' } }))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'admitted_facts' } });
+    // A Run started with another Project than its Session's. The Run record hands the same choices to each open.
+    const projectContext = { projectRef: { serverId: 'home', projectKey: 'guest-chosen-project' } };
+    for (const open of ['first', 'reopened']) {
+      const openLifetime = new AbortController();
+      const opened = await host.composeRunToolBinding({ ...requestFor('protected-chosen-run', openLifetime.signal), projectContext });
+      try {
+        expect(opened.mcpServers, open).toHaveProperty(journalServerName);
+        for (const included of ['guest-review', 'guest-chosen']) expect(opened.skillIndex, open).toContain(included);
+        for (const absent of ['guest-parent', 'owner-']) expect(opened.skillIndex, open).not.toContain(absent);
+        if (!opened.sessionMcpContext) throw new Error('Expected the opened Run relay');
+        await expect(callSessionMcpTool({ source: 'happier', toolName: 'skills_read', args: { skillId },
+          sessionContext: opened.sessionMcpContext })).resolves.toMatchObject({ ok: true, result: { skillMd } });
+      } finally {
+        openLifetime.abort();
+        await opened.dispose();
+      }
+    }
+    expect(new Set([...projectReaders, ...promptReaders, ...skillReaders])).toEqual(new Set([guestAuthorization]));
+    // The Home stops returning the Session to this requester; the next Run admission sees it.
+    sessionReads.mockResolvedValueOnce(null);
+    const unavailableLifetime = new AbortController();
+    const unavailable = await host.composeRunToolBinding(requestFor('protected-withdrawn-run', unavailableLifetime.signal))
+      .catch((error: unknown) => error);
+    expect(unavailable).toMatchObject({ code: 'requester_admitted_facts_unavailable' });
+    expect(privateSettingsRead).not.toHaveBeenCalled();
   } finally {
     await registration.disposeExecutionRuns();
     await registration.dispose();
+    await transport.cleanup();
+    await fixture.cleanup();
   }
 });

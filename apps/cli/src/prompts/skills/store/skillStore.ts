@@ -19,8 +19,18 @@ const segment = z.string().check(z.minLength(1), z.refine(value => value !== '.'
 const digestSchema = z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/u));
 export const SkillOwnerKeySchema = z.string().check(z.refine(value => {
     const parts = value.split('/');
-    return (parts.length === 1 || parts.length === 3 && parts[1] === 'runs') && parts.every(part => segment.safeParse(part).success);
+    return (parts.length === 1
+        || parts.length === 2 && parts[0] === 'runs'
+        || parts.length === 3 && parts[1] === 'runs')
+        && parts.every(part => segment.safeParse(part).success);
 }));
+export type SkillOwnerKind = 'session' | 'detached_run' | 'session_run';
+/** The owner-key grammar is the one authority for folder lifecycle and custody. */
+export function skillOwnerKind(ownerKey: string): SkillOwnerKind {
+    const parts = SkillOwnerKeySchema.parse(ownerKey).split('/');
+    if (parts.length === 1) return 'session';
+    return parts.length === 2 ? 'detached_run' : 'session_run';
+}
 export const EnsureSkillSessionDirInputSchema = z.strictObject({
     ownerKey: SkillOwnerKeySchema,
     materialization: z.optional(z.literal('copy')),
@@ -92,7 +102,10 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
     const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
         const result = pending.then(operation); pending = result.catch(() => {}); return result;
     };
-    const ownerDirectory = (ownerKey: string) => join(sessions, ...SkillOwnerKeySchema.parse(ownerKey).split('/'));
+    const ownerDirectory = (ownerKey: string) => {
+        const parts = SkillOwnerKeySchema.parse(ownerKey).split('/');
+        return skillOwnerKind(ownerKey) === 'detached_run' ? join(root, ...parts) : join(sessions, ...parts);
+    };
     const cacheDirectory = (digest: string) => join(cache, digestSchema.parse(digest).slice(7));
 
     const readRoots = async (): Promise<SkillCachePaths> => {
@@ -123,10 +136,17 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                 }
                 return { reliable: true as const, sessionRoot, hasMarked, digests };
             });
-            for (const session of sessionResults) {
-                if (!session.reliable) return { reliable: false, paths };
-                if (session.hasMarked) paths.add(session.sessionRoot);
-                for (const digestPath of session.digests) paths.add(digestPath);
+            const detachedRunResults = await mapWithConcurrency(await directoryEntries(join(root, 'runs')), SKILL_STORE_FS_CONCURRENCY, async runId => {
+                const runRoot = ownerDirectory(`runs/${runId}`);
+                const items = await readManifest(join(runRoot, 'session.json'));
+                if (!items) return { reliable: false as const };
+                return { reliable: true as const, runRoot, digests: items.map(item => cacheDirectory(item.digest)) };
+            });
+            for (const owner of [...sessionResults, ...detachedRunResults]) {
+                if (!owner.reliable) return { reliable: false, paths };
+                if ('sessionRoot' in owner && owner.hasMarked) paths.add(owner.sessionRoot);
+                if ('runRoot' in owner) paths.add(owner.runRoot);
+                for (const digestPath of owner.digests) paths.add(digestPath);
             }
             return { reliable: true, paths };
         } catch { return { reliable: false, paths }; }
@@ -313,8 +333,8 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
         retire(): Promise<void> {
             return serialize(() => removeOwnedTree(root));
         },
-        releaseSkillSessionDirs(sessionId: string): Promise<void> {
-            return serialize(() => removeOwnedTree(ownerDirectory(segment.parse(sessionId))));
+        releaseSkillSessionDirs(ownerKey: string): Promise<void> {
+            return serialize(() => removeOwnedTree(ownerDirectory(ownerKey)));
         },
         async collectSkillCache(request: CollectionInput = {}): Promise<void> {
             // Remote inventory must not hold up unrelated Session materialization.
@@ -323,6 +343,10 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
         },
         readLiveSkillCachePaths(): Promise<SkillCachePaths> { return serialize(readRoots); },
         async reconcileSkillSessionDirs(request: Readonly<{ liveSessionIds: readonly string[] | null; libraryDigests?: readonly string[] | null }>): Promise<void> {
+            // Detached Runs never resume through daemon re-adoption. Retire their
+            // private scratch root before inspecting manifests: a crash may have
+            // happened between creating its directory and publishing session.json.
+            await serialize(() => removeOwnedTree(join(root, 'runs')));
             if (request.liveSessionIds === null) return;
             const libraryDigests = await readLibraryDigests(request);
             if (libraryDigests === null) return;

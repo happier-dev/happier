@@ -62,8 +62,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   signal?: AbortSignal;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
-  /** Host-only Project identity carried from a retained launch for checkpoint custody. */
-  retainedProjectSourceRef?: ProjectSessionDefaultsContextSelectionV1['sourceRef'];
+  /** Admitted Project context copied from a retained launch by the host. */
+  retainedProjectContext?: ProjectSessionDefaultsContextSelectionV1;
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   /** Nonsecret host-admitted custody identity; never accepted from authored Run input. */
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
@@ -278,6 +278,7 @@ export type ExecutionRunState = Readonly<{
    * env values, or closures. Dev materializes the selection daemon-side (fail-closed) at resume.
    */
   launch?: Readonly<{
+    projectRef?: ProjectSessionDefaultsContextSelectionV1['projectRef'];
     projectSourceRef?: NonNullable<ExecutionRunManagerStartParams['projectContext']>['sourceRef'];
     reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
     nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];

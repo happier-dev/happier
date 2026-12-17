@@ -3226,6 +3226,16 @@ owner. Required prompt, Role and admitted-context failures use the host's typed
 private Account or document facts. Loaded-runtime verification remains a
 separate boundary from these source contracts.
 
+Detached native Runs resolve managed MCP through the same reach and
+materialization owners as Sessions. The admitted Project can supply default
+services when the start omits an MCP override. The existing managed Off and
+exclusion rules still apply. The private Run launch record supplies the qualified
+Project on reopen. An attached Run keeps its chosen Project the same way. When
+none was chosen, its first open records the Project it inherits from its Session,
+so moving the Session later does not change the Run. Each open prepares resources
+in the admitted requester's Account scope. Follow-up input reuses the live attachments, and disposal releases
+them with the Run's acquired secret material.
+
 OAuth capability issuance refuses an unavailable Connected Account credential
 snapshot without fabricating material or borrowing another Account or Home.
 That per-server `initial_admission` failure is not itself a Session startup
@@ -3396,6 +3406,12 @@ Containment and home-prefix spellings use the existing CLI path owner.
 A reported native path retains its native identity even when its name matches.
 A per-open refusal hides only that refused delivery; a later acknowledged reload
 can publish its fresh delivery without restarting the host catalog reader.
+
+Detached Agent Runs consume the same skill resolver as Sessions and attached
+Runs. The admitted Run owns its native folder or index for the open conversation.
+`skills.read` resolves an index lookup within that Run's selected plan. Warm
+input reuses the plan. Run disposal retires the folder, and the existing store
+reconciliation clears folders left by an interrupted host.
 
 Skill use in 0.3 development source is an Account fact separate from the skill's
 Artifact revision. Declaring native plugins emit the strict `skill-usage` event;

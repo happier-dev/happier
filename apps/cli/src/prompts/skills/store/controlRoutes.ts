@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod/mini';
-import { EnsureSkillSessionDirInputSchema, EnsureSkillSessionDirResultSchema, type SkillStore } from './skillStore';
+import { EnsureSkillSessionDirInputSchema, EnsureSkillSessionDirResultSchema, SkillOwnerKeySchema, skillOwnerKind, type SkillStore } from './skillStore';
 import { SessionStartedSuccessReportSchema } from '@/daemon/sessions/sessionStartedReportSchema';
 import { bindTrackedSessionIdentity, adoptTrackedSessionRunnerIdentity, resolveSessionReportTrackedCorrelation } from '@/daemon/sessions/sessionReportCorrelation';
 import type { TrackedSession } from '@/daemon/types';
@@ -11,6 +11,7 @@ import type { SkillUsageRecorder } from './skillUsage';
 import type { TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 export const SKILL_SESSION_DIR_PATH = '/skills/session-dir';
+export const SKILL_SESSION_DIR_RELEASE_PATH = '/skills/session-dir/release';
 export const SKILL_USAGE_PATH = '/skills/usage';
 export const SkillSessionDirUnavailableSchema = z.strictObject({
     errorCode: z.literal('skills_unavailable'),
@@ -27,6 +28,11 @@ export const SkillSessionStartupIdentitySchema = (<T extends z.ZodMiniObject>(sc
 export const SkillSessionDirControlRequestSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EnsureSkillSessionDirInputSchema, {
     startupIdentity: z.optional(SkillSessionStartupIdentitySchema),
 }));
+export const ReleaseSkillSessionDirInputSchema = z.strictObject({ ownerKey: SkillOwnerKeySchema }).check(z.refine(
+    ({ ownerKey }) => skillOwnerKind(ownerKey) === 'detached_run',
+    { message: 'Only detached Run skill folders are released through this route' },
+));
+export const ReleaseSkillSessionDirResultSchema = z.strictObject({ ok: z.literal(true) });
 export function registerSkillControlRoutes(app: FastifyInstance, input: Readonly<{
     skillStore?: SkillStore;
     skillUsageRecorder?: SkillUsageRecorder;
@@ -54,11 +60,11 @@ export function registerSkillControlRoutes(app: FastifyInstance, input: Readonly
         if (input.isShuttingDown()) return unavailable('daemon_shutting_down');
         if (!input.skillStore) return unavailable('skill_store_unavailable');
         const { startupIdentity, ...content } = request.body;
-        // Run folders share their parent Session's existing process custody;
-        // the context names that parent, never the Run resolver's process.
-        if (content.ownerKey.includes('/') && !startupIdentity) {
-            return unavailable('skill_parent_identity_missing');
-        }
+        // Only a Session-owned Run uses its parent's existing process custody.
+        // A detached Run owns `runs/<id>` and deliberately has no Session identity.
+        const owner = skillOwnerKind(content.ownerKey);
+        if (owner === 'session_run' && !startupIdentity) return unavailable('skill_parent_identity_missing');
+        if (owner === 'detached_run' && startupIdentity) return unavailable('skill_session_identity_mismatch');
         if (startupIdentity) {
             const { metadata, pid } = startupIdentity;
             if (!metadata || typeof metadata !== 'object' || metadata.hostPid !== pid || typeof metadata.path !== 'string'
@@ -92,5 +98,17 @@ export function registerSkillControlRoutes(app: FastifyInstance, input: Readonly
             }
         }
         return input.skillStore.ensureSkillSessionDir(content);
+    });
+    app.withTypeProvider<ZodTypeProvider>().post(SKILL_SESSION_DIR_RELEASE_PATH, {
+        schema: { body: ReleaseSkillSessionDirInputSchema, response: { 200: ReleaseSkillSessionDirResultSchema,
+            503: SkillSessionDirUnavailableSchema } },
+        preHandler: input.requireAuth,
+    }, async (request, reply) => {
+        const unavailable = (cause: z.infer<typeof SkillSessionDirUnavailableSchema>['cause']) =>
+            reply.code(503).send({ errorCode: 'skills_unavailable' as const, cause });
+        if (input.isShuttingDown()) return unavailable('daemon_shutting_down');
+        if (!input.skillStore) return unavailable('skill_store_unavailable');
+        await input.skillStore.releaseSkillSessionDirs(request.body.ownerKey);
+        return { ok: true as const };
     });
 }

@@ -72,6 +72,7 @@ type HappierMcpBridgeOptions = {
   accountSettings?: AccountSettings | null
   getAccountSettings?: (() => AccountSettings | null) | null
   actionsSettingsProvider?: RuntimeActionSettingsProvider
+  savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1
   requiredDirectActionIds?: readonly ActionId[]
   pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
   onStartupPhase?: (phase: 'module_load' | HappyMcpServerStartupPhase, startedAt: number) => void
@@ -132,6 +133,7 @@ export async function createHappierMcpBridgeWithOptions(
     sessionCredentials: opts.sessionCredentials ?? opts.credentials ?? null,
     credentials: opts.credentials ?? null,
     isCredentialCurrent: opts.isCredentialCurrent,
+    savedSecretOperationContext: opts.savedSecretOperationContext,
     authorityScope: opts.authorityScope ?? 'account',
     ...(opts.sessionList ? { sessionList: opts.sessionList } : {}),
     accountSettings: opts.accountSettings ?? null,

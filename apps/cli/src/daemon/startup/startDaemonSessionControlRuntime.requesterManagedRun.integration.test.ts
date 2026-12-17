@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { access } from 'node:fs/promises';
+import { access, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import axios from 'axios';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAttachedManagedRunControlTransport, createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
@@ -10,7 +11,17 @@ import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/re
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+
+async function expectAdmittedRequesterFacts(fixture: Awaited<ReturnType<typeof createAttachedManagedRunFixture>>) {
+  const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_home' } });
+  await expect(response).toMatchObject({
+    ok: true,
+    result: { kind: 'admitted_facts', facts: { kind: 'session_home', homeServerIdentityId: 'home' } },
+  });
+}
 
 it('projects Run settings from the bound requester when the installed Account differs', async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
@@ -70,6 +81,186 @@ it("refuses an E2EE guest's Review on another person's Machine through the Run s
     registration?.dispose();
     try { await transport.cleanup(); } finally { await fixture.cleanup(); }
   }
+});
+
+it('prepares an explicitly selected attached Run skill through the captured requester facts', async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true });
+  const requester = fixture.requester;
+  if (!requester) throw new Error('Expected actual issued requester');
+  const home = vi.mocked(axios.get);
+  const homeRead = home.getMockImplementation();
+  if (!homeRead) throw new Error('Expected requester Home boundary');
+  const authenticatedPromptReads: string[] = [];
+  home.mockImplementation(async (url: string, config) => {
+    if (new URL(url).pathname === '/v1/account/entity-rows/prompt-library') {
+      authenticatedPromptReads.push(String(config?.headers?.Authorization ?? ''));
+      return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+      })) } };
+    }
+    return await homeRead(url, config);
+  });
+  try {
+    await expectAdmittedRequesterFacts(fixture);
+    const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: {
+      kind: 'selected_skills', runId: 'attached-skills', agentId: 'opencode', directory: fixture.directory,
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['happier:happier'] } },
+    } });
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
+      kind: 'selected_skills', plan: { plan: 'index' }, indexItems: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
+    } } });
+    expect(authenticatedPromptReads).toEqual([`Bearer ${requester.bootstrap.credentials.token}`]);
+    expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
+  } finally { await fixture.cleanup(); }
+});
+
+it('prepares an explicitly selected native Claude skill through the daemon-owned skill store', async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, includeBundledDeclarations: true });
+  const requester = fixture.requester;
+  if (!requester) throw new Error('Expected actual issued requester');
+  const home = vi.mocked(axios.get);
+  const homeRead = home.getMockImplementation();
+  if (!homeRead) throw new Error('Expected requester Home boundary');
+  const authenticatedPromptReads: string[] = [];
+  home.mockImplementation(async (url: string, config) => {
+    if (new URL(url).pathname === '/v1/account/entity-rows/prompt-library') {
+      authenticatedPromptReads.push(String(config?.headers?.Authorization ?? ''));
+      return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+      })) } };
+    }
+    return await homeRead(url, config);
+  });
+  try {
+    await expectAdmittedRequesterFacts(fixture);
+    const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: {
+      kind: 'selected_skills', runId: 'attached-claude-skills', agentId: 'claude', directory: fixture.directory,
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['happier:happier'] } },
+    } });
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
+      kind: 'selected_skills', plan: { plan: 'session_dir' }, delivery: {
+        items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
+      },
+    } } });
+    expect(authenticatedPromptReads).toEqual([`Bearer ${requester.bootstrap.credentials.token}`]);
+    expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
+  } finally { await fixture.cleanup(); }
+});
+
+it('preserves selected skill preparation failure separately from retired requester facts', async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest', includeBundledDeclarations: true });
+  try {
+    const requester = fixture.requester;
+    const home = vi.mocked(axios.get);
+    const homeRead = home.getMockImplementation();
+    if (!requester || !homeRead) throw new Error('Expected the issued requester and Home transport');
+    home.mockImplementation(async (url: string, config) => new URL(url).pathname === '/v1/account/entity-rows/prompt-library'
+      ? { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+      })) } }
+      : await homeRead(url, config));
+    const transport = await createAttachedManagedRunControlTransport(fixture);
+    try {
+      const readSkills = (runId: string) => dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority,
+        createRequest: token => ({ v: 1, context: { token, sessionId: transport.authority.sessionId },
+          operation: { kind: 'admitted_facts.read', demand: { kind: 'selected_skills', runId, agentId: 'claude',
+            directory: fixture.directory, capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['happier:happier'], forceExcludeSkillIds: [] } },
+          } },
+        }),
+      });
+      const control = await readSkills('skills-control');
+      expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: { facts: { delivery: {
+        items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
+      } } } });
+      const ownerDirectory = join(fixture.fixture.happyHomeDir, 'skills', 'sessions', transport.authority.sessionId, 'runs');
+      await mkdir(ownerDirectory, { recursive: true });
+      const obstruction = join(ownerDirectory, 'skills-retry');
+      await writeFile(obstruction, '', { flag: 'wx' });
+      const refused = await readSkills('skills-retry');
+      expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, error: { code: 'materialize_failed', failureCause: { errorCode: 'materialize_failed' } } });
+      await rm(obstruction, { force: true });
+      await expect(readSkills('skills-retry')).resolves.toMatchObject({ ok: true, result: { facts: { delivery: {
+        items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
+      } } } });
+      await requester.dispose();
+      await expect(readSkills('skills-retry')).resolves.toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+    } finally { await transport.cleanup(); }
+  } finally { await fixture.cleanup(); }
+});
+
+it('retires each attached selected MCP preparation by its private lease without retiring a sibling or replacement', async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true });
+  const demand = (runId: string, executionRunOccurrenceId: string) => ({ kind: 'selected_mcp' as const,
+    runId, executionRunOccurrenceId, agentId: 'opencode', directory: fixture.directory,
+    capabilitySelection: { mcp: { forceIncludeServerIds: [] } } });
+  const read = async (runId: string, executionRunOccurrenceId: string) => {
+    const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: demand(runId, executionRunOccurrenceId) });
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
+      kind: 'selected_mcp', preparationId: expect.any(String),
+    } } });
+    if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'selected_mcp') {
+      throw new Error('Expected selected MCP facts');
+    }
+    return response.result.facts;
+  };
+  const release = async (runId: string, preparationId: string) => await fixture.dispatch({
+    kind: 'admitted_facts.release', demand: { kind: 'selected_mcp', runId, preparationId },
+  });
+  try {
+    const older = await read('attached-replaced', 'attached-occurrence-old');
+    const sibling = await read('attached-sibling', 'attached-occurrence-sibling');
+    const replacement = await read('attached-replaced', 'attached-occurrence-replacement');
+    expect(replacement.preparationId).not.toBe(older.preparationId);
+
+    await expect(release('attached-replaced', older.preparationId)).resolves.toMatchObject({
+      ok: true, result: { kind: 'admitted_facts.released' },
+    });
+    await expect(release('attached-replaced', older.preparationId)).resolves.toMatchObject({
+      ok: false, error: { code: 'requester_admitted_facts_unavailable' },
+    });
+    await expect(release('attached-sibling', sibling.preparationId)).resolves.toMatchObject({
+      ok: true, result: { kind: 'admitted_facts.released' },
+    });
+    // The older binding may finish after its replacement. Its exact lease must
+    // not take the replacement's daemon relay or registry lease with it.
+    await expect(release('attached-replaced', replacement.preparationId)).resolves.toMatchObject({
+      ok: true, result: { kind: 'admitted_facts.released' },
+    });
+    // The parent retains its established cleanup chain for its own later
+    // retirement; completed child handles cannot unregister that parent owner.
+    expect(fixture.spawnResourceCleanupByKey.has(fixture.tracked.trackingKey)).toBe(true);
+  } finally { await fixture.cleanup(); }
+});
+
+it('prepares the bound Session Voice prompt in the admitted requester Account', async () => {
+  // The fixture Home answers the prompt library only when it has a Role row to serve.
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterReviewerRole: () => ({ revision: 1, instructions: 'Reviewer instructions for guest.' }) });
+  try {
+    const requester = fixture.requester;
+    const home = vi.mocked(axios.get);
+    const homeRead = home.getMockImplementation();
+    if (!requester || !homeRead) throw new Error('Expected the issued requester and Home boundary');
+    const promptReaders: string[] = [];
+    home.mockImplementation(async (url: string, config) => {
+      if (new URL(url).pathname === '/v1/account/entity-rows/prompt-library') {
+        promptReaders.push(String(config?.headers?.Authorization ?? ''));
+        return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+          key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+        })) } };
+      }
+      return await homeRead(url, config);
+    });
+    const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_voice_prompt' } });
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
+      kind: 'session_voice_prompt', preparation: { systemAppendBlocks: expect.any(Array), disabledActionIds: expect.any(Array) },
+    } } });
+    expect(promptReaders).toContain(`Bearer ${requester.bootstrap.credentials.token}`);
+    expect(promptReaders).not.toContain(`Bearer ${fixture.credentials.token}`);
+    await requester.dispose();
+    await expect(fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_voice_prompt' } }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  } finally { await fixture.cleanup(); }
 });
 
 it.each(['account', 'guest'])('admits a cold captured Account (%s) through the Run snapshot preparer and never falls back', async (requesterAccountId) => {

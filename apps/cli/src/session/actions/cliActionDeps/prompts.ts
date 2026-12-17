@@ -22,7 +22,6 @@ import { resolvePromptDocCreateActionInputV1 } from '@happier-dev/protocol/promp
 import { listPromptInvocationsInLibrary, resolvePromptInvocationInLibrary } from '@happier-dev/protocol/prompts/library/promptInvocationActionOperations';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { recordDaemonSkillUse } from '@/daemon/controlClient';
-import type { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -198,29 +197,26 @@ export function createCliPromptsActionDeps(
           return SkillReadResultV1Schema.parse(response);
         }
         if (!approvalsStore) return notSupported();
-        const sessionItems = request.sessionId ? params.getCurrentSessionSkillItems?.() : undefined;
-        const usage = await readSkillUsageCatalogV1(approvalsStore.skillRules, signal);
+        const sessionItems = params.getCurrentSessionSkillItems?.();
         let rules: Awaited<ReturnType<typeof readSkillRulesForItemV1>> | undefined;
-        // Name reads are addressed by the Session's admitted identity, just like id
-        // reads. An unrelated plugin source is not authority for this content.
-        const { resolveHappierSkillIdentity } = await import("@/prompts/skills/runtime/resolveHappierSkillIdentity");
-        const skillId = 'skillId' in request ? request.skillId : resolveHappierSkillIdentity(
-          { name: request.name }, sessionItems ? { items: sessionItems } : undefined);
-        const pluginSkills = await approvalsStore.readPluginSkills(signal, skillId ? [skillId] : []);
-        const result = await readSkillInLibrary({ store: promptStoreForContext(context, 'skills.read'), request, sessionItems, pluginSkills,
-          usage: usage?.row, signal, recordSessionUse: async selected => {
+        const result = await readSkillInLibrary({ store: promptStoreForContext(context, 'skills.read'), request, sessionItems, signal,
+          readInputs: async skillId => {
+            const [usage, pluginSkills] = await Promise.all([
+              readSkillUsageCatalogV1(approvalsStore.skillRules, signal),
+              approvalsStore.readPluginSkills(signal, [skillId]),
+            ]);
+            return { pluginSkills, usage: usage?.row };
+          }, recordSessionUse: async selected => {
             // Join failures and retired plans must fail before the best-effort use fact is sent.
             rules = await readSkillRulesForItemV1(approvalsStore.skillRules, selected.skillId, signal);
             signal?.throwIfAborted();
             const currentItems = params.getCurrentSessionSkillItems?.();
-            const { resolveHappierSkillIdentity } = await import("@/prompts/skills/runtime/resolveHappierSkillIdentity");
-            const identity = resolveHappierSkillIdentity({ name: selected.name }, currentItems ? { items: currentItems } : undefined);
-            const current = currentItems?.find(item => item.skillId === identity);
-            if (identity !== selected.skillId || current?.digest !== selected.digest) return false;
+            const current = currentItems?.find(item => item.skillId === selected.skillId);
+            if (current?.name !== selected.name || current.digest !== selected.digest) return false;
             const accountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
             if (accountId) {
               const { recordDaemonSkillUse } = await import("@/daemon/controlClient");
-              await recordDaemonSkillUse({ skillIds: [identity], account: { accountId,
+              await recordDaemonSkillUse({ skillIds: [selected.skillId], account: { accountId,
               serverHttpBaseUrl: normalizeServerHttpBaseUrl(params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()),
             } }, { ...(signal ? { signal } : {}) }).catch(() => {});
             }

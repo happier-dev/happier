@@ -97,6 +97,7 @@ it('uses admitted Voice Run authority for discovery, Brief and Stop without ambi
         start: { intent: 'voice_agent', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' },
         sessionOwnedRunScope: { runId, workDepth: 0, sidechainId: 'voice-sidechain', actionInvocation: invocation,
           publishSupportedSessionReadActions: () => {},
+          retainInheritedProject: () => {},
           projectRunTranscriptSession: () => ({ sessionId, requiresDurableTurnCompletionMarker: true,
             updateMetadata: session.updateMetadata.bind(session),
             enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted.bind(session) }),

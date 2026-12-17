@@ -172,6 +172,24 @@ export async function ensureSkillSessionDirHttp(input: EnsureSkillSessionDirInpu
   return response.data;
 }
 
+/** Release the exact detached Run's private skill folder after its native lease ends. */
+export async function releaseSkillSessionDirsHttp(ownerKey: string, options: DaemonControlRequestOptions = {}): Promise<void> {
+  const {
+    SKILL_SESSION_DIR_RELEASE_PATH,
+    ReleaseSkillSessionDirInputSchema,
+    ReleaseSkillSessionDirResultSchema,
+    SkillSessionDirUnavailableSchema,
+  } = await import('@/prompts/skills/store/controlRoutes');
+  const raw: unknown = await daemonPost(SKILL_SESSION_DIR_RELEASE_PATH,
+    ReleaseSkillSessionDirInputSchema.parse({ ownerKey }), { ...options, timeoutMs: null, mutation: true });
+  if (ReleaseSkillSessionDirResultSchema.safeParse(raw).success) return;
+  const refusal = SkillSessionDirUnavailableSchema.safeParse(raw && typeof raw === 'object' && 'response' in raw ? raw.response : raw);
+  const code = refusal.success ? refusal.data.cause
+    : raw && typeof raw === 'object' && 'errorCode' in raw && typeof raw.errorCode === 'string'
+      ? raw.errorCode : 'skill_release_response_invalid';
+  throw Object.assign(new Error('Skill folder release is unavailable'), { code });
+}
+
 /** Ask the daemon's current admission owner; no state is copied into the Session host. */
 export async function admitDaemonExecutionRunStart(options: DaemonControlRequestOptions = {}): Promise<void> {
   const { EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema } = await import('./lifecycle/admissionDrain');

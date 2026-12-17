@@ -4,6 +4,8 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -24,14 +26,19 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     machineId: string;
     sessionWorkspace?: WorkspaceAddressV1 | null;
     mcpToolCallIdMetaKey?: string;
+    executeSkillRead?: (input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     readPermission: Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission'];
 }>) {
+    const requiredDirectActionIds = input.executeSkillRead ? [SKILL_READ_ACTION_ID_V1] : undefined;
     const bridge = createActionToolExecutorBridge({
         executor: createHappierActionIngressExecutor({
           readPermission: input.readPermission,
           executor: {
             async execute(actionId, rawInput, context) {
                 try {
+                    if (actionId === SKILL_READ_ACTION_ID_V1 && input.executeSkillRead) {
+                        return await input.executeSkillRead(rawInput, context);
+                    }
                     // Input refusals use the Action executor's content-free repair envelope,
                     // the answer a Session's Agent gets for the same input; never rejected values.
                     const contribution = parseQualifiedPluginActionId(actionId);
@@ -60,7 +67,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
             },
           },
         }),
-        surface: 'agent', defaultSessionMachineId: input.machineId, defaultSessionRootPath: input.directory,
+        requiredDirectActionIds, surface: 'agent', defaultSessionMachineId: input.machineId, defaultSessionRootPath: input.directory,
         defaultSessionWorkspace: input.sessionWorkspace,
     });
     const [
@@ -82,7 +89,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
         const mcp = new McpServerCtor({ name: 'Happier', version: '1.0.0' });
         registerHappierMcpBuiltInTools(mcp, {
             surface: 'agent', workingDirectory: input.directory, sessionMachineId: input.machineId,
-            sessionWorkspace: input.sessionWorkspace,
+            sessionWorkspace: input.sessionWorkspace, requiredDirectActionIds,
             deps: {
                 ...bridge,
                 resolveActionOptions: args => bridge.resolveActionOptions(args, undefined),

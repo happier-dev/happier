@@ -1,3 +1,4 @@
+import { SelectedSkillReadDemandSchema, SelectedSkillsFactsSchema } from './selectedSessionCapabilityProtocol';
 import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
@@ -64,6 +65,9 @@ import {
 } from './agentRuntimeDaemonServiceTurnWitness';
 import { RoleActionEntryV1Schema, RoleSourceDiagnosticV1Schema } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { ProtectedSessionLiveSettingsSchema, ProtectedSessionRunSettingsSchema } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
+import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 
 export {
   RunnerDaemonPluginServicesPreparationCauseV1Schema,
@@ -183,8 +187,43 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 // The request's operations are grouped into named tuples so its declaration
 // stays within the compiler's serialization limit (TS7056): the exported schema
 // is annotated with `AgentRuntimeDaemonServiceRequestV1`, which names each group.
+const AttachedRunCapabilityDemandFields = {
+  runId: z.optional(asHostProtocolZod(ExecutionRunIdSchema)),
+  executionRunOccurrenceId: z.optional(OpaqueIdSchema),
+  agentId: z.optional(OpaqueIdSchema),
+  directory: z.optional(z.string()),
+  capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
+  projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
+};
+const SelectedMcpDemandSchema = z.strictObject({
+  kind: z.literal('selected_mcp'),
+  ...AttachedRunCapabilityDemandFields,
+}).check(z.refine((demand) => {
+  const hasAttachedRunOperand = demand.runId !== undefined
+    || demand.executionRunOccurrenceId !== undefined
+    || demand.agentId !== undefined
+    || demand.directory !== undefined
+    || demand.capabilitySelection !== undefined
+    || demand.projectContext !== undefined;
+  return !hasAttachedRunOperand || (
+    demand.runId !== undefined
+    && demand.executionRunOccurrenceId !== undefined
+    && demand.agentId !== undefined
+    && demand.directory !== undefined
+  );
+}, {
+  message: 'Attached Run MCP facts require an exact Run scope',
+}));
 const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('selected_mcp') }),
+  SelectedMcpDemandSchema,
+  SelectedSkillReadDemandSchema,
+  z.strictObject({ kind: z.literal('selected_skills'),
+    /** The same Run's admitted MCP preparation, whose Session source is reused. */
+    mcpPreparationId: z.optional(OpaqueIdSchema),
+    runId: asHostProtocolZod(ExecutionRunIdSchema), agentId: OpaqueIdSchema, directory: z.string(),
+    capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
+    projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
+  }),
   z.strictObject({ kind: z.literal('session_home') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('session_prompt_sources'), includeProject: z.boolean() }),
@@ -201,6 +240,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('prompt_library_sources') }),
   /** The launch the daemon resolved for the tracked Session's Account ACP definition. */
   z.strictObject({ kind: z.literal('configured_acp_launch') }),
+  z.strictObject({ kind: z.literal('session_voice_prompt') }),
 ]);
 const SessionProjectPromptShape = { blocks: z.array(z.string()), designPrompt: z.nullable(z.string()) };
 const SessionPromptLibrarySourcesSchema = z.discriminatedUnion('status', [
@@ -215,8 +255,15 @@ const SessionProjectPromptOutcomeSchema = z.discriminatedUnion('ok', [
     code: OpaqueIdSchema, message: z.string().check(z.maxLength(4_096)), retryable: z.boolean(),
   }) }),
 ]);
+const AdmittedFactsReleaseDemandSchema = z.strictObject({
+  kind: z.literal('selected_mcp'),
+  runId: asHostProtocolZod(ExecutionRunIdSchema),
+  preparationId: OpaqueIdSchema,
+});
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   SelectedMcpFactsSchema,
+  SelectedSkillsFactsSchema,
+  z.strictObject({ kind: z.literal('selected_skill_body'), outcome: ActionExecuteResultSchema }),
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
   z.strictObject({ kind: z.literal('session_project_prompt'), ...SessionProjectPromptShape }),
   z.strictObject({ kind: z.literal('session_prompt_sources'),
@@ -240,15 +287,23 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('prompt_library_sources'), sources: SessionPromptLibrarySourcesSchema }),
   z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
     material: ConfiguredAcpLaunchMaterialV1Schema }),
+  z.strictObject({ kind: z.literal('session_voice_prompt'), preparation: z.strictObject({
+    systemAppendBlocks: z.readonly(z.array(z.string())),
+    memoryRecallGuidanceEnabled: z.boolean(),
+    disabledActionIds: z.readonly(z.array(z.string())),
+    preparedInstructionsFor: z.optional(z.strictObject({ serverId: OpaqueIdSchema, sessionId: OpaqueIdSchema })),
+  }) }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;
+export type RunnerAdmittedFactsReleaseDemand = z.infer<typeof AdmittedFactsReleaseDemandSchema>;
 export const REQUESTER_ADMITTED_FACTS_UNAVAILABLE = 'requester_admitted_facts_unavailable';
 /** In a protected Session, this Run was not requested by the person whose Account its Actions would use. */
 export const EXECUTION_RUN_REQUESTER_REFUSED_CODE = 'execution_run_requester_refused';
 
 const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('admitted_facts.read'), demand: AdmittedFactsDemandSchema }),
+  z.strictObject({ kind: z.literal('admitted_facts.release'), demand: AdmittedFactsReleaseDemandSchema }),
   z.strictObject({ kind: z.literal('workflow_origin.delivery'), demand: WorkflowOriginDaemonDemandSchema }),
   z.strictObject({ kind: z.literal('connected_account.identity.observe'),
     observation: asHostProtocolZod(AgentSessionConnectedAccountIdentityObservedEventV1Schema) }),

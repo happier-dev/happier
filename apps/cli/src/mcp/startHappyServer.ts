@@ -1,3 +1,4 @@
+import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { json } from 'node:stream/consumers';
@@ -38,6 +39,7 @@ import type { SessionClientServerBinding } from '@/api/session/client/transport/
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { DaemonPluginToolCatalogUnavailableError } from './pluginToolCatalogError';
 import { createSessionMcpToolInventory } from './server/sessionMcpToolInventory';
+import { mergeRequiredDirectActionIds } from './server/projectComputeToolExposure';
 import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { SessionMcpLocalTransportOptions } from './runtime/sessionMcpLocalTransport';
 import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './runtime/sessionMcpHostEndpoint';
@@ -70,6 +72,7 @@ export type HappyMcpSessionClient = {
     /** Immutable context from this exact Run's signed Account Voice admission. */
     getRunActionInvocation?(): import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 | undefined;
     getSessionRoleContext?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getSessionRoleContext'];
+    readAdmittedSkill?: NonNullable<ActionExecutorDeps['skillsRead']>;
     getCurrentSessionSkillItems?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getCurrentSessionSkillItems'];
     getPluginMcpRuntimeRegistry?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getPluginMcpRuntimeRegistry'];
     getPluginMcpPort?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getPluginMcpPort'];
@@ -144,6 +147,7 @@ export type HappySessionToolRuntimeOptions = Readonly<{
     actionsSettingsProvider?: RuntimeActionSettingsProvider;
     accountSettings?: AccountSettings | null;
     getAccountSettings?: (() => AccountSettings | null) | null;
+    savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     requiredDirectActionIds?: readonly ActionId[];
     /** Exact caller-owned registry lease for daemonless scoped runtimes. */
     pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease;
@@ -171,13 +175,15 @@ export async function startHappyServer(
         sessionCredentials: opts?.sessionCredentials,
         authorityScope: opts?.authorityScope,
     });
+    const requiredDirectActionIds = mergeRequiredDirectActionIds(opts?.requiredDirectActionIds,
+        client.readAdmittedSkill || (opts?.credentials && client.getCurrentSessionSkillItems) ? [SKILL_READ_ACTION_ID_V1] : undefined);
     const readToolInventory = createSessionMcpToolInventory({
         client, actionSettingsProvider,
         happierToolsEnabled: opts?.happierToolsEnabled,
         hasAuthenticatedRuntime: (opts?.sessionCredentials ?? opts?.credentials ?? null) !== null,
         readSessionToolsBootstrap: () => opts?.sessionToolsBridge?.codeMode?.bootstrap === true,
         authorityScope: opts?.authorityScope,
-        requiredDirectActionIds: opts?.requiredDirectActionIds,
+        requiredDirectActionIds,
         pluginRuntimeRegistryLease: opts?.pluginRuntimeRegistryLease,
         lifetimeSignal: bridgeSignal,
     });
@@ -245,6 +251,7 @@ export async function startHappyServer(
                     sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
                     credentials: opts?.credentials ?? null,
                     isCredentialCurrent: opts?.isCredentialCurrent,
+                    savedSecretOperationContext: opts?.savedSecretOperationContext,
                     authorityScope: opts?.authorityScope ?? 'account',
                     ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
                     actionsSettingsProvider: actionSettingsProvider,
@@ -255,7 +262,7 @@ export async function startHappyServer(
                     ...(opts?.pluginRuntimeRegistryLease
                         ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
                         : {}),
-                    requiredDirectActionIds: opts?.requiredDirectActionIds,
+                    requiredDirectActionIds,
                 }),
             };
         }
@@ -300,7 +307,8 @@ export async function startHappyServer(
         ...(opts?.pluginRuntimeRegistryLease
             ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
             : {}),
-        requiredDirectActionIds: opts?.requiredDirectActionIds,
+        requiredDirectActionIds,
+        savedSecretOperationContext: opts?.savedSecretOperationContext,
     }).mcp;
     const createRelayRequestServer = async (request: Readonly<{ kind: ForwardingMcpUpstreamKind; watchSession: McpWatchSession }>) => {
         // Same per-request binding as an HTTP POST: tool calls inherit turn cancellation.

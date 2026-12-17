@@ -5,13 +5,13 @@ import {
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { configuration } from '@/configuration';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { listDisabledActionIdsForSurface } from '@/settings/actionsSettings';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
-  readActiveAccountPromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  readAccountPromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -31,11 +31,11 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
-import { readActiveAccountRoleOverrides } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { recordPromptPreparationFailure, type PromptPreparationStep } from './homeReadPreparationError';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -86,19 +86,28 @@ async function observePreparation<T>(step: PromptPreparationStep, read: () => Pr
   catch (error) { recordPromptPreparationFailure(step, error); throw error; }
 }
 
-async function prepareTarget(input?: CliVoicePromptStackInput) {
+async function prepareTarget(request?: CliVoicePromptStackInput) {
+  const operation = request?.operationContext;
+  if (operation && (!request?.credentials || !sameStoredCredentials(operation.credentials, request.credentials)
+    || !operation.readSnapshot())) throw unavailable('lifetime');
+  const input = operation ? { ...request, serverUrl: operation.serverHttpBaseUrl } : request;
+  const assertOperationCurrent = async () => {
+    if (operation && !await operation.isCurrent(input?.signal)) throw unavailable('lifetime');
+  };
   // A native host snapshot may describe the hidden control carrier, not its target.
   // Resolve that carrier through the same current target owner as callers without a snapshot.
   if (!input?.sessionId || (input.sessionMetadata !== undefined
-    && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata))) return { input, assertCurrent: async () => {} };
+    && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata))) return { input, assertCurrent: assertOperationCurrent };
   const credentials = input.credentials;
   if (!credentials) throw unavailable('target.credentials');
+  await assertOperationCurrent();
   const scopeKey = resolveAccountSettingsScopeKey(credentials);
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const capturedAccount = getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey;
   const assertAccountCurrent = () => {
     input.signal?.throwIfAborted();
-    if (capturedAccount && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
+    if (operation ? operation.readSnapshot()?.scopeKey !== scopeKey
+      : capturedAccount && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
       || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) throw unavailable('lifetime');
   };
   // Reuse admission currentness only within this preparation and exact Account/Home.
@@ -160,6 +169,7 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
       args = { ...input, roleContext: undefined };
       if (binding.targetServerId && (!input.serverId
         || !await isServerProfileHomeIdentity(input.serverId, binding.targetServerId))) {
+        if (operation) throw unavailable('target.home');
         const home = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: binding.targetServerId });
         const targetCredentials = home.profileId ? await readStoredCredentialsForServerId(home.profileId) : null;
         if (!targetCredentials) throw unavailable('target.home');
@@ -180,15 +190,21 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
         readRoleSources: createRoleSourceReader({ artifactStore: createCredentialedAccountArtifactStore(args.credentials!),
           accountId: readAccountIdFromToken(args.credentials!.token) ?? undefined,
           readRawAccountSettings: async () => {
-            const current = getActiveAccountSettingsSnapshot();
-            if (!current || current.scopeKey !== scopeKey || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken
+            const current = operation ? operation.readSnapshot() : getActiveAccountSettingsSnapshot();
+            if (!current || current.scopeKey !== scopeKey || (!operation && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)
               || current.source === 'none' || !current.rawSettings) throw unavailable('role.account-settings');
             return current.rawSettings;
           } }),
-        readAccountRoleOverrides: () => readActiveAccountRoleOverrides({ scopeKey, lifetimeToken }),
-        prepareAccountRoleOverrides: async signal => { await prepareActiveAccountRoleOverrides({ credentials: args.credentials!, scopeKey, lifetimeToken, signal }); },
+        readAccountRoleOverrides: () => {
+          if (!operation) return readActiveAccountRoleOverrides({ scopeKey, lifetimeToken });
+          const current = operation.readSnapshot();
+          return current ? readAccountRoleOverridesFromSnapshot(current) : { status: 'unavailable', reason: 'scope-retired' };
+        },
+        prepareAccountRoleOverrides: async signal => { await prepareActiveAccountRoleOverrides({ credentials: args.credentials!,
+          scopeKey, lifetimeToken, signal, operationContext: operation }); },
       });
-      roleContext = await observePreparation('role', () => roleOwner.resolvePromptContext(args.signal, { modality: 'voice' }));
+      const readRole = () => roleOwner.resolvePromptContext(args.signal, { modality: 'voice' });
+      roleContext = await observePreparation('role', () => operation ? runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, readRole) : readRole());
     }
     const accountId = readAccountIdFromToken(args.credentials!.token) ?? args.scope?.accountId;
     args = { ...args, sessionId: targetId, sessionMetadata: metadata, roleContext,
@@ -205,6 +221,7 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
       const binding = readTargetBinding(latest.metadata.voiceConversationBindingV1);
       if (JSON.stringify(binding) !== bindingIdentity) throw bindingUnavailable('voice_target_binding_changed');
     }
+    await assertOperationCurrent();
   } };
 }
 
@@ -228,7 +245,7 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
       : input.credentials && input.machineId
         ? await observePreparation('project', () => resolveSessionProjectPromptStack({ credentials: input.credentials!, metadata,
             signal: input.signal, machineId: input.machineId!, directory: input.directory,
-            serverId: input.serverId ?? undefined }))
+            serverId: input.serverId ?? undefined, operationContext: input.operationContext }))
         : (() => { throw unavailable('project'); })();
     const profileId: unknown = Reflect.get(metadata, 'profileId');
     preparedInput = { ...input, profileId: typeof profileId === 'string' ? profileId : null, projectEntries: project.entries,
@@ -250,60 +267,61 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
     ...args, settings: undefined, surface: 'voice', profileId: args?.profileId ?? null,
   })));
   const credentials = args.credentials;
+  const operation = args.operationContext;
+  const profileId = operation ? null : args.profileId;
   const activeServerId = configuration.activeServerId;
   const scopeKey = resolveAccountSettingsScopeKey(credentials);
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-  const assertCurrent = () => {
+  const readCurrentAccount = () => {
     args.signal?.throwIfAborted();
-    if (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
-      || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)
-      throw unavailable('lifetime');
+    const snapshot = operation ? operation.readSnapshot() : getActiveAccountSettingsSnapshot();
+    if (!snapshot || snapshot.scopeKey !== scopeKey
+      || (!operation && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) throw unavailable('lifetime');
+    return snapshot;
   };
   let step: PromptPreparationStep = 'lifetime';
   try {
-    assertCurrent();
+    readCurrentAccount();
     step = 'target.home';
-    if (args.serverId && !await isServerProfileHomeIdentity(activeServerId, args.serverId))
+    if (!operation && args.serverId && !await isServerProfileHomeIdentity(activeServerId, args.serverId))
       throw unavailable('target.home');
-    assertCurrent();
+    const snapshot = readCurrentAccount();
     step = 'profile';
-    const snapshot = getActiveAccountSettingsSnapshot();
-    if (args.profileId && (!snapshot?.profileCatalog || snapshot.profileCatalog.status === 'loading')) {
+    if (profileId && (!snapshot.profileCatalog || snapshot.profileCatalog.status === 'loading')) {
       await refreshActiveProfileCatalog({ credentials, signal: args.signal });
     }
     // A Profile read can observe an Account wake. Await the prompt inventory
     // through its owner after that prerequisite, before consuming its rows.
     step = 'prompt-library.voice';
-    const voice = await prepareActivePromptLibraryRecord({ credentials, scopeKey, lifetimeToken, key: 'voice', signal: args.signal });
-    assertCurrent();
+    const voice = await prepareActivePromptLibraryRecord({ credentials, scopeKey, lifetimeToken, key: 'voice',
+      signal: args.signal, operationContext: operation });
+    const current = readCurrentAccount();
     if (voice.status !== 'ready') throw unavailable('prompt-library.voice');
-    const current = getActiveAccountSettingsSnapshot();
-    const catalog = current?.profileCatalog;
+    const catalog = current.profileCatalog;
     // A ready private catalog can legitimately omit a selected builtin or
     // granted Profile. Open that selection through the existing Profile owner;
     // absence itself and retained Settings attachments confer no authority.
     step = 'profile';
-    const profilesSnapshot = args.profileId && current && catalog?.status === 'ready'
+    const profilesSnapshot = profileId && catalog?.status === 'ready'
       && (catalog.authority === 'active' || catalog.source === 'destination')
-      && !catalog.records.some(({ record }) => record.id === args.profileId)
+      && !catalog.records.some(({ record }) => record.id === profileId)
       ? await readAccountLaunchProfiles(current.settings, credentials, args.signal, catalog) : undefined;
-    assertCurrent();
-    if (profilesSnapshot && (getActiveAccountSettingsSnapshot()?.settingsVersion !== current?.settingsVersion
-      || getActiveAccountSettingsSnapshot()?.profileCatalog !== catalog)) {
+    const latest = readCurrentAccount();
+    if (profilesSnapshot && (latest.settingsVersion !== current.settingsVersion || latest.profileCatalog !== catalog)) {
       throw unavailable('profile.currentness');
     }
     step = 'prompt-library.sources';
-    const source = readActiveAccountPromptStackSources({ scopeKey, lifetimeToken, surface: 'voice', profileId: args.profileId,
+    const source = readAccountPromptStackSources(latest, { surface: 'voice', profileId,
       ...(profilesSnapshot ? { profilesSnapshot } : {}) });
     if (source.status !== 'ready') throw unavailable('prompt-library.sources');
     step = 'artifact';
-    const result = await resolveCliPromptStackSystemAppendBlocks({ ...args, settings: undefined,
+    const result = await resolveCliPromptStackSystemAppendBlocks({ ...args, settings: undefined, profileId,
       surface: 'voice', accountEntries: source.accountEntries, profileEntries: source.profileEntries });
-    assertCurrent();
+    readCurrentAccount();
     return withRole(result);
   } catch (error) {
     recordPromptPreparationFailure(step, error);
-    assertCurrent();
+    readCurrentAccount();
     if (error instanceof PromptStackPreparationError) throw error;
     throw new PromptStackPreparationError('unavailable');
   }
@@ -328,7 +346,12 @@ export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStac
     const hasSession = input?.sessionMetadata !== undefined && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata);
     const memoryEnabled = !hasSession || readSessionMemoryEnabledV1(input?.sessionMetadata);
     const preparedSettings = input?.settings === undefined ? undefined : accountSettingsParse(input.settings);
-    const actionsSettingsProvider = createActionSettingsProvider({
+    const operation = input?.operationContext;
+    const actionsSettingsProvider = operation ? createSnapshotActionSettingsProvider(() => {
+      const snapshot = operation.readSnapshot();
+      if (!snapshot) throw unavailable('lifetime');
+      return snapshot;
+    }, operation) : createActionSettingsProvider({
       ...(input?.credentials ? { scopeKey: resolveAccountSettingsScopeKey(input.credentials) } : {}),
       ...(preparedSettings ? { getAccountSettings: () => preparedSettings, allowEnvironmentOverride: false } : {}),
     });

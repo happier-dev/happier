@@ -1,4 +1,9 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import axios from 'axios';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     AgentRuntime, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
@@ -41,12 +46,18 @@ import { createGitScmBackendRuntimeRegistration } from '../../../../../../../pac
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { accountSettingsParse } from '@happier-dev/protocol';
-import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { accountSettingsParse, SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { codeModeStdioServer } from '@/mcp/runtime/codeModeMcp.testkit';
+import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { prepareExecutionRunManagedMcp } from '@/mcp/runtime/resolveRunnerMcpServers';
+import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 // Executor mounts do not provide native ACL grants. Keep the cross-UID transport
 // and real socket, while substituting only the OS grant command.
@@ -60,6 +71,506 @@ vi.mock('node:child_process', async original => {
         }
         return Reflect.apply(actual.execFile, undefined, args);
     } };
+});
+
+const detachedMcpProjectCwd = process.cwd();
+
+it.each([
+    ['an explicit managed-MCP Off selection', SessionCapabilitySelectionV1Schema.parse({ mcp: { managedServersEnabled: false } }), true],
+    ['an Agent without managed-MCP delivery', undefined, false],
+] as const)('does no detached MCP catalog or transport preparation for %s', async (_case, capabilitySelection, agentAcceptsUserMcp) => {
+    const resolveAccountSettingsSnapshot = vi.fn<AccountSettingsSnapshotResolver>();
+    const assertStdioExecution = vi.fn(async () => undefined);
+    await expect(prepareExecutionRunManagedMcp({
+        resolveAccountSettingsSnapshot,
+        capabilitySelection,
+        runtimeRegistry: null,
+        // This canonical fast path returns before any Session UI service is read.
+        currentSession: {} as HostCurrentSessionUiServices,
+        executionRunId: 'detached-managed-mcp-off',
+        directory: detachedMcpProjectCwd,
+        machineId: 'machine',
+        agentId: 'codex',
+        agentAcceptsUserMcp,
+        permissionMode: 'yolo',
+        signal: new AbortController().signal,
+        assertStdioExecution,
+    })).resolves.toBeNull();
+    expect(resolveAccountSettingsSnapshot).not.toHaveBeenCalled();
+    expect(assertStdioExecution).not.toHaveBeenCalled();
+});
+
+it('honors an explicit managed MCP exclusion without opening a native transport', async () => {
+    const excluded = codeModeStdioServer('excluded', ['ordinary']);
+    const settings = accountSettingsParse({ mcpServersStrictMode: true });
+    const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        scopeKey: resolveAccountSettingsScopeKeyForToken('excluded-account'), settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active',
+            revision: 1, diagnostics: [], catalog: { v: 1, servers: [excluded], bindings: [{ id: 'excluded-binding',
+                serverId: excluded.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } } };
+    const requests: Parameters<AccountSettingsSnapshotResolver>[0][] = [];
+    const resolveAccountSettingsSnapshot = Object.assign(async (request: Parameters<AccountSettingsSnapshotResolver>[0]) => {
+        requests.push(request);
+        return snapshot;
+    }, {}) satisfies AccountSettingsSnapshotResolver;
+    const assertStdioExecution = vi.fn(async () => undefined);
+    const prepared = await prepareExecutionRunManagedMcp({
+        resolveAccountSettingsSnapshot,
+        capabilitySelection: SessionCapabilitySelectionV1Schema.parse({ mcp: { forceExcludeServerIds: [excluded.id] } }),
+        runtimeRegistry: null,
+        currentSession: {} as HostCurrentSessionUiServices,
+        executionRunId: 'detached-managed-mcp-excluded',
+        directory: detachedMcpProjectCwd,
+        machineId: 'machine',
+        agentId: 'codex',
+        agentAcceptsUserMcp: true,
+        permissionMode: 'yolo',
+        signal: new AbortController().signal,
+        assertStdioExecution,
+    });
+    try {
+        expect(prepared?.customServers.size).toBe(0);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({ mcpServerCatalog: true });
+        expect(assertStdioExecution).not.toHaveBeenCalled();
+    } finally {
+        await prepared?.dispose();
+    }
+});
+
+it('materializes a Project-default MCP service without an explicit managed MCP override', () =>
+    withTempDir('happier-detached-managed-mcp-', async directory => {
+        const lifetime = new AbortController();
+        const runId = 'detached-managed-mcp';
+        const agentId = 'codex';
+        const lease = { pluginId: 'happier.builtin.agent.codex', pluginVersion: '1.0.0', agentId, localAgentId: agentId,
+            occurrenceId: runId, isCurrent: () => !lifetime.signal.aborted };
+        const requesterIdentity = { kind: 'isolated', separationRequired: false, requester: {
+            serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'install',
+        } } as const;
+        const calls = join(directory, 'source-calls');
+        const selected = codeModeStdioServer('records', ['ordinary', { name: 'app_only', _meta: { ui: { visibility: ['app'] } } }], { calls });
+        const unselected = codeModeStdioServer('unselected', ['ordinary']);
+        const settings = accountSettingsParse({ mcpServersStrictMode: true });
+        const requesterCredentials = { token: 'requester-token', encryption: null };
+        const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+            scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token),
+            settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
+                catalog: { v: 1, servers: [selected, unselected], bindings: [{ id: 'records-binding', serverId: selected.id,
+                    enabled: true, target: { t: 'project', projectKey: 'project-one' }, createdAt: 1, updatedAt: 1 }] } } };
+        const operationContext = createInvocationSavedSecretOperationContextV1({
+            credentials: requesterCredentials, snapshot,
+            serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true,
+        });
+        const snapshotRequests: Parameters<AccountSettingsSnapshotResolver>[0][] = [];
+        const resolveAccountSettingsSnapshot = Object.assign(async (request: Parameters<AccountSettingsSnapshotResolver>[0]) => {
+            snapshotRequests.push(request);
+            return snapshot;
+        }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
+        const unavailable = createUnavailablePluginServices();
+        const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: lease.isCurrent,
+            agentIsolation: { requesterIdentity,
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+            async resolveExecutable() { throw new Error('The native process is a test boundary'); },
+            async resolvePath() { throw new Error('No filesystem Action is used'); },
+        });
+        const start = { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' } as const;
+        const admitted = resolveExecutionRunInputAuthority({ permissionMode: 'yolo' });
+        if (!admitted.ok) throw new Error(admitted.error);
+        let nativeOpenCount = 0;
+        const native = {
+            async openConversation(request: AgentExecutionRunOpenRequest) {
+                nativeOpenCount += 1;
+                if (request.kind === 'fork') throw new Error('No fork');
+                const config = request.mcpServers?.records;
+                expect(config).toBeDefined();
+                expect(request.mcpServers?.unselected).toBeUndefined();
+                let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+                let sent = 0;
+                return {
+                    watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+                    async send(input) {
+                        listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                        if (sent++ === 0) {
+                            const client = new Client({ name: 'detached-native-agent', version: '1' });
+                            try {
+                                await client.connect(new StdioClientTransport({ command: config!.command, args: [...(config!.args ?? [])], env: config!.env }));
+                                const arguments_ = { namespace: 'main', key: 'first' };
+                                const toolResult = await client.callTool({ name: 'ordinary', arguments: arguments_ });
+                                expect(toolResult.structuredContent).toEqual({ received: arguments_ });
+                                expect(toolResult.content).toContainEqual({ type: 'text', text: '1' });
+                                await expect(client.readResource({ uri: 'file:///records/schema' })).resolves.toMatchObject({
+                                    contents: [{ uri: 'file:///records/schema', text: 'namespace, key' }],
+                                });
+                                expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['ordinary']);
+                                await expect(client.listResources()).resolves.toMatchObject({ resources: [{ uri: 'file:///records/schema' }] });
+                                await expect(client.readResource({ uri: 'ui://records/dashboard' })).rejects.toMatchObject({ code: -32602 });
+                                await expect(client.readResource({ uri: 'file:///records/app' })).rejects.toMatchObject({ code: -32602 });
+                                await expect(client.callTool({ name: 'app_only', arguments: arguments_ })).resolves.toMatchObject({ isError: true });
+                                expect(await readFile(calls, 'utf8')).toBe('ordinary\n');
+                            } finally { await client.close(); }
+                        }
+                        listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                        return { status: 'admitted' };
+                    },
+                    async dispose() {},
+                } satisfies AgentExecutionRunConversationRuntimeV1;
+            },
+        };
+        const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
+        expect(agent?.catalogEntry?.toolDelivery).toBe('native_mcp');
+        const host = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
+            executionRunContextV1: native, lease, supportsResume: false, retainedConversation: true,
+            services: Promise.resolve({ ...unavailable, exec }),
+            options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start },
+            createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode: 'yolo',
+                controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
+                directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
+                projectContext: { projectRef: { serverId: 'home', projectKey: 'project-one' } },
+                causalPermissionAuthority: admitted.causalPermissionAuthority,
+                agent,
+            }),
+        });
+        vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+        try {
+            const { runtimeId } = await host.provisionRuntime();
+            await host.deliverInput(runtimeId, { text: 'Read an ordinary MCP record.' }, { localId: 'initial-input',
+                actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'initial-input',
+                    requester: { serverId: 'home', accountId: 'requester' }, persona: { serverId: 'home', sessionId: 'requester-session' }, origin: null }),
+                causalPermissionAuthority: admitted.causalPermissionAuthority,
+            });
+            await host.deliverInput(runtimeId, { text: 'Send again without reopening the launch.' }, { localId: 'warm-input' });
+            expect(snapshotRequests).toHaveLength(1);
+            expect(snapshotRequests[0]).toMatchObject({ mcpServerCatalog: true });
+            expect(snapshotRequests[0]?.savedSecretReferences).toBeUndefined();
+            expect(nativeOpenCount).toBe(1);
+        }
+        finally { await host.dispose(); lifetime.abort(); vi.unstubAllEnvs(); }
+    }));
+
+it('keeps a different admitted Project’s default MCP service out of the same detached Machine and cwd launch', () =>
+    withTempDir('happier-detached-managed-mcp-', async directory => {
+        const lifetime = new AbortController();
+        const runId = 'detached-managed-mcp-project-two';
+        const agentId = 'codex';
+        const lease = { pluginId: 'happier.builtin.agent.codex', pluginVersion: '1.0.0', agentId, localAgentId: agentId,
+            occurrenceId: runId, isCurrent: () => !lifetime.signal.aborted };
+        const requesterIdentity = { kind: 'isolated', separationRequired: false, requester: {
+            serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'install',
+        } } as const;
+        const projectOneCalls = join(directory, 'project-one-calls');
+        const projectTwoCalls = join(directory, 'project-two-calls');
+        const projectOne = codeModeStdioServer('records-project-one', ['ordinary'], { calls: projectOneCalls });
+        const projectTwo = codeModeStdioServer('records-project-two', ['ordinary'], { calls: projectTwoCalls });
+        const settings = accountSettingsParse({ mcpServersStrictMode: true });
+        const requesterCredentials = { token: 'requester-token', encryption: null };
+        const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+            scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
+            mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1,
+                servers: [projectOne, projectTwo],
+                bindings: [
+                    { id: 'project-one-binding', serverId: projectOne.id, enabled: true,
+                        target: { t: 'project', projectKey: 'project-one' }, createdAt: 1, updatedAt: 1 },
+                    { id: 'project-two-binding', serverId: projectTwo.id, enabled: true,
+                        target: { t: 'project', projectKey: 'project-two' }, createdAt: 1, updatedAt: 1 },
+                ],
+            } },
+        };
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
+            serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true });
+        const snapshotRequests: Parameters<AccountSettingsSnapshotResolver>[0][] = [];
+        const resolveAccountSettingsSnapshot = Object.assign(async (request: Parameters<AccountSettingsSnapshotResolver>[0]) => {
+            snapshotRequests.push(request);
+            return snapshot;
+        }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
+        const unavailable = createUnavailablePluginServices();
+        const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: lease.isCurrent,
+            agentIsolation: { requesterIdentity, read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+            async resolveExecutable() { throw new Error('The native process is a test boundary'); },
+            async resolvePath() { throw new Error('No filesystem Action is used'); },
+        });
+        let nativeOpenCount = 0;
+        const native = {
+            async openConversation(request: AgentExecutionRunOpenRequest) {
+                nativeOpenCount += 1;
+                if (request.kind === 'fork') throw new Error('No fork');
+                const customConfigs = Object.entries(request.mcpServers ?? {}).filter(([name]) => name !== 'happier');
+                expect(customConfigs).toHaveLength(1);
+                const config = customConfigs[0]?.[1];
+                expect(config).toBeDefined();
+                const client = new Client({ name: 'detached-native-agent', version: '1' });
+                try {
+                    await client.connect(new StdioClientTransport({ command: config!.command, args: [...(config!.args ?? [])], env: config!.env }));
+                    await expect(client.callTool({ name: 'ordinary', arguments: { namespace: 'main', key: 'second' } }))
+                        .resolves.toMatchObject({ content: [{ type: 'text', text: '1' }] });
+                    expect(await readFile(projectTwoCalls, 'utf8')).toBe('ordinary\n');
+                    await expect(readFile(projectOneCalls, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+                } finally { await client.close(); }
+                return {
+                    watch() { return { dispose() {} }; },
+                    async send() { return { status: 'admitted' }; },
+                    async dispose() {},
+                } satisfies AgentExecutionRunConversationRuntimeV1;
+            },
+        };
+        const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
+        const start = { intent: 'delegate' } as const;
+        const host = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
+            executionRunContextV1: native, lease, supportsResume: false,
+            services: Promise.resolve({ ...unavailable, exec }),
+            options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start },
+            createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode: 'yolo',
+                controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
+                directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
+                projectContext: { projectRef: { serverId: 'home', projectKey: 'project-two' } }, agent,
+            }),
+        });
+        vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+        try {
+            await host.provisionRuntime({ initialPrompt: 'Read the Project two MCP record.' });
+            expect(snapshotRequests).toHaveLength(1);
+            expect(snapshotRequests[0]).toMatchObject({ mcpServerCatalog: true });
+            expect(snapshotRequests[0]?.savedSecretReferences).toBeUndefined();
+            expect(nativeOpenCount).toBe(1);
+        } finally { await host.dispose(); lifetime.abort(); vi.unstubAllEnvs(); }
+    }));
+
+it('reads an indexed skill through the native detached Run relay and refuses another scope', () =>
+    withTempDir('happier-detached-skill-index-', async directory => {
+        const lifetime = new AbortController();
+        const runId = 'detached-skill-index';
+        const agentId = 'opencode';
+        const lease = { pluginId: 'happier.builtin.agent.opencode', pluginVersion: '1.0.0', agentId, localAgentId: agentId,
+            occurrenceId: runId, isCurrent: () => !lifetime.signal.aborted };
+        const requesterCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`, encryption: null };
+        const settings = accountSettingsParse({});
+        const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+            scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
+            mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
+                catalog: { v: 1, servers: [], bindings: [] } },
+            promptLibraryCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], rows: [{ revision: 1,
+                record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'core-on', skillId: 'happier:happier',
+                    target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
+        const serverHttpBaseUrl = 'https://detached-run-requester.test';
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
+            serverHttpBaseUrl, machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'installed-account', role: 'use' },
+            isCurrent: async () => true });
+        const restoreAxiosAdapter = installAxiosRequestMethodAdapter();
+        const homeReads: string[] = [];
+        const getHome = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+            const { origin, pathname } = new URL(url);
+            expect(origin).toBe(serverHttpBaseUrl);
+            expect(options?.headers?.Authorization).toBe(`Bearer ${requesterCredentials.token}`);
+            homeReads.push(pathname);
+            if (pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                const catalog = snapshot.promptLibraryCatalog;
+                if (catalog?.status !== 'ready') throw new Error('Missing prompt rows');
+                return { status: 200, data: { status: 'listed', rows: [
+                    ...catalog.rows.map(({ record, revision }) => ({ key: record.key, revision, content: { t: 'plain', v: record } })),
+                    { key: 'skill-usage', revision: 1, content: { t: 'plain', v: { key: 'skill-usage', value: { v: 1, lastUsedAt: {} } } } },
+                ] } };
+            }
+            if (pathname === '/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
+            if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            throw new Error(`Unexpected Home read: ${pathname}`);
+        });
+        const resolveAccountSettingsSnapshot = Object.assign(async () => snapshot,
+            { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
+        const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
+        expect(agent?.catalogEntry?.skills?.delivery).toBe('none');
+        const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: lease.isCurrent,
+            agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, requester: {
+                serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'install',
+            } }, read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+            async resolveExecutable() { throw new Error('Provider process is the test boundary'); },
+            async resolvePath() { throw new Error('This fixture opens no filesystem Action'); },
+        });
+        const actualFetch = globalThis.fetch;
+        const featureHttp = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) =>
+            new URL(url instanceof Request ? url.url : String(url)).pathname === '/v1/features'
+                ? Promise.resolve(Response.json({ features: {}, capabilities: {} }))
+                : actualFetch(url, init));
+        resetServerFeaturesClientForTests();
+        const skillSelection = SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['happier:happier'] } });
+        let opened = 0;
+        const reads: unknown[] = [];
+        const native = { async openConversation(request: AgentExecutionRunOpenRequest) {
+            opened++;
+            if (request.kind === 'fork') throw new Error('No fork');
+            expect(request.skills).toBeUndefined();
+            const config = request.mcpServers?.happier;
+            if (!config) throw new Error('Missing native Run MCP relay');
+            const sessionContext = SessionMcpLocalContextSchema.parse({
+                ...JSON.parse(await readFile(config.env?.[SESSION_MCP_CONTEXT_FILE_ENV] ?? '', 'utf8')),
+                bearerToken: config.env?.[SESSION_MCP_BEARER_ENV],
+            });
+            let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+            return { watch(listener) { publish = listener; return { dispose() {} }; }, async send(input) {
+                expect(input.input.text).toContain('use skills_read');
+                expect(input.input.text).not.toContain('sessionId');
+                expect(input.input.text).toContain('happier:happier');
+                publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                const selectedRead = await callSessionMcpTool({ source: 'happier', toolName: 'skills_read',
+                    args: { skillId: 'happier:happier' }, sessionContext });
+                expect(selectedRead).toMatchObject({ ok: true, result: { skillId: 'happier:happier' } });
+                reads.push(selectedRead);
+                expect(homeReads).toContain(PROMPT_LIBRARY_ROWS_ROUTE_V1);
+                const readsForAdmittedSkill = homeReads.length;
+                for (const skillInput of [{ skillId: 'unselected' },
+                    { skillId: 'happier:happier', sessionId: 'other-persons-session' }]) {
+                    reads.push(await callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
+                        args: { actionId: 'skills.read', input: skillInput }, sessionContext }));
+                }
+                expect(homeReads).toHaveLength(readsForAdmittedSkill);
+                publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                return { status: 'admitted' as const };
+            },
+                async dispose() {} } satisfies AgentExecutionRunConversationRuntimeV1;
+        } };
+        const host = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
+            executionRunContextV1: native, lease, supportsResume: false, services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
+            options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
+            createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
+                permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
+                directory, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot, agent,
+                capabilitySelection: skillSelection,
+            }),
+        });
+        vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+        try {
+            await host.provisionRuntime({ initialPrompt: 'Read the available skill.' });
+            expect(opened).toBe(1);
+            expect(reads).toEqual([
+                expect.objectContaining({ ok: true, result: expect.objectContaining({ skillId: 'happier:happier' }) }),
+                expect.objectContaining({ ok: false, errorCode: 'not_found' }),
+                expect.objectContaining({ ok: false, errorCode: 'unsupported_action', details: { cause: 'default_session_unavailable' } }),
+            ]);
+        } finally {
+            await host.dispose();
+            getHome.mockRestore();
+            restoreAxiosAdapter();
+            featureHttp.mockRestore();
+            resetServerFeaturesClientForTests();
+            lifetime.abort();
+            vi.unstubAllEnvs();
+        }
+    }));
+
+it.each([
+    ['refuses an explicitly selected skill whose admitted Artifact content is unavailable',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0],
+    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1],
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens) => {
+    const lifetime = new AbortController();
+    const runId = `detached-skill-${expectedCode ?? 'fallback'}`;
+    const agentId = 'opencode';
+    const lease = { pluginId: 'happier.builtin.agent.opencode', pluginVersion: '1.0.0', agentId, localAgentId: agentId,
+        occurrenceId: runId, isCurrent: () => !lifetime.signal.aborted };
+    const requesterCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`, encryption: null };
+    const settings = accountSettingsParse({});
+    const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
+        mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
+        promptLibraryCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], rows: [{ revision: 1,
+            record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: 'library',
+                target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
+        serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true });
+    const resolveAccountSettingsSnapshot = Object.assign(async () => snapshot,
+        { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
+    // Artifact persistence is the actual selected-skill boundary. Its rejection
+    // leaves the resolved item unavailable without substituting a Session owner.
+    let skillReadable = false;
+    const skillMd = '---\nname: library\ndescription: The chosen skill.\n---\nChosen skill body';
+    const artifact = { id: 'library', ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'library', bundleSchemaId: 'skills.skill_md_v1' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
+            { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillMd).toString('base64') },
+        ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const artifactReads = vi.spyOn(axios, 'post').mockImplementation(async () => {
+        if (!skillReadable) throw new Error('artifact boundary unavailable');
+        return { status: 200, data: { items: [{ artifactId: 'library', ok: true, artifact, recipientCensus: null }] } };
+    });
+    const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname } = new URL(url);
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        throw new Error(`Unexpected Home read: ${pathname}`);
+    });
+    const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: lease.isCurrent,
+        agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, requester: {
+            serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'install',
+        } }, read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        async resolveExecutable() { throw new Error('Provider process is the test boundary'); },
+        async resolvePath() { throw new Error('This fixture opens no filesystem Action'); },
+    });
+    const actualFetch = globalThis.fetch;
+    const featureHttp = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) =>
+        new URL(url instanceof Request ? url.url : String(url)).pathname === '/v1/features'
+            ? Promise.resolve(Response.json({ features: {}, capabilities: {} }))
+            : actualFetch(url, init));
+    resetServerFeaturesClientForTests();
+    const opens: AgentExecutionRunOpenRequest[] = [];
+    const native = { async openConversation(request: AgentExecutionRunOpenRequest) {
+        opens.push(request);
+        return {
+            watch() { return { dispose() {} }; },
+            async send() { return { status: 'admitted' as const }; },
+            async dispose() {},
+        } satisfies AgentExecutionRunConversationRuntimeV1;
+    } };
+    const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
+    const openRun = () => createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
+        executionRunContextV1: native, lease, supportsResume: true,
+        services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
+        options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
+        createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
+            permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
+            directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
+            ...(capabilitySelection ? { capabilitySelection } : {}), agent,
+        }),
+    });
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const host = openRun();
+    const reopened: ReturnType<typeof openRun>[] = [];
+    try {
+        const provision = host.provisionRuntime({ initialPrompt: 'Read the admitted library skill.' });
+        if (expectedCode) await expect(provision).rejects.toMatchObject({ code: expectedCode });
+        else await expect(provision).resolves.toMatchObject({ runtimeId: runId });
+        expect(opens).toHaveLength(expectedOpens);
+        expect(artifactReads).toHaveBeenCalledOnce();
+        if (!expectedCode) return;
+        const reopen = async (readable: boolean, resumeRuntimeId?: string) => {
+            skillReadable = readable;
+            const next = openRun();
+            reopened.push(next);
+            return await next.provisionRuntime({ initialPrompt: 'Read the admitted library skill.', ...(resumeRuntimeId ? { resumeRuntimeId } : {}) });
+        };
+        // The same choice starts once the skill can be read.
+        await expect(reopen(true)).resolves.toMatchObject({ runtimeId: runId });
+        expect(opens.map(request => request.kind)).toEqual(['create']);
+        // A later reopen refuses again before the agent opens, then works when the skill returns.
+        await expect(reopen(false, 'native-library-run')).rejects.toMatchObject({ code: expectedCode });
+        expect(opens).toHaveLength(1);
+        await reopen(true, 'native-library-run');
+        expect(opens.map(request => request.kind)).toEqual(['create', 'resume']);
+    } finally {
+        for (const next of reopened) await next.dispose();
+        await host.dispose();
+        artifactReads.mockRestore();
+        homeReads.mockRestore();
+        featureHttp.mockRestore();
+        resetServerFeaturesClientForTests();
+        lifetime.abort();
+        vi.unstubAllEnvs();
+    }
 });
 
 it('publishes admitted detached Run Action discovery without granting hands-off writes', async () => {

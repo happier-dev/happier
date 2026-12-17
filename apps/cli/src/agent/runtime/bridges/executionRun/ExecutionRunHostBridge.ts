@@ -261,6 +261,7 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
   nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
   functionTools?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['functionTools'];
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
+  projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   cwd?: string;
   runId?: string;
@@ -446,6 +447,13 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     profileId?: string | null;
     sessionId?: string | null;
     workingDirectory?: string | null;
+    signal?: AbortSignal;
+  }>) => Promise<VoicePromptPreparation>;
+  resolveProtectedVoicePromptPreparation?: (args: Readonly<{
+    sessionId: string;
+    /** The Run's recorded requester; it outlives the signed admission across host loss. */
+    requesterAccountId?: string;
+    authorization?: ExternalActionExecutionAuthorizationV1;
     signal?: AbortSignal;
   }>) => Promise<VoicePromptPreparation>;
   executionRunProfileCatalog?: ExecutionRunProfileContributionCatalog;
@@ -714,7 +722,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       parentSessionId: run.sessionId,
       ...(run.sessionId === null && controller.kind === 'backend' && controller.workflowRunId
         ? { workflowRunId: controller.workflowRunId } : {}),
-      ...(run.launch?.projectSourceRef ? { projectSourceRef: run.launch.projectSourceRef } : {}),
+      // An attached Run draws Team credentials through its parent Session, never its own Project source.
+      ...(run.sessionId === null && run.launch?.projectSourceRef ? { projectSourceRef: run.launch.projectSourceRef } : {}),
       intent: run.intent,
       runtimeState,
       activeTurnId,
@@ -759,6 +768,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           || controller.backend.getRuntimeLifetimeSignal() !== runtimeLifetimeSignal
         ) return;
         controller.supportedSessionReadActions = Object.freeze([...actionIds]);
+      },
+      retainInheritedProject: projectRef => {
+        const current = this.runs.get(runId);
+        // A chosen Project is already in the record, and so is one inherited by an earlier opening.
+        if (!current || current.launch?.projectRef || current.launch?.projectSourceRef) return;
+        this.runs.set(runId, { ...current, launch: { ...current.launch, projectRef } });
       },
       projectRunTranscriptSession: () => {
         const target: NativeAgentSessionRunTranscriptTarget = {
@@ -1442,7 +1457,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           throw new VoiceAgentError('VOICE_AGENT_UNSUPPORTED', message);
         }
       },
-      resolvePromptPreparation: async ({ profileId, sessionId, workingDirectory, signal }) => {
+      resolvePromptPreparation: async ({ voiceAgentId, profileId, sessionId, workingDirectory, signal }) => {
+        if (sessionId && opts.resolveProtectedVoicePromptPreparation) {
+          const run = this.runs.get(voiceAgentId);
+          if (run?.status !== 'running' || run.sessionId !== sessionId) {
+            throw createExecutionRunCodedError('execution_run_not_allowed', 'The Voice Run is unavailable');
+          }
+          return await opts.resolveProtectedVoicePromptPreparation({ sessionId,
+            requesterAccountId: resolveExecutionRunRequesterAccountId(run), authorization: run.executionAuthorization, signal });
+        }
         const settings = await resolveAccountSettings();
         return await resolveVoicePromptPreparation({
           settings,
@@ -1712,6 +1735,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } } : {}),
       ...(opts.runId ? { resolveProjectSetupOperation: () => this.resolveRunProjectSetupOperation(opts.runId!, opts.projectLaunchContext) } : {}),
       ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
+      ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
       ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
       cwd,
       scope,
@@ -1984,6 +2008,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       resolveAccountSettingsSnapshot,
       ...(run ? { callId: run.callId, sidechainId: run.sidechainId } : {}),
       ...(projectLaunchContext ? { projectLaunchContext: observeProjectPlacement(projectLaunchContext) } : {}),
+      ...(resumeOptions.projectContext ? { projectContext: resumeOptions.projectContext } : {}),
       ...(opts.runId ? { runId: opts.runId } : {}),
       ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
       backendId: opts.backendId,

@@ -35,14 +35,14 @@ import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunRe
 import { projectExecutionRunPublicState } from './publicState';
 import { resumeBackendControllerForResumableRun } from './resumeBackendController';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
-import { removeTempDir } from '@/testkit/fs/tempDir';
+import { removeTempDir, withTempDir } from '@/testkit/fs/tempDir';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { ScmDiffSummaryProfile } from './kinds/scmDiffSummary/ScmDiffSummaryProfile';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { reloadConfiguration } from '@/configuration';
-import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { finishExecutionRun } from './finishExecutionRun';
 import axios from 'axios';
 import { artifactReadResponse, artifactKindListResponse } from '@/testkit/http/artifactHome';
@@ -1030,6 +1030,50 @@ describe('startExecutionRun', () => {
       expect(projectExecutionRunPublicState(terminal.state)).not.toHaveProperty('workflowScope');
     } finally { await voiceAgentManager.dispose(); }
   });
+
+  it('reopens two detached Runs at the same Machine directory with their own admitted Projects', () => withTempDir('happier-run-project-restore-', async home => {
+    vi.stubEnv('HAPPIER_HOME_DIR', home);
+    reloadConfiguration();
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('unused'); } });
+    const cwd = join(home, 'shared-checkout');
+    const sourceRef = { serverId: 'home', sourceId: 'same-saved-source' };
+    const requester = { serverId: sourceRef.serverId, accountId: 'requester', machineId: 'same-machine', installationId: 'installation' };
+    const projectContexts = ['project-one', 'project-two'].map(projectKey => ({
+      projectRef: { serverId: sourceRef.serverId, projectKey },
+      sourceRef,
+    }));
+    try {
+      const runIds: string[] = [];
+      for (const projectContext of projectContexts) {
+        const started = await startExecutionRun({
+          params: { sessionId: null, cwd, projectContext, intent: 'agent',
+            requesterWorkAttributionV1: requester,
+            backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Continue.',
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+          parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+          createRuntime: () => createProvisioningRuntime(), getNowMs: () => 1, budgetRegistry: null,
+          runs, controllers, enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {},
+          finishRun: async () => {}, executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+        });
+        await retainExecutionRunState(runs.get(started.runId)!);
+        runIds.push(started.runId);
+      }
+      runs.clear();
+      const restored = await Promise.all(runIds.map(async id => {
+        const record = await readRetainedExecutionRunRecord(id);
+        expect(record?.requesterWorkAttributionV1).toEqual(requester);
+        return resolveExecutionRunResumeBackendOptions({ run: record?.state ?? null });
+      }));
+      expect(restored).toMatchObject(projectContexts.map(projectContext => ({ projectContext, start: { cwd } })));
+    } finally {
+      await voiceAgentManager.dispose();
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
+  }));
+
   it.each(['unavailable', 'ready'] as const)('refuses a role start without an admitted snapshot before creating a run (Account %s)', async accountAuthority => {
     const previous = getActiveAccountSettingsSnapshot();
     clearActiveAccountSettingsSnapshot();

@@ -36,14 +36,20 @@ function readCatalogApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null
   return { policy: settings?.tools, tools: settings?.toolsSnapshot?.tools ?? [], serverTitle: server?.title ?? bound.serverTitle };
 }
 
-/** Connection material stays in the catalog owner. The runner needs only approval inputs. */
+/** Connection material stays in the catalog owner. The runner needs only approval inputs;
+ * a known call needs only its own tool. */
 export function projectMcpToolApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null,
-  identities: Readonly<Record<string, McpServerIdentity>>): McpToolApprovalSettings {
+  identities: Readonly<Record<string, McpServerIdentity>>, toolName?: string): McpToolApprovalSettings {
   const entries = new Map<string, z.infer<typeof approvalSettings>>();
   for (const [wireName, bound] of Object.entries(identities)) {
     const settings = readCatalogApprovalSettings(snapshot, bound);
-    if (settings) entries.set(wireName, { policy: settings.policy,
-      tools: settings.tools.map(({ name, title, annotations }) => ({ name, title, annotations })) });
+    if (!settings) continue;
+    const isProjected = (name: string) => toolName === undefined || name === toolName;
+    entries.set(wireName, {
+      policy: settings.policy && { ...settings.policy,
+        overrides: Object.fromEntries(Object.entries(settings.policy.overrides).filter(([name]) => isProjected(name))) },
+      tools: settings.tools.filter(({ name }) => isProjected(name)).map(({ name, title, annotations }) => ({ name, title, annotations })),
+    });
   }
   return Object.fromEntries(entries);
 }

@@ -170,6 +170,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     sidechainId?: string;
     scope: ExecutionRunRetainedInteractionScope;
     projectLaunchContext?: CreateCliExecutionRunBackendParams['projectLaunchContext'];
+    projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
@@ -587,6 +588,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             };
             const runtimeOpts = {
                 ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
+                ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
                 ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
                 ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
                 cwd: opts.cwd,
@@ -765,6 +767,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     projectLaunchContext?: CreateCliExecutionRunBackendParams['projectLaunchContext'];
+    projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
     cwd: string;
@@ -852,6 +855,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),
             ...(opts.readApprovalProfileSelection ? { readApprovalProfileSelection: opts.readApprovalProfileSelection } : {}),
             ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
+            ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
             ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
             ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
             cwd: opts.cwd,

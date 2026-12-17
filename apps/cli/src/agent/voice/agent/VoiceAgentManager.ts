@@ -947,6 +947,7 @@ export class VoiceAgentManager {
     try {
       ensureCurrentStart();
       const systemAppendBlocksContext = {
+        voiceAgentId,
         profileId: params.profileId ?? null,
         sessionId: params.contextSessionId ?? null,
       };

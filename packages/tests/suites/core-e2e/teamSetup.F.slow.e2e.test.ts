@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
+import { bindExternalActionExecutionAuthorizationHttpPathV1,
+  ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -20,8 +22,9 @@ import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/m
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
+import { mergeMcpServers, parseMcpConfigs } from '../../src/fixtures/fake-claude-code-cli.helpers.cjs';
 import { connectStdioMcp } from '../../src/testkit/externalMcp';
-import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, readFakeClaudeLogEvents, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
 import { waitFor } from '../../src/testkit/timing';
 import { readRetainedExecutionRunRecord } from '../../../../apps/cli/src/daemon/executionRunRegistry';
 import { reloadConfiguration } from '../../../../apps/cli/src/configuration';
@@ -318,6 +321,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     expect(await readCaptured(await start(null))).toMatchObject({ approvalProfileId: null, approvalProfileTeamOrGroupDerived: false });
   }, 0);
   describe('Core F3: a signed detached Run on a shared Machine', () => {
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1('execution.run.start');
     type FixtureAccount = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
     type FixtureMachine = Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
     let detachedFixture: TeamSetupFFixture;
@@ -327,6 +331,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     let outsider: FixtureAccount;
     let machine: FixtureMachine;
     const disposeMcpEndpoints: Array<() => Promise<void>> = [];
+    let releaseProjectTurn: string;
 
     const context = () => ({ executionRunTargetMachineId: machine.target.machineId, externalActionTarget: {
       kind: 'machine' as const, machineId: machine.target.machineId,
@@ -335,16 +340,19 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     const launch = () => ({ sessionId: null, intent: 'agent',
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', cwd: machine.workspaceDir });
-    const observe = (runId: string, localInputId: string) => requester.executeAsPerson('execution.run.get', {
+    const observe = (runId: string, localInputId: string) => custodian.executeAsPerson('execution.run.get', {
       sessionId: null, runId, waitForInputId: localInputId,
     }, context());
-    const stop = (runId: string) => requester.executeAsPerson('execution.run.stop', { sessionId: null, runId }, context());
+    const stop = (runId: string) => custodian.executeAsPerson('execution.run.stop', { sessionId: null, runId }, context());
 
     beforeAll(async () => {
       const testDir = await mkdtemp(join(tmpdir(), 'detached-project-mcp-'));
       detachedFixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', observeActionRequests: true,
-        personActionSurface: 'coreAction' });
-      native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true });
+        captureResponseBody: request => request.path === mintPath, personActionSurface: 'coreAction' });
+      releaseProjectTurn = join(testDir, 'release-project-turn');
+      native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true,
+        scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseProjectTurn });
+      await appendFile(native.logPath, '');
       const [machineOwner, signedRequester, unrelatedAccount] = await Promise.all([
         detachedFixture.createAccount('mcp-machine-custodian'), detachedFixture.createAccount('mcp-project-requester'), detachedFixture.createAccount('mcp-outsider'),
       ]);
@@ -366,12 +374,12 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       expect(await custodian.executeAsPerson('machines.access.grant.set', {
         ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view',
       })).toMatchObject({ ok: true, result: { kind: 'saved' } });
-      const readGrant = () => requester.execute('machines.access.grants.list', machine.target);
+      const readGrant = () => requester.execute('machines.access.grants.list', { ...machine.target, includeAccessClass: true });
       const access = await readGrant();
       if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
         await custodian.executeAsPerson('machines.access.prepareKeys', machine.target);
       }
-      expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
+      expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready', effectiveAccessClass: 'full' } } });
     }, 0);
 
     afterAll(async () => {
@@ -381,16 +389,39 @@ describe('Team setup F: every launcher captures Session defaults', () => {
 
     async function runNativeControl(account: FixtureAccount) {
       const controlInput = randomUUID();
-      const control = await account.executeAsPerson('execution.run.start', { ...launch(),
+      const previousRequestId = detachedFixture.requestProxy?.entries().at(-1)?.id ?? 0;
+      const control = await account.executeAsPerson('execution.run.start', { ...launch(), connectedServices: 'native',
+        capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         instructions: 'Reply ready.', localInputId: controlInput }, context());
-      if (!control.ok) throw new Error(`Ordinary detached Run refused: ${control.errorCode}`);
+      if (!control.ok) {
+        throw new Error(`Ordinary detached Run refused: ${control.errorCode} (${control.failureCause?.phase ?? 'phase unavailable'})`);
+      }
+      if (account !== custodian) {
+        const mint = detachedFixture.requestProxy?.entries().find(request => request.id > previousRequestId && request.path === mintPath);
+        const signed = mint?.responseBody?.text && ExternalActionExecutionAuthorizationV1Schema.safeParse(JSON.parse(mint.responseBody.text));
+        const binding = signed && signed.success ? signed.data.binding : null;
+        expect(binding && { accountId: binding.accountId, custodianAccountId: binding.custodianAccountId }).toEqual({
+          accountId: readAccountIdFromToken(account.credentials.token), custodianAccountId: readAccountIdFromToken(custodian.credentials.token),
+        });
+      }
       const controlId = ExecutionRunStartResponseSchema.parse(control.result).runId;
       try {
-        expect(await account.executeAsPerson('execution.run.get', {
+        const observed = await account.executeAsPerson('execution.run.get', {
           sessionId: null, runId: controlId, waitForInputId: controlInput,
-        }, context())).toMatchObject({ ok: true, result: { run: { inputTurns: {
-          last: { state: 'completed', inputIds: [controlInput], result: { kind: 'text', value: expect.stringContaining('FAKE_CLAUDE_OK_') } },
-        } } } });
+        }, context());
+        if (!observed.ok) throw new Error(`Detached Run read refused: ${observed.errorCode}`);
+        const { run } = ExecutionRunGetResponseSchema.parse(observed.result);
+        const turn = run.inputTurns?.last;
+        if (turn?.state === 'failed') {
+          const error = turn.error ?? run.error;
+          throw new Error(`Detached native input failed: ${error?.code ?? 'unknown'} (${error?.failureCause?.phase ?? 'phase unavailable'})`);
+        }
+        expect(turn).toMatchObject({ state: 'completed', inputIds: [controlInput],
+          result: { kind: 'text', value: expect.stringContaining('FAKE_CLAUDE_OK_') } });
+        if (account !== custodian) {
+          expect(await custodian.executeAsPerson('execution.run.get', { sessionId: null, runId: controlId }, context()))
+            .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+        }
       } finally { await account.executeAsPerson('execution.run.stop', { sessionId: null, runId: controlId }, context()); }
     }
 
@@ -398,7 +429,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       await runNativeControl(custodian);
     }, 0);
 
-    it.fails('retains the unrelated Machine’s signed requester through detached native delivery (Core F3, U3 and U4)', async () => {
+    it('retains the unrelated Machine’s signed requester through detached native delivery (Core F3, U3 and U4)', async () => {
       expect(await outsider.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
         .toMatchObject({ ok: false });
       await runNativeControl(requester);
@@ -452,12 +483,14 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       }
     }, 0);
 
-    it.fails('selects only the admitted Project MCP at a shared working directory (Core F3, U3 and U4, PC-SPINE U1)', async () => {
-      const projects = await configureProjectMcp(requester, ['release', 'support']);
+    it('selects only the admitted Project MCP at a shared working directory (Core F3, U3 and U4, PC-SPINE U1)', async () => {
+      // Creating encrypted Project rows needs the Account key. The separate
+      // signed-start check exercises a requester on another Account's Machine.
+      const projects = await configureProjectMcp(custodian, ['release', 'support']);
       const skillName = 'records-verification';
       const skillBody = 'Use the record ID to verify the result independently.';
       const skillText = `---\nname: ${skillName}\ndescription: Verify a Project record\n---\n${skillBody}\n`;
-      const saved = await requester.executeAsPerson('skills.create', { name: skillName, files: [
+      const saved = await custodian.executeAsPerson('skills.create', { name: skillName, files: [
         { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillText).toString('base64') },
       ] });
       if (!saved.ok) throw new Error(`Selected skill creation refused: ${saved.errorCode}`);
@@ -465,11 +498,15 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       const capabilitySelection = {
         skills: { v: 1, forceIncludeSkillIds: [skillId], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
       };
+      const workspaceDir = await realpath(machine.workspaceDir);
       const seenNative = new Set((await readFakeClaudeLogEvents(native.logPath)).map(event => event.invocationId));
       async function expectProjectToolOnNativeOpen(name: string, toolName: string) {
         const invocation = await waitForFakeClaudeInvocation(native.logPath, row => row.mode === 'sdk'
-          && row.cwd === machine.workspaceDir && !seenNative.has(row.invocationId));
+          && row.cwd === workspaceDir && !seenNative.has(row.invocationId));
         seenNative.add(invocation.invocationId);
+        await waitFor(async () => (await readFakeClaudeLogEvents(native.logPath)).some(event =>
+          event.type === 'runtime_continuity_provider_effect_entered' && event.invocationId === invocation.invocationId),
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'native Project turn ready to use the admitted MCP server' });
         const pluginRoots = invocation.argv.flatMap((arg, index) => arg === '--plugin-dir'
           ? [invocation.argv[index + 1]].filter((root): root is string => typeof root === 'string') : []);
         const deliveredSkills = await Promise.all(pluginRoots.map(root => readFile(join(root, 'skills', skillName, 'SKILL.md'), 'utf8')
@@ -478,7 +515,9 @@ describe('Team setup F: every launcher captures Session defaults', () => {
             return undefined;
           })));
         expect(deliveredSkills.filter(content => content?.includes(skillBody))).toHaveLength(1);
-        const advertised = invocation.mergedMcpServers ?? {};
+        // Claude receives an owner-only file during the live process. Inspect its keys
+        // and use the exact relay in memory without logging the configuration.
+        const advertised = mergeMcpServers(parseMcpConfigs(invocation.argv, true));
         expect(Object.keys(advertised).filter(key => projects.some(project => project.name === key))).toEqual([name]);
         const config = advertised[name];
         if (!isRecord(config) || typeof config.command !== 'string' || !Array.isArray(config.args) || !isRecord(config.env)) {
@@ -493,21 +532,27 @@ describe('Team setup F: every launcher captures Session defaults', () => {
           });
         } finally { await relay.client.close(); }
       }
+      async function completeProjectTurn(runId: string, localInputId: string, name: string, toolName: string) {
+        try { await expectProjectToolOnNativeOpen(name, toolName); }
+        finally { await writeFile(releaseProjectTurn, 'ready'); }
+        expect(await observe(runId, localInputId)).toMatchObject({ ok: true, result: { run: { runId, inputTurns: {
+          last: { state: 'completed', inputIds: [localInputId] },
+        } } } });
+        await unlink(releaseProjectTurn);
+      }
       for (const { name, toolName, projectKey } of projects) {
         const projectContext = { projectRef: { serverId: detachedFixture.serverId, projectKey } };
         const localInputId = randomUUID();
-        const input = { ...launch(), projectContext, capabilitySelection, localInputId, instructions: 'Read the Project records.' };
+        const input = { ...launch(), projectContext, capabilitySelection, localInputId, connectedServices: 'native',
+          instructions: `DAEMON_RUNTIME_CONTINUITY_HOLD_${localInputId}` };
         expect(await outsider.executeAsPerson('execution.run.start', input, context())).toMatchObject({ ok: false });
-        const result = await requester.executeAsPerson('execution.run.start', input, context());
-        if (!result.ok) throw new Error(`Project Run refused: ${result.errorCode}`);
+        const result = await custodian.executeAsPerson('execution.run.start', input, context());
+        if (!result.ok) throw new Error(`Project Run refused: ${result.errorCode} (${result.failureCause?.phase ?? 'phase unavailable'})`);
         const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
         try {
-          expect(await observe(runId, localInputId)).toMatchObject({ ok: true, result: { run: { inputTurns: {
-            last: { state: 'completed', inputIds: [localInputId] },
-          } } } });
-          await expectProjectToolOnNativeOpen(name, toolName);
+          await completeProjectTurn(runId, localInputId, name, toolName);
           const warmInput = randomUUID();
-          await requester.withPersonActionClient(async execute => {
+          await custodian.withPersonActionClient(async execute => {
             detachedFixture.takeRequestObservations();
             expect(await execute('execution.run.send', { sessionId: null, runId,
               message: 'Read the retained Project again.', delivery: 'prompt', localInputId: warmInput }, context())).toMatchObject({ ok: true });
@@ -517,17 +562,14 @@ describe('Team setup F: every launcher captures Session defaults', () => {
               || path.startsWith(`${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}/`))).toEqual([]);
           });
           const warmInvocations = (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'invocation'
-            && event.mode === 'sdk' && event.cwd === machine.workspaceDir && !seenNative.has(event.invocationId));
+            && event.mode === 'sdk' && event.cwd === workspaceDir && !seenNative.has(event.invocationId));
           expect(warmInvocations).toEqual([]);
 
           expect(await stop(runId)).toMatchObject({ ok: true });
           const reopenedInput = randomUUID();
-          expect(await requester.executeAsPerson('execution.run.send', { sessionId: null, runId, resume: true,
-            message: 'Read the Project records after reopening.', delivery: 'prompt', localInputId: reopenedInput }, context())).toMatchObject({ ok: true });
-          expect(await observe(runId, reopenedInput)).toMatchObject({ ok: true, result: { run: { runId, inputTurns: {
-            last: { state: 'completed', inputIds: [reopenedInput] },
-          } } } });
-          await expectProjectToolOnNativeOpen(name, toolName);
+          expect(await custodian.executeAsPerson('execution.run.send', { sessionId: null, runId, resume: true,
+            message: `DAEMON_RUNTIME_CONTINUITY_HOLD_${reopenedInput}`, delivery: 'prompt', localInputId: reopenedInput }, context())).toMatchObject({ ok: true });
+          await completeProjectTurn(runId, reopenedInput, name, toolName);
         } finally { await stop(runId); }
       }
     }, 0);

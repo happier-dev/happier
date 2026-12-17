@@ -15,7 +15,9 @@ import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentR
 export type McpExecutionSource =
   | Readonly<{ kind: 'local_user' }>
   | Readonly<{ kind: 'requester'; identity: HostRequesterExecutionIdentity; credentials?: StoredCredentials;
-      hostHomeServerIdentityId?: string }>;
+      hostHomeServerIdentityId?: string;
+      /** Captured only by the admitted Session bootstrap; never serialized. */
+      admittedSessionCustodianAccountId?: string }>;
 
 /** Local-file diagnostic only: names which check refused. Never sent on the wire. */
 export type McpExecutionRefusalBranch = 'session_home_unobserved' | 'session_home_changed' | 'account_home_unobserved';
@@ -53,6 +55,15 @@ export async function qualifyMcpExecutionSourceForHost(source: McpExecutionSourc
   if (!row || row.id !== requester.machineId || row.installationId !== requester.installationId
     || row.revokedAt != null || row.replacedByMachineId != null || row.access?.accessState !== 'ready') {
     return refuseMcpExecutionSource('requester_authority_unavailable');
+  }
+  if (source.admittedSessionCustodianAccountId !== undefined) {
+    if (row.access.custodian.accountId !== source.admittedSessionCustodianAccountId) {
+      return refuseMcpExecutionSource('requester_authority_unavailable');
+    }
+    // `readExecutionSource` selected this exact identity at admission. The
+    // private credential scope intentionally omits the Session birth facets,
+    // so re-selecting here would invent a second authority decision.
+    return source;
   }
   const identity = selectHostRequesterExecutionIdentity({ sessionRequester: requester,
     sessionRequesterHomeServerIdentityId: scope.requesterSession?.homeServerIdentityId,

@@ -12,6 +12,9 @@ import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationP
 import { ProviderConnectionIdSchema, type AccountEncryptionCurrentnessResponse, type ProviderRuntimeBindingBasisV1, type SessionExecutionRunBrokerAuthorityRequestV1, type SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import tweetnacl from 'tweetnacl';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { reloadConfiguration } from '@/configuration';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -27,6 +30,7 @@ import { createCurrentRunnerManagedProviderRunServices } from '@/agent/runtime/s
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import type { TrackedSession } from '@/daemon/types';
 import type { AgentRuntimeDaemonServiceRoutes, startDaemonControlServer } from '@/daemon/controlServer';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
@@ -67,12 +71,13 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
   boundary.control = input;
   return { port: 43127, stop: async () => {} };
 } }));
-vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
-  ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
-  fetchSessionById: async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({
+vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => {
+  const fetchSessionById = vi.fn(async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({
     id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine' }), dataEncryptionKey: null, share: null,
-  }),
-}));
+  }));
+  return { ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
+    fetchSessionById, fetchSessionByIdCompat: fetchSessionById };
+});
 vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
   fetchAccountEncryptionCurrentness: async (): Promise<AccountEncryptionCurrentnessResponse> => ({
@@ -158,13 +163,14 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   let machineAdmissionCurrent = true;
   let restoreHome: (() => void) | null = null;
   let requesterChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | null = null;
+  let skillStore: ReturnType<typeof createSkillStore> | null = null;
   const sourceDiagnostics: { stage: string; error: string | null } = { stage: 'not_opened', error: null };
   let releaseAuthorization: (() => void | Promise<void>) | null = null;
   const cleanup = async () => {
     boundary.refusedRegistryPath = '';
     boundary.registryReadFailures = 0;
     boundary.refusedCapabilityRoot = '';
-    try { await requester?.dispose(); await requesterChannel?.close(); await daemon?.stopControlServer(); await releaseAuthorization?.(); await fixture.cleanup(); }
+    try { await requester?.dispose(); await requesterChannel?.close(); await daemon?.stopControlServer(); await skillStore?.retire(); await releaseAuthorization?.(); await fixture.cleanup(); }
     finally {
       restoreHome?.();
       resetActiveAccountSettingsSnapshotForTests(); env.restore(); reloadConfiguration(); boundary.control = null; boundary.resolveRunAuthority = null;
@@ -195,17 +201,26 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     const retainedAgent = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.sessionRunnerFactoryBinding;
     if (!retainedAgent) throw new Error('Expected genuine retained Agent');
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, sessionRunnerPid: process.pid, startedBy: 'daemon', happySessionId: 'parent-session',
+      runnerProcessIdentity: { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64) },
+      runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+      // The attached-Run dispatcher is served by the Session host. Its process
+      // boundary is outside this fixture; the real dispatcher below consumes
+      // the same hosted-session marker that the host registrar publishes.
+      hostedSession: { end: async () => true, observed: new Promise<void>(() => {}) },
       spawnOptions: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: fixture.agentId } },
       runnerAgentInvocationContext: { cwd: fixture.happyHomeDir, environment: {}, providerBindingActive: false },
       runnerAgentBootstrapIdentity: { agentId: fixture.agentId, backendId: fixture.agentId } };
     const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
     const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
+    const daemonSkillStore = createSkillStore({ happyHomeDir: fixture.happyHomeDir });
+    skillStore = daemonSkillStore;
     preparationPhase = 'daemon control composition';
     daemon = await startDaemonSessionControlRuntime({ machineId: fixture.machineId, serverId: 'home', serverBaseUrl: 'https://home.test',
       // The daemon answers admitted facts only for its own Home and Machine.
-      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: fixture.machineId }),
       ...input.browserStartup,
+      resolveCurrentMachineExecutionOriginContext: input.browserStartup?.resolveCurrentMachineExecutionOriginContext
+        ?? (async () => ({ machineId: fixture.machineId, serverIdentityId: 'home' })),
       externalActionAccountId: 'account', credentials, api: {} as never,
       projectProviderModels: models.projectModels,
       projectProviderModelsForAccount: models.projectModelsForAccount,
@@ -218,6 +233,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         releaseRequesterSessionRuntimeContext: undefined,
       }),
       connectedServiceRuntimeRegistry,
+      skillStore: daemonSkillStore,
       openAccountConnectionManagedConsumerSource: async (context, admittedRequester) => {
         sourceDiagnostics.stage = 'opening_source';
         try {
@@ -278,9 +294,18 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           mode: requesterMode, version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
           ...(requesterMode === 'e2ee' ? { accountScopedWriteV2At: 1 } : {}),
         } };
+        // The requester's Home publishes this Machine with the installed Account as custodian.
+        if (path === `/v1/machines/${fixture.machineId}`) return { status: 200, data: { machine: MachinePublishedRowV1Schema.parse({
+          id: fixture.machineId, installationId: 'installation', metadata: null, metadataVersion: 0,
+          daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
+          access: { custodian: { accountId: 'account', displayName: 'Fixture custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        }) } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
         if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
           status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
+        } };
+        if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
+          status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
         } };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
         if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
@@ -299,9 +324,17 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { token: 'requester-upstream-fixture' } } },
         } };
         if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
-        return { status: 200, data: { content: { t: 'plain', v: { ...fixture.snapshot.settings, ...input.requesterSettings } }, version: 1 } };
+        return { status: 200, data: { content: { t: 'plain',
+          v: { ...fixture.snapshot.settings, ...input.requesterSettings } }, version: 1 } };
       });
-      restoreHome = () => { home.mockRestore(); restoreAxiosRequest(); };
+      const projectRows = vi.spyOn(axios, 'post').mockImplementation(async (url: string, _body, config) => {
+        if (new URL(url).origin !== 'https://home.test') throw new Error('Unexpected requester Home');
+        if (config?.headers?.Authorization !== `Bearer ${issuedToken}`) throw new Error('Wrong requester credential');
+        if (new URL(url).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200,
+          data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+        throw new Error(`Unexpected requester Home POST: ${new URL(url).pathname}`);
+      });
+      restoreHome = () => { home.mockRestore(); projectRows.mockRestore(); restoreAxiosRequest(); };
       requesterChannel = await createRequesterCurrentnessSocketHarness();
       const admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: requesterCredentials },
         existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',

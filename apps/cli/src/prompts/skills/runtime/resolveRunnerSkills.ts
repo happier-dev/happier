@@ -17,10 +17,11 @@ import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from '@happier-dev/protoc
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
 import { readAccountPluginSkills } from '../library/readAccountPluginSkills';
 import { ensureSkillSessionDirHttp } from '@/daemon/controlClient';
-import { SkillOwnerKeySchema, type EnsureSkillSessionDirResult } from '../store/skillStore';
+import { SkillOwnerKeySchema, skillOwnerKind, type EnsureSkillSessionDirResult } from '../store/skillStore';
 import { SkillSessionStartupIdentitySchema } from '../store/controlRoutes';
 import { createRealpathNormalizer, realpathReachRules } from '@/mcp/servers/createRealpathNormalizer';
-import { resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { readCliProjectPromptStackContext, resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { migrateProjectPromptStackSkillRules } from '@/workspaces/projectAccountRows';
 import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -33,6 +34,8 @@ import { prepareSessionStackSkillMigration } from '@/agent/runtime/startupMetada
 import { resolveSessionStackSkillSelectionForMigration } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
 import type { RunnerSkillsUnavailableReason } from './skillNoticeDetail';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 export type ResolveRunnerSkillsInput = Readonly<{
   ownerKey: string; agentId: string; machineId: string; directory: string;
@@ -46,16 +49,27 @@ export type ResolveRunnerSkillsInput = Readonly<{
   lifecycle?: 'start' | 'reapply';
   isCurrent?: () => boolean | Promise<boolean>;
   operationContext?: SavedSecretOperationContextV1;
+  /** Already-admitted Run selection; detached Runs never fabricate Session metadata. */
+  capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
+  /** Exact admitted Project association; source-only context is not a Project key. */
+  projectContext?: ProjectSessionDefaultsContextSelectionV1;
 }>;
 export type RunnerSkillsResult = Readonly<{
   reach?: Readonly<{ context: ReachContextV1; rules: readonly SkillRuleV1[];
     featureEnabled?: Readonly<Partial<Record<FeatureId, boolean>>>;
-    catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }> }>;
+    catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }>;
+    /** The Project this preparation took from the Session; absent when the caller named one. */
+    inheritedProject?: QualifiedProjectKeyV1 }>;
   delivery?: AgentSessionSkillDelivery; plan: SessionSkillPlanV1;
   indexItems: readonly SkillLibraryItemV1[]; unavailable?: true;
   unavailableReason?: RunnerSkillsUnavailableReason;
   failureDetails?: readonly Readonly<{ skillId: string; detail: string }>[];
 }>;
+export function readRunnerDeliveredSkillItems(runnerSkills: RunnerSkillsResult | null | undefined) {
+  if (!runnerSkills || runnerSkills.unavailable) return null;
+  return runnerSkills.plan.items.filter(item => item.state === 'delivered')
+    .map(({ skillId, name, digest }) => ({ skillId, name, digest }));
+}
 export type RunnerSkillsTransports = Readonly<{
   artifacts?: SkillArtifactStore;
   ensureSessionDir?: (input: Readonly<{
@@ -87,11 +101,21 @@ export async function resolveRunnerSkills(input: ResolveRunnerSkillsInput, trans
 
 async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
   const credentials = input.credentials;
-  if (!credentials) return { plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] }, indexItems: [] };
   const agentSkills = resolveAgentSkillsCapability(input.agentId, input.contributes);
   const kind = resolveSkillPlanKindV1({ agentSkills, agentHasActionChannel: input.agentHasActionChannel });
   const emptyPlan: SessionSkillPlanV1 = { plan: kind, items: [], nativeDisables: [], diagnostics: [] };
   if (kind === 'none') return { plan: emptyPlan, indexItems: [] };
+  const detached = skillOwnerKind(input.ownerKey) === 'detached_run';
+  const admittedProject = input.projectContext?.projectRef;
+  if (!credentials) {
+    const selected = input.capabilitySelection?.skills;
+    if (detached && !admittedProject && !selected?.forceIncludeSkillIds.length
+      && !selected?.forceExcludeSkillIds.length && !selected?.excludeNativeSkillNames.length) {
+      // A sealed Run with no private skill demand can still open the native Agent.
+      return { plan: emptyPlan, indexItems: [] };
+    }
+    return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: 'requester_account_context_unavailable' };
+  }
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
   const checkAccount = createRunnerSkillsCurrentnessCheck(input);
   let selectedCatalog: NonNullable<NonNullable<RunnerSkillsResult['reach']>['catalog']> | undefined;
@@ -115,11 +139,33 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     const scopeKey = snapshot?.scopeKey;
     // Project legacy context is a current producer of rules, including for a first Session with no Project rule yet.
     // Keep identity, shared/personal context and the migration receipt on that single preparation path.
-    const project = await traceSkillPreparationPhase('project_context', () => resolveSessionProjectPromptStack({ credentials, metadata: input.sessionMetadata,
-      machineId: input.machineId, directory: input.directory, operationContext: input.operationContext }));
+    const project = await traceSkillPreparationPhase('project_context', async () => {
+      if (detached || admittedProject) {
+        if (!admittedProject) {
+          // A detached Run has no Session association to resolve. Absent an
+          // admitted Project, its selected skills use requester-global scope.
+          return { entries: [], projectKey: null, skillMigration: { status: 'ready' as const } };
+        }
+        // An admitted Run Project is already exact custody. Do not resolve a
+        // second association from cwd: distinct admitted Projects can share it.
+        const named = await readCliProjectPromptStackContext({ credentials, projectRef: admittedProject,
+          ...(input.operationContext ? { operationContext: input.operationContext } : {}) });
+        const skillMigration = await migrateProjectPromptStackSkillRules({ credentials, serverId: admittedProject.serverId,
+          serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+          projectKey: admittedProject.projectKey, entries: named.entries,
+          ...(input.operationContext ? { operationContext: input.operationContext } : {}) });
+        return { entries: named.entries, projectKey: admittedProject.projectKey, skillMigration };
+      }
+      return resolveSessionProjectPromptStack({ credentials,
+        metadata: input.sessionMetadata,
+        machineId: input.machineId, directory: input.directory, operationContext: input.operationContext,
+      });
+    });
     await current();
     if (project.skillMigration.status !== 'ready') return { plan: emptyPlan, indexItems: [], unavailable: true,
       unavailableReason: 'project_skill_migration_unavailable' };
+    const inheritedProject = project.projectKey !== null && 'workspaceRef' in project && project.workspaceRef
+      ? { serverId: project.workspaceRef.serverId, projectKey: project.projectKey } : undefined;
     if (project.projectKey !== null) snapshot = input.operationContext
       ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     // A Session's own Account wakes can start hydration before skills admission.
@@ -145,7 +191,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     ]);
     await current();
     if (retained.status !== 'ready') return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
-    let selection = readSessionCapabilitySelectionFromMetadataV1(input.sessionMetadata);
+    let selection = input.capabilitySelection ?? readSessionCapabilitySelectionFromMetadataV1(input.sessionMetadata);
     if (retained.migration) {
       const migrated = resolveSessionStackSkillSelectionForMigration(input.sessionMetadata, retained.migration);
       if (migrated.status === 'unavailable') return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
@@ -181,7 +227,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       }),
     ]);
     await current();
-    reach = { context, rules, featureEnabled, catalog: selectedCatalog };
+    reach = { context, rules, featureEnabled, catalog: selectedCatalog, ...(inheritedProject ? { inheritedProject } : {}) };
     unavailableReason = 'skill_plan_unavailable';
     const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
       purpose: input.lifecycle ?? 'start', agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
@@ -199,6 +245,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     const nativeDisables = plan.nativeDisables.filter(item => item.state === 'applied').map(({ name, path }) => ({ name, path }));
     try {
       const result = await traceSkillPreparationPhase('materialization', () => (transports.ensureSessionDir ?? (content => {
+        if (skillOwnerKind(content.ownerKey) === 'detached_run') return ensureSkillSessionDirHttp(content);
         const isRun = SkillOwnerKeySchema.parse(content.ownerKey).includes('/');
         const metadata = input.sessionMetadata;
         const identity = SkillSessionStartupIdentitySchema.safeParse({

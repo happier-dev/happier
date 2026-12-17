@@ -54,6 +54,10 @@ export type NativeAgentSessionRunToolBindingRequest = Readonly<{
     /** Account of the person whose admitted start created this Run; absent when the Run has no recorded requester. */
     requesterAccountId?: string;
     unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
+    /** Exact selection admitted for this child Run, never inferred from the parent Session. */
+    capabilitySelection?: NonNullable<ExecutionRunBackendStartContext>['capabilitySelection'];
+    /** Exact admitted Project association; resource preparation must not infer it from cwd. */
+    projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
     runId: string;
     /** The child Run's Agent, independently of the parent's Agent. */
     agentId: string;
@@ -86,6 +90,8 @@ export type NativeAgentSessionRunToolBinding = Readonly<{
     observeSkillUse?: (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => Promise<void>;
     /** Prepared metadata-only fallback for this Run's actual Agent. */
     skillIndex?: string;
+    /** The Project this Run took from its Session because none was chosen for it. */
+    inheritedProject?: import('@happier-dev/protocol/workspaces/workspaceRefV1').QualifiedProjectKeyV1;
     /** Exact Session read Actions advertised by this occurrence's tool profile. */
     supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[];
     /** Releases only this Run's binding; the parent Session bridge is untouched. */
@@ -119,6 +125,8 @@ export type ExecutionRunHostRunScopeBinding = Readonly<{
         actionIds: readonly SessionRunPromptReadActionIdV1[],
         runtimeLifetimeSignal: AbortSignal,
     ) => void;
+    /** Keeps the inherited Project in the launch record, so a reopen never derives it again. */
+    retainInheritedProject: (project: NonNullable<NativeAgentSessionRunToolBinding['inheritedProject']>) => void;
     /**
      * The Run-sidechain-scoped transcript target. Custody is re-resolved on every
      * write, so a superseded or missing controller refuses there instead of
@@ -238,6 +246,8 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     /** Host-private detached Workflow controller; never part of the Agent SDK. */
     workflowActionContext?: import('@/plugins/runtime/invocation/services/types').WorkflowAgentActionContext;
     projectLaunchContext?: ExecutionRunProjectLaunchContext;
+    /** Admitted Project selection; detached Runs never derive it from a working directory. */
+    projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
     /** Original retained Run operation when Project IO belongs to its daemon host. */
     projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
     /** Read after the existing controller is registered, before native cold open. */

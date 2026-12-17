@@ -23,7 +23,7 @@ it.each(['new', 'retained'] as const)('uses detached Account defaults only for a
     runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     modelId: 'runner-model', connectedServices: null, permissionMode: 'read_only',
     retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-    ...(mode === 'retained' ? { retainedProjectSourceRef: { serverId: 'fixture-home', sourceId: 'admitted-source' } } : {}),
+    ...(mode === 'retained' ? { retainedProjectContext: { projectRef: { serverId: 'fixture-home', projectKey: 'admitted-project' } } } : {}),
     promptCredentials: bindRequesterSessionCredentialScope({ token: 'fixture', encryption: null }, {
       serverId: 'fixture-home', serverHttpBaseUrl: 'https://fixture.invalid',
     }),

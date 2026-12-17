@@ -169,6 +169,41 @@ describe('daemon skill store', () => {
         await f.store.releaseSkillSessionDirs('session-one');
         await expect(lstat(result.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
     });
+    it('owns detached Run folders without a Session parent and clears crash leftovers at startup', async () => {
+        const f = await fixture();
+        const live = await f.ensure('live-session');
+        // `runs` remains a valid Session id; detached Runs use the sibling root.
+        const sessionNamedRuns = await f.ensure('runs');
+        const attached = await f.ensure('runs/runs/attached-run');
+        const detached = await f.ensure('runs/detached-run');
+        await mkdir(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'));
+        const roots = await f.store.readLiveSkillCachePaths();
+        // An interrupted detached write remains fail-closed until startup owns
+        // its private Run root and clears it before the ordinary census.
+        expect(roots.reliable).toBe(false);
+        // Detached Runs are retired even if the Session census is unavailable:
+        // their private root cannot be re-adopted as Session material.
+        await f.store.reconcileSkillSessionDirs({ liveSessionIds: null, libraryDigests: [] });
+        await expect(lstat(detached.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await lstat(live.pluginRoot)).toBeDefined();
+        expect(await lstat(sessionNamedRuns.pluginRoot)).toBeDefined();
+        expect(await lstat(attached.pluginRoot)).toBeDefined();
+        const detachedAfterUnavailableCensus = await f.ensure('runs/detached-run');
+        await mkdir(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'));
+        await f.store.reconcileSkillSessionDirs({ liveSessionIds: ['live-session', 'runs'], libraryDigests: [] });
+        const reconciledRoots = await f.store.readLiveSkillCachePaths();
+        expect(reconciledRoots.reliable).toBe(true);
+        expect(reconciledRoots.paths.has(f.cachePath(skill()))).toBe(true);
+        expect(await lstat(live.pluginRoot)).toBeDefined();
+        expect(await lstat(sessionNamedRuns.pluginRoot)).toBeDefined();
+        expect(await lstat(attached.pluginRoot)).toBeDefined();
+        await expect(lstat(detachedAfterUnavailableCensus.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const released = await f.ensure('runs/released-run');
+        await f.store.releaseSkillSessionDirs('runs/released-run');
+        await expect(lstat(released.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
     it('publishes discoverable entrypoint files at source folders and repairs old linked entrypoints', async () => {
         const f = await fixture();
         const first = { ...skill('declared-a', 'Read ../source-b/SKILL.md'), sourceFolderName: 'source-a' };

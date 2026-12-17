@@ -125,6 +125,7 @@ export type BackendFactory = (opts: {
 }) => ExecutionRunHostRuntime;
 
 export type ResolveVoicePromptPreparationArgs = Readonly<{
+  voiceAgentId: string;
   profileId?: string | null;
   sessionId?: string | null;
   workingDirectory?: string | null;

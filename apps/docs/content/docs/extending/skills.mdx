@@ -83,6 +83,8 @@ A Session selection wins over these defaults. You can add a skill to one Session
 
 Happier normally delivers selected skills through a private Session folder. It does not install them into your own Agent skill folders by default. Agents with no Session-folder integration may receive an index and read a skill through Happier's `skills.read` Action. Agents without a usable Action channel cannot use that fallback. The Session's availability notice reports the selected Agent and launch path's actual skill delivery; the [Agent capability reference](/agents/capabilities) lists resume support for changes that need a restart.
 
+In 0.3 development, Agent-backed Runs use the same skill selection rules. A detached Run uses the skill selection admitted for its Agent and Project. Agents that load skills from disk get a private folder for that Run. Agents that use the index can read the Run's selected skills through `skills.read`.
+
 In the development Auggie integration, native plugin catalogue names have a `happier:` prefix. This does not rename the item in your library. Native skill folders remain unchanged.
 
 In 0.3 development, imported source folder names also survive delivery when they

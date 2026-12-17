@@ -1,0 +1,88 @@
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+
+import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
+
+import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
+import { resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import type { SkillStore } from '@/prompts/skills/store/skillStore';
+
+import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
+
+type SelectedSkillsFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_skills' }>;
+
+/**
+ * Prepares an attached Run's selected skills under the Session requester's
+ * daemon-held custody. The client receives only the prepared delivery/index
+ * projection, never the captured Account operation or its credentials.
+ */
+export async function prepareAdmittedSessionSkills(input: Parameters<typeof readAdmittedSessionCapabilitySource>[0] & Readonly<{
+  runId: string;
+  /** The Run's MCP preparation already admitted this Session source. */
+  source?: AdmittedSessionCapabilitySource;
+  isCurrent(): Promise<boolean>;
+  machineId: string;
+  directory: string;
+  agentId: string;
+  agentHasActionChannel: boolean;
+  /** The daemon owns folder materialization under the captured requester custody. */
+  skillStore?: Pick<SkillStore, 'ensureSkillSessionDir'>;
+  capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
+  projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
+}>): Promise<SelectedSkillsFacts | null> {
+  const source = input.source ?? await readAdmittedSessionCapabilitySource(input);
+  if (!source || !await input.bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
+  const accountSnapshot = input.bootstrap.savedSecretOperationContext.readSnapshot();
+  if (!accountSnapshot || !await input.isCurrent()) return null;
+  const skills = await resolveRunnerSkills({
+    ownerKey: `${input.sessionId}/runs/${input.runId}`,
+    agentId: input.agentId,
+    machineId: input.machineId,
+    directory: input.directory,
+    sessionMetadata: source.metadata,
+    credentials: input.bootstrap.credentials,
+    accountSnapshot,
+    operationContext: input.bootstrap.savedSecretOperationContext,
+    agentHasActionChannel: input.agentHasActionChannel,
+    ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
+    ...(input.projectContext ? { projectContext: input.projectContext } : {}),
+    isCurrent: async () => await input.isCurrent() && await input.bootstrap.isCurrent(input.signal),
+  }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
+  if (skills.unavailableReason === 'scope-retired' || skills.unavailableReason === 'requester_account_context_unavailable') return null;
+  const selection = input.capabilitySelection?.skills;
+  const explicitlyUnavailable = skills.plan.items.find(item => item.state === 'unavailable'
+    && selection?.forceIncludeSkillIds?.includes(item.skillId) && !selection.forceExcludeSkillIds?.includes(item.skillId));
+  const failure = skills.unavailable ? skills.unavailableReason ?? 'skill_plan_unavailable' : explicitlyUnavailable?.reason;
+  if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' });
+  return SelectedSkillsFactsSchema.parse({
+    kind: 'selected_skills',
+    plan: skills.plan,
+    ...(skills.delivery ? { delivery: skills.delivery } : {}),
+    indexItems: skills.indexItems,
+    ...(skills.reach?.inheritedProject ? { inheritedProject: skills.reach.inheritedProject } : {}),
+  });
+}
+
+/** Opens only the selected entry using the captured requester’s Account. */
+export async function readAdmittedSessionSkillBody(input: Readonly<{
+  sessionId: string;
+  bootstrap: Parameters<typeof readAdmittedSessionCapabilitySource>[0]['bootstrap'];
+  demand: Extract<RunnerAdmittedFactsDemand, { kind: 'selected_skill_body' }>;
+  signal: AbortSignal;
+}>): Promise<ActionExecuteResult> {
+  const { sessionId, bootstrap, demand, signal } = input;
+  const { credentials, serverHttpBaseUrl, savedSecretOperationContext } = bootstrap;
+  const { skillsRead } = createCliActionDeps({
+    token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null, serverHttpBaseUrl,
+    savedSecretOperationContext, isCredentialCurrent: () => bootstrap.isCurrent(signal),
+    getCurrentSessionSkillItems: () => signal.aborted ? null : [demand.item],
+  });
+  if (!skillsRead || (demand.request.sessionId && demand.request.sessionId !== sessionId)) {
+    return { ok: false, errorCode: 'not_found', error: 'not_found' };
+  }
+  const result = await skillsRead({ ...demand.request, signal }, { surface: 'mcp' });
+  const failure = ActionExecuteFailureSchema.safeParse(result);
+  return failure.success ? failure.data : { ok: true, result: SkillReadResultV1Schema.parse(result) };
+}

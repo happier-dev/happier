@@ -1,5 +1,6 @@
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
@@ -31,6 +32,7 @@ export type ExecutionRunResumeBackendOptions = Readonly<{
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   connectedServices?: ConnectedServiceBindingsV2 | null;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
+  projectContext?: ProjectSessionDefaultsContextSelectionV1;
   /** The run's immutable admitted start intent, rebuilt so a recreated backend is the SAME kind of backend. */
   start?: ExecutionRunBackendStartContext & Pick<ExecutionRunManagerStartParams, 'reviewOutputSelection'>;
 }>;
@@ -41,7 +43,12 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
   const run = args.run;
   if (!run) return {};
   const launch = run.launch ?? null;
+  const projectRef = launch?.projectRef;
+  const sourceRef = launch?.projectSourceRef;
   return {
+    ...(projectRef || sourceRef ? { projectContext: {
+      ...(projectRef ? { projectRef } : {}), ...(sourceRef ? { sourceRef } : {}),
+    } } : {}),
     ...(launch?.runnerAgentTarget ? { runnerAgentTarget: launch.runnerAgentTarget } : {}),
     ...(launch?.nativeSandbox !== undefined ? { nativeSandbox: launch.nativeSandbox } : {}),
     ...(run.workspaceWrites !== undefined ? { workspaceWrites: run.workspaceWrites === 'allow' ? 'allow' : 'deny' } : {}),
@@ -81,11 +88,10 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
 
 /** Host-only launch options for a new Run that continues from a retained launch. */
 export function resolveRetainedExecutionRunStartOptions(run: ExecutionRunState) {
-  const { start, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
-  const projectSourceRef = run.launch?.projectSourceRef;
+  const { start, projectContext, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
   return {
     ...start,
     ...selection,
-    ...(projectSourceRef ? { retainedProjectSourceRef: projectSourceRef } : {}),
+    ...(projectContext ? { retainedProjectContext: projectContext } : {}),
   };
 }

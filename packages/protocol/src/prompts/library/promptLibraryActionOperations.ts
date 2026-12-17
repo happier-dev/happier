@@ -100,6 +100,17 @@ type PromptLibraryMutationFailure = Readonly<{
 
 export { normalizeArtifactTagsV1 as normalizePromptTags } from '../../artifacts/artifactOrganizationV1.js';
 
+/** Resolves the one delivered identity that may be read by a scoped runner. */
+export function resolveDeliveredSkillReadItemV1(
+  request: SkillReadInputV1,
+  sessionItems: readonly SessionSkillReadItemV1[] | null | undefined,
+): SessionSkillReadItemV1 | undefined {
+  if (sessionItems === undefined) return undefined;
+  return 'skillId' in request
+    ? sessionItems?.find(item => item.skillId === request.skillId)
+    : resolveSessionSkillByNameV1(request.name, sessionItems ?? []);
+}
+
 function parseArtifactBody<T>(body: string | null, parse: (value: unknown) => T | null): T | null {
   if (typeof body !== 'string') return null;
   try {
@@ -117,21 +128,32 @@ export async function readSkillInLibrary(params: Readonly<{
   sessionItems?: readonly SessionSkillReadItemV1[] | null;
   rules?: readonly SkillRuleV1[];
   usage?: SkillUsageRowV1 | null;
+  /** Deferred Account inputs, read only after an admitted identity was selected. */
+  readInputs?: (skillId: string) => Promise<Readonly<{
+    pluginSkills?: readonly ReadOnlySkillV1[];
+    usage?: SkillUsageRowV1 | null;
+  }>>;
   recordSessionUse?: (item: SessionSkillReadItemV1) => Promise<boolean>;
   signal?: AbortSignal;
 }>): Promise<SkillReadResultV1 | Readonly<{ ok: false; errorCode: 'not_found'; error: 'not_found' }>> {
   const notFound = { ok: false as const, errorCode: 'not_found' as const, error: 'not_found' as const };
   throwIfAborted(params.signal);
   const request = params.request;
-  const sessionItem = request.sessionId ? ('skillId' in request
-    ? params.sessionItems?.find(item => item.skillId === request.skillId)
-    : resolveSessionSkillByNameV1(request.name, params.sessionItems ?? [])) : undefined;
-  if (request.sessionId && !sessionItem) return notFound;
+  // A current delivered plan is an admission boundary even when its native
+  // caller addresses a skill directly rather than carrying a Session id.
+  // A supplied Session id has always required an exact current plan; omitting
+  // both remains the Account-library read path for UI callers.
+  const requiresAdmittedItem = params.sessionItems !== undefined || request.sessionId !== undefined;
+  const sessionItem = resolveDeliveredSkillReadItemV1(request, params.sessionItems);
+  if (requiresAdmittedItem && !sessionItem) return notFound;
   const skillId = 'skillId' in request ? request.skillId : sessionItem?.skillId;
   if (!skillId) return notFound;
+  const inputs = params.readInputs ? await params.readInputs(skillId) : undefined;
+  const usage = inputs?.usage ?? params.usage;
+  throwIfAborted(params.signal);
   const { readReadOnlySkillContentV1 } = await import('./promptBundleSchemas.js');
   throwIfAborted(params.signal);
-  const bundled = readReadOnlySkillContentV1(skillId, params.pluginSkills);
+  const bundled = readReadOnlySkillContentV1(skillId, inputs?.pluginSkills ?? params.pluginSkills);
   if (!bundled && isPluginSkillIdV1(skillId)) return notFound;
   const artifact = bundled ? null : await params.store.read(skillId, params.signal ? { signal: params.signal } : undefined);
   throwIfAborted(params.signal);
@@ -153,7 +175,7 @@ export async function readSkillInLibrary(params: Readonly<{
       ...(entry.unixMode == null ? {} : { unixMode: entry.unixMode }) })),
     ...(file ? { file: { path: file.path, contentBase64: file.contentBase64, contentKind: file.contentKind,
       ...(file.unixMode == null ? {} : { unixMode: file.unixMode }) } } : {}),
-    ...(params.usage && Object.hasOwn(params.usage.lastUsedAt, skillId) ? { lastUsedAt: params.usage.lastUsedAt[skillId] } : {}),
+    ...(usage && Object.hasOwn(usage.lastUsedAt, skillId) ? { lastUsedAt: usage.lastUsedAt[skillId] } : {}),
   };
   throwIfAborted(params.signal);
   if (sessionItem && params.recordSessionUse && !await params.recordSessionUse(sessionItem)) return notFound;

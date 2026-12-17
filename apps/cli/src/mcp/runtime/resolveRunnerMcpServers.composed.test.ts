@@ -905,6 +905,38 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect(closed).toEqual([opened[0]!.materializationId]);
     } finally { await resolved?.happierMcpServer.stop(); await rm(root, { recursive: true, force: true }); }
   });
+  it('binds daemon-prepared OAuth capability opening to the captured attached Run occurrence', async () => {
+    const resource = 'https://mcp.example.test/path';
+    const captured = snapshot([{ id: 'oauth', name: 'oauth', transport: 'http', remote: {
+      url: resource, headers: {}, auth: { kind: 'oauth' },
+    }, env: {}, createdAt: 1, updatedAt: 1 }]);
+    const root = await mkdtemp(join(tmpdir(), 'happier-mcp-attached-occurrence-'));
+    const opened: Array<Parameters<McpRequestAuthPort['open']>[0]> = [];
+    const lifetime = new AbortController();
+    let resolved: Awaited<ReturnType<typeof resolveRunnerMcpServers>> | undefined;
+    try {
+      resolved = await resolveRunnerMcpServers({
+        session: { ...session(), getMcpRequestAuthPort: () => ({
+          open: async input => {
+            opened.push(input);
+            return { capabilityFile: join(root, 'capability.json'), resource };
+          },
+          close: async () => {},
+        }) },
+        credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
+        machineId: 'machine-1', directory: '/repo', tmpDir: root, includeHappierMcpServer: false,
+        requestAuthExecutionRun: { runId: 'attached-run', occurrenceId: 'attached-occurrence',
+          signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted },
+      });
+      expect(opened).toEqual([expect.objectContaining({
+        serverId: 'oauth', resource, executionRun: { runId: 'attached-run', occurrenceId: 'attached-occurrence' },
+      })]);
+    } finally {
+      lifetime.abort();
+      await resolved?.happierMcpServer.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('refuses unregistered Run OAuth occurrences before capability open even in non-strict mode', async () => {
     const captured = snapshot([{ id: 'oauth', name: 'oauth', transport: 'http', remote: {
       url: 'https://mcp.example.test/path', headers: {}, auth: { kind: 'oauth' },

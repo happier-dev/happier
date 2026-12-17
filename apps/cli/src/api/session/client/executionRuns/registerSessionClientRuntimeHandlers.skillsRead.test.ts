@@ -7,17 +7,21 @@ import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/l
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { readRunnerDeliveredSkillItems, resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
-it('reads the real index plan through the owning Session RPC and strict skill consumer, then refuses a retired plan', async () => {
+it('reads the same indexed skill through the ordinary Session RPC and its attached Run', async () => {
   const skillMd = '---\nname: review\ndescription: Review changes\n---\nFull instructions';
   const body = { v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
     { path: 'SKILL.md', contentBase64: Buffer.from(skillMd).toString('base64'), contentKind: 'utf8' },
@@ -29,6 +33,10 @@ it('reads the real index plan through the owning Session RPC and strict skill co
     header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Display title', bundleSchemaId: 'skills.skill_md_v1' }),
     body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  const rules = [
+    { id: 'all', skillId: 'selected', target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 },
+    { id: 'core-on', skillId: 'happier:happier', target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 },
+  ];
   const requests: string[] = [];
   // HTTP is the actual Account persistence boundary; no domain owner or dispatcher is mocked.
   const home = createServer((request, response) => {
@@ -40,7 +48,8 @@ it('reads the real index plan through the owning Session RPC and strict skill co
       settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     else if (path === '/v1/account/entity-rows/prompt-library') response.end(JSON.stringify({ status: 'listed',
       rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
-        content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) }));
+        content: { t: 'plain', v: key === 'skill-rules'
+          ? { key, value: { v: 1, rules } } : emptyPromptLibraryRecordV1(key) } })) }));
     else if (path === '/v2/account/settings/history') response.end(JSON.stringify({ snapshots: [] }));
     else if (path === '/v1/account/entity-rows/profiles/transfer'
       || path === '/v1/account/entity-rows/registry-sources/transfer') response.end(JSON.stringify({ status: 'absent' }));
@@ -63,25 +72,42 @@ it('reads the real index plan through the owning Session RPC and strict skill co
   try {
     await withTempDir('happier-session-skills-rpc-', async directory => {
       const sessionId = 'session';
-      const metadata = createTestMetadata({ path: directory, machineId: 'machine' });
+      const metadata = createTestMetadata({ path: directory, machineId: 'machine', mcpSelectionV1: {
+        v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [],
+      } });
+      const agentId = 'opencode';
+      const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
+      if (!agent?.catalogEntry) throw new Error('Missing bundled OpenCode catalog entry');
       const plan = await runWithServerHttpBaseUrl(url, () => resolveRunnerSkills({
-        ownerKey: sessionId, agentId: 'test-index-agent', machineId: 'machine', directory, home: directory,
-        credentials, sessionMetadata: metadata, agentHasActionChannel: true, contributes: { catalogEntriesById: {} },
+        ownerKey: sessionId, agentId, machineId: 'machine', directory, home: directory,
+        credentials, sessionMetadata: metadata, agentHasActionChannel: true,
         accountSnapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
           settingsSecretsReadKeys: [], promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
-            record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'all', skillId: 'selected', target: { t: 'allMachines' },
-              enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [], diagnostics: [] } },
+            record: { key: 'skill-rules', value: { v: 1, rules } } }], tombstones: [], diagnostics: [] } },
       }, { artifacts: createCredentialedAccountArtifactStore(credentials) }));
       expect(plan.plan.plan).toBe('index');
       expect(plan.indexItems, JSON.stringify({ plan: plan.plan, unavailableReason: plan.unavailableReason }))
-        .toEqual([expect.objectContaining({ skillId: 'selected', name: 'review' })]);
+        .toContainEqual(expect.objectContaining({ skillId: 'selected', name: 'review' }));
       let current = true;
-      const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+      let host: NativeAgentSessionInteractionHostBinding | undefined;
+      const session = createMutableApiSessionClientFixture({ sessionId, metadata, serverBinding: { serverId: 'home', serverUrl: url },
+        overrides: {
+          setExecutionRunWorkerUpdateSource(source) {
+            host = Reflect.get(source, 'sessionInteractionHost');
+          },
+          readDaemonPluginToolCatalog: async () => [],
+        } });
+      const rpc = session.rpcHandlerManager;
+      const resolveAccountSettingsSnapshot = createExecutionRunAccountSettingsSnapshotResolver({
+        machineId: 'machine', serverHttpBaseUrl: url, readCredentials: async () => credentials,
+        isOwnerCurrent: () => current, onSettings: () => {},
+      });
       const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
       const registration = registerSessionClientRuntimeHandlers({
-        rpcHandlerManager: rpc, token, serverId: 'home', serverUrl: url,
+        rpcHandlerManager: rpc, token, serverId: 'home', serverUrl: url, session,
+        sessionRuntimeControls: { resolveAccountSettingsSnapshot },
         readOwnerAccountCredentials: async () => credentials,
-        getCurrentSessionSkillItems: () => current ? plan.plan.items.filter(item => item.state === 'delivered') : null,
+        getCurrentSessionSkillItems: () => current ? readRunnerDeliveredSkillItems(plan) : null,
         metadataPath: directory, metadata, sessionId, getSessionMetadata: () => metadata,
         enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
         enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
@@ -91,17 +117,57 @@ it('reads the real index plan through the owning Session RPC and strict skill co
       });
       try {
         const input = { name: 'review', sessionId, file: 'references/note.bin' };
+        const bundledInput = { skillId: 'happier:happier', sessionId };
+        let bundledRunRead: unknown;
+        if (!host?.composeRunToolBinding) throw new Error('Missing native attached Run tool composer');
+        const lifetime = new AbortController();
+        const runId = 'attached-run';
+        const witness = { inputId: 'input', turnId: 'turn', userMessageSeq: null, userMessageSeqs: [] };
+        const binding = await host.composeRunToolBinding({
+          runId, agentId, agentCatalogEntry: agent.catalogEntry, workDepth: 0, cwd: directory,
+          signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'default',
+          readActiveTurnAdmissionWitness: () => witness,
+          readCurrentRunOccurrence: id => id === runId ? { runId, occurrenceId: 'occurrence', sidechainId: 'sidechain',
+            runtimeLifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
+            readActiveTurnAdmissionWitness: () => witness } : null,
+        });
+        try {
+          expect(binding.skillIndex).toContain('review');
+          const sessionContext = binding.sessionMcpContext;
+          if (!sessionContext) throw new Error('Missing native attached Run MCP relay');
+          const runRead = await callSessionMcpTool({ source: 'happier', toolName: 'skills_read', args: input, sessionContext });
+          expect(runRead, JSON.stringify(runRead)).toMatchObject({ ok: true, result: { skillId: 'selected', skillMd, file: { contentBase64: 'AAEC/w==', unixMode: 0o755 } } });
+          bundledRunRead = await callSessionMcpTool({
+            source: 'happier', toolName: 'skills_read', args: bundledInput, sessionContext,
+          });
+          expect(bundledRunRead, JSON.stringify(bundledRunRead)).toMatchObject({ ok: true, result: { skillId: bundledInput.skillId } });
+          await expect(callSessionMcpTool({
+            source: 'happier', toolName: 'skills_read', args: { skillId: 'unselected', sessionId }, sessionContext,
+          })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+        } finally {
+          lifetime.abort();
+          await binding.dispose();
+        }
         const output = await rpc.handleRequest({ method: `${sessionId}:skills.read`, params: input, callerAuthority: 'present_user' });
         expect(output).toMatchObject({ skillId: 'selected' });
         const parsed = SkillReadResultV1Schema.parse(output);
         expect(parsed).toMatchObject({ skillId: 'selected', skillMd, file: { contentBase64: 'AAEC/w==', unixMode: 0o755 } });
+        const bundledSessionRead = SkillReadResultV1Schema.parse(await rpc.handleRequest({
+          method: `${sessionId}:skills.read`, params: bundledInput, callerAuthority: 'present_user',
+        }));
+        expect(bundledSessionRead.skillId).toBe(bundledInput.skillId);
+        expect(bundledRunRead).toMatchObject({ result: { skillMd: bundledSessionRead.skillMd } });
         const reads = requests.filter(path => path === '/v1/artifacts/selected').length;
         current = false;
         expect(await rpc.handleRequest({ method: `${sessionId}:skills.read`, params: input, callerAuthority: 'present_user' }))
           .toMatchObject({ ok: false, errorCode: 'not_found' });
         expect(requests.filter(path => path === '/v1/artifacts/selected')).toHaveLength(reads);
         expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe(foreignScope);
-      } finally { await registration.dispose(); }
+      } finally {
+        await registration.disposeExecutionRuns();
+        await registration.dispose();
+        await resolveAccountSettingsSnapshot.dispose();
+      }
     });
   } finally {
     resetActiveAccountSettingsSnapshotForTests();
