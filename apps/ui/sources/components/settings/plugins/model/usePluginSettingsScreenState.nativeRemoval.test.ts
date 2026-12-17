@@ -402,6 +402,11 @@ async function renderRemovalOwner(
         machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
         actionsSettingsV1: developmentActionsSettings,
     }, serverVersion);
+    // The Machine choice is a device-local preference: write it where the selector's own writer
+    // puts it. The Account settings write above carries the same version, so it cannot deliver it.
+    storage.getState().applySettingsLocal({
+        machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
+    });
     const machine = createMachineFixture({ id: 'controller-1', installationId: 'installation-1', activeAt: Date.now(),
         presenceProtocolVersion: 1 });
     storage.getState().applyMachines(twoMachines ? [machine, { ...machine, id: 'controller-2', installationId: 'installation-2' }] : [machine], true, { sourceServerId: scope.serverId });
