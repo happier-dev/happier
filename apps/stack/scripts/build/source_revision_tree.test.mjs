@@ -1040,7 +1040,10 @@ test('a base derives generated server clients from its revision schema; a commit
   const generatorPath = join(repoDir, 'apps/server/scripts/generateClients.ts');
   await writeFile(generatorPath, `import { createRequire } from 'node:module';
 createRequire(import.meta.url)('prisma/build/index.js');
-` + await readFile(generatorPath, 'utf8'));
+` + await readFile(generatorPath, 'utf8') + `
+// generateClients invalidates the server's incremental compiler state after a rebuild.
+await (await import('node:fs/promises')).rm(join(server, 'node_modules/.cache/tsc/server.typecheck.tsbuildinfo'), { force: true });
+`);
   await mkdir(join(repoDir, 'apps/server/node_modules/prisma/build'), { recursive: true });
   await writeFile(join(repoDir, 'apps/server/node_modules/prisma/build/index.js'), 'module.exports = {};');
   await gitIn('add', '.gitignore', 'apps/server/scripts', 'apps/server/prisma');
@@ -1048,14 +1051,17 @@ createRequire(import.meta.url)('prisma/build/index.js');
   // Another lane's uncommitted schema edit, generated into the shared checkout.
   await writeServerSchemas(repoDir, FIXTURE_MACHINE_SCHEMA.replace('  id String\n', '  id String\n  metadataBytes Bytes\n'));
   await generateServerClients(repoDir);
+  const buildInfo = 'apps/server/node_modules/.cache/tsc/server.typecheck.tsbuildinfo';
+  await mkdir(dirname(join(repoDir, buildInfo)), { recursive: true });
+  await writeFile(join(repoDir, buildInfo), 'installed');
   const treesRoot = fixture.path('trees');
   let reloads = 0;
-  const reload = async () => {
+  const reload = async (overlay = []) => {
     const stack = `s${reloads += 1}`;
-    const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: 'HEAD', overlay: [],
+    const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: 'HEAD', overlay,
       outputDir: fixture.path(`descriptors-${stack}`) });
     return await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path(`stacks/${stack}/tree`),
-      descriptorPath: revision.descriptorPath });
+      descriptorPath: revision.descriptorPath, env: { ...process.env, HSTACK_TEST_GENERATOR_LOG: fixture.path('generated.log') } });
   };
   // An installed dependency: the base must mount the pinned snapshot, even after
   // the client generator borrowed the checkout's installed tools (2026-11-16
@@ -1067,11 +1073,30 @@ createRequire(import.meta.url)('prisma/build/index.js');
   await mkdir(join(repoDir, 'node_modules/.pnpm-task-run-state-v1'), { recursive: true });
   await writeFile(join(repoDir, 'node_modules/.pnpm-task-run-state-v1/task.jsonl'), '{}');
   const first = await reload();
+  const installInfo = join(treesRoot, 'installs', first.installIdentity, buildInfo);
+  assert.equal(await readFile(installInfo, 'utf8'), 'installed');
   assert.equal(await lstat(join(treesRoot, 'installs', first.installIdentity, 'node_modules/.pnpm-task-run-state-v1')).catch(error => error.code), 'ENOENT');
   assert.deepEqual(await readGeneratedClientFields(first.treeDir), { default: ['id'], sqlite: ['id'], mysql: ['id'] });
   const mounted = await realpath(join(first.treeDir, 'node_modules/fixture-dep'));
   assert.ok(!mounted.startsWith(`${await realpath(repoDir)}/`), `the base mounts the installation snapshot, not the checkout (${mounted})`);
   assert.deepEqual((await readGeneratedClientFields(repoDir)).default, ['id', 'metadataBytes'], 'the checkout keeps its own clients');
+  const sqlite = 'apps/server/prisma/sqlite/schema.prisma';
+  const changed = await reload([sqlite]);
+  assert.equal(changed.baseDir, first.baseDir);
+  assert.equal(await readFile(installInfo, 'utf8'), 'installed');
+  assert.deepEqual(await readGeneratedClientFields(changed.treeDir), { default: ['id'], sqlite: ['id', 'metadataBytes'], mysql: ['id'] });
+  assert.equal(createRequire(join(changed.treeDir, 'apps/server/package.json'))('fixture-dep/package.json').name, 'fixture-dep');
+  assert.equal(await realpath(join(changed.treeDir, 'node_modules/fixture-dep')), mounted);
+  for (const dir of [first.baseDir, first.treeDir]) {
+    assert.deepEqual(await readGeneratedClientFields(dir), { default: ['id'], sqlite: ['id'], mysql: ['id'] });
+  }
+  await writeServerSchemas(repoDir, FIXTURE_MACHINE_SCHEMA);
+  const same = await reload([sqlite]);
+  assert.deepEqual(await readGeneratedClientFields(same.treeDir), { default: ['id'], sqlite: ['id'], mysql: ['id'] });
+  assert.equal((await readFile(fixture.path('generated.log'), 'utf8')).trim().split('\n').length, 2,
+    'one base and one changed overlay generate clients, the matching overlay reuses them');
+  await rm(join(repoDir, sqlite));
+  await assert.rejects(reload([sqlite]), /deleted schema .*sqlite\/schema\.prisma/);
   const committed = FIXTURE_MACHINE_SCHEMA.replace('  id String\n', '  id String\n  name String\n');
   await writeServerSchemas(repoDir, committed);
   await gitIn('commit', '--quiet', '-m', 'name', '--', 'apps/server/prisma');

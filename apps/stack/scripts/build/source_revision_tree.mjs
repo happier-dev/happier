@@ -28,7 +28,7 @@ import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../r
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
 import { isManagedQaSourceStack, readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { deriveOverlayServerClients, deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 /**
  * Stacks that opt into authored execution use a shared revision tree and apply
@@ -786,6 +786,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   }
   // Run where the tree's links resolve. Derivation replaces generated files
   // before the tree is selected for launch.
+  await deriveOverlayServerClients({ captureDir: treeDir, overlay: descriptor.overlay, env, signal });
   if (base.publishInClone) await deriveDaemonPluginPublication({ treeDir, env, signal });
   if (base.compileInClone) await prepareDaemonPluginUi({ treeDir, treesRoot, env, signal });
   const { installIdentity } = base;

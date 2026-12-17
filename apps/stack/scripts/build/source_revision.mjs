@@ -507,26 +507,50 @@ async function deriveServerGeneratedClients({ captureDir, sourceDir, env, signal
   }));
   for (const modules of tools) {
     // Generated clients are capture-owned outputs, never borrowed tool links.
-    await mountInstalledNodeModules({ ...modules, excludedNames: ['@happier-dev', '.prisma'] });
+    await mountInstalledNodeModules({ ...modules, excludedNames: ['@happier-dev', '.prisma', '.cache'] });
   }
   try {
     // A revision without its own layout owner generates beside its @prisma/client:
     // own that package inside the capture so generation never writes the installation.
     await prepareRevisionServerClientLayout({ captureDir });
-    // Physical captured packages and borrowed tools can select different output
-    // layouts. Ask the server owner after the actual tool mount, once.
-    const clients = resolveServerGeneratedClients({ repoDir: captureDir });
-    const stale = readStaleCapturedClients(captureDir, clients);
-    if (!stale.length) return [];
-    await run(process.execPath, sourceBuildNodeArgs({ repoDir: captureDir, scriptPath: join(captureDir, 'apps/server/scripts/generateClients.ts') }), {
-      cwd: join(captureDir, 'apps/server'), signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
-      // Schema sync only checks: the capture's schemas are the revision's bytes.
-      env: { ...env, HAPPIER_BUILD_DB_PROVIDERS: 'all', HAPPIER_DEV_TARGET_EXECUTION: '1' } });
-    const remaining = readStaleCapturedClients(captureDir, clients);
-    if (remaining.length) throw new Error(`[source-revision] generated server clients still differ from the captured schema: ${remaining.join(', ')}`);
-    console.error(`[source-revision] regenerated server clients from the captured schema (${stale.join(', ')}) elapsedMs=${Math.round(performance.now() - started)}`);
-    return stale;
+    return await generateMountedServerClients({ captureDir, env, signal, started });
   } finally {
     for (const modules of tools.toReversed()) await unmountInstalledNodeModules(modules);
   }
+}
+
+/** A clone already has its revision's mounted tools and client layout. */
+export async function deriveOverlayServerClients({ captureDir, overlay, env, signal }) {
+  const declared = SERVER_GENERATED_CLIENTS.filter(({ schema }) => Object.hasOwn(overlay, schema));
+  if (!declared.length) return;
+  // Absent providers are optional in older revisions. A deletion would instead
+  // leave the base's client serving a schema the overlay explicitly removed.
+  const removed = declared.find(({ schema }) => overlay[schema] === null);
+  if (removed) throw new Error(`[source-revision] cannot generate a client for deleted schema ${removed.schema}`);
+  await generateMountedServerClients({ captureDir, env, signal, started: performance.now(), cloned: true });
+}
+
+async function generateMountedServerClients({ captureDir, env, signal, started, cloned = false }) {
+  // Physical captured packages and borrowed tools can select different output
+  // layouts. Ask the server owner after the actual tool mount, once.
+  const clients = resolveServerGeneratedClients({ repoDir: captureDir });
+  const stale = readStaleCapturedClients(captureDir, clients);
+  if (!stale.length) return [];
+  // The server generator writes all providers when one is stale. A clone shares
+  // these files with its sealed base and siblings, so unlink every output first.
+  if (cloned) {
+    // generateClients also invalidates the server's incremental compiler state.
+    const cache = join(captureDir, 'apps/server/node_modules/.cache');
+    const link = await lstat(cache).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+    if (link?.isSymbolicLink()) await rm(cache, { force: true });
+    for (const { client } of clients) await rm(join(captureDir, client), { recursive: true, force: true });
+  }
+  await run(process.execPath, sourceBuildNodeArgs({ repoDir: captureDir, scriptPath: join(captureDir, 'apps/server/scripts/generateClients.ts') }), {
+    cwd: join(captureDir, 'apps/server'), signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
+    // Schema sync only checks: the capture's schemas are the revision's bytes.
+    env: { ...env, HAPPIER_BUILD_DB_PROVIDERS: 'all', HAPPIER_DEV_TARGET_EXECUTION: '1' } });
+  const remaining = readStaleCapturedClients(captureDir, clients);
+  if (remaining.length) throw new Error(`[source-revision] generated server clients still differ from the captured schema: ${remaining.join(', ')}`);
+  console.error(`[source-revision] regenerated server clients from the captured schema (${stale.join(', ')}) elapsedMs=${Math.round(performance.now() - started)}`);
+  return stale;
 }
