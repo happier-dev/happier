@@ -237,11 +237,72 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
         expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id)]?.metadata).toEqual({ kind: 'unavailable', reason: 'content_unavailable' });
     });
 
-    it('removes an existing row when the authoritative exact read reports deletion', async () => {
-        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
-        home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
-        await refreshWorkflowRunById(run.id);
-        expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id)]).toBeUndefined();
+    it('removes all omitted Runs in one keyed publication while preserving other Accounts and untouched rows', async () => {
+        const scope = { serverId, accountId: run.ownerAccountId };
+        const otherScope = { ...scope, accountId: 'other-owner' };
+        const second = createWorkflowRunSummaryFixture({ id: 'deleted-second', ownerAccountId: run.ownerAccountId });
+        const retained = createWorkflowRunSummaryFixture({ id: 'retained', ownerAccountId: run.ownerAccountId });
+        const runs = [run, second, retained];
+        storage.getState().applyWorkflowRunListPage({ scope, windowId: 'all', runs,
+            attentionRunIds: [run.id, second.id], mode: 'replace', nextCursor: 'loaded-tail' });
+        storage.getState().applyWorkflowRunListPage({ scope, windowId: 'active', runs: [retained],
+            mode: 'replace', nextCursor: 'untouched-tail' });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], otherScope);
+        for (const current of runs) {
+            storage.getState().upsertWorkflowRunInvocation({ scope, runId: current.id,
+                invocation: createWorkflowInvocationIndexFixture({ id: `${current.id}-step`, runId: current.id }),
+                parentRevision: current.revision });
+            storage.getState().getWorkflowRunReviewBuffers(current.id, scope).drafts.set('step',
+                { text: current.id, contentRevision: '1' });
+        }
+        const foreignBuffer = storage.getState().getWorkflowRunReviewBuffers(run.id, otherScope);
+        foreignBuffer.drafts.set('step', { text: 'foreign edit', contentRevision: '1' });
+        const before = storage.getState();
+        const key = (id: string) => workflowRunStoreKey(id, scope);
+        const notifications = { root: 0, first: 0, second: 0, retained: 0, foreign: 0 };
+        const unsubscribers = [storage.subscribe(() => { notifications.root += 1; })];
+        for (const [name, runKey] of [
+            ['first', key(run.id)], ['second', key(second.id)], ['retained', key(retained.id)],
+            ['foreign', workflowRunStoreKey(run.id, otherScope)],
+        ] as const) {
+            unsubscribers.push(storage.subscribe(() => { notifications[name] += 1; }, {
+                workflowRunsById: [runKey], workflowRunInvocationsByRunId: [runKey],
+            }));
+        }
+        try {
+            home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the test Home Account lifetime');
+            await refreshWorkflowRunsByIds([run.id, second.id, run.id], { accountLifetime, fence: accountLifetime });
+            expect(notifications).toEqual({ root: 1, first: 1, second: 1, retained: 0, foreign: 0 });
+            for (const removed of [run, second]) {
+                expect(storage.getState().workflowRunsById[key(removed.id)]).toBeUndefined();
+                expect(storage.getState().workflowRunInvocationsByRunId[key(removed.id)]).toBeUndefined();
+                expect(storage.getState().getWorkflowRunReviewBuffers(removed.id, scope).drafts.size).toBe(0);
+            }
+            expect(storage.getState().workflowRunListWindows.all).toMatchObject({
+                runIds: [retained.id], attentionRunIds: [], nextCursor: 'loaded-tail',
+            });
+            expect(storage.getState().workflowRunListWindows.active).toBe(before.workflowRunListWindows.active);
+            expect(storage.getState().workflowRunsById[key(retained.id)]).toBe(before.workflowRunsById[key(retained.id)]);
+            expect(storage.getState().workflowRunInvocationsByRunId[key(retained.id)])
+                .toBe(before.workflowRunInvocationsByRunId[key(retained.id)]);
+            expect(storage.getState().getWorkflowRunReviewBuffers(retained.id, scope).drafts.get('step')?.text).toBe(retained.id);
+            const foreignKey = workflowRunStoreKey(run.id, otherScope);
+            expect(storage.getState().workflowRunsById[foreignKey]).toBe(before.workflowRunsById[foreignKey]);
+            expect(foreignBuffer.drafts.get('step')?.text).toBe('foreign edit');
+            const settled = storage.getState();
+            await refreshWorkflowRunsByIds([run.id, second.id], { accountLifetime, fence: accountLifetime });
+            expect(storage.getState()).toBe(settled);
+            expect(notifications).toEqual({ root: 1, first: 1, second: 1, retained: 0, foreign: 0 });
+            storage.getState().removeWorkflowRun(retained.id, scope);
+            expect(storage.getState().workflowRunsById[key(retained.id)]).toBeUndefined();
+            expect(storage.getState().workflowRunInvocationsByRunId[key(retained.id)]).toBeUndefined();
+            expect(notifications).toEqual({ root: 2, first: 1, second: 1, retained: 1, foreign: 0 });
+            expect(home.requestsFor(route)).toHaveLength(2);
+        } finally {
+            for (const unsubscribe of unsubscribers) unsubscribe();
+        }
     });
 
     it('preserves an Automation-only Run and its window when the Workflow exact list omits it', async () => {

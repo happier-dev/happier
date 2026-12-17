@@ -103,6 +103,7 @@ export type WorkflowRunsDomain = {
         receipt: z.infer<typeof WorkflowRunReadStateSetResultV1Schema>,
     ) => void;
     removeWorkflowRun: (runId: string, scope?: ServerAccountScope | null) => void;
+    removeWorkflowRuns: (runIds: readonly string[], scope?: ServerAccountScope | null) => void;
     /**
      * Restate one loaded window's membership after a row-level change: the entered rows' bodies
      * merge into the Run map and the window keeps its cursor and traversed frontier, so a Run
@@ -991,31 +992,52 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 return { ...state, workflowRunsById, workflowRunInvocationsByRunId,
                     workflowRunListWindows: unchangedWindow ? state.workflowRunListWindows : { ...state.workflowRunListWindows, [windowId]: window } };
             }),
-        removeWorkflowRun: (runId, scope = getActiveServerAccountScope()) => set((state) => {
-            const key = workflowRunStoreKey(runId, scope);
-            state.workflowRunReviewBuffers.delete(key);
-            if (!(key in state.workflowRunsById)) return state;
-            const workflowRunsById = { ...state.workflowRunsById };
-            delete workflowRunsById[key];
-            markChangedStorageKeys(workflowRunsById, state.workflowRunsById, [key]);
+        removeWorkflowRun: (runId, scope = getActiveServerAccountScope()) =>
+            get().removeWorkflowRuns([runId], scope),
+        removeWorkflowRuns: (runIds, scope = getActiveServerAccountScope()) => set((state) => {
+            if (runIds.length === 0) return state;
+            const removedIds = new Set<string>();
+            const removedBodyKeys: string[] = [];
+            const removedInvocationKeys: string[] = [];
+            let workflowRunsById = state.workflowRunsById;
+            let workflowRunInvocationsByRunId = state.workflowRunInvocationsByRunId;
+            for (const runId of runIds) {
+                const key = workflowRunStoreKey(runId, scope);
+                state.workflowRunReviewBuffers.delete(key);
+                if (!(key in workflowRunsById)) continue;
+                if (workflowRunsById === state.workflowRunsById) workflowRunsById = { ...workflowRunsById };
+                delete workflowRunsById[key];
+                removedIds.add(runId);
+                removedBodyKeys.push(key);
+                if (key in workflowRunInvocationsByRunId) {
+                    if (workflowRunInvocationsByRunId === state.workflowRunInvocationsByRunId) {
+                        workflowRunInvocationsByRunId = { ...workflowRunInvocationsByRunId };
+                    }
+                    delete workflowRunInvocationsByRunId[key];
+                    removedInvocationKeys.push(key);
+                }
+            }
+            if (removedBodyKeys.length === 0) return state;
+            markChangedStorageKeys(workflowRunsById, state.workflowRunsById, removedBodyKeys);
+            if (removedInvocationKeys.length > 0) {
+                markChangedStorageKeys(workflowRunInvocationsByRunId, state.workflowRunInvocationsByRunId, removedInvocationKeys);
+            }
             let workflowRunListWindows = state.workflowRunListWindows;
             for (const [id, window] of Object.entries(state.workflowRunListWindows)) {
-                if (!window?.runIds.includes(runId) || !(window.scope
+                if (!window || !(window.scope
                     ? areServerAccountScopesEqual(scope, window.scope)
                     : !scope || areServerAccountScopesEqual(scope, getActiveServerAccountScope()))) continue;
+                if (!window.runIds.some(candidate => removedIds.has(candidate))) continue;
                 if (workflowRunListWindows === state.workflowRunListWindows) workflowRunListWindows = { ...workflowRunListWindows };
-                const sourceArtifactIdsByRunId = { ...window.sourceArtifactIdsByRunId };
-                delete sourceArtifactIdsByRunId[runId];
+                const sourceArtifactIdsByRunId = window.sourceArtifactIdsByRunId ? { ...window.sourceArtifactIdsByRunId } : undefined;
+                if (sourceArtifactIdsByRunId) {
+                    for (const runId of removedIds) delete sourceArtifactIdsByRunId[runId];
+                }
                 workflowRunListWindows[id as keyof typeof workflowRunListWindows] = { ...window,
-                    runIds: window.runIds.filter(candidate => candidate !== runId),
-                    ...(window.activeWaits ? { activeWaits: window.activeWaits.filter(wait => wait.index.runId !== runId) } : {}),
-                    ...(window.sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
-                    ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => candidate !== runId) } : {}) };
-            }
-            let workflowRunInvocationsByRunId = state.workflowRunInvocationsByRunId;
-            if (key in workflowRunInvocationsByRunId) {
-                workflowRunInvocationsByRunId = { ...workflowRunInvocationsByRunId };
-                delete workflowRunInvocationsByRunId[key];
+                    runIds: window.runIds.filter(candidate => !removedIds.has(candidate)),
+                    ...(window.activeWaits ? { activeWaits: window.activeWaits.filter(wait => !removedIds.has(wait.index.runId)) } : {}),
+                    ...(sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
+                    ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => !removedIds.has(candidate)) } : {}) };
             }
             return { ...state, workflowRunsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),

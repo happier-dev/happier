@@ -140,11 +140,8 @@ export async function refreshWorkflowRunsByIds(
     clearDeferredWorkflowRunIds(options.accountLifetime ?? captureActiveServerAccountScopeLifetime(), ids);
     publishInvocationProvenance(listed, provenance, scope);
     const listedIds = new Set(listed.map(run => run.id));
-    for (const runId of ids) {
-        if (!listedIds.has(runId) && state.workflowRunsById[workflowRunStoreKey(runId, scope)]?.summary) {
-            state.removeWorkflowRun(runId, scope);
-        }
-    }
+    state.removeWorkflowRuns(ids.filter(runId =>
+        !listedIds.has(runId) && state.workflowRunsById[workflowRunStoreKey(runId, scope)]?.summary), scope);
 }
 
 /** One exact Run: the batched owner with a single id. */
