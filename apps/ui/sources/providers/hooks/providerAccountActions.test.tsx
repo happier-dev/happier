@@ -562,13 +562,16 @@ describe('Account Provider UI actions without a machine', () => {
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 
-    it('keeps the Models editor renderable when another client removes its last manual model', async () => {
+    it('rerenders the Models editor when its selected model changes, without rendering for unrelated catalog updates', async () => {
         const connectionId = 'toString';
         const connection = { v: 1, id: connectionId, source: { kind: 'custom', template: customTemplate() },
             role: 'named', displayName: 'Account source', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 };
         const model = { id: 'my-model', addedAt: 1 };
+        const otherConnections = Array.from({ length: 20 }, (_, index) => ({
+            ...connection, id: `pc_other_${index}`, displayName: `Other ${index}`,
+        }));
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-            connections: [connection],
+            connections: [connection, ...otherConnections],
             manualModelsByConnectionId: { [connectionId]: [model] },
         });
         const scope = await account.restore({ catalog, machines: [] });
@@ -582,17 +585,32 @@ describe('Account Provider UI actions without a machine', () => {
         ]);
         await refreshProviderCatalog(scope);
         expect(readProviderCatalogModel(scope, connectionId, model.id)).toEqual(model);
-        const hook = await renderHook(() => useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
-            enabled: true, connectionId, machineId: null, serverId: scope.serverId,
-            connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
-                displayNameMode: 'custom', probeCapability: 'catalog' }, resolveCurrentTarget: () => null,
-        }));
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
+                enabled: true, connectionId, machineId: null, serverId: scope.serverId,
+                connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
+                    displayNameMode: 'custom', probeCapability: 'catalog' }, resolveCurrentTarget: () => null,
+            });
+        });
         await act(async () => { hook.getCurrent().onEditManualModel(connectionId, model.id); });
         expect(hook.getCurrent().editingModel).toEqual(model);
 
+        const observedRenders = renders;
+        const changedCatalog = { ...catalog, connections: catalog.connections.map(saved => saved.id === connectionId
+            ? saved : { ...saved, revision: 2, updatedAt: 2, displayName: `${saved.displayName} updated` }) };
         account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
             body: { status: 'present', revision: 2, content: { t: 'plain', v: {
-                ...catalog, manualModelsByConnectionId: {},
+                ...changedCatalog,
+            } } },
+        });
+        await act(async () => { await refreshProviderCatalog(scope); });
+        expect(renders).toBe(observedRenders);
+
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 3, content: { t: 'plain', v: {
+                ...changedCatalog, manualModelsByConnectionId: {},
             } } },
         });
         await act(async () => { await refreshProviderCatalog(scope); });

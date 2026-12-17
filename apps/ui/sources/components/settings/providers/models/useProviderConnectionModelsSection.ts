@@ -1,5 +1,6 @@
 import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
@@ -28,6 +29,7 @@ import {
 } from '@/providers/connection/recovery';
 import { isFileEditorAiSuggestionModel } from '@/providers/models/fileEditorAiSuggestionModel';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
+import { readProviderCatalogConnection, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -81,18 +83,21 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const [generationModelId, setGenerationModelId] = React.useState<string | null>(input.startEditingGenerationOf ?? null);
     const [outputAllowanceText, setOutputAllowanceText] = React.useState<string | null>(null);
     const declaredConnectionId = ProviderConnectionIdSchema.safeParse(connectionId);
-    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: enabled && input.active !== false });
+    const [savedConnection, declaredManualModels] = useProviderCatalogForServer(serverId,
+        useShallow((snapshot: ProviderCatalogSnapshot | null) => [
+            readProviderCatalogConnection(snapshot?.scope, connectionId),
+            declaredConnectionId.success
+                ? readOwnRecordValue(snapshot?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined,
+        ] as const), { enabled: enabled && input.active !== false });
     const refreshGenerationSettings = React.useCallback(async () => { await catalog.refresh(); }, [catalog.refresh]);
     const generationSettings = useProviderModelGenerationSettings({
-        connection: providerCatalog?.data?.connections.find(saved => saved.id === connectionId) ?? null,
+        connection: savedConnection,
         modelId: generationModelId,
         resolveTarget: resolveCurrentTarget,
         serverId,
         initiatingLifetime: input.initiatingLifetime,
         refresh: refreshGenerationSettings,
     });
-    const declaredManualModels = declaredConnectionId.success
-        ? readOwnRecordValue(providerCatalog?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined;
     const [editorError, setEditorError] = React.useState<string | null>(null);
     // An unreadable context window is said once, under its own field; the models draft above it stays valid.
     const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);
