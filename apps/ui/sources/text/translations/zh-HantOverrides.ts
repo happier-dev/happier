@@ -2347,6 +2347,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         source_not_ready: "此外掛的來源尚未準備就緒。",
         daemon_unsupported: "這台機器上的 Happier 版本無法提供外掛描述。",
         daemon_invalid_response: "這台機器傳回了無效的外掛描述。",
+        account_mode_downgrade_unverified: "這台機器需要先確認加密變更，才能執行外掛。",
         daemon_unavailable: "Happier 無法讀取這台機器上的外掛描述。",
         activation_refused: "此外掛無法在這台機器上啟動。",
         no_materialization: "沒有可用於執行此外掛的安裝。",

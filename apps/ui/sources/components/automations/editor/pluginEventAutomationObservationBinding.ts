@@ -28,6 +28,7 @@ function watcherFailure(reason: PluginEventAutomationWatcherFailure['reason']): 
             return { ...failure, retryable: true, remediation: { kind: 'retry' } };
         case 'daemon_unsupported':
         case 'daemon_invalid_response':
+        case 'account_mode_downgrade_unverified':
         case 'observer_binding_unavailable':
             return { ...failure, retryable: false, remediation: { kind: 'openSettings', path: SETTINGS_ROUTES.machines } };
         case 'content_conflict':

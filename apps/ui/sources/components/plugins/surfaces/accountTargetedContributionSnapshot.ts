@@ -13,6 +13,7 @@ import {
 import { pluginSourceCustodyV1Equal, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginUiAccountExecutableOrigin } from '../reactNative/executableModuleHost';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import type { MachineDeclarationReadFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import { createPluginSurfaceTargetedDeclarationSource } from './pluginSurfaceTargetedDeclarations';
 
 type AccountTargetedContributionInput = Parameters<typeof createPluginSurfaceTargetedDeclarationSource>[0]
@@ -521,7 +522,8 @@ export async function readAccountTargetedContributionSnapshot(input: AccountTarg
 
 function projectAccountTargetedContributionSnapshot(input: AccountTargetedContributionInput,
     availability: ReturnType<typeof readPluginAccountAvailability>,
-    { declarations, unavailablePlugins }: TargetedContributionManifestSnapshot, assertCurrent: () => void,
+    { declarations, unavailablePlugins, machineDeclarationReadFailure = null }: TargetedContributionManifestSnapshot
+        & Readonly<{ machineDeclarationReadFailure?: MachineDeclarationReadFailure | null }>, assertCurrent: () => void,
 ) {
     const rowsByKey = new Map<string, TargetedContributionManifestDeclaration>();
     for (let i = 0; i < declarations.length; i += 1) {
@@ -561,5 +563,6 @@ function projectAccountTargetedContributionSnapshot(input: AccountTargetedContri
         target: Object.freeze({ ...projected.target, sourceCustody: targetSourceCustody }),
     }) : projected;
     assertCurrent();
-    return { availability, assertCurrent, projectIdentity, readSnapshots, readSourceCustody, snapshots, targetedContributions };
+    return { availability, assertCurrent, projectIdentity, readSnapshots, readSourceCustody, snapshots, targetedContributions,
+        machineDeclarationReadFailure };
 }

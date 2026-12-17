@@ -1,3 +1,4 @@
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginCompanionOpenedFromContext } from '@/components/plugins/pages/pluginPageNavigationContext';
@@ -474,6 +475,8 @@ function resolveMountedTargetProjectionFallback(
                     return Object.freeze({ state: 'loading', reasonCode: 'targeted_contributions_loading' });
                 case 'invalid-response':
                     return Object.freeze({ state: 'unavailable', reasonCode: 'targeted_contributions_invalid_response' });
+                case ACCOUNT_MODE_DOWNGRADE_UNVERIFIED:
+                    return Object.freeze({ state: 'unavailable', reasonCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
                 case 'unavailable':
                     if (state.failure.code === 'plugin_targeted_contributions_unavailable'
                         || state.failure.code === 'plugin_targeted_contributions_target_stale') {
@@ -2221,6 +2224,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     const serverId = hasEmbeddedRendererMount ? props.serverId : origin ? origin.serverId
         : accountUnionMount ? accountExecutionOrigin?.serverId ?? pluginExecution.selection.storedTarget?.serverIdentityId ?? null : props.serverId;
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
+    const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
+        machine => machine?.isShared === true);
     const installationTarget = executionOrigin ? getPluginMachineExecutionRouting(executionOrigin)
         : (needsMachineExecution ? pluginExecution.selection.storedTarget ?? pluginExecution.selection.projectionTarget : null)
             ?? (machineId && serverIdentityId ? { machineId, serverIdentityId } : null);
@@ -2916,7 +2921,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         ...(executionSelectionState?.kind === 'unavailable' && executionSelectionState.candidates.length > 0
             ? { executionOriginRefusal: Object.freeze({
                 reasons: executionSelectionState.reasons,
-                ...(refusingMachineIds.length === 1 ? { machineDisplayName: machineDisplayNamesById[refusingMachineIds[0]!] ?? null } : {}),
+                ...(refusingMachineIds.length === 1 ? { machineDisplayName: machineDisplayNamesById[refusingMachineIds[0]!] ?? null,
+                    machineShared: refusingMachineShared } : {}),
             }) }
             : {}),
         isDaemonConnectionPending: () => machinePrerequisitesPending,

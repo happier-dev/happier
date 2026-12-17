@@ -1398,6 +1398,13 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             expect(notice?.sentence).toBe('PRs & Issues couldn’t start on QA Machine. Restart Happier there, or choose another machine with Run on.');
         });
 
+        it('names the confirmation command to the Machine owner, and sends a member of a shared Machine to that owner', async () => {
+            const refusal = { reasons: ['account_mode_downgrade_unverified' as const], machineDisplayName: 'QA Machine' };
+            expect((await noticeFor({ ...refusal, machineShared: false }))?.sentence).toContain('happier auth keep-encryption-keys');
+            expect((await noticeFor({ ...refusal, machineShared: true }))?.sentence)
+                .toBe(t('machineDetailPage.recovery.enrollmentMember'));
+        });
+
         it('does not name one Machine when several refused', async () => {
             const notice = await noticeFor({ reasons: ['activation_refused', 'offline'] });
             expect(notice).toEqual({

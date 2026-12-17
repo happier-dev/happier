@@ -2386,6 +2386,7 @@ export const ca: TranslationStructure = {
             source_not_ready: "L’origen d’aquest connector encara no està preparat.",
             daemon_unsupported: "La versió de Happier d’aquesta màquina no pot descriure els seus connectors.",
             daemon_invalid_response: "Aquesta màquina ha retornat una descripció de connector no vàlida.",
+            account_mode_downgrade_unverified: "Aquesta màquina ha de confirmar el canvi de xifratge abans de poder executar connectors.",
             daemon_unavailable: "Happier no ha pogut llegir la descripció del connector d’aquesta màquina.",
             activation_refused: "Aquest connector no s’ha pogut iniciar en aquesta màquina.",
             no_materialization: "No hi ha cap instal·lació disponible per executar aquest connector.",

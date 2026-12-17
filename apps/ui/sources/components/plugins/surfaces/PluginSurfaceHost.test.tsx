@@ -20203,6 +20203,89 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         } finally { await screen.unmount(); }
     });
 
+    // The unreadable-daemon row is the incumbent behavior the confirmation refusal must share.
+    it.each(['plugin_daemon_unavailable', 'account_mode_downgrade_unverified'] as const)(
+        'keeps an open page and its typed text while its Machine refuses (%s), then recovers in place', async unavailableReasonCode => {
+        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        await primeCrossPathArtifact();
+        const hostApiMethods: PluginUiHostMethodV1[] = ['context', 'executeAction'];
+        const { model, placement, targetFixture } = await projectPlacementFromBinding(bindingDeclaration({
+            id: 'refused-open-page', container: 'appPage', target: { kind: 'app' },
+        }), { hostApiMethods });
+        const pluginId = placement.pluginId;
+        const serverIdentityId = 'srv_server_dash_1';
+        const origin = mountedExecutionOrigin(pluginId, 'machine_1', 'materialization-cross-path-current', serverIdentityId);
+        const machineProjection = {
+            phase: 'current' as const, interactionEnabled: true, machineId: 'machine_1', serverId: scope.serverId, serverIdentityId,
+            selectableExecutionOrigins: [origin], projection: { ...model,
+                surfacePlacementsById: { [placement.id]: { ...placement,
+                    renderer: { ...placement.renderer, requiredHostMethods: hostApiMethods } } },
+                installedPackagesById: { ...model.installedPackagesById, [pluginId]: {
+                    ...model.installedPackagesById[pluginId]!, executionOrigin: origin,
+                    sourceCustody: targetFixture.mountedTarget.sourceCustody, declaresContributionPoints: false,
+                    declaredExecution: { daemonActions: true, contributionPoints: false },
+                } },
+            },
+        };
+        const defaults = new Map([[pluginId, origin]]);
+        const current = unionPluginUiProjections([machineProjection], defaults).pluginUiProjection!;
+        // The reconnected daemon refuses its describe: the retained description loses its authority, with the typed cause.
+        const refused = unionPluginUiProjections([{ ...machineProjection, phase: 'unavailable', interactionEnabled: false,
+            unavailableReasonCode }], defaults).pluginUiProjection!;
+        const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
+            machineAdministrationTargetsLocalV1: priorTargets } }));
+        storage.setState({ settings: { ...storage.getState().settings,
+            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, pluginId, origin) } });
+        const mounts: string[] = [];
+        function DraftPanel() {
+            const [draft, setDraft] = React.useState('');
+            React.useEffect(() => { mounts.push('mount'); return () => { mounts.push('unmount'); }; }, []);
+            return React.createElement('TextInput', { testID: 'refused-draft', value: draft, onChangeText: setDraft });
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(DraftPanel) };
+        const backend = { backendId: 'commonJs' as const, available: true, loadInstalledBundle: async () => () => null };
+        const render = (projection: typeof current) => <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: scope.serverId, platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[placement.id]!}
+            pluginUiProjection={projection} platform="web" reactNativeLoaderBackend={backend} /></AppShellPluginUiProjectionValueProvider>;
+        const machineReady = () => (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext })
+            .renderContext.surface.machineExecutionReady;
+        reactNativeSurfaceProps.length = 0;
+        const screen = await renderScreen(render(current));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('refused-draft'), surfaceFixtureDiagnostics(screen, pluginId)).not.toBeNull());
+            await vi.waitFor(() => expect(machineReady()).toBe(true));
+            await act(async () => { screen.findByTestId('refused-draft')!.props.onChangeText('half-typed recipe'); });
+
+            await screen.update(render(refused));
+            await flushHookEffects();
+            expect(screen.findByTestId('refused-draft')?.props.value, surfaceFixtureDiagnostics(screen, pluginId)).toBe('half-typed recipe');
+            expect(mounts).toEqual(['mount']);
+            expect(screen.findByTestId('plugin-surface-unavailable')).toBeNull();
+            // Paused: the Machine call is refused before dispatch, and the page is told what to do.
+            expect(machineReady()).toBe(false);
+            const refusal = await readMountedHostApi().executeAction('refresh-index', {}).then(() => null, (error: unknown) => error);
+            expect(refusal).toMatchObject({ code: 'unavailable' });
+            if (unavailableReasonCode === 'account_mode_downgrade_unverified') {
+                expect((refusal as Error).message).toContain('happier auth keep-encryption-keys');
+            }
+            expect(declarativeActionExecuteMock).not.toHaveBeenCalled();
+
+            await screen.update(render(current));
+            await vi.waitFor(() => expect(machineReady()).toBe(true));
+            expect(screen.findByTestId('refused-draft')?.props.value).toBe('half-typed recipe');
+            expect(mounts).toEqual(['mount']);
+        } finally { await screen.unmount(); }
+    });
+
     async function createApprovalPageFixture(requireApproval = true) {
         const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const homes = createHomeGovernanceHarness();

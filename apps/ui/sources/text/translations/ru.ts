@@ -2384,6 +2384,7 @@ export const ru: TranslationStructure = {
             source_not_ready: "Источник этого плагина ещё не готов.",
             daemon_unsupported: "Версия Happier на этой машине не поддерживает описание плагинов.",
             daemon_invalid_response: "Эта машина вернула некорректное описание плагина.",
+            account_mode_downgrade_unverified: "На этой машине нужно подтвердить изменение шифрования, прежде чем она сможет запускать плагины.",
             daemon_unavailable: "Happier не удалось прочитать описание плагина с этой машины.",
             activation_refused: "Не удалось запустить этот плагин на этой машине.",
             no_materialization: "Нет доступной установки для запуска этого плагина.",

@@ -3,7 +3,9 @@ import { mergeTargetedContributionManifestDeclarations, type TargetedContributio
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import {
+    type MachineDeclarationReadFailure,
     machinePluginTargetedSourceDeclarationsRead,
+    readMachineDeclarationReadFailure,
     subscribeMachineContributionRegistryProjectionInvalidation,
 } from '@/sync/ops/machineContributionRegistryProjection';
 
@@ -22,6 +24,7 @@ export function createPluginSurfaceTargetedDeclarationSource(input: Readonly<{
     let machine = input.machine;
     const bindMachineSubscriptions = new Set<() => void>();
     let machineSnapshot: TargetedContributionManifestSnapshot = { declarations: [] };
+    let machineDeclarationReadFailure: MachineDeclarationReadFailure | null = null;
     let cachedAccountDeclarations: readonly TargetedContributionManifestDeclaration[] | null = null;
     let cachedMachineDeclarations: readonly TargetedContributionManifestDeclaration[] | null = null;
     let cachedMergedDeclarations: readonly TargetedContributionManifestDeclaration[] | null = null;
@@ -69,7 +72,7 @@ export function createPluginSurfaceTargetedDeclarationSource(input: Readonly<{
             assertCurrent();
             await availability.ensureAccountTargetDeclarations(input.pluginId, { targetedOnly: true });
             assertCurrent();
-            if (input.isMachineAvailable?.() === false) return readSnapshot();
+            if (input.isMachineAvailable?.() === false) return { ...readSnapshot(), machineDeclarationReadFailure };
             if (onAccountReady && (machine || input.resolveMachine)) {
                 await onAccountReady(readSnapshot());
                 assertCurrent();
@@ -88,8 +91,12 @@ export function createPluginSurfaceTargetedDeclarationSource(input: Readonly<{
                 machineSnapshot = result.supported ? { declarations: result.sourceDeclarations,
                     ...(result.unavailablePlugins === undefined ? {} : { unavailablePlugins: result.unavailablePlugins }) }
                     : { declarations: [] };
+                // The page keeps its Account declarations; a typed cause for this Machine's
+                // unreadable answer stays with it so its Action selection can say why.
+                machineDeclarationReadFailure = result.supported ? null
+                    : readMachineDeclarationReadFailure(machine.machineId, result.reason);
             }
-            return readSnapshot();
+            return { ...readSnapshot(), machineDeclarationReadFailure };
         },
         subscribe(listener: () => void) {
             const unsubscribeAccount = availability.subscribe(listener, input.pluginId);

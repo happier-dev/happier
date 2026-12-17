@@ -9,6 +9,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
@@ -448,6 +449,7 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_action_outcome_unknown: 'ui.pluginUi.actionNoAnswer',
     plugin_daemon_unsupported: 'pluginSurfaces.originReason.daemon_unsupported',
     plugin_daemon_invalid_response: 'pluginSurfaces.originReason.daemon_invalid_response',
+    account_mode_downgrade_unverified: 'pluginSurfaces.originReason.account_mode_downgrade_unverified',
     plugin_daemon_unavailable: 'pluginSurfaces.originReason.daemon_unavailable',
     plugin_activation_failed: 'pluginSurfaces.originReason.activation_refused',
     activation_failed: 'pluginSurfaces.originReason.activation_refused',
@@ -610,7 +612,7 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.localArtifactFailure'
     | 'pluginRuntime.localArtifactLoadFailure'
     | 'ui.pluginUi.actionNoAnswer'
-    | `pluginSurfaces.originReason.${'home_unreachable' | 'daemon_unsupported' | 'daemon_invalid_response' | 'daemon_unavailable' | 'activation_refused' | 'source_not_ready'}`
+    | `pluginSurfaces.originReason.${'home_unreachable' | 'daemon_unsupported' | 'daemon_invalid_response' | 'account_mode_downgrade_unverified' | 'daemon_unavailable' | 'activation_refused' | 'source_not_ready'}`
     | 'pluginRuntime.collectionConflict'
     | 'pluginRuntime.resourceAdmissionUnavailable'
     | 'pluginRuntime.invalidParameters'
@@ -652,6 +654,7 @@ export function resolvePluginExecutionOriginReasonDetail(reason: PluginMachineOr
         case 'source_not_ready':
         case 'daemon_unsupported':
         case 'daemon_invalid_response':
+        case 'account_mode_downgrade_unverified':
         case 'daemon_unavailable':
         case 'activation_refused':
         case 'no_materialization': return t(`pluginSurfaces.originReason.${reason}`);
@@ -696,6 +699,8 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     reasons: readonly (PluginMachineOriginRejectionReasonV1 | 'no_materialization')[];
     plugin: string;
     machine: string | undefined;
+    /** Someone else's Machine: only its owner can confirm an encryption change there. */
+    machineShared?: boolean;
 }>): Readonly<{ sentence: string; manage: boolean }> | null {
     const reasons = params.reasons.filter((reason): reason is PluginMachineOriginRejectionReasonV1 => reason !== 'no_materialization' && reason !== 'missing');
     if (reasons.length === 0) return null;
@@ -707,6 +712,7 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
             case 'activation_refused':
             case 'daemon_unsupported':
             case 'daemon_invalid_response': return 'start';
+            case 'account_mode_downgrade_unverified': return 'encryption';
             case 'offline':
             case 'stale':
             case 'home_unreachable':
@@ -717,6 +723,10 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     // Mixed causes have no single next step: lead to the plugin's page, where each Machine's state is shown.
     const groups = new Set(reasons.map(groupOf));
     const values = { plugin: params.plugin, machine: params.machine };
+    if (groups.size === 1 && groups.has('encryption')) {
+        return { sentence: params.machineShared ? t('machineDetailPage.recovery.enrollmentMember')
+            : t('settingsPlugins.surfaces.pluginNeedsEncryptionConfirmation', { ...values, command: KEEP_ENCRYPTION_KEYS_COMMAND }), manage: false };
+    }
     if (groups.size === 1 && groups.has('start')) return { sentence: t('settingsPlugins.surfaces.pluginCouldNotStart', values), manage: false };
     if (groups.size === 1 && groups.has('unreachable')) return { sentence: t('settingsPlugins.surfaces.pluginMachineUnreachable', values), manage: false };
     return { sentence: t('settingsPlugins.surfaces.pluginNotReady', values), manage: true };

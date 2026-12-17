@@ -49,6 +49,8 @@ import {
     readRpcErrorCode,
 } from '@/sync/runtime/rpcErrors';
 import { isRpcError, isRpcMachineAdmissionUnavailableError } from '@happier-dev/protocol/rpcErrors';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
     parseDaemonContributionRegistryProjectionDescribeResponse,
@@ -96,6 +98,8 @@ export {
  *   parse, or one that answers a different question than was asked;
  * - transport, access, authentication, update and encryption failures retain
  *   their stable RPC category, without exposing the error's message or data;
+ * - `account_mode_downgrade_unverified`: the daemon waits for its person to
+ *   confirm an Account encryption change (returned or thrown, passed through);
  * - `request-failed` / `transport-error`: local request preparation failed,
  *   or the RPC failed without a more specific stable category;
  * - `error`: a less-specific failure from a targeted read or projection cache.
@@ -104,6 +108,7 @@ export type MachineContributionRegistryProjectionFailureReason =
     | MachinePluginTransportReason
     | MachineAvailabilityDiagnosticV1['reason']
     | 'invalid-response'
+    | typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
     | 'projection-stale'
     | 'request-failed'
     | 'transport-error'
@@ -161,6 +166,17 @@ export type MachinePluginUiTargetedContributionsReadResult =
         /** The daemon's own code when it answered `unavailable`. */
         code?: string;
     }>;
+
+/** A Machine whose declarations answer could not be read; recorded beside the Account-only declarations. */
+export type MachineDeclarationReadFailure = Readonly<{ machineId: string;
+    code: 'plugin_daemon_invalid_response' | typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED }>;
+
+/** The cause a person can act on; offline, unsupported and transport failures record nothing. */
+export function readMachineDeclarationReadFailure(machineId: string, reason: string | undefined): MachineDeclarationReadFailure | null {
+    const code = reason === 'invalid-response' ? 'plugin_daemon_invalid_response' as const
+        : reason === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : null;
+    return code ? Object.freeze({ machineId, code }) : null;
+}
 
 export type MachinePluginTargetedSourceDeclarationsReadResult =
     | Readonly<{ supported: true; sourceDeclarations: readonly DaemonPluginTargetedSourceDeclarationV1[];
@@ -307,8 +323,14 @@ export function isMachineAvailabilityProjectionFailure(
     return Object.hasOwn(MACHINE_AVAILABILITY_REASONS, reason);
 }
 
+/** The Machine recovery owner decodes returned and thrown daemon refusals alike. */
+function isAccountModeRecoveryRefusal(value: unknown): boolean {
+    return readMachineDaemonRpcFailureEnvelope(value)?.errorCode === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED;
+}
+
 /** Projection reads expose recovery categories, never arbitrary peer codes or prose. */
 function classifyMachineProjectionReadError(error: unknown): MachineContributionRegistryProjectionFailureReason {
+    if (isAccountModeRecoveryRefusal(error)) return ACCOUNT_MODE_DOWNGRADE_UNVERIFIED;
     if (isRpcError(error) && error.rpcErrorCode === 'target_unavailable' && error.details && 'reason' in error.details) {
         return error.details.reason;
     }
@@ -582,6 +604,7 @@ export async function machineContributionRegistryProjectionDescribe(
             if (isRpcMethodNotFoundResult(response)) {
                 return { supported: false, reason: 'not-supported' };
             }
+            if (isAccountModeRecoveryRefusal(response)) return { supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
             if (response && typeof response === 'object' && 'unchanged' in response) {
                 const unchanged = DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema.safeParse(response);
                 if (!unchanged.success || opts?.selection || !opts?.knownProjection
@@ -690,7 +713,9 @@ function readPreparedSourceDeclarations(answer: SourceDeclarationsAnswer): Machi
     return prepared;
 }
 
+/** A daemon refusal returned as the RPC value: decoded by the Machine recovery owner before the schema parse. */
 function decodeTargetedContributionsReadResponse(raw: unknown) {
+    if (isAccountModeRecoveryRefusal(raw)) return ACCOUNT_MODE_DOWNGRADE_UNVERIFIED;
     return isRpcMethodNotFoundResult(raw) ? raw : parseDaemonPluginUiTargetedContributionsReadResponse(raw);
 }
 
@@ -748,6 +773,7 @@ export async function machinePluginUiTargetedContributionsRead(
                 }),
                 decodeResult: decodeTargetedContributionsReadResponse,
             });
+            if (response === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) return { supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
             if (isRpcMethodNotFoundResult(response)) {
                 return { supported: false, reason: 'not-supported' };
             }
@@ -782,6 +808,7 @@ export async function machinePluginUiTargetedContributionsRead(
                 resourceDeclarationsByPluginId: parsed.resourceDeclarationsByPluginId,
             };
         } catch (error) {
+            if (isAccountModeRecoveryRefusal(error)) return { supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
             if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
                 return { supported: false, reason: 'not-supported' };
             }

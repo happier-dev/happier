@@ -2532,6 +2532,7 @@ export const ja: TranslationStructure = {
             source_not_ready: "このプラグインのソースはまだ準備できていません。",
             daemon_unsupported: "このマシンの Happier バージョンではプラグイン情報を取得できません。",
             daemon_invalid_response: "このマシンから無効なプラグイン情報が返されました。",
+            account_mode_downgrade_unverified: "このマシンでプラグインを実行するには、暗号化の変更を確認する必要があります。",
             daemon_unavailable: "Happier はこのマシンのプラグイン情報を読み取れませんでした。",
             activation_refused: "このマシンでプラグインを起動できませんでした。",
             no_materialization: "このプラグインを実行できるインストールがありません。",

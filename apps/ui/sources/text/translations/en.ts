@@ -1414,6 +1414,7 @@ const enPluginSurfaces = {
       source_not_ready: "This plugin’s source is not ready yet.",
       daemon_unsupported: "This machine’s Happier version can’t describe its plugins.",
       daemon_invalid_response: "This machine returned an invalid plugin description.",
+      account_mode_downgrade_unverified: "This machine needs its encryption change confirmed before it can run plugins.",
       daemon_unavailable: "Happier could not read the plugin description from this machine.",
       activation_refused: "This plugin could not start on this machine.",
       no_materialization: "No installation is available to run this plugin.",

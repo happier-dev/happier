@@ -146,13 +146,13 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         actions: { read: { title: 'Read Account', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', readOnly: true,
             execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             nested: { title: 'Read source', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
-                execution: { target: 'account', account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
+                execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             'nested-local': { title: 'Read local source', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
-                execution: { target: 'account', account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
+                execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             'nested-host': { title: 'Use host Action', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
-                execution: { target: 'account', account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
+                execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             'nested-explicit': { title: 'Use local Action', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
-                execution: { target: 'account', account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
+                execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             'local-machine': { title: 'Local Machine source', scopes: ['global'], surfaces: ['plugin'], placementBindings: [], dangerLevel: 'safe',
                 execution: { target: 'daemon' }, run: async () => null },
             wait: { title: 'Local wait', scopes: ['global'], surfaces: ['plugin'], placementBindings: [], dangerLevel: 'safe',
@@ -266,12 +266,30 @@ vi.mock('expo-file-system', () => ({ File: class {
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
-    const artifacts = createPluginArtifactTransferBoundary(input => packaged.machineRpc(input));
+    const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
+    const readArtifact: Parameters<typeof createPluginArtifactTransferBoundary>[0] = input => packaged.machineRpc(input);
+    const { handles } = createPluginArtifactTransferBoundary(readArtifact);
+    const boundaries = new Map<string, ReturnType<typeof createPluginArtifactTransferBoundary>>();
+    // The daemon seals a finite transfer for the Home and Account whose credential asked for it.
+    async function readFiniteArtifact(input: Parameters<ReturnType<typeof createPluginArtifactTransferBoundary>['request']>[0]
+        & Readonly<{ serverId?: string | null }>) {
+        if (!input.serverId) throw new Error('Expected an addressed Artifact transfer');
+        const bound = await resolveServerCredentialAccountScope(input.serverId);
+        const homeId = resolvePortableServerIdentityForRoutingId(input.serverId);
+        if (bound.kind !== 'bound' || !homeId) throw new Error('Expected a bound Account for the Artifact transfer');
+        const { accountId } = bound.scope;
+        const key = JSON.stringify([homeId, accountId]);
+        const artifacts = boundaries.get(key) ?? createPluginArtifactTransferBoundary(readArtifact, { homeId, accountId });
+        boundaries.set(key, artifacts);
+        return artifacts.request(input);
+    }
     return createServerScopedMachineRpcBoundaryMock(async input => {
-        if (artifacts.handles(input.method)) return artifacts.request(input);
+        if (handles(input.method)) return readFiniteArtifact(input);
         const result = packaged.machineRpc(input);
-        if (result !== undefined) return result;
-        throw new Error('No daemon is reachable');
+        if (result === undefined) throw new Error('No daemon is reachable');
+        // This replaces the transport. Decode raw daemon replies with the caller's ingress parser.
+        return input.decodeResult ? input.decodeResult(result) : result;
     });
 });
 
@@ -802,8 +820,9 @@ it('retains bundled Account custody across admission reads while observing curre
     expect(target).toBeDefined();
     if (!target) throw new Error('Expected Account executable target');
     const cache = createPluginReactNativeBundleCache();
-    const runtimeSource = createPluginUiReactNativeRuntimeProjectionReconciler({ cache,
-        surfaceModules: createPluginReactNativeModuleRegistry() }).createSource();
+    const runtimeProjections = createPluginUiReactNativeRuntimeProjectionReconciler({ cache,
+        surfaceModules: createPluginReactNativeModuleRegistry() });
+    const runtimeSource = runtimeProjections.createSource();
     onTestFinished(runtimeSource.dispose);
     const runtimeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     runtimeSource.update({ projection, accountLifetime: runtimeLifetime, isCurrent: () => true });
@@ -829,7 +848,12 @@ it('retains bundled Account custody across admission reads while observing curre
     expect(reader.readCurrentAccountExecution(manifest.id)).toEqual({ kind: 'unavailable', code: 'plugin_disabled' });
     expect(reader.readCurrentArtifact({ pluginId: manifest.id, contributionId: 'read', tier: 'reactNative', platform: 'web' }))
         .toMatchObject({ kind: 'unavailable' });
-    runtimeSource.update({ projection: reader.readAccountUiProjection(), accountLifetime: runtimeLifetime, isCurrent: () => true });
+    const disabledProjection = reader.readAccountUiProjection();
+    runtimeSource.update({ projection: disabledProjection, accountLifetime: runtimeLifetime, isCurrent: () => true });
+    // Bytes outlive a withdrawn source. The Account's enabled plugins, as App Shell publishes them, release them.
+    expect(cache.readInstalledArtifact(target.cacheIdentity)).not.toBeNull();
+    runtimeProjections.retainEnabledPlugins(runtimeLifetime, new Set(Object.entries(disabledProjection?.installedPackagesById ?? {})
+        .filter(([, installed]) => installed.enabled).map(([pluginId]) => pluginId)));
     expect(cache.readInstalledArtifact(target.cacheIdentity)).toBeNull();
     store.replace({ scope: { ...scope, accountId: 'account-b' }, snapshot: initial });
     expect(reader.readCurrentAccountExecution(manifest.id))
@@ -991,6 +1015,46 @@ it('keeps its bundled self-detail through late development target-custody public
         expect(request, 'the exact rematch must retain the Account child after Machine custody arrives').not.toBeNull();
         expect(request?.mount.mount.accountExecutionOrigin?.sourceCustody).toEqual(selected.sourceCustody);
     }
+});
+
+it('keeps the Account page and records the typed cause when the Machine declarations answer is unreadable', async () => {
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_unreadable_machine' });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const { readPluginAccountAvailability } = await import('./projection');
+    const { readMountedAccountTargetedContributions } = await import('@/components/plugins/surfaces/mountedAccountTargetedContributions');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution('happier.fixture');
+    if (selected.kind !== 'available') throw new Error('Expected bundled Account source');
+    const origin = { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody };
+    const read = () => readMountedAccountTargetedContributions({ pluginId: selected.manifest.id, origin,
+        accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: lifetime.isCurrent,
+        machine: { machineId: 'unreadable-machine', serverId: lifetime.scope.serverId } });
+    // A daemon row whose declared schema is missing fails the whole answer's parse.
+    packaged.machineRpc.mockImplementation(request => {
+        if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) throw new Error('Unexpected Machine RPC');
+        return { status: 'sourceDeclarations', pluginId: selected.manifest.id, sourceDeclarations: [{ occurrenceId: 'machine-current',
+            sourceCustody: { kind: 'development', registeredRootId: 'root' }, manifest: { id: selected.manifest.id,
+                contributes: { actions: [{ id: 'broken', inputSchema: null }] } } }] };
+    });
+    const unreadable = await read();
+    expect(packaged.machineRpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ,
+        payload: expect.objectContaining({ machineId: 'unreadable-machine', pluginId: selected.manifest.id, readMode: 'sourceDeclarations' }),
+    }));
+    expect(unreadable.targetedContributions.target.sourceCustody).toEqual(selected.sourceCustody);
+    expect(unreadable.machineDeclarationReadFailure).toEqual({ machineId: 'unreadable-machine', code: 'plugin_daemon_invalid_response' });
+
+    // A daemon waiting for an encryption-change confirmation keeps its typed refusal too.
+    packaged.machineRpc.mockImplementation(() => ({ error: 'Encryption change not confirmed', errorCode: 'account_mode_downgrade_unverified' }));
+    expect((await read()).machineDeclarationReadFailure)
+        .toEqual({ machineId: 'unreadable-machine', code: 'account_mode_downgrade_unverified' });
+
+    // Offline and transport failures keep today's behavior: no invalid-response cause.
+    packaged.machineRpc.mockImplementation(() => { throw new Error('transport closed'); });
+    expect((await read()).machineDeclarationReadFailure).toBeNull();
 });
 
 it.each([

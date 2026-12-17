@@ -21,6 +21,8 @@ export type PluginMachineOriginRejectionReasonV1 =
     | 'source_not_ready'
     | 'daemon_unsupported'
     | 'daemon_invalid_response'
+    /** The Machine's daemon waits for its person to confirm an Account encryption change. */
+    | 'account_mode_downgrade_unverified'
     | 'daemon_unavailable'
     | 'activation_refused'
     | 'plugin_mismatch'

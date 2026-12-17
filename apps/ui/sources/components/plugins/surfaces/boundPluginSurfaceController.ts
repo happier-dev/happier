@@ -254,6 +254,7 @@ export type BoundPluginSurfaceFacts = Readonly<{
     executionOriginRefusal?: Readonly<{
         reasons: readonly (PluginMachineOriginRejectionReasonV1 | 'no_materialization')[];
         machineDisplayName?: string | null;
+        machineShared?: boolean;
     }>;
     /** The target-read owner's classified failure; it does not establish Machine incapability. */
     daemonConnectionFailure?: Readonly<{
@@ -1719,7 +1720,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (refusal && refusedPlugin && input.facts.executionOriginSelectionKind === 'unavailable') {
             const machine = refusal.machineDisplayName === undefined ? undefined
                 : refusal.machineDisplayName?.trim() || input.facts.machineDisplayName?.trim() || t('machine.thisMachineInSentence');
-            const explained = describePluginExecutionOriginRefusal({ reasons: refusal.reasons, plugin: refusedPlugin, machine });
+            const explained = describePluginExecutionOriginRefusal({ reasons: refusal.reasons, plugin: refusedPlugin, machine,
+                machineShared: refusal.machineShared });
             if (explained) return explained.manage
                 ? { sentence: explained.sentence, managePluginId: input.facts.pluginId }
                 : { sentence: explained.sentence };

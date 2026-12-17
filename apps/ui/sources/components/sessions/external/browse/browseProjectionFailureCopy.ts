@@ -1,3 +1,5 @@
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineContributionRegistryProjectionFailureReason } from '@/sync/ops/machineContributionRegistryProjection';
 import { t } from '@/text';
 
@@ -18,6 +20,8 @@ export function resolveBrowseProjectionFailureCopy(input: Readonly<{
     failureReason?: MachineContributionRegistryProjectionFailureReason;
     /** The Machine's name, or null for "this machine". */
     machineName: string | null;
+    /** Someone else's Machine: only its owner can confirm an encryption change there. */
+    machineShared?: boolean;
 }>): BrowseProjectionFailureCopy {
     const machine = input.machineName ?? t('externalSessions.browseThisMachine');
     const diagnosticCode = input.failureReason ?? null;
@@ -42,6 +46,16 @@ export function resolveBrowseProjectionFailureCopy(input: Readonly<{
             return {
                 title: t('externalSessions.browseAccessRefusedTitle', { machine }),
                 reason: t('externalSessions.browseAccessRefusedBody'),
+                diagnosticCode,
+            };
+        case ACCOUNT_MODE_DOWNGRADE_UNVERIFIED:
+            return input.machineShared ? {
+                title: t('externalSessions.browseUnreadableTitle', { machine }),
+                reason: t('machineDetailPage.recovery.enrollmentMember'),
+                diagnosticCode,
+            } : {
+                title: t('externalSessions.browseEncryptionConfirmTitle', { machine }),
+                reason: t('externalSessions.browseEncryptionConfirmBody', { command: KEEP_ENCRYPTION_KEYS_COMMAND }),
                 diagnosticCode,
             };
         case 'invalid-response':

@@ -29,7 +29,8 @@ function record(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function isMachinePresentationTransportWithdrawal(reason: PluginMachineOriginRejectionReasonV1 | 'no_materialization' | undefined): boolean {
     return reason === 'offline' || reason === 'stale' || reason === 'home_unreachable'
-        || reason === 'daemon_unavailable' || reason === 'daemon_invalid_response';
+        || reason === 'daemon_unavailable' || reason === 'daemon_invalid_response'
+        || reason === 'account_mode_downgrade_unverified';
 }
 
 type PluginSurfaceMachineDemandInput = Readonly<{

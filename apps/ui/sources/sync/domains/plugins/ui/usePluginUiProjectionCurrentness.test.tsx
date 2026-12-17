@@ -14,6 +14,7 @@ import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { buildDeferredDaemonProjectionSections } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { readConnectedAccountPurposeSetupDeclaration } from '@/sync/domains/connectedServices/connectedAccountPurposeSetup';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { RpcError } from '@/sync/runtime/rpcErrors';
 
@@ -2401,6 +2402,24 @@ describe('usePluginUiProjectionCurrentness', () => {
             pluginUiProjection: null,
             interactionEnabled: false,
             unavailableReasonCode: 'plugin_daemon_unsupported',
+        });
+    });
+
+    it.each([
+        ['returned', (refusal: Record<string, unknown>) => projectionRuntime.describe.mockResolvedValue(refusal)],
+        ['thrown', () => projectionRuntime.describe.mockRejectedValue(new RpcError(
+            'The Home reports this Account as unencrypted', ACCOUNT_MODE_DOWNGRADE_UNVERIFIED))],
+    ] as const)('passes a daemon waiting for an encryption-change confirmation through unchanged (%s)', async (_shape, refuse) => {
+        refuse({
+            error: 'The Home reports this Account as unencrypted while this device holds its active encryption keys',
+            errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
+        });
+        const rendered = await renderHook(() => usePluginUiProjectionCurrentness({
+            machineId: 'machine-1', serverId: serverIdentityId,
+        }));
+        await flushHookEffects();
+        expect(rendered.getCurrent()).toMatchObject({
+            phase: 'unavailable', interactionEnabled: false, unavailableReasonCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
         });
     });
 

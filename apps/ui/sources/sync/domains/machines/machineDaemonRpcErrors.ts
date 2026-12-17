@@ -5,6 +5,9 @@ import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
+/** The one command that confirms an Account encryption change on a Machine. */
+export const KEEP_ENCRYPTION_KEYS_COMMAND = 'happier auth keep-encryption-keys';
+
 const accountModeRecovery = {
     kind: 'needs_recovery',
     reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,

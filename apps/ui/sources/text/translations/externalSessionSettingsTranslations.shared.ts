@@ -98,6 +98,8 @@ export const en = {
     browseAccessRefusedBody: 'This device isn’t allowed to read it right now. Sign in again or check your access, then try again.',
     browseUnreadableTitle: ({ machine }: { machine: string }) => `Couldn’t read ${machine}`,
     browseUnreadableBody: 'Its answer couldn’t be understood on this device. Try again, or update Happier on both.',
+    browseEncryptionConfirmTitle: ({ machine }: { machine: string }) => `Confirm the encryption change on ${machine}`,
+    browseEncryptionConfirmBody: ({ command }: { command: string }) => `Its sessions can’t be read until the change is confirmed there. On that machine, run ${command}, then reconnect the daemon.`,
     browseNothingToBrowseTitle: ({ machine }: { machine: string }) => `Nothing to browse on ${machine}`,
     browseNothingToBrowseBody: 'None of the agents on this machine can share their sessions yet.',
     browseEmptyTitle: ({ agent, machine }: { agent: string; machine: string }) => `No ${agent} sessions on ${machine}`,

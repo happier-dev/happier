@@ -2383,6 +2383,7 @@ export const pl: TranslationStructure = {
             source_not_ready: "Źródło tej wtyczki nie jest jeszcze gotowe.",
             daemon_unsupported: "Wersja Happier na tej maszynie nie obsługuje opisu wtyczek.",
             daemon_invalid_response: "Ta maszyna zwróciła nieprawidłowy opis wtyczki.",
+            account_mode_downgrade_unverified: "Na tym komputerze trzeba potwierdzić zmianę szyfrowania, zanim uruchomi wtyczki.",
             daemon_unavailable: "Happier nie mógł odczytać opisu wtyczki z tej maszyny.",
             activation_refused: "Nie udało się uruchomić tej wtyczki na tej maszynie.",
             no_materialization: "Nie ma dostępnej instalacji do uruchomienia tej wtyczki.",

@@ -855,6 +855,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     agentIdentity?: BrowseAgentIdentity | null;
     agentLabel?: string | null;
     machineLabel?: string | null;
+    machineShared?: boolean;
     machineHomeDir?: string | null;
     sourceLabel?: string | null;
     projectionPhase?: 'loading' | 'ready' | 'unsupported' | 'error';
@@ -1047,6 +1048,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             phase: projectionPhase,
             failureReason: props.projectionFailureReason,
             machineName: props.machineLabel?.trim() || null,
+            machineShared: props.machineShared,
         })
         : null;
     // Retained rows stay usable; the footer line names what failed beside Retry.

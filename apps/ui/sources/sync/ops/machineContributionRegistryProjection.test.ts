@@ -7,6 +7,7 @@ import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 let network: Awaited<ReturnType<typeof installSessionOpsNetworkBoundary>>;
@@ -330,6 +331,29 @@ describe('machine contribution registry projection ops', () => {
         }));
         expect(network.requests).toHaveLength(1);
         expect(network.requests[0]?.timeoutMs ?? null).toBeNull();
+    });
+
+    it.each([
+        ['returned', 'targetedContributions'],
+        ['thrown', 'targetedContributions'],
+        ['returned', 'sourceDeclarations'],
+        ['thrown', 'sourceDeclarations'],
+    ] as const)('passes a daemon waiting for an encryption-change confirmation through a %s target read (%s)', async (shape, mode) => {
+        const refusal = {
+            error: 'The Home reports this Account as unencrypted while this device holds its active encryption keys',
+            errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
+        };
+        if (shape === 'returned') {
+            machineRpcWithServerScopeMock.mockResolvedValueOnce(refusal);
+        } else {
+            // The daemon's handler threw: its ACK carries the typed code.
+            network.setRpcAckResponder(async () => ({ ok: false, ...refusal }));
+        }
+        const { machinePluginUiTargetedContributionsRead } = await import('./machineContributionRegistryProjection');
+        await expect(machinePluginUiTargetedContributionsRead('machine-1', {
+            serverId: serverAId, pluginId: mountedTarget.pluginId,
+            ...(mode === 'sourceDeclarations' ? { readMode: 'sourceDeclarations' as const } : {}),
+        })).resolves.toEqual({ supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
     });
 
     it('classifies why a projection read failed', async () => {

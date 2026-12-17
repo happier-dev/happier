@@ -55,7 +55,8 @@ export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<
  * admitted but its view has not answered yet). `null` leaves the machine as the stated cause.
  */
 type PluginSurfacePreciseSourceCause = 'home_unreachable' | 'release_unavailable' | 'non_portable' | 'source_not_ready'
-    | 'daemon_unsupported' | 'daemon_invalid_response' | 'daemon_unavailable' | 'activation_refused' | 'no_materialization' | 'unknown';
+    | 'daemon_unsupported' | 'daemon_invalid_response' | 'account_mode_downgrade_unverified' | 'daemon_unavailable' | 'activation_refused'
+    | 'no_materialization' | 'unknown';
 export type PluginSurfaceSourceCause = 'unavailable' | 'required' | 'connecting' | PluginSurfacePreciseSourceCause;
 
 /**
@@ -115,6 +116,7 @@ export function resolvePluginSurfaceSourceCause(
                     case 'source_not_ready':
                     case 'daemon_unsupported':
                     case 'daemon_invalid_response':
+                    case 'account_mode_downgrade_unverified':
                     case 'daemon_unavailable':
                     case 'activation_refused':
                     case 'no_materialization':

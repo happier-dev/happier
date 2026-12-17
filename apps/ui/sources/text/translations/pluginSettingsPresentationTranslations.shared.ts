@@ -157,6 +157,7 @@ export const english = {
         noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `None of your machines runs ${plugin} yet. Install it on one to use it here.`,
         noMachineOnline: ({ plugin }: { plugin: string }) => `None of your machines is online. Start Happier on one to use ${plugin} here.`,
         pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} couldn’t start on ${machine}. Restart Happier there, or choose another machine with Run on.`,
+        pluginNeedsEncryptionConfirmation: ({ plugin, machine, command }: { plugin: string; machine: string; command: string }) => `${plugin} can’t run on ${machine} until the encryption change is confirmed there. On that machine, run ${command}, then reconnect the daemon.`,
         pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} can’t run on ${machine} right now because it can’t be reached. Reconnect it, or choose another machine with Run on.`,
         pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} is installed on ${machine} but isn’t ready to run there.`,
         pluginNotReadyAnywhere: ({ plugin }: { plugin: string }) => `${plugin} is installed but isn’t ready to run on any of your machines.`,

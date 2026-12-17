@@ -62,6 +62,7 @@ const CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR = Object.freeze({
 });
 import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, MOUNTED_PLUGIN_UI_SECTIONS, PLUGIN_UI_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
 import { selectPresentedPluginUiProjection } from './presentedPluginUiProjection';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 export { PLUGIN_UI_SECTIONS, PLUGIN_SEARCH_SECTIONS } from './projectionSections';
 const CONNECTED_ACCOUNT_PROJECTION_UNSUPPORTED = Object.freeze({
     kind: 'error' as const,
@@ -819,6 +820,9 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             ? 'plugin_daemon_unsupported'
             : loadedProjection.failureReason === 'invalid-response'
                 ? 'plugin_daemon_invalid_response'
+                // The daemon's typed recovery refusal reaches the surface unchanged.
+                : loadedProjection.failureReason === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+                    ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
                 : loadedProjection.failureReason
                     ? 'plugin_daemon_unavailable'
                     : !authorityKey ? 'plugin_machine_unreachable' : undefined

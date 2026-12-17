@@ -2363,6 +2363,7 @@ export const zhHans: TranslationStructure = {
             source_not_ready: "此插件的源尚未准备就绪。",
             daemon_unsupported: "这台机器上的 Happier 版本无法提供插件描述。",
             daemon_invalid_response: "这台机器返回了无效的插件描述。",
+            account_mode_downgrade_unverified: "此机器需要先确认加密更改，才能运行插件。",
             daemon_unavailable: "Happier 无法读取这台机器上的插件描述。",
             activation_refused: "此插件无法在这台机器上启动。",
             no_materialization: "没有可用于运行此插件的安装。",

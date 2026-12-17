@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+
+import { t } from '@/text';
+
 import { resolveBrowseProjectionFailureCopy } from './browseProjectionFailureCopy';
 
 describe('resolveBrowseProjectionFailureCopy', () => {
@@ -30,5 +34,22 @@ describe('resolveBrowseProjectionFailureCopy', () => {
     it('treats an unsupported daemon as needing an update', () => {
         const copy = resolveBrowseProjectionFailureCopy({ phase: 'unsupported', machineName: 'Devin box' });
         expect(copy.title).toBe(titleFor('update-required'));
+    });
+
+    it('asks for the encryption change to be confirmed on that Machine, not for a retry or an update', () => {
+        const copy = resolveBrowseProjectionFailureCopy({
+            phase: 'error', failureReason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, machineName: 'Devin box',
+        });
+        expect(new Set([copy.title, titleFor('invalid-response'), titleFor('update-required'), titleFor('error')]).size).toBe(4);
+        expect(copy.reason).toContain('happier auth keep-encryption-keys');
+        expect(copy.diagnosticCode).toBe(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED);
+    });
+
+    it('sends a member of a shared Machine to its owner, never to a command they cannot run', () => {
+        const copy = resolveBrowseProjectionFailureCopy({
+            phase: 'error', failureReason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, machineName: 'Devin box', machineShared: true,
+        });
+        expect(copy.reason).toBe(t('machineDetailPage.recovery.enrollmentMember'));
+        expect(`${copy.title} ${copy.reason}`).not.toContain('keep-encryption-keys');
     });
 });

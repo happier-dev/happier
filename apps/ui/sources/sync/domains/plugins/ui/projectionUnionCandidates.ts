@@ -164,6 +164,7 @@ function readPluginUiSupplyRejection(supply: PluginUiContributionOriginV1): Plug
         case 'plugin_machine_unreachable': return 'home_unreachable';
         case 'plugin_daemon_unsupported': return 'daemon_unsupported';
         case 'plugin_daemon_invalid_response': return 'daemon_invalid_response';
+        case 'account_mode_downgrade_unverified': return 'account_mode_downgrade_unverified';
         case 'plugin_daemon_unavailable': return 'daemon_unavailable';
         case 'plugin_activation_failed': return 'activation_refused';
         case 'plugin_source_not_ready': return 'source_not_ready';

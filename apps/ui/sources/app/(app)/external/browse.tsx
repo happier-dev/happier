@@ -117,6 +117,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
                 phase: failedPhase,
                 failureReason: daemonMergedProjection.failureReason,
                 machineName: readDisplayedMachineName(machine),
+                machineShared: machine?.isShared === true,
             });
             return (
                 <SurfaceStateCard

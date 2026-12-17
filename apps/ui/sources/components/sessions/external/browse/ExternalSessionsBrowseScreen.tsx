@@ -41,7 +41,7 @@ import {
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
-import { useProfile, useActiveServerAccountScope, useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useProfile, useActiveServerAccountScope, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -658,6 +658,8 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         selectLockedMachineLabel,
         lockScope ? undefined : EMPTY_MACHINE_FIELD_DEMAND,
     );
+    const selectedMachineShared = useServerScopedMachine(effectiveSelectedServerId ?? activeServerId, effectiveSelectedMachineId,
+        machine => machine?.isShared === true);
     const selectedMachineLabel = React.useMemo(() => {
         if (lockScope) {
             return lockedMachineLabel;
@@ -1120,6 +1122,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 agentIdentity={selectedAgentIdentity}
                 agentLabel={selectedAgentProjection?.title ?? null}
                 machineLabel={selectedMachineLabel}
+                machineShared={selectedMachineShared}
                 machineHomeDir={selectedMachineHomeDir}
                 sourceLabel={selectedSourceLabel}
                 projectionPhase={daemonMergedProjection.phase === 'idle'

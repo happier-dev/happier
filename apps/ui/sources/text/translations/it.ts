@@ -2365,6 +2365,7 @@ export const it: TranslationStructure = {
             source_not_ready: "La sorgente di questo plugin non è ancora pronta.",
             daemon_unsupported: "La versione di Happier su questa macchina non può descrivere i suoi plugin.",
             daemon_invalid_response: "Questa macchina ha restituito una descrizione del plugin non valida.",
+            account_mode_downgrade_unverified: "Questa macchina deve confermare la modifica della cifratura prima di poter eseguire i plugin.",
             daemon_unavailable: "Happier non ha potuto leggere la descrizione del plugin da questa macchina.",
             activation_refused: "Questo plugin non è riuscito ad avviarsi su questa macchina.",
             no_materialization: "Nessuna installazione è disponibile per eseguire questo plugin.",

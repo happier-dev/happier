@@ -15,7 +15,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { CheckoutReachabilityScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
-import { readMachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { KEEP_ENCRYPTION_KEYS_COMMAND, readMachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { MachineWhatRunsHereSection } from './MachineWhatRunsHereSection';
 import { t } from '@/text';
@@ -29,8 +29,6 @@ import { MACHINE_OFFLINE_HELP_COMMANDS } from './MachineOfflineNotice';
 import { useMachinesDoor } from './machinesDoor';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
-
-const KEEP_ENCRYPTION_KEYS_COMMAND = 'happier auth keep-encryption-keys';
 
 /** The offline checks, one point per line of the translated help, with each command in the mono role. */
 function offlineHelpPoints() {

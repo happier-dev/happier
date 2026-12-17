@@ -42,8 +42,8 @@ function projectMountedAccountTargetedContributions(input: MountedAccountTargete
     snapshot: Awaited<ReturnType<typeof readAccountTargetedContributionSnapshot>>,
     machineRead?: MachinePluginUiTargetedContributionsReadResult,
 ) {
-    const { availability, assertCurrent, projectIdentity, readSnapshots, readSourceCustody, snapshots, targetedContributions }
-        = snapshot;
+    const { availability, assertCurrent, projectIdentity, readSnapshots, readSourceCustody, snapshots, targetedContributions,
+        machineDeclarationReadFailure } = snapshot;
     const projection = availability.readAccountUiProjection();
     const entriesById = { ...projection?.unknownEntriesById, ...projection?.reactNativeBundlesById, ...projection?.hostedWebById };
     const mounts: MountedPluginUiTargetedSurfaceMountV1[] = [];
@@ -118,5 +118,6 @@ function projectMountedAccountTargetedContributions(input: MountedAccountTargete
     const resourceDeclarationsByPluginId = machineRead?.supported && machineRead.resourceDeclarationsByPluginId
         ? Object.fromEntries(Object.entries(machineRead.resourceDeclarationsByPluginId).filter(([pluginId]) => machinePluginIds.has(pluginId)))
         : undefined;
-    return { supported: true as const, targetedContributions, targetedSurfaceMounts: Object.freeze(mounts), resourceDeclarationsByPluginId, machineRead };
+    return { supported: true as const, targetedContributions, targetedSurfaceMounts: Object.freeze(mounts), resourceDeclarationsByPluginId,
+        machineRead, machineDeclarationReadFailure };
 }

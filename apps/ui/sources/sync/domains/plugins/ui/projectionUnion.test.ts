@@ -990,6 +990,7 @@ it('projects only a real current source occurrence for execution and retains its
         ['plugin_machine_unreachable', 'home_unreachable'],
         ['plugin_daemon_unsupported', 'daemon_unsupported'],
         ['plugin_daemon_invalid_response', 'daemon_invalid_response'],
+        ['account_mode_downgrade_unverified', 'account_mode_downgrade_unverified'],
     ] as const) {
         const refused = read({ ...source, phase: 'unavailable', interactionEnabled: false, unavailableReasonCode });
         expect(refused.sourceCandidates[0]?.validation).toEqual({ kind: 'rejected', reason });

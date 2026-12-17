@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import { preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
+import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 
 import {
+  describePluginExecutionOriginRefusal,
   isLocalServiceActionRefusedByPolicy,
   resolveMachineAvailabilityReasonCopy,
   resolveMachineTargetUnavailableReasonCopy,
@@ -13,6 +16,18 @@ import {
   resolvePluginSurfaceStatePresentation,
   resolveReasonCopy,
 } from './resolveReasonCopy';
+
+describe('a Machine waiting for its encryption change to be confirmed', () => {
+  it('names the confirmation step, not a start failure', () => {
+    const values = { plugin: 'Channels', machine: 'Studio' };
+    expect(describePluginExecutionOriginRefusal({ reasons: [ACCOUNT_MODE_DOWNGRADE_UNVERIFIED], ...values })).toEqual({
+      sentence: t('settingsPlugins.surfaces.pluginNeedsEncryptionConfirmation', { ...values, command: KEEP_ENCRYPTION_KEYS_COMMAND }),
+      manage: false,
+    });
+    expect(resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED }).body)
+      .toBe(t('pluginSurfaces.originReason.account_mode_downgrade_unverified'));
+  });
+});
 
 describe('Machine availability refusal copy', () => {
   const diagnostic = (reason: string) => ({ reason, requiredFact: 'machine_online', remedy: 'reconnect_machine' });
