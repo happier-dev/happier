@@ -290,22 +290,31 @@ describe('Discussion key-opening demand', () => {
         }
     });
 
-    it('opens task comments for a recipient whose only envelope is the Task key', async () => {
+    it.each(['legacy', 'current'] as const)('opens task comments using only the recipient’s %s Task key', async format => {
         const transport = http('e2ee');
         const owner = await adapter('e2ee', transport);
         await owner({ actionId: 'discussion.create', input, context });
         const current = transport.readStored()!;
         const ownerEncryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const recipientEncryption = await Encryption.create(new Uint8Array(32).fill(8));
+        const recipientSecret = new Uint8Array(32).fill(8);
+        const recipientAccountId = 'account-b';
+        const recipientEncryption = await Encryption.create(recipientSecret);
         const discussionKey = await ownerEncryption.decryptEncryptionKey(current.discussion.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' });
         const taskDataKey = new Uint8Array(32).fill(9);
         const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('todo-1', scope.accountId) };
+        const encryptedTaskKey = format === 'current'
+            ? (await sealAccountRecipientDataKey({
+                recipient: { kind: 'other', recipient: (await makeSignedAccountResourceRecipient({
+                    homeId: recipientHome, accountId: recipientAccountId, recoverySecret: recipientSecret,
+                })).verified }, purpose: 'task', dataKey: taskDataKey, randomBytes: getRandomBytes,
+            })).encryptedDataKey
+            : encodeBase64(await recipientEncryption.encryptEncryptionKey(taskDataKey, { suite: 'legacy', purpose: 'task' }));
         const taskKey = {
             wrappedDiscussionKey: await createUiTaskResourceCrypto(ownerEncryption).seal(encodeBase64(discussionKey!), taskDataKey),
-            encryptedTaskKey: encodeBase64((await recipientEncryption.encryptEncryptionKey(taskDataKey, { suite: 'legacy', purpose: 'task' }))!),
+            encryptedTaskKey,
         };
         const row = { ...current.discussion, anchor: { kind: 'task', entry: anchorTask }, dataEncryptionKey: null, taskKey };
-        const recipient = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'account-b' }, encryption: recipientEncryption,
+        const recipient = createDiscussionActionAdapter({ scope: { ...scope, accountId: recipientAccountId }, encryption: recipientEncryption,
             availability: 'available', request: async (path, init) => {
                 const url = new URL(path, 'https://home.invalid');
                 if (url.pathname === '/v1/discussions') {

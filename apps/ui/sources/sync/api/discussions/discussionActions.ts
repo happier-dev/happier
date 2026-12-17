@@ -1,5 +1,4 @@
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { z } from 'zod/mini';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
@@ -237,7 +236,7 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
         if (row.taskKey) {
             if (!encryption || row.dataEncryptionKey !== null) return null;
             const { encryptedTaskKey, wrappedDiscussionKey } = row.taskKey;
-            const taskDataKey = await encryption.decryptEncryptionKey(encryptedTaskKey, { ...options.scope, workClass });
+            const taskDataKey = await encryption.decryptEncryptionKey(encryptedTaskKey, { ...options.scope, workClass, dataKeyPurpose: 'task' });
             if (!taskDataKey) return null;
             try {
                 const dataKey = await openDiscussionTaskWrappedKeyV1(wrappedDiscussionKey, taskDataKey, createUiTaskResourceCrypto(null).open);
@@ -246,7 +245,7 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
         }
         return await openResourceDataKey({ mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
             ...(encryption ? { decryptDataEncryptionKey: envelope => encryption.decryptEncryptionKey(envelope, { ...options.scope, workClass,
-                ...(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG ? { dataKeyPurpose: 'discussion' as const } : {}),
+                dataKeyPurpose: 'discussion',
             }) } : {}) });
     } catch (error) {
         // A cancelled opening is not an unreadable (locked) Discussion.
