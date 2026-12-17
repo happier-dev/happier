@@ -37,7 +37,6 @@ import { createPluginEventAutomationSetupResultV1JsonSchema, GITHUB_MANAGED_PUSH
 import { buildSep3415EventSourceIdentityV1, buildSep3415EventSourceInstanceIdV1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
-import type { Socket } from "socket.io";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { AutomationSourceSelectorIdV1Schema } from "@happier-dev/protocol/automations/automationEventDeclarationV1";
 import { sealAutomationPluginEventTriggerInputV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
@@ -48,8 +47,7 @@ import { deliverSlackMessage, setupSlackChannels } from "../../../../../../packa
 import { createSlackChannelEndpointId, SLACK_CONNECTED_ACCOUNT_ID } from "../../../../../../packages/plugins/channel-slack/src/slackPluginConstants";
 import { createConnectedAccountCredentialSettlement } from "../../../../../../packages/cli-common/src/connectedAccounts/credentialSettlement";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
-import { registerSocketRpcHandlers } from "@/app/api/socket/rpc/registerSocketRpcHandlers";
-import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from "@/app/api/testkit/socketHarness";
+import { startTeamCredentialActionSocketPresence } from "@/testkit/teamCredentialActionSocketPresence.testkit";
 import { registerManagedPluginWebhookForEndpoint } from "./registerManagedPluginWebhookForEndpoint";
 import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepositoryWebhook";
 import { sweepSep3415WebhookSubscriptionRenewalsV1 } from "./sep3415WebhookIngress";
@@ -884,35 +882,64 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect(await loadOwnTriggers()).toEqual([expect.objectContaining({
                 id: triggerId, webhookRenewalWarning: "mcp_webhook_subscription_expiring_machine_required",
             })]);
+            const firstRenewedExpiry = new Date(Date.now() + 120_000).toISOString();
             const refreshedExpiry = new Date(Date.now() + 3_600_000).toISOString();
-            const renewEffect = vi.fn(async (_event: string, _packet: SocketRpcRequestPayload) => ({
-                kind: "subscribedSep3415", subscription: { id: "sep3415-subscription", refreshBefore: refreshedExpiry },
-                requiresMachineOnlySecret: true,
-            }));
+            const installationKeys = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: {
+                installationPublicKey: new Uint8Array(installationKeys.publicKey),
+            } });
+            const socketApp = createAuthenticatedTestApp({ authentication: "real" });
+            const presence = startTeamCredentialActionSocketPresence(socketApp);
             const method = `${MACHINE_ID}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`;
-            const connect = async (verifiedMachineInstallationId: string) => {
-                const machine = Object.assign(createAuthenticatedFakeSocket({
-                    id: randomUUID(), timeout: () => ({ emitWithAck: renewEffect }),
-                    data: { clientType: "machine-scoped", userId: accountId, machineId: MACHINE_ID, verifiedMachineInstallationId },
-                }), { join: async () => {} });
-                const io = createSocketRoomDiscoveryHarness(async room => room === machine.id || room === `rpc:${accountId}:${method}` ? [machine] : []);
-                registerSocketRpcHandlers({ userId: accountId, socket: machine as unknown as Socket, io });
-                await triggerSocketHandler(machine, SOCKET_RPC_EVENTS.REGISTER, { method });
-                return machine;
-            };
-            await connect("replacement-installation");
-            expect(renewEffect).not.toHaveBeenCalled();
-            const reconnected = await connect(MACHINE_INSTALLATION_ID);
-            expect(renewEffect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-                params: expect.objectContaining({ kind: "subscribeSep3415", publicUrl: callback.url, signingSecret: callback.secret,
-                    materializationId: MATERIALIZATION_ID }),
-            }));
-            const renewed = (await persisted()).routingPolicy;
-            expect(renewed).toMatchObject({ sep3415Subscription: { expiresAt: refreshedExpiry } });
-            expect(renewed).not.toHaveProperty("sep3415Subscription.warningCode");
-            expect(await loadOwnTriggers()).toEqual([expect.not.objectContaining({ webhookRenewalWarning: expect.anything() })]);
-            await triggerSocketHandler(reconnected, SOCKET_RPC_EVENTS.REGISTER, { method });
-            expect(renewEffect).toHaveBeenCalledTimes(1);
+            const renewedOperations: SocketRpcRequestPayload[] = [];
+            try {
+                const baseUrl = await socketApp.listen({ host: "127.0.0.1", port: 0 });
+                const identity = { baseUrl, accountId, machineId: MACHINE_ID,
+                    installationId: MACHINE_INSTALLATION_ID, keys: installationKeys };
+                await expect(presence.connect({ ...identity, installationId: "replacement-installation" })).rejects.toMatchObject({
+                    data: { statusCode: 410, error: "machine_revoked" },
+                });
+                expect((await persisted()).routingPolicy).toHaveProperty("sep3415Subscription.expiresAt", expiry);
+                const connect = async (renewedExpiry: string) => {
+                    const client = await presence.connect(identity);
+                    client.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (result: unknown) => void) => {
+                        renewedOperations.push(packet);
+                        acknowledge({ kind: "subscribedSep3415", subscription: {
+                            id: "sep3415-subscription", refreshBefore: renewedExpiry,
+                        }, requiresMachineOnlySecret: true });
+                    });
+                    await new Promise<void>(resolve => {
+                        client.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                        client.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+                    });
+                    await vi.waitFor(async () => expect((await persisted()).routingPolicy)
+                        .toHaveProperty("sep3415Subscription.expiresAt", renewedExpiry));
+                    return client;
+                };
+                const connected = await connect(firstRenewedExpiry);
+                expect(renewedOperations).toEqual([expect.objectContaining({
+                    method, params: expect.objectContaining({ kind: "subscribeSep3415",
+                        endpointId: (await persisted()).id, publicUrl: callback.url, signingSecret: callback.secret,
+                        materializationId: MATERIALIZATION_ID }),
+                })]);
+                expect((await persisted()).routingPolicy).not.toHaveProperty("sep3415Subscription.warningCode");
+                connected.disconnect();
+                const reconnected = await connect(refreshedExpiry);
+                expect(renewedOperations).toHaveLength(2);
+                expect((await persisted()).routingPolicy).not.toHaveProperty("sep3415Subscription.warningCode");
+                expect(await loadOwnTriggers()).toEqual([expect.not.objectContaining({ webhookRenewalWarning: expect.anything() })]);
+                // A fresh subscription stays settled when the same live socket repeats its offer.
+                await new Promise<void>(resolve => {
+                    reconnected.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                    reconnected.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+                });
+                expect((await persisted()).routingPolicy).toHaveProperty("sep3415Subscription.expiresAt", refreshedExpiry);
+                expect(renewedOperations).toHaveLength(2);
+            } finally {
+                installationKeys.secretKey.fill(0);
+                await presence.close();
+                await socketApp.close();
+            }
 
             const deleted = await app.inject({
                 method: "DELETE", url: `/v3/automations/${automationId}/triggers`, headers: { "x-test-user-id": accountId },
