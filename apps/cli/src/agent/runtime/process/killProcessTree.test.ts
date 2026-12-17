@@ -18,6 +18,25 @@ import { logger } from '@/ui/logger';
 import { killProcessTree as terminateProcessTree } from '../../../../scripts/process_tree.cjs';
 
 describe('killProcessTree', () => {
+  it('keeps the verified root available for another census when descendant discovery fails', async () => {
+    const pid = 123_456_789;
+    const childPid = pid + 1;
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    let enumerations = 0;
+    try {
+      await expect(terminateProcessTree({ pid, processInstanceFingerprint: 'root-start' }, {
+        graceMs: 1,
+        readProcessInstanceFingerprint: (target) => target === pid ? 'root-start' : 'child-start',
+      }, async () => {
+        if (++enumerations === 1) return [{ pid: childPid, ppid: pid }];
+        throw Object.assign(new Error('process enumeration failed'), { code: 'EIO' });
+      })).rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
+      expect(signal.mock.calls.filter(([, sent]) => sent === 'SIGTERM' || sent === 'SIGKILL')).toEqual([]);
+    } finally {
+      signal.mockRestore();
+    }
+  });
+
   it.each([1, 2])('reports incomplete cleanup if a retained client exits during census %i with a live child', async (exitDuringCensus) => {
     const pid = 123_456_789;
     const childPid = pid + 1;

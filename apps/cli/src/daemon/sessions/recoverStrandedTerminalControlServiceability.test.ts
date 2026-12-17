@@ -20,13 +20,14 @@ import { createStopSession } from './stopSession';
 
 // `ps` state is an OS boundary: a SIGSTOPped process cannot be produced portably in-process, so the
 // run-state reader reports `stopped` for one chosen pid and stays real for every other pid.
-const processRunStateBoundary = vi.hoisted(() => ({ stoppedPid: null as number | null }));
+const processRunStateBoundary = vi.hoisted(() => ({ stoppedPid: null as number | null, servablePid: null as number | null }));
 vi.mock('@/daemon/processRunState', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/daemon/processRunState')>();
   return {
     ...actual,
     readProcessRunState: async (pid: number, deps?: Parameters<typeof actual.readProcessRunState>[1]) =>
-      pid === processRunStateBoundary.stoppedPid ? 'stopped' : await actual.readProcessRunState(pid, deps),
+      pid === processRunStateBoundary.stoppedPid ? 'stopped'
+        : pid === processRunStateBoundary.servablePid ? 'servable' : await actual.readProcessRunState(pid, deps),
   };
 });
 // The OS process listing is the same boundary: it reports the suspended pid as a Happier runner.
@@ -90,6 +91,7 @@ function createMetadata(overrides: Record<string, unknown> = {}): Record<string,
 describe('recoverStrandedTerminalControlServiceability', () => {
   afterEach(() => {
     processRunStateBoundary.stoppedPid = null;
+    processRunStateBoundary.servablePid = null;
     vi.restoreAllMocks();
   });
 
@@ -266,6 +268,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
   ])('stops a session whose borrowed terminal was released after its runner was lost (%s)', async (code, expected) => {
     // The person's own terminal outlives an abruptly killed runner. The daemon released the borrowed
     // attachment and retired its serviceability, so only the runner's absence can prove Stop.
+    if (code !== 'ESRCH') processRunStateBoundary.servablePid = 4321;
     const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
       if (code) throw Object.assign(new Error('process probe'), { code });
       return true;
@@ -282,18 +285,52 @@ describe('recoverStrandedTerminalControlServiceability', () => {
         },
       },
     });
-    await expect(recoverStrandedTerminalControlServiceability({
-      credentials,
-      currentMachineId: 'machine-current',
-      happyHomeDir: '/happy-home',
-      sessionId: 'session-1',
-      loadTerminalHostAdapters: async () => ({ tmux: createAdapter(evaluateLiveness) }),
-      fetchSession: async () => createRawSession(metadata),
-      retireExactTerminalControlServiceability: retire,
-    })).resolves.toEqual(expected);
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retired-borrowed-stop-'));
+    try {
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials,
+        currentMachineId: 'machine-current',
+        happyHomeDir,
+        sessionId: 'session-1',
+        loadTerminalHostAdapters: async () => ({ tmux: createAdapter(evaluateLiveness) }),
+        fetchSession: async () => createRawSession(metadata),
+        retireExactTerminalControlServiceability: retire,
+      })).resolves.toEqual(expected);
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
     expect(probe).toHaveBeenCalledWith(4321, 0);
     expect(evaluateLiveness).not.toHaveBeenCalled();
     expect(retire).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('recovers an exact ended borrowed pane without a runner PID (live replacement: %s)', async (replacement) => {
+    const sessionId = 'session-1';
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-ended-borrowed-pane-'));
+    const attachmentId = 'attachment-1' as BorrowedTerminalAttachmentInfo['attachmentId'];
+    const terminal = { mode: 'tmux', tmux: { target: 'work:pane' } } as const;
+    const attachment: BorrowedTerminalAttachmentInfo = {
+      version: 3, lifecycle: 'borrowed', sessionId, attachmentId, terminal, updatedAt: 1,
+      handle: { kind: 'tmux', sessionName: 'work', paneId: 'pane', attachmentId,
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+    };
+    const lock = replacement ? await acquireSessionRunnerLock({ sessionId, happyHomeDir }) : undefined;
+    if (replacement) expect(lock?.ok).toBe(true);
+    try {
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials, currentMachineId: 'machine-current', happyHomeDir, sessionId,
+        expectedAttachment: attachment,
+        loadTerminalHostAdapters: async () => ({ tmux: createAdapter(async () => ({ paneAlive: false, observedAt: 200 })) }),
+        fetchSession: async () => createRawSession(createMetadata({ terminal: {
+          ...terminal,
+          controlServiceabilityV1: { v: 1, attachmentId, state: 'recoverable_unservable', observedAt: 100 },
+        } })),
+        retireExactTerminalControlServiceability: async () => 'retired',
+      })).resolves.toEqual(replacement ? { status: 'incomplete', reason: 'tracked_runner_absent' } : { status: 'stopped' });
+    } finally {
+      if (lock?.ok) await lock.release();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it.each(['attachment-1', 'replacement'])('checks exact borrowed custody before completing Stop (%s)', async (attachmentId) => {
@@ -368,6 +405,47 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       }
       expect(evaluateLiveness).not.toHaveBeenCalled();
       expect(dispose).not.toHaveBeenCalled();
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps Stop available when the exact borrowed native client cannot be retired', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-native-stop-'));
+    const sessionId = 'session-1';
+    const attachmentId = 'attachment-1';
+    const nativePid = 2_147_483_647;
+    processRunStateBoundary.servablePid = nativePid;
+    const terminal = { mode: 'tmux', tmux: { target: 'work:pane' } } as const;
+    const retire = vi.fn(async () => 'retired' as const);
+    const loadTerminalHostAdapters = async () => ({});
+    try {
+      await writeTerminalAttachmentInfo({
+        happyHomeDir, sessionId, attachmentId, lifecycle: 'borrowed', terminal,
+        handle: { kind: 'tmux', sessionName: 'work', paneId: 'pane',
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+        nativeClientProcess: { pid: nativePid, processInstanceFingerprint: 'unobservable-exact-client' },
+      });
+      const readAttachment = () => readTerminalAttachmentState({ happyHomeDir, sessionId });
+      const stop = createStopSession({
+        pidToTrackedSession: new Map(),
+        readAttachmentState: readAttachment,
+        loadTerminalHostAdapters,
+        recoverStrandedTerminalControlServiceability: async input => await recoverStrandedTerminalControlServiceability({
+          credentials, currentMachineId: 'machine-current', happyHomeDir, loadTerminalHostAdapters,
+          fetchSession: async () => createRawSession(createMetadata({ hostPid: nativePid - 1, terminal: {
+            ...terminal,
+            controlServiceabilityV1: { v: 1, attachmentId, state: 'servable', observedAt: 100 },
+          } })),
+          retireExactTerminalControlServiceability: retire,
+          ...input,
+        }),
+        retireExactTerminalControlServiceability: retire,
+      });
+
+      await expect(stop(sessionId)).resolves.toEqual({ status: 'incomplete', reason: 'destroy_failed' });
+      expect(retire).not.toHaveBeenCalled();
+      await expect(readAttachment()).resolves.toMatchObject({ status: 'present', info: { attachmentId } });
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });
     }
