@@ -1903,7 +1903,7 @@ export async function updateSavedSecretResource(params: Readonly<{
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     /** Explicit owner directive; absent follows the shared Account write-mode policy. */
     toMode?: 'plain' | 'e2ee';
-    decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
+    decryptDataKeyEnvelope?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
 }> & SavedSecretUpdateApprovalHandlers): Promise<SavedSecretResourceUpdateResult> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     let context: ProfileAccountContext | undefined;

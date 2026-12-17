@@ -43,7 +43,8 @@ import { kvGet } from '@/sync/api/account/apiKv';
 import { pairingStart, pairingStatus } from '@/sync/api/account/apiPairingAuth';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { readSavedSecretCatalogInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { createDiscussionActionAdapter, executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createAccountPet, listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiAccountPets';
@@ -65,7 +66,7 @@ import { executeInternalTaskHostAction } from '@/sync/ops/actions/internalTaskAc
 import { flushSessionDraft, getSessionDraftSnapshot, materializeExactSessionDraft, purgeSessionDraftPresentation, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessionFolder';
-import { createSavedSecretResource, setSavedSecretResourceGrants } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { createSavedSecretResource, setSavedSecretResourceGrants, updateSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -150,8 +151,6 @@ beforeAll(async () => {
     registerSessionReadBatchRoute(app);
     taskRoutes(app);
     await app.ready();
-    // Adapt only HTTP and device storage. In particular, never serve manufactured currentness.
-    setRuntimeFetch(requestRealHome);
 });
 
 const requestRealHome: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input, init) => {
@@ -188,6 +187,8 @@ beforeEach(async () => {
         revision: 1, endpoints: [{ kind: 'https', url: homeUrl }] }, source: 'manual', descriptorAuthority: 'current_connection_observation' });
     expect(home.serverIdentityId).toBe(homeId);
     expect(getServerProfileById(homeId)?.serverUrl).toBe(homeUrl);
+    // Vitest resets the transport after each case. Keep requests on the real Home routes.
+    setRuntimeFetch(requestRealHome);
 });
 
 afterAll(async () => {
@@ -202,9 +203,14 @@ function requestFor(credentials: AuthCredentials) {
 }
 
 async function newAccount() {
+    const home = getServerProfileById(homeId);
+    if (!home || home.serverIdentityId !== homeId || home.serverUrl !== homeUrl) {
+        throw new Error('Expected the adopted test Home profile');
+    }
     const secret = randomBytes(32);
     const bearer = await authGetTokenAtEndpoint({
-        endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId, secret, requireKeyChallengeV2: true,
+        endpointUrl: home.serverUrl, serverId: home.id, serverIdentityId: home.serverIdentityId,
+        secret, requireKeyChallengeV2: true,
     });
     const credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(secret, 'base64url') }, 'active');
     const admission = await homeAuth.verifyToken(credentials.token);
@@ -830,6 +836,64 @@ it('opens newly written content after rotating an Account', async () => {
     const after = await exerciseMountedWriters(account.accountId, credentials, { ...viewer, credentials: viewerCredentials }, before);
     expect(after.results, 'after rotation').toEqual({ ...expected,
         'Pre-rotation Artifact grant reopens for rotated recipient after owner reconciliation': 'opened' });
+});
+
+it.each(['private update', 'shared conversion'] as const)('reopens a current Saved Secret after %s', async operation => {
+    const owner = await newAccount();
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const viewer = operation === 'shared conversion' ? await newAccount() : null;
+    if (viewer) await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    const mounted = await restoreServerAccountForTest({
+        serverUrl: homeUrl, serverIdentityId: homeId, credentials: owner.credentials,
+        configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+        request: requestRealHome,
+    });
+    try {
+        if (viewer) {
+            const writer = await captureLazyActionAccountContext(homeId);
+            try {
+                expect(await writer.mutateRawSettings(raw => ({
+                    ...raw,
+                    actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                        v: 1, approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] },
+                    }),
+                }))).toMatchObject({ status: 'applied' });
+            } finally { writer.dispose(); }
+        }
+        const created = await createSavedSecretResource({ scope, name: 'Update fixture', kind: 'token',
+            value: 'disposable-initial-value', accountGrants: viewer ? [viewer.accountId] : [], teamGrants: [], groupGrants: [] });
+        if (!created.ok) throw new Error(created.reason);
+        const ref = parseSavedSecretCatalogReferenceV1(created.resourceRef);
+        if (ref?.kind !== 'shared_resource') throw new Error('Expected resource reference');
+        const open = () => withProfileAccount(scope, undefined, context =>
+            readSavedSecretReferenceInContext(context, created.resourceRef));
+        expect(await open()).toMatchObject({ ok: true, value: 'disposable-initial-value', revision: created.revision });
+
+        const readMaterial = () => withProfileAccount(scope, undefined, context =>
+            readSavedSecretCatalogInContext(context, undefined, { resourceId: ref.id }));
+        expect(await readMaterial()).toMatchObject({ ok: true, resources: [{ resourceId: ref.id, encryptionMode: 'e2ee' }] });
+        const nextValue = operation === 'private update' ? 'disposable-replacement-value' : 'disposable-initial-value';
+        const expectedRevision = created.revision + 1;
+        if (operation === 'private update') {
+            const execute = createFrontDoorActionExecute();
+            const updated = await execute.confirmed('secrets.update',
+                { secretId: ref.id, expectedUpdatedAt: created.revision, value: nextValue },
+                { surface: 'ui', serverId: homeId, expectedAccountId: owner.accountId });
+            expect(updated, updated.ok ? undefined : `private Action refused: ${updated.errorCode}`)
+                .toMatchObject({ ok: true, result: { secretId: ref.id, updatedAt: expectedRevision } });
+        } else {
+            const updated = await updateSavedSecretResource({
+                scope, resourceId: ref.id, expectedRevision: created.revision, toMode: 'plain',
+            });
+            expect(updated).toEqual({ ok: true });
+            expect(await readMaterial()).toMatchObject({ ok: true, resources: [{ resourceId: ref.id, encryptionMode: 'plain',
+                entry: { revision: expectedRevision } }] });
+        }
+        expect(await open()).toMatchObject({ ok: true, value: nextValue, revision: expectedRevision });
+    } finally {
+        await mounted.dispose();
+        setRuntimeFetch(requestRealHome);
+    }
 });
 
 it('reopens retained Session owner metadata and display after Account rotation', async () => {

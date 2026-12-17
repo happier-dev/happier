@@ -5,7 +5,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
-import { createSavedSecretResource, updateSavedSecretResource, deleteSavedSecretResource,
+import { createSavedSecretResource, updateSavedSecretResourceInContext, deleteSavedSecretResource,
     type SavedSecretAdmittedMutationExecute } from './savedSecretResourceOperations';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
@@ -119,13 +119,9 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                 });
                 if (!resource) refusal('not_found');
                 if (resource.revision !== args.expectedUpdatedAt) refusal('changed');
-                const result = await updateSavedSecretResource({ scope, resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
+                const result = await updateSavedSecretResourceInContext(account, { resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
                     ...(args.name === undefined ? {} : { nextName: args.name }), ...(args.value === undefined ? {} : { nextValue: args.value }),
-                    ...(args.source === undefined ? {} : { nextSource: args.source }), executeAdmittedMutation,
-                    decryptDataKeyEnvelope: async encryptedDataKey => {
-                        const { encryption } = await account.resolveAccountEncryption(); account.assertCurrent();
-                        return encryption ? encryption.decryptEncryptionKey(encryptedDataKey, scope) : null;
-                    } });
+                    ...(args.source === undefined ? {} : { nextSource: args.source }), executeAdmittedMutation });
                 if (!result.ok) {
                     // Carry the validated Home refusal through the Action owner's public failure channel.
                     if ('details' in result) throw Object.assign(new Error(result.reason, { cause: {

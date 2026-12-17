@@ -166,7 +166,6 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         update: Readonly<{ nextName?: string; nextValue?: string; toMode?: 'plain' | 'e2ee' }>,
     ) => {
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);
-        const encryption = getSyncSingleton().encryption;
         if (!scope || parsed?.kind !== 'shared_resource' || entry.revision === null) return;
         if (sharedMutationPending || approval.approvalPending) return;
         const requestedScopeKey = scopeKey;
@@ -211,9 +210,6 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             expectedRevision: entry.revision,
             ...update,
             ...(toMode ? { toMode } : {}),
-            decryptDataKeyEnvelope: (value) => encryption
-                ? encryption.decryptEncryptionKey(value, scope)
-                : Promise.resolve(null),
             onApprovalSucceeded: finish,
             onApprovalFailed: (_code, result) => { void settleResult(result); },
         };
