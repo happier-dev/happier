@@ -3,6 +3,11 @@ import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerAddRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
+import {
+    matchesAutomationSessionLifecycleFilter,
+    projectAutomationSessionLifecycleStructuralConfiguration,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   normalizeExecutableParticipantSelectionV1,
@@ -89,17 +94,42 @@ export function projectReviewHabitPlacement(reviewer: ReviewReviewerSelectionV1)
     return { machineId: reviewer.launch.executionTarget.machineId, directory: reviewer.launch.directory.path };
 }
 
-/** The Account's all-sessions habit among the sets linking the built-in review: no Session lifetime, no Session subject. */
-export function findAccountReviewHabit(sets: readonly WorkflowTriggerSetV1[], triggerId?: string): Readonly<{
-    automationId: string; triggerId: string; enabled: boolean;
-}> | null {
+type ReviewHabitLifecycleTrigger = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'sessionLifecycle' }>;
+type ReviewHabitCandidate = Readonly<{ automationId: string; triggerId: string; enabled: boolean }>;
+
+function findReviewHabitCandidate(
+    sets: readonly WorkflowTriggerSetV1[],
+    scope: 'account' | 'session',
+    matches: (trigger: ReviewHabitLifecycleTrigger, enabled: boolean) => boolean,
+): ReviewHabitCandidate | null {
     for (const set of sets) {
-        if (set.scopeSessionId || set.target?.kind !== 'workflow' || set.target.ref !== REVIEW_HABIT_WORKFLOW_ID) continue;
-        const trigger = set.triggers.find(candidate => (triggerId === undefined || candidate.id === triggerId) && candidate.kind === 'sessionLifecycle'
-            && candidate.events.includes(TURN_COMPLETED) && !('subject' in candidate && candidate.subject));
-        if (trigger) return { automationId: set.automationId, triggerId: trigger.id, enabled: set.enabled && trigger.enabled };
+        if (set.target?.kind !== 'workflow' || set.target.ref !== REVIEW_HABIT_WORKFLOW_ID) continue;
+        if (scope === 'account' && set.scopeSessionId) continue;
+        for (const trigger of set.triggers) {
+            if (trigger.kind !== 'sessionLifecycle' || !trigger.events.includes(TURN_COMPLETED)) continue;
+            if (scope === 'account' && 'subject' in trigger && trigger.subject) continue;
+            const enabled = set.enabled && trigger.enabled;
+            if (matches(trigger, enabled)) return { automationId: set.automationId, triggerId: trigger.id, enabled };
+        }
     }
     return null;
+}
+
+/** Find the first all-sessions habit, or the named trigger when re-opening it for editing. */
+export function findAccountReviewHabit(sets: readonly WorkflowTriggerSetV1[], triggerId?: string): ReviewHabitCandidate | null {
+    return findReviewHabitCandidate(sets, 'account', trigger => triggerId === undefined || trigger.id === triggerId);
+}
+
+/** A saved Habit covers this completed turn only if one of its enabled triggers matches. */
+export function isSessionReviewHabitOn(
+    sessionSets: readonly WorkflowTriggerSetV1[],
+    accountSets: readonly WorkflowTriggerSetV1[],
+    facts: SessionTurnV1['automationLifecycleFacts'],
+): boolean {
+    const matchesTurn = (trigger: ReviewHabitLifecycleTrigger, enabled: boolean) => enabled
+        && matchesAutomationSessionLifecycleFilter(projectAutomationSessionLifecycleStructuralConfiguration(trigger).filter, facts);
+    return Boolean(findReviewHabitCandidate(sessionSets, 'session', matchesTurn)
+        ?? findReviewHabitCandidate(accountSets, 'account', matchesTurn));
 }
 
 /**

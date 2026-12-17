@@ -21,9 +21,8 @@ import {
 } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import { REVIEW_HABIT_WORKFLOW_ID } from './reviewHabit';
+import { isSessionReviewHabitOn, REVIEW_HABIT_WORKFLOW_ID } from './reviewHabit';
 import {
-  isSessionReviewHabitOn,
   isSessionReviewSuggestionTurn,
   resolveSessionReviewSuggestion,
 } from './sessionReviewSuggestionDecision';
@@ -126,6 +125,7 @@ function ChangedSessionSuggestion(
             habitOn: isSessionReviewHabitOn(
               sessionHabit.sets,
               accountHabit.sets,
+              props.latestTurn.automationLifecycleFacts,
             ),
           }),
     [

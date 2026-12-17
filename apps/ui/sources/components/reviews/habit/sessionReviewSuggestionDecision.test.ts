@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { SessionTurnV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
-const { isSessionReviewHabitOn, resolveSessionReviewSuggestion } =
+const { isSessionReviewHabitOn } = await import('./reviewHabit');
+const { resolveSessionReviewSuggestion } =
   await import('./sessionReviewSuggestionDecision');
 
 const turn = (turnId: string, endSeqInclusive: number) => ({
@@ -118,12 +119,14 @@ describe('isSessionReviewHabitOn', () => {
       isSessionReviewHabitOn(
         [set('s', review, lifecycle('t', true), 'session-1')],
         [],
+        { changedFiles: true },
       ),
     ).toBe(true);
     expect(
       isSessionReviewHabitOn(
         [],
         [set('a', review, lifecycle('t', true), null)],
+        { changedFiles: true },
       ),
     ).toBe(true);
   });
@@ -132,6 +135,7 @@ describe('isSessionReviewHabitOn', () => {
       isSessionReviewHabitOn(
         [set('s', review, lifecycle('t', false), 'session-1')],
         [],
+        { changedFiles: true },
       ),
     ).toBe(false);
     expect(
@@ -145,6 +149,7 @@ describe('isSessionReviewHabitOn', () => {
           ),
         ],
         [],
+        { changedFiles: true },
       ),
     ).toBe(false);
   });
