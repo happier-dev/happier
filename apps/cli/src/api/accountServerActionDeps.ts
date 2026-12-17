@@ -32,6 +32,7 @@ import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, A
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
 import { observeProjectServicePlacementActualV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { listCurrentAccountMachines, readCurrentAccountMachinePreparationCleanupHost } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/accountServerMachineFinitePolicyClient';
@@ -1663,7 +1664,21 @@ export function createAccountServerActionDeps(input: Readonly<{
       const mismatch = await accountServerTargetMismatch(actionContext);
       if (mismatch) return mismatch;
       const path = machinePoolActionEndpointPathV1(actionId);
-      const body = MachinePoolWireInputSchemasV1[actionId].parse(actionInput);
+      let body = MachinePoolWireInputSchemasV1[actionId].parse(actionInput);
+      if (actionId === 'machines.pools.resolve' && 'requestKey' in body
+        && (body.purpose === undefined || body.purpose === 'session')
+        && body.repository && body.localRepositoryMachineIds === undefined) {
+        const homeId = serverIdentityId ?? serverId;
+        const authorization = actionContext.externalActionExecutionAuthorization;
+        if (actionContext.externalActionCredential && !authorization) return externalTransportUnsupported(actionContext);
+        const observation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRowsObservation({
+          ...(authorization ? { authorization, effectActionId: actionId } : { credentials }),
+          serverId: homeId, signal, selection: { kinds: ['workspace-ref'], serverId: homeId },
+        }));
+        body = { ...body, localRepositoryMachineIds: deriveLocalRepositoryMachineIdsForRepositoryV1(
+          observation.snapshot.workspaceRefs.filter(ref => ref.serverId === homeId), body.repository,
+        ) };
+      }
       const root = actionContext.externalActionExecutionAuthorization?.binding.actionId;
       const effectActionId = actionId === MACHINE_POOL_GET_ACTION_ID_V1 && root === MACHINE_POOL_UPDATE_ACTION_ID_V1
         ? root : actionId;
