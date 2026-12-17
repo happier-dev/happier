@@ -2382,6 +2382,16 @@ export type PendingMessageEnqueueResultV2 = Readonly<{
     failure?: unknown;
 }>;
 
+type PendingEnqueueCommitOutcome = Readonly<{
+    committed: boolean;
+    cancelled: boolean;
+    alreadySettled?: boolean;
+    wireIndeterminate?: true;
+    didWrite?: boolean;
+    terminal?: boolean;
+    pendingActivationAuthorization?: PendingActivationAuthorizationV1;
+}>;
+
 async function enqueuePendingMessageV2Owned(params: {
     sessionId: string;
     /** Full Session facts acquired from outboxScope's Home without mounting it. */
@@ -2638,7 +2648,7 @@ async function enqueuePendingMessageV2Owned(params: {
         if (existingOutboxRow && effectiveRequestedAction === null) {
             throw new Error('Persisted pending requested action is unsupported');
         }
-        const outcome = await runPendingEnqueueCommitInOrder(outboxScope, sessionId, async () => {
+        const outcome = await runPendingEnqueueCommitInOrder<PendingEnqueueCommitOutcome>(outboxScope, sessionId, async () => {
             const sessionEncryption = existingOutboxRow || sessionEncryptionMode === 'plain'
                 ? null
                 : await encryption?.getSessionEncryption(sessionId);
