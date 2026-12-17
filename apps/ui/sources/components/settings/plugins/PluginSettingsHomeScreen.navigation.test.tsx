@@ -232,8 +232,9 @@ describe('Settings > Plugins information architecture', () => {
         mocks.targetChosen = false;
         const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
         // Phone chrome shows the title in the navigation bar; ordinary page actions fold into its "⋯".
-        const screen = await renderInAppPanes(React.createElement(NavigationTitleChromeProvider, { showsTitle: true },
-            React.createElement(PluginSettingsHomeScreen)));
+        const screen = await renderInAppPanes(<NavigationTitleChromeProvider showsTitle>
+            <PluginSettingsHomeScreen />
+        </NavigationTitleChromeProvider>);
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(1);
     });
 
