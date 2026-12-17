@@ -11,7 +11,7 @@ import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows
 import { createProjectAccountSnapshotMutation, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -38,6 +38,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { createWorkspaceSyncHandoffAdapter, materializeWorkspaceSyncForOpen } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import { WorkspaceSyncPreparationRefusal } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
 import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
 import { createWorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
@@ -1085,6 +1086,7 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'create_relationship', fault: 'enabled_graph_ack' },
     { mode: 'plain', action: 'create_relationship', fault: 'remote_source_ack' },
     { mode: 'plain', action: 'create_relationship', fault: 'remote_source_refusal' },
+    { mode: 'plain', action: 'create_relationship', fault: 'remote_source_nonempty_target' },
     { mode: 'plain', action: 'create_relationship', fault: 'engine_refusal' },
     { mode: 'plain', action: 'create_relationship', fault: 'engine_refusal_cleanup' },
     { mode: 'plain', action: 'create_relationship', fault: 'engine_refusal_cancelled' },
@@ -1099,6 +1101,7 @@ describe('Project Open RPC', () => {
       // The in-process worker evaluates the selected plugin through Node, outside Vite's aliases.
       await import('../../../../../../packages/cli-common/registerSourceRuntime.mjs');
     }
+    const remoteNonemptyTarget = fault === 'remote_source_nonempty_target';
     socketIo.mockImplementation((await vi.importActual<typeof import('socket.io-client')>('socket.io-client')).io);
     let memberPreparation: ReturnType<typeof createAgentIsolationMemberPreparationBoundary> | undefined;
     const installed = await createInstalledFilesystemMachineFixture({ agentIsolation: {
@@ -1160,7 +1163,7 @@ describe('Project Open RPC', () => {
     const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material, randomBytes: n => new Uint8Array(n) });
     const key = { kind: 'workspace-ref' as const, serverId: homeId, id: 'bob-checkout' };
     const workspace = { id: key.id, serverId: homeId,
-      machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
+      machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' || remoteNonemptyTarget ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
     const rows: ProjectAccountRowV1[] = fault === 'folder_attach' ? [] : [{ key, revision: 0, content: cipher.seal({ key, value: workspace }) }];
     const source = { id: 'bob-source', revision: 1, name: 'Bob Source', owner: { kind: 'account' as const, accountId: 'bob' }, createdByAccountId: 'bob', audience: [],
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
@@ -1315,8 +1318,8 @@ describe('Project Open RPC', () => {
         : { kind: 'create_relationship' as const, mode: 'keep_synced' as const, contentPolicy,
           flushBeforeCommit: true as const } } } satisfies OpenProjectInputV1;
     let remoteTargetPrepared = false;
-    let sourceSettlement: 'confirmed' | 'unconfirmed' | undefined;
-    if (fault === 'remote_source_ack' && productionSync) {
+    let sourceSettlement: 'confirmed' | 'unconfirmed' | 'refused' | undefined;
+    if ((fault === 'remote_source_ack' || remoteNonemptyTarget) && productionSync) {
       const targetHandlers = new Map<string, RpcHandler<unknown, unknown>>();
       const targetRegistrar: RpcHandlerRegistrar = { registerHandler: (method, handler) => {
         targetHandlers.set(method, handler as RpcHandler<unknown, unknown>);
@@ -1331,6 +1334,19 @@ describe('Project Open RPC', () => {
         privateCheckout: undefined, requesterMachineAdmissionBoundary: undefined,
       }, { ...sourceNative.factories, callMachineRpc: async call => {
         expect(call.machineId).toBe('machine');
+        if (remoteNonemptyTarget && call.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE) {
+          const release = WorkspaceSyncTargetBootstrapReleaseV1Schema.parse(call.request);
+          if (!context.machineAdmission) throw new Error('Missing TARGET admission');
+          const admitted = resolvePrivateWorkspaceSyncTargetExecution(productionSync.handoffAdapter, {
+            context: context.machineAdmission, receivingMachine: { machineId: 'machine', installationId: installed.installation.installationId },
+            request: release, targetWorkspaceRefId: release.targetWorkspaceRefId,
+            routing: { phase: 'release', operationId: release.bootstrapOperationId, accountServerId: homeId,
+              targetMachineId: 'machine' },
+          });
+          const handler = targetHandlers.get(call.method);
+          if (admitted.kind !== 'matched' || !handler) throw new Error('TARGET release was not admitted');
+          return await handler(release, { ...context, workspaceSyncPrivateExecution: admitted.capture });
+        }
         if (remoteTargetPrepared) throw new Error('SOURCE to TARGET transport is unavailable after prepare');
         if (call.method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE || !sourceOperationId)
           throw new Error(`Unexpected SOURCE transport call: ${call.method}`);
@@ -1356,8 +1372,17 @@ describe('Project Open RPC', () => {
         })]);
         const handler = targetHandlers.get(call.method);
         if (!handler) throw new Error('TARGET prepare was not registered');
-        await handler(prepare, { ...context, workspaceSyncPrivateExecution: admitted.capture });
-        remoteTargetPrepared = true;
+        try {
+          await handler(prepare, { ...context, workspaceSyncPrivateExecution: admitted.capture });
+          remoteTargetPrepared = true;
+        } catch (error) {
+          if (remoteNonemptyTarget) {
+            const capture = productionSync.handoffAdapter.resolvePrivateExecution?.({ operationId: sourceOperationId });
+            expect(capture?.relationshipId).toBe(deriveWorkspaceSyncRelationshipId(sourceOperationId));
+            await expect(access(relationshipCredentialPath)).resolves.toBeUndefined();
+          }
+          throw error;
+        }
         // Only the external transport loses the acknowledgement. Both hosts'
         // production owners have materialized their own endpoints/custody.
         return { errorCode: 'indeterminate', error: 'TARGET prepare acknowledgement was lost' };
@@ -1382,6 +1407,10 @@ describe('Project Open RPC', () => {
           sourceSettlement = 'confirmed';
           return { kind: 'materialized' };
         } catch (error) {
+          if (remoteNonemptyTarget && error instanceof WorkspaceSyncPreparationRefusal) {
+            sourceSettlement = 'refused';
+            return { kind: 'refused', code: error.code };
+          }
           if (!remoteTargetPrepared) throw error;
           sourceSettlement = 'unconfirmed';
           return { kind: 'outcomeUnknown' };
@@ -1523,13 +1552,14 @@ describe('Project Open RPC', () => {
         expect(rows).toEqual([]);
         expect(nativeBoundary.runAsUsers).toEqual([]);
       }
-      if (fault === 'nonempty_target') {
+      if (fault === 'nonempty_target' || remoteNonemptyTarget) {
         // Replacing a non-empty folder needs Manage; Can use Open has no replacement approval.
         await mkdir(targetRoot, { recursive: true });
         await writeFile(join(targetRoot, 'existing.txt'), 'member bytes');
         const refusedOpen = await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
         // The target bootstrap owner refuses a non-empty replacement without its approval.
         expect(refusedOpen, JSON.stringify(refusedOpen)).toMatchObject({ kind: 'refused', code: 'approval_stale' });
+        if (remoteNonemptyTarget) expect(sourceSettlement).toBe('refused');
         expect(await readFile(join(targetRoot, 'existing.txt'), 'utf8')).toBe('member bytes');
         await expect(access(join(targetRoot, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
         const graph = rows.find(row => row.key.kind === 'relationship-graph');
@@ -1551,6 +1581,7 @@ describe('Project Open RPC', () => {
       if (fault === 'engine_refusal_cleanup' || fault === 'engine_refusal_cancelled') {
         expect(nativeEngineRefused).toBe(true);
         expect(opened).toEqual({ kind: 'outcomeUnknown' });
+        await expect(access(relationshipCredentialPath)).resolves.toBeUndefined();
         return;
       }
       if (fault === 'engine_refusal') {

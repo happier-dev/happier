@@ -656,6 +656,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         // A definite refusal can retire this Open's new row. An unconfirmed
         // transfer may still be using it, so a retry adopts that same identity.
         if (materialized.data.kind === 'refused') {
+          confirmedSyncRefusal = true;
           await discardRefusedCopyTarget();
           return refused(materialized.data.code, materialized.data.failureCause
             ? { failureCause: materialized.data.failureCause } : undefined);
