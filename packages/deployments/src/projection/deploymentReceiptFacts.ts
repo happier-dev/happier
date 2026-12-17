@@ -31,7 +31,7 @@ export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
 }>;
 
 type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'retainedPreviousCount'
-    | 'retainedRollbackTarget' | 'retainedRollbackContentMissing'>;
+    | 'retainedRollbackTarget' | 'retainedRollbackContentMissing' | 'releasePruned'>;
 
 /** Every displayed retained-history fact comes from the same opened history prefix. */
 export function selectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceiptRetainedHistoryV1):
@@ -80,13 +80,17 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const distinct = candidate && active && candidate.id !== active.id && source
         && (sourceDistinct || imagesDistinct) ? { candidate, source } : null;
     const available = distinct && hasDeploymentReceiptContentV1(distinct.candidate);
+    const completeMachineHistory = input.placement === 'machine' && input.complete;
+    const releasePruned = completeMachineHistory && released && active !== undefined
+        && active.id !== input.receipt.id && lineage.has(input.receipt.targetLinkId) && candidate === undefined;
     const needsOlderPages = !input.complete && (
         (input.runtime.activeDeploymentId !== undefined && !active)
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
             : (released && !previous) || (!!active && !candidate)));
     return { needsOlderPages, facts: { previousVersion,
-        retainedPreviousCount: input.placement === 'machine' && input.complete ? predecessors.length : null,
+        retainedPreviousCount: completeMachineHistory ? predecessors.length : null,
         retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
+        ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
         ...(distinct && !available ? { retainedRollbackContentMissing: distinct.candidate.id } : {}) } };
 }
@@ -121,6 +125,8 @@ export type DeploymentReceiptFactsV1 = Readonly<{
     servingVersion?: Version;
     retainedPreviousCount: number | null;
     retainedRollbackTarget: Version | null;
+    /** Complete Machine history places this previous receipt outside the retention policy. */
+    releasePruned?: true;
     /** Exact previous release that would be offered for rollback if it still had its definition. */
     retainedRollbackContentMissing?: string;
     logs: readonly DeploymentReceiptLogFactV1[];

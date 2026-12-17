@@ -413,17 +413,17 @@ describe('Receipt → failed', () => {
 });
 
 describe('Receipt → release cleaned up', () => {
-  it('offers to deploy that commit again, never a rollback, once complete history says it was not kept', async () => {
+  it.each([{ retention: 0, pruned: true }, { retention: 1, pruned: false }])(
+    'offers to deploy a same-version receipt again only after pruning (retention $retention)', async ({ retention, pruned }) => {
     const base = createDeploymentEnvironmentDetailV1();
-    // Nothing is kept for rollback; another release serves now.
-    const detail = { ...base, content: { ...base.content, retainPreviousDeployments: 0 },
+    const detail = { ...base, content: { ...base.content, retainPreviousDeployments: retention },
       targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: 'serving' } })) };
     const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old', state: 'succeeded' }),
       content: { ...createDeploymentReceiptDetailV1().content, sourceMethod: 'upload' } });
     if (old.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
     const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'serving', state: 'succeeded',
       requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
-      content: { ...old.content, sourceIntent: { ...old.content.sourceIntent, sha: 'b'.repeat(40) } } });
+      content: old.content });
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),
@@ -444,11 +444,17 @@ describe('Receipt → release cleaned up', () => {
     try {
       await act(async () => {
         await Promise.race([
-          waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.pruned'), node => node !== null),
+          waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.facts.previous'), node => node !== null),
           new Promise(resolve => setTimeout(resolve, 5_000)),
         ]);
       });
+      expect(screen.findByTestId('project-deployments.receipt.facts.previous')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.receipt.rollback')).toBeNull();
+      if (!pruned) {
+        expect(screen.findByTestId('project-deployments.receipt.pruned')).toBeNull();
+        expect(deploy).not.toHaveBeenCalled();
+        return;
+      }
       await screen.pressByTestIdAsync('project-deployments.receipt.pruned.deployAgain');
       expect(deploy).toHaveBeenCalledWith(expect.objectContaining({ sha: old.content.sourceIntent.sha, sourceMethod: 'upload' }));
     } finally { await screen.unmount(); controller.retire(); }

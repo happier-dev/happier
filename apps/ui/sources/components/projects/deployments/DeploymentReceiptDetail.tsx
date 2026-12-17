@@ -445,10 +445,7 @@ export const DeploymentReceiptDetail = React.memo(
     const againSourceIntent = content.sourceIntent && content.sourceIntent.kind !== 'repository'
       && content.sourceIntent.kind !== 'repositoryRef'
       ? content.sourceIntent : null;
-    // A kept-for-rollback release restarts as it was (Roll back); one that was cleaned up can only be built again
-    // (lab rollback/pruned). Its history must be complete before "not kept" is a fact rather than a gap.
-    const releasePruned = isDeploymentRollbackSourceEligibleV1(deployment.state) && activeId !== null
-      && activeId !== deployment.id && facts.retainedRollbackTarget === null && facts.retainedPreviousCount !== null;
+    const releasePruned = facts.releasePruned === true;
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
