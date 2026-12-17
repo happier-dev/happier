@@ -27,6 +27,39 @@ describe('Session hot routes SQL cost cuts (SQLite integration)', () => {
         await harness?.close();
     });
 
+    it('reads personal relations for viewer detail but skips them for the same runtime snapshot', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+        });
+        await db.sessionPin.create({ data: { sessionId: session.id, accountId: owner.id } });
+
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const read = (query: string) => captureSqlTelemetry(() => app.inject({
+                method: 'GET',
+                url: `/v2/sessions/${session.id}${query}`,
+                headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' },
+            }));
+            const full = await read('');
+            const runtime = await read('?projection=runtime-snapshot');
+            expect(full.result.statusCode, full.result.body).toBe(200);
+            expect(full.result.json().session.viewer.relevance.reasons).toContain('pinned_by_me');
+            expect(runtime.result.statusCode, runtime.result.body).toBe(200);
+            expect(runtime.result.json().session).toMatchObject({ id: session.id, metadata: '{}' });
+            expect(runtime.result.json().session).not.toHaveProperty('viewer');
+
+            const personalTables = ['AccountSessionFollow', 'AccountSessionReadState', 'SessionAttentionStanding', 'SessionMessage', 'SessionPin'];
+            const personalReads = (capture: typeof full) => capture.summary?.sqlFingerprints
+                ?.filter(entry => entry.verb === 'SELECT' && entry.table && personalTables.includes(entry.table))
+                .map(entry => entry.table).sort();
+            console.info('HOT_ROUTE_DETAIL_VIEWER_SQL', JSON.stringify({
+                full: full.summary?.sqlCount, runtime: runtime.summary?.sqlCount, personalReads: personalReads(runtime),
+            }));
+            expect(personalReads(full)).toEqual(expect.arrayContaining(personalTables));
+            expect(personalReads(runtime)).toEqual([]);
+        });
+    });
+
     it('skips SessionPendingMessage and duplicate Session activation reads on GET /v2/sessions/:sessionId when idle, while preserving them when active', async () => {
         const owner = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Detail Owner', username: 'detail-owner' },

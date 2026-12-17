@@ -45,7 +45,8 @@ import { readSessionObservationCursorInTx } from '@/app/session/access/readObser
 import { type Fastify } from "../../types";
 import {
     createV2SessionListRowSelect,
-    createV2SessionListLegacyRowSelect,
+    createV2SessionDetailWithoutViewerSelect,
+    omitSessionListProjectionFallbackColumns,
     mapV2SessionListRow,
     type V2SessionListRow,
 } from "@/app/session/listing/rows";
@@ -125,14 +126,15 @@ const V2_SESSION_LIST_QUERYSTRING_SCHEMA = z.optional(z.object({
 
 async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
     userId: string;
+    omitViewer: boolean;
     sessionIds: readonly string[];
     accessProjectionVersion?: number;
     usageProjection?: boolean;
     ownerMetadataOnly?: boolean;
     finishedTurn?: boolean;
 }> & SessionAccessProjectionContext) {
-    const current = createV2SessionListRowSelect(params);
-    const legacy = createV2SessionListLegacyRowSelect(params);
+    const current = params.omitViewer ? createV2SessionDetailWithoutViewerSelect(params) : createV2SessionListRowSelect(params);
+    const legacy = omitSessionListProjectionFallbackColumns(current);
     const finishedTurnSelect = params.finishedTurn ? SESSION_FINISHED_TURN_SELECT : {};
     const detailSnapshotCounts = isActiveReadSnapshotTx(tx) ? {
         _count: {
@@ -1258,7 +1260,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const ruleRows = omitViewer || input.includePrivateRuleProjection === false ? null
                     : await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: userId, authentication });
                 const result = new Map<string, SessionDetailCapture>();
-                const rows = await findV2SessionDetailRowsInTx(tx, { ...input,
+                const rows = await findV2SessionDetailRowsInTx(tx, { ...input, omitViewer,
                     ...await readSessionAccessProjectionContextInTx(tx, [userId]),
                     sessionIds: managedIds ? batch.filter(id => managedIds.has(id)) : batch });
                 const combined = !runtimeManagedSubtree && (input.turnResults || snapshot?.transcriptAccess)

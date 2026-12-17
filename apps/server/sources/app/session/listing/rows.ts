@@ -25,15 +25,12 @@ import {
     type SessionMetadataRecipientAuthority,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from "@/app/session/pending/pendingActivationAuthorization";
-import {
-    createSessionDataKeyEnvelopeViewerSelect,
-    projectViewerSessionDataKey,
-} from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
+import { projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import {
     QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
     type SessionPersonalDiscussionFacts,
 } from "@/app/session/personal/discussionFacts";
-import { createSessionPersonalProjectionSelect, projectSessionViewer } from "@/app/session/personal/projection";
+import { createSessionPersonalProjectionSelect, createSessionProjectionWithoutViewerSelect, projectSessionViewer } from "@/app/session/personal/projection";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
 import type { AccountRecipientEnvelopeReadinessReadScope } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
@@ -212,26 +209,23 @@ export type V2SessionListRowCompat = V2SessionListRow | V2SessionListLegacyRow;
 export type V2SessionCompactListRow = Prisma.SessionGetPayload<{
     select: ReturnType<typeof createV2SessionCompactListRowSelect>;
 }>;
-type V2SessionRowCompat = V2SessionListRowCompat | V2SessionOwnerRow | V2SessionCompactListRow;
+type V2SessionDetailWithoutViewer = Prisma.SessionGetPayload<{
+    select: Omit<ReturnType<typeof createV2SessionDetailWithoutViewerSelect>, SessionListProjectionFallbackColumn>;
+}>;
+type V2SessionDetailRow = V2SessionListRowCompat | V2SessionOwnerRow | V2SessionDetailWithoutViewer;
+type V2SessionRowCompat = V2SessionDetailRow | V2SessionCompactListRow;
 
-/**
- * The personal projection plus this viewer's own data-key envelope.
- *
- * The envelope is a filtered relation on the canonical tuple, so owner and
- * shared rows resolve their key the same way and the list stays one query. The
- * direct-share row no longer carries key material at all.
- */
-function createSessionPersonalListProjectionSelect(accountId: string, context: SessionAccessProjectionContext = {}) {
+export function createV2SessionDetailWithoutViewerSelect(params: Readonly<{ userId: string }> & SessionAccessProjectionContext) {
     return {
-        ...createSessionPersonalProjectionSelect(accountId, context),
-        ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: accountId }),
+        ...V2_SESSION_LIST_ROW_BASE_SELECT,
+        ...createSessionProjectionWithoutViewerSelect(params.userId, params),
     } as const satisfies Prisma.SessionSelect;
 }
 
 export function createV2SessionListRowSelect(params: Readonly<{ userId: string }> & SessionAccessProjectionContext) {
     return {
         ...V2_SESSION_LIST_ROW_BASE_SELECT,
-        ...createSessionPersonalListProjectionSelect(params.userId, params),
+        ...createSessionPersonalProjectionSelect(params.userId, params),
     } as const satisfies Prisma.SessionSelect;
 }
 
@@ -239,7 +233,7 @@ export function createV2SessionListRowSelect(params: Readonly<{ userId: string }
 export function createV2SessionCompactListRowSelect(params: Readonly<{ userId: string }> & SessionAccessProjectionContext) {
     return {
         ...V2_SESSION_LIST_SCALAR_SELECT,
-        ...createSessionPersonalListProjectionSelect(params.userId, params),
+        ...createSessionPersonalProjectionSelect(params.userId, params),
     } as const satisfies Prisma.SessionSelect;
 }
 
@@ -248,7 +242,7 @@ export function createV2SessionListLegacyRowSelect(params: Readonly<{ userId: st
 }
 
 export function createV2SessionOwnerRowSelect(accountId: string) {
-    return { ...V2_SESSION_OWNER_ROW_SELECT, ...createSessionPersonalListProjectionSelect(accountId) };
+    return { ...V2_SESSION_OWNER_ROW_SELECT, ...createSessionPersonalProjectionSelect(accountId) };
 }
 
 export function getV2SessionListEffectiveActivityAt(row: Pick<V2SessionRowCompat, "createdAt" | "meaningfulActivityAt">): Date {
@@ -493,7 +487,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
     if (!effectiveAccess) {
         throw new Error("Session list row lacks effective viewer access");
     }
-    const viewer = params.omitViewer
+    const viewer = params.omitViewer || !('messages' in row)
         ? undefined
         : projectSessionViewer({
             row,
@@ -585,7 +579,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
 
 /** Full detail keeps the exact envelope projection and validation boundary. */
 export function mapV2SessionListRow(params: Omit<SessionRowMappingParams, 'row'> & Readonly<{
-    row: V2SessionListRowCompat | V2SessionOwnerRow;
+    row: V2SessionDetailRow;
     onMetadataDocumentProjection?: (descriptor: ReturnType<typeof projectSessionMetadataDocumentDescriptorForRecipient>) => void;
 }>): V2SessionRecord {
     return mapV2SessionRow(params, recipient => projectSessionMetadataForRecipient({ session: params.row, recipient,

@@ -36,8 +36,8 @@ import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
 import { mapPendingActivationAuthorization } from "@/app/session/pending/pendingActivationAuthorization";
 
-/** Select only the requesting Account's private relations beside canonical access facts. */
-export function createSessionPersonalProjectionSelect(accountId: string, context: SessionAccessProjectionContext = {}) {
+/** Even a detail without personal facts needs access and the requesting Account's envelope. */
+export function createSessionProjectionWithoutViewerSelect(accountId: string, context: SessionAccessProjectionContext = {}) {
     return {
         ...buildSessionAccessProjectionSelect(accountId, context),
         active: true,
@@ -56,16 +56,21 @@ export function createSessionPersonalProjectionSelect(accountId: string, context
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
-        // Lane 04's derived authenticated-authorship projection, bounded by its
-        // `[authorAccountId, sessionId]` index. Existence is the whole fact; no
-        // transcript row, content, or count is read here.
+        ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: accountId }),
+    } as const satisfies Prisma.SessionSelect;
+}
+
+/** Keep the nested selections concrete so Prisma infers only the requested columns. */
+export function createSessionPersonalProjectionSelect(accountId: string, context: SessionAccessProjectionContext = {}) {
+    return {
+        ...createSessionProjectionWithoutViewerSelect(accountId, context),
+        // Authorship needs only an existence check on [authorAccountId, sessionId].
         messages: { where: { authorAccountId: accountId }, take: 1, select: { id: true } },
         accountReadStates: { where: { accountId }, select: { accountId: true, lastViewedSessionSeq: true, unreadSince: true } },
         accountFollows: { where: { accountId }, select: { accountId: true, following: true, includeInVoice: true,
             followPolicy: true, notifyOnce: true, hasPersistentFollow: true } },
         sessionPins: { where: { accountId }, select: { accountId: true } },
         sessionAttentionStandings: { where: { accountId }, select: { accountId: true, standing: true, remindAt: true } },
-        ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: accountId }),
     } as const satisfies Prisma.SessionSelect;
 }
 
