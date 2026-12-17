@@ -5,7 +5,6 @@ import { resolveHref } from 'expo-router/build/link/href';
 
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
-import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -23,7 +22,7 @@ import {
 } from '@/sync/runtime/orchestration/connectionManager';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { storage, useStorage } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -52,14 +51,6 @@ export function useReportedHomeServerId(enabled = true): string | null {
 export function useActiveHomeUnavailable(): boolean {
     return React.useSyncExternalStore(subscribeAppliedHomeSummary,
         readAppliedHomeUnavailable, readAppliedHomeUnavailable);
-}
-
-/** The requested Home's own restore verdict and the summary its recovery card shows (null while it is still being reached). */
-function useRequestedHomeAdmission(): Readonly<{ admission: HomeAdmissionSnapshot; summary: HomeConnectionSummary | null }> | null {
-    const requested = useActiveServerSnapshot();
-    const admission = useStorage(state => selectHomeAdmission(state.homeAdmission, requested));
-    return React.useMemo(() => admission
-        ? { admission, summary: resolveHomeAdmissionConnectionSummary(admission.verdict) } : null, [admission]);
 }
 
 function readAppliedHomeUnavailable(): boolean {
@@ -176,7 +167,6 @@ export function HomeReachabilityGate(props: Readonly<{
     /** For multi-Home lists, only report this Home when it is part of the visible query. */
     relevantServerIds?: readonly string[];
     onUnavailable?: () => void;
-    accountRestoring?: Readonly<{ returnTo: string }>;
     /** `line` only: drawn inline in a page header's notice slot, with the time the kept content was read. */
     presentation?: 'inline';
     asOf?: number | null;
@@ -187,17 +177,10 @@ export function HomeReachabilityGate(props: Readonly<{
     const serverId = useReportedHomeServerId();
     const relevant = props.relevantServerIds === undefined
         || (serverId !== null && props.relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId)));
-    const { accountRestoring, onUnavailable } = props;
-    const requested = useActiveServerSnapshot();
-    // A signed-out runtime can be applied after a 401; the first Account still
-    // has not admitted, and the exact refusal is the reason this shell is here.
-    const requestedAdmission = useRequestedHomeAdmission();
-    const cold = accountRestoring ? requestedAdmission : null;
-    const summary = cold?.summary ?? null;
-    const showAdmission = summary !== null;
+    const { onUnavailable } = props;
     React.useLayoutEffect(() => {
-        if ((unavailable || showAdmission) && relevant) onUnavailable?.();
-    }, [onUnavailable, relevant, unavailable, showAdmission]);
+        if (unavailable && relevant) onUnavailable?.();
+    }, [onUnavailable, relevant, unavailable]);
     // Named in a sentence: the Home's name, else its host (never "This Home" mid-sentence, never a whole address).
     const home = React.useMemo(() => resolveHomeNameOrHost(serverId ? getServerProfileById(serverId) : null), [serverId]);
     const retry = React.useMemo(() => ({
@@ -206,14 +189,6 @@ export function HomeReachabilityGate(props: Readonly<{
         onPress: retryHome,
     }), []);
 
-    if (relevant && summary && accountRestoring && cold) {
-        const requestedProfile = getServerProfileById(requested.serverId);
-        const requestedHome = resolveHomeDisplayLabel(requestedProfile, requested.serverId, requested.serverId);
-        const card = <HomeAdmissionRecoveryCard admission={cold.admission} summary={summary} returnTo={accountRestoring.returnTo} home={requestedHome}
-            unreachableHome={resolveHomeNameOrHost(requestedProfile)} retry={retry} />;
-        // While the Account is restored there is no shell around the pane: it is the whole window, so it centres itself.
-        return props.variant === 'pane' ? <View style={styles.restoringWindow}>{card}</View> : card;
-    }
     if (!unavailable || !relevant) return <>{props.children}</>;
     if (props.variant === 'line' && props.presentation === 'inline') {
         return (
@@ -242,6 +217,40 @@ export function HomeReachabilityGate(props: Readonly<{
     return <HomeUnreachablePane home={home} onRetry={retryHome} />;
 }
 
+/** The requested Home's admission chooses what can mount before the Account opens. */
+export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnavailable, children }: Readonly<{
+    stage: 'restoring' | 'prepaint' | 'settled';
+    admission: HomeAdmissionSnapshot | null;
+    returnTo: string;
+    onUnavailable: () => void;
+    children: React.ReactNode;
+}>) {
+    const summary = admission && stage !== 'settled' ? resolveHomeAdmissionConnectionSummary(admission.verdict) : null;
+    const showRecovery = summary !== null;
+    React.useLayoutEffect(() => {
+        if (showRecovery) onUnavailable();
+    }, [onUnavailable, showRecovery]);
+
+    if (summary && admission) {
+        const { serverId } = admission.target;
+        const profile = getServerProfileById(serverId);
+        return renderHomeAdmissionRecovery({
+            admission, summary, returnTo,
+            home: resolveHomeDisplayLabel(profile, serverId, serverId),
+            unreachableHome: resolveHomeNameOrHost(profile),
+            prepaint: stage === 'prepaint', children,
+        });
+    }
+    // Admission may already have succeeded while the first Sync loads its Account.
+    // In that phase the applied Home's existing recovery pane owns a disconnect.
+    if (stage === 'restoring') {
+        return <View style={styles.restoringWindow}>
+            <HomeReachabilityGate variant="pane" onUnavailable={onUnavailable}>{children}</HomeReachabilityGate>
+        </View>;
+    }
+    return <>{null}{children}</>;
+}
+
 const styles = StyleSheet.create(() => ({
     restoringWindow: { flex: 1, justifyContent: 'center' },
 }));
@@ -251,20 +260,24 @@ function retryHome(): void {
 }
 
 
-function HomeAdmissionRecoveryCard(props: Readonly<{
+function renderHomeAdmissionRecovery(props: Readonly<{
     admission: HomeAdmissionSnapshot;
     summary: HomeConnectionSummary;
     returnTo: string;
     home: string;
     unreachableHome: string;
-    retry: Readonly<{ label: string; testID: string; onPress: () => void }>;
+    prepaint: boolean;
+    children: React.ReactNode;
 }>) {
     const { target, verdict } = props.admission;
     if (!('retryable' in verdict)) return null;
     const { updateGuide, ...copy } = resolveHomeAdmissionFailureCopy(verdict, { home: props.home, place: props.unreachableHome });
+    const presentInStartup = (card: React.ReactNode) => props.prepaint
+        ? <>{card}{props.children}</>
+        : <View style={styles.restoringWindow}>{card}</View>;
     switch (verdict.kind) {
         case 'auth_failed': {
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
+            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
                 action={props.summary.action === 'restore' ? {
                     testID: 'home-admission-restore', label: t('connect.restoreAccount'),
                     onPress: () => {
@@ -276,26 +289,30 @@ function HomeAdmissionRecoveryCard(props: Readonly<{
                         const result = runGuardedNavigation(() => window.location.assign(href));
                         if (result !== true) fireAndForget(result, { tag: 'HomeAdmissionRecovery.restore' });
                     },
-                } : undefined} />;
+                } : undefined} />);
         }
         case 'update_required': {
-            if (!updateGuide) return <HomeAdmissionClientUpdateCard diagnosticCode={copy.diagnosticCode} />;
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
-                action={props.summary.action === 'update' ? updateGuide : undefined} />;
+            if (!updateGuide) return presentInStartup(<HomeAdmissionClientUpdateCard diagnosticCode={copy.diagnosticCode} />);
+            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
+                action={props.summary.action === 'update' ? updateGuide : undefined} />);
         }
         case 'offline':
         case 'unavailable':
         case 'transient':
-            // The same Home that does not answer as the signed-in pane: one page, Retry and another Home.
-            return <HomeUnreachablePane home={props.unreachableHome} onRetry={props.retry.onPress}
-                detail={verdict.kind === 'unavailable' && verdict.carrier === 'iroh' ? t('systemStatus.transport.irohCurrent') : undefined} />;
+            return <HomeUnreachablePane home={props.unreachableHome} presentation="screen" onRetry={retryHome}
+                startup={{
+                    diagnosticCode: copy.diagnosticCode,
+                    diagnosticDetail: verdict.kind === 'unavailable' && verdict.carrier === 'iroh'
+                        ? t('systemStatus.transport.irohCurrent') : undefined,
+                }} />;
         case 'failed':
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
-                action={props.retry} secondaryAction={{ testID: 'home-unreachable-use-another',
-                    label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } }} />;
+            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
+                action={{ label: t('common.retry'), testID: 'home-unreachable-retry', onPress: retryHome }}
+                secondaryAction={{ testID: 'home-unreachable-use-another',
+                    label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } }} />);
         case 'fail_closed':
         case 'refused':
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} />;
+            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} />);
     }
 }
 

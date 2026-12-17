@@ -218,18 +218,19 @@ describe('HomeReachabilityGate', () => {
         });
 
         it('says so in place of an invitation to start when the column has no Sessions', async () => {
-            const { SessionsListPaneEmptyState } = await import('@/components/sessions/shell/SessionsListPaneContent');
-            const paneState = { hasHiddenInactiveSessions: false } as React.ComponentProps<typeof SessionsListPaneEmptyState>['sessionListPaneState'];
-            const column = <SessionsListPaneEmptyState fallbackGuidanceVariant="sidebar" sessionListPaneState={paneState} storageKind="direct" />;
+            const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+            const { SessionsListEmptyState } = await import('@/components/sessions/shell/SessionsListEmptyState');
             await act(async () => { storage.setState({ endpointStatus: 'online', socketStatus: 'connected' }); });
-            const screen = await renderScreen(column);
-            const invitation = screen.getTextContent();
-            expect(invitation).not.toBe('');
-            expect(invitation).not.toContain('Studio');
+            const screen = await renderScreen(
+                <HomeReachabilityGate variant="line">
+                    <SessionsListEmptyState kind="create_session" surface="sidebar" targetLabel="Build box" />
+                </HomeReachabilityGate>,
+            );
+            expect(screen.findByTestId('sessions-empty-state-new-session')).toBeTruthy();
 
             await act(async () => { setHealth('server_unreachable'); });
             expect(screen.getTextContent()).toContain('Studio');
-            expect(screen.getTextContent()).not.toContain(invitation);
+            expect(screen.findByTestId('sessions-empty-state-new-session')).toBeNull();
             expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
         });
     });

@@ -18540,6 +18540,8 @@ const sidebarFooterTranslations = { it: {
         usageHealthy: 'Ampio margine in tutti i limiti',
         homeUnreachableTitle: ({ home }) => `Impossibile raggiungere ${home}`,
         homeUnreachableBody: 'Le tue macchine e sessioni torneranno qui appena risponde.',
+        homeStartupUnreachableTitle: 'Impossibile raggiungere questa Home',
+        homeStartupKeySafe: 'La tua chiave è al sicuro su questo dispositivo',
         homeUnreachableUseAnother: 'Usa un altro Home',
         homeUnreachableLine: ({ home }) => `Impossibile raggiungere ${home}.`,
         availableWhenHomeAnswers: "Disponibile quando questo Home risponde.",

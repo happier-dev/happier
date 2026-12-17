@@ -18436,6 +18436,8 @@ const sidebarFooterTranslations = { 'zh-Hant': {
         usageHealthy: '所有額度都還很充裕',
         homeUnreachableTitle: ({ home }) => `無法連線 ${home}`,
         homeUnreachableBody: '它回應後，你的機器和工作階段會重新顯示在這裡。',
+        homeStartupUnreachableTitle: '無法連線到此 Home',
+        homeStartupKeySafe: '你的金鑰安全地儲存在此裝置上',
         homeUnreachableUseAnother: '使用另一個 Home',
         homeUnreachableLine: ({ home }) => `無法連線 ${home}。`,
         availableWhenHomeAnswers: "此 Home 回應後可用。",

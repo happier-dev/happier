@@ -151,7 +151,11 @@ export async function expectPrepaintedSessionLaunchShowsHomeCard(
         // Only a Home that does not answer offers Retry; a refusal's card names its own cause.
         expect(Boolean(screen.findHostByTestId('home-unreachable-retry'))).toBe(!refusal);
         await paint();
-        expect(screen.root.findByType('WorkspaceProbe').props.inputPending).toBe(true);
+        if (refusal) {
+            expect(screen.root.findByType('WorkspaceProbe').props.inputPending).toBe(true);
+        } else {
+            expect(screen.root.findAllByType('WorkspaceProbe')).toHaveLength(0);
+        }
         expect(curtain()).toBe('leaving');
     } finally {
         homeAnswers.resolve();

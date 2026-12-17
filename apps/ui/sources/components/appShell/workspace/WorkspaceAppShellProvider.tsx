@@ -11,7 +11,7 @@ import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLif
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
 import { revealHomeRetryAfterPaint } from '@/components/ui/motion/stepMotion/StepMotionStage';
-import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { HomeStartupReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { AppLaunchState } from './AppLaunchState';
 import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import type { AppWindowRecord } from '@/desktop/window/appWindowBoot';
@@ -27,16 +27,6 @@ import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 const workspacePresentationStyle = { flex: 1 } as const;
 
 const selectLaunchPathname = (workspace: WorkspaceNavigationContextValue | null) => workspace?.launchPathname;
-
-/** Over a prepainted tab, the Home's card stands in for the addressed body the workspace's launch waits for. */
-function PrepaintHomeReachability({ returnTo }: Readonly<{ returnTo: string }>) {
-    const launchPathname = useOptionalWorkspaceNavigation(selectLaunchPathname);
-    const revealCard = React.useCallback(() => {
-        revealHomeRetryAfterPaint();
-        markLaunchDestinationBodyMounted(launchPathname);
-    }, [launchPathname]);
-    return <HomeReachabilityGate variant="line" accountRestoring={{ returnTo }} onUnavailable={revealCard}>{null}</HomeReachabilityGate>;
-}
 
 /** Above the palette and rail so every workspace launcher reaches the same owner. */
 const EMPTY_RETAINED_ROWS_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([]) });
@@ -106,8 +96,12 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const retainColdRefusal = Platform.OS === 'web' && requestedPresentation === null
         && admittedLifetime.current === undefined && resolveDesktopWindowContext().role === 'primary'
         && (isWelcomeRoute(routeSegments) || !isPublicRouteForUnauthenticated([...routeSegments]));
-    const coldAuthRefusal = useStorage(state => (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
-        && selectHomeAdmission(state.homeAdmission, requestedHome)?.verdict.kind === 'auth_failed');
+    const readsColdAdmission = retainColdRefusal || displaying
+        || (presentation !== null && presentation !== 'entry' && admittedLifetime.current === undefined);
+    const coldAdmission = useStorage(state => readsColdAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
+        { homeAdmission: true });
+    const coldAuthRefusal = (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
+        && coldAdmission?.verdict.kind === 'auth_failed';
     // The existing post-admission Home path can paint retained rows before core acquisition.
     const mayRestoreWarmHome = Platform.OS === 'web' && !dataReady && presentation !== null
         && presentation !== 'entry' && props.browserWindow == null && resolveDesktopWindowContext().role === 'primary'
@@ -186,18 +180,34 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
         inputPending={inputPending} presentationCatalog={presentationCatalog}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
-        {restoring
-            ? <HomeReachabilityGate variant="pane" accountRestoring={{ returnTo: pendingPhonePluginHref ?? pathname }} onUnavailable={revealHomeRetryAfterPaint}>
-                <AppLaunchState testID="workspace-account-restoring" />
-            </HomeReachabilityGate>
-            : <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
-                {inputPending ? <PrepaintHomeReachability returnTo={pathname} /> : null}
+        <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending}
+            admission={coldAdmission} returnTo={pendingPhonePluginHref ?? pathname}>
+            <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
                 <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
                     accessibilityElementsHidden={inputPending}
                     importantForAccessibility={inputPending ? 'no-hide-descendants' : 'auto'}
                     {...(Platform.OS === 'web' && inputPending ? { inert: true } : {})}>
                     <WorkspaceLocalChromeContext.Provider value={localChrome}>{props.children}</WorkspaceLocalChromeContext.Provider>
                 </View>
-            </WorkspaceShellWillHostRoutesContext.Provider>}
+            </WorkspaceShellWillHostRoutesContext.Provider>
+        </WorkspaceStartupSurface>
     </WorkspaceProvider>;
+}
+
+function WorkspaceStartupSurface({ restoring, prepaint, admission, returnTo, children }: Readonly<{
+    restoring: boolean;
+    prepaint: boolean;
+    admission: Parameters<typeof HomeStartupReachabilityGate>[0]['admission'];
+    returnTo: string;
+    children: React.ReactNode;
+}>) {
+    const launchPathname = useOptionalWorkspaceNavigation(selectLaunchPathname);
+    const revealCard = React.useCallback(() => {
+        revealHomeRetryAfterPaint();
+        if (prepaint) markLaunchDestinationBodyMounted(launchPathname);
+    }, [launchPathname, prepaint]);
+    return <HomeStartupReachabilityGate stage={restoring ? 'restoring' : prepaint ? 'prepaint' : 'settled'}
+        admission={admission} returnTo={returnTo} onUnavailable={revealCard}>
+        {restoring ? <AppLaunchState testID="workspace-account-restoring" /> : children}
+    </HomeStartupReachabilityGate>;
 }

@@ -2,10 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { holdsAccountE2eeMaterial } from '@/auth/storage/tokenStorage';
 import { holdLaunchCurtain } from '@/boot/launchCurtain';
 import { useFirstOpenContentLayout } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { presentHomesChooserSheet } from '@/components/navigation/accountPopover/presentHomesChooserSheet';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 /**
@@ -22,8 +25,8 @@ export function HomeUnreachablePane(props: Readonly<{
     onUseAnotherHome?: () => void;
     /** Defaults to a joined Home's promise that its machines and sessions come back; a Home never joined passes its own. */
     body?: string;
-    /** Sanitized supplemental cause (the transport this Home is reached over). */
-    detail?: string;
+    /** The requested Home's typed cause during Account startup. */
+    startup?: Readonly<{ diagnosticCode: string; diagnosticDetail?: string }>;
     /** `screen`: drawn before the app's shell exists, so the page brings its own canvas. */
     presentation?: 'pane' | 'screen';
 }>) {
@@ -46,13 +49,13 @@ export function HomeUnreachablePane(props: Readonly<{
     React.useLayoutEffect(() => (screen ? holdLaunchCurtain()() : undefined), [screen]);
     // A first visit's opening waits for its destination's first layout; before the shell, this page is that destination.
     const onOpeningLayout = useFirstOpenContentLayout();
-    const page = (
+    const page = props.startup ? <StartupHomeUnreachableCard cause={props.startup} retry={retry} useAnother={useAnother} /> : (
         <EmptyState
             layout="page"
             testID="home-unreachable"
             scene="homeOffline"
             title={t('sidebarFooter.homeUnreachableTitle', { home: props.home })}
-            subtitle={props.detail ? `${body}\n${props.detail}` : body}
+            subtitle={body}
             primaryAction={retry}
             secondaryAction={useAnother}
         />
@@ -60,6 +63,20 @@ export function HomeUnreachablePane(props: Readonly<{
     return screen
         ? <View style={styles.screen} onLayout={onOpeningLayout ? (event) => onOpeningLayout(event, 'welcomeDim') : undefined}>{page}</View>
         : page;
+}
+
+function StartupHomeUnreachableCard({ cause, retry, useAnother }: Readonly<{
+    cause: Readonly<{ diagnosticCode: string; diagnosticDetail?: string }>;
+    retry: SurfaceStateAction;
+    useAnother: SurfaceStateAction;
+}>) {
+    const credentials = useOptionalAuth()?.credentials;
+    return <SurfaceStateCard testID="home-unreachable" kind="unavailable" size="page" scene="homeOffline"
+        title={t('sidebarFooter.homeStartupUnreachableTitle')}
+        reason={credentials && holdsAccountE2eeMaterial(credentials)
+            ? t('sidebarFooter.homeStartupKeySafe') : t('sidebarFooter.availableWhenHomeAnswers')}
+        action={retry} secondaryAction={useAnother} diagnosticCode={cause.diagnosticCode}
+        diagnosticDetail={cause.diagnosticDetail} accessibilitySemantics="alert" />;
 }
 
 const styles = StyleSheet.create((theme) => ({

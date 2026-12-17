@@ -18579,6 +18579,8 @@ const sidebarFooterTranslations = { ru: {
         usageHealthy: 'Во всех лимитах ещё много запаса',
         homeUnreachableTitle: ({ home }) => `Не удаётся подключиться к ${home}`,
         homeUnreachableBody: 'Ваши машины и сессии снова появятся здесь, когда он ответит.',
+        homeStartupUnreachableTitle: 'Не удаётся связаться с этим Home',
+        homeStartupKeySafe: 'Ваш ключ в безопасности на этом устройстве',
         homeUnreachableUseAnother: 'Использовать другой Home',
         homeUnreachableLine: ({ home }) => `Не удаётся подключиться к ${home}.`,
         availableWhenHomeAnswers: "Будет доступно, когда этот Home ответит.",

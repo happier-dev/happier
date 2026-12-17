@@ -10,6 +10,8 @@ export type SidebarFooterTranslation = Readonly<{
     /** The pane or list that is waiting for a Home that does not answer. */
     homeUnreachableTitle: (params: Readonly<{ home: string }>) => string;
     homeUnreachableBody: string;
+    homeStartupUnreachableTitle: string;
+    homeStartupKeySafe: string;
     /** The unreachable Home page's way out: the Homes chooser, to switch to or add another Home. */
     homeUnreachableUseAnother: string;
     /** The Home answered, but this device could not open the Account on it. */
@@ -58,6 +60,8 @@ export const sidebarFooterTranslationsEnglish = { en: {
         usageHealthy: 'Plenty of room left in every limit',
         homeUnreachableTitle: ({ home }) => `Can't reach ${home}`,
         homeUnreachableBody: 'Your machines and sessions appear here again once it answers.',
+        homeStartupUnreachableTitle: "Can't reach this Home",
+        homeStartupKeySafe: 'Your key is safe on this device',
         homeUnreachableUseAnother: 'Use another Home',
         homeUnreachableLine: ({ home }) => `Can't reach ${home}.`,
         availableWhenHomeAnswers: "Available when this Home answers.",

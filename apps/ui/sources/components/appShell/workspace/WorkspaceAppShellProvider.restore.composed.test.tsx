@@ -9,7 +9,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createServerAccountConnectionProbeHttpResponse, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 
 installTokenStorageWebPlatformMocks();
@@ -408,6 +408,113 @@ it('shows the startup state, then the Home Retry, while the first Account waits 
         settings.resolve();
         await screen.unmount();
         await (await restoration).dispose();
+    }
+});
+
+it.each([1440, 390])('replaces the cold Session prepaint with a single Home failure at %s px', async width => {
+    const { saveAccountProfile } = await import('@/sync/domains/state/accountProfilePersistence');
+    const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+    const { SessionListSkeletonRows } = await import('@/components/sessions/shell/SessionListSkeletonRows');
+    const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
+    const accountId = `cold-offline-${width}`;
+    const serverId = `srv_cold_offline_${width}`;
+    const credentials = {
+        token: createAccountTokenForTests(accountId),
+        secret: Buffer.alloc(32, 7).toString('base64url'),
+    };
+    const pathname = '/session/cold-offline-session';
+    const previousHref = window.location.href;
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+    navigation.pathname = pathname;
+    window.history.replaceState(null, '', pathname);
+    const readingCredentials = createDeferred<void>();
+    const failFirstRead = createDeferred<void>();
+    let homeOffline = false;
+    let holdFirstRead = true;
+    const account = await restoreServerAccountForTest({
+        serverUrl: `https://${accountId}.example.test`,
+        serverIdentityId: serverId,
+        accountId,
+        credentials,
+        retainFailedColdRestore: true,
+        requestOwnsReachabilityProbes: true,
+        async prepareHome() {
+            const scope = { serverId, accountId };
+            saveAccountProfile(scope, { ...profileDefaults, id: accountId, name: 'Cached Account' });
+            saveAccountSettings(scope, settingsDefaults, 1);
+        },
+        async request(input, init) {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                if (holdFirstRead) {
+                    holdFirstRead = false;
+                    readingCredentials.resolve();
+                    await failFirstRead.promise;
+                }
+                if (homeOffline) throw new TypeError('Failed to fetch');
+                return Response.json(await createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+            }
+            if (homeOffline) throw new TypeError('Failed to fetch');
+            const probe = createServerAccountConnectionProbeHttpResponse(path);
+            if (probe) return probe;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 1 });
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    function SessionRoute() {
+        const workspace = useOptionalWorkspaceNavigation();
+        return <>
+            {React.createElement('ColdSessionRoute', { inputPending: workspace?.inputPending, launchPathname: workspace?.launchPathname })}
+            {workspace?.inputPending ? <PhoneTabNavRowProvider leading={null} trailing={null}><SessionListSkeletonRows /></PhoneTabNavRowProvider> : null}
+        </>;
+    }
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        await readingCredentials.promise;
+        const app = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><SessionRoute /></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+        </InjectedAuthProvider>);
+        screen = app;
+        expect(app.root.findByType('ColdSessionRoute').props.inputPending).toBe(true);
+        expect(app.findHostByTestId('session-list-skeleton')).toBeTruthy();
+
+        await act(async () => {
+            homeOffline = true;
+            failFirstRead.resolve();
+        });
+        await vi.waitFor(() => {
+            expect(readHomeAdmission(getActiveServerSnapshot())?.verdict.kind).toBe('offline');
+            expect(app.findHostByTestId('home-unreachable-retry')).toBeTruthy();
+        });
+        expect.soft(app.root.findAllByType('ColdSessionRoute')).toHaveLength(0);
+        expect.soft(app.findHostByTestId('session-list-skeleton')).toBeNull();
+        expect.soft(app.getTextContent()).toContain('Your key is safe on this device');
+        expect.soft(app.getTextContent()).not.toContain('Your machines and sessions appear here again once it answers.');
+        expect(app.findHostByTestId('home-unreachable-use-another')).toBeTruthy();
+
+        homeOffline = false;
+        await app.pressByTestIdAsync('home-unreachable-retry');
+        await vi.waitFor(() => {
+            expect(app.root.findByType('ColdSessionRoute').props).toMatchObject({ inputPending: false, launchPathname: pathname });
+            expect(app.findHostByTestId('home-unreachable-retry')).toBeNull();
+        }, { timeout: 8000 });
+        expect(window.location.pathname).toBe(pathname);
+    } finally {
+        failFirstRead.resolve();
+        await screen?.unmount();
+        await account.dispose();
+        finishLaunchCurtain();
+        dimensions.mockRestore();
+        navigation.pathname = '/';
+        window.history.replaceState(null, '', previousHref);
     }
 });
 
