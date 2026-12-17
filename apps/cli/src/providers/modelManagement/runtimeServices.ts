@@ -80,6 +80,7 @@ import {
   collectProviderConnectionsDnsEvidence,
 } from '@/providers/registry/dnsEvidence';
 import {
+  abandonProviderOperation,
   awaitAbortableWithinProviderOperation,
   awaitWithinProviderOperation,
   createProviderOperationLifetime,
@@ -1668,7 +1669,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         > = connection.source.kind === 'custom'
           ? { kind: 'custom' }
           : { kind: 'contribution', contributionKey: connection.source.contributionKey };
-        if (signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+        if (lifetime.signal?.aborted) throw abandonProviderOperation(lifetime, 'cancelled');
         return input.modelSettingsMutation({ ...request, expectedManualSource });
       }
 
@@ -1684,7 +1685,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             : { sourceConnectionId: request.connectionId }),
           mode: 'management',
         }, undefined, signal);
-        if (signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+        if (lifetime.signal?.aborted) throw abandonProviderOperation(lifetime, 'cancelled');
         if (projection.status === 'error') return projection;
         const group = projection.groups.find((candidate) => candidate.connectionId === request.connectionId);
         const row = group?.rows.find((candidate) =>
@@ -1703,7 +1704,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         }
       }
 
-      if (signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+      if (lifetime.signal?.aborted) throw abandonProviderOperation(lifetime, 'cancelled');
       return input.modelSettingsMutation(request);
     } catch (error) {
       if (error instanceof ProviderOperationAbandonedError && error.reason !== 'cancelled') return { status: 'error',

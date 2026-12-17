@@ -58,6 +58,8 @@ import * as accountSnapshots from '@/settings/accountSettings/activeAccountSetti
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import * as providerContributions from '@/providers/registry/contributions';
@@ -551,6 +553,67 @@ it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered 
     expect(transportSignal?.aborted).toBe(true);
     await expect(pending).resolves.toMatchObject({ error: { name: 'ProviderOperationAbandonedError', reason: 'cancelled' } });
   } finally { releaseRow(); await pending; }
+});
+
+it('preserves the RPC timeout when experimental confirmation outlives its current catalog read', async () => {
+  const controller = createPluginReloadController();
+  const fixture = await createManagedRunLaunchFixture({ controller });
+  const credentials = { token: 'provider-confirmation-timeout', encryption: null };
+  const projectionRetiring = Promise.withResolvers<void>();
+  const retireProjection = Promise.withResolvers<void>();
+  let holdLeaseRelease = false;
+  const mutation = vi.fn(async (): Promise<never> => { throw new Error('Unverified confirmation must not mutate'); });
+  const featureGate = { isEnabled: () => true };
+  const services = createRuntimeProviderModelManagementServices({
+    machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
+    getAccountSettingsSnapshot: () => fixture.snapshot,
+    acquireRuntimeLease: async () => {
+      const lease = controller.tryAcquireRuntimeRegistry();
+      if (!lease) throw new Error('Expected the committed test registry');
+      return { ...lease, release: async () => {
+        if (holdLeaseRelease) {
+          projectionRetiring.resolve();
+          await retireProjection.promise;
+        }
+        await lease.release();
+      } };
+    },
+    featureGate, modelSettingsMutation: mutation,
+  });
+  const connections = createRuntimeProviderConnectionServices({ machineId: fixture.machineId, credentials,
+    happyHomeDir: fixture.happyHomeDir, featureGate, runtimeSummary: services.summary });
+  const rpc = new RpcHandlerManager({ scopePrefix: fixture.machineId, encryptionMode: 'plain', logger: () => {} });
+  registerMachineProviderRpcHandlers({ rpcHandlerManager: rpc, machineId: fixture.machineId, featureGate,
+    services: { ...services, ...connections, ...createLegacyProfileMigrationRpcServices({ credentials }),
+      probe: (input, waiter) => services.probe(input, 'manual_refresh', waiter),
+      probeDraft: (input, waiter) => services.probeDraft(input, waiter) } });
+  const method = `${fixture.machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE}`;
+  const params = { action: 'confirmExperimental', machineId: fixture.machineId, connectionId: 'pc_missing',
+    expectedConnectionRevision: 1, agentTargetKey: fixture.agentTargetKey, modelId: 'model-a',
+    compatibilityFingerprint: 'compatibility:v1:fixture' };
+  let timed: ReturnType<typeof rpc.handleRequest> | undefined;
+  try {
+    await expect(rpc.handleRequest({ method, params })).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_compatibility_unverified' },
+    });
+    holdLeaseRelease = true;
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    timed = rpc.handleRequest({ method, params, timeoutMs: 100 });
+    const result = timed;
+    await Promise.race([projectionRetiring.promise, result.then(() => {
+      throw new Error('Confirmation settled before catalog retirement');
+    })]);
+    await vi.advanceTimersByTimeAsync(101);
+    retireProjection.resolve();
+    await expect(result).resolves.toMatchObject({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    expect(mutation).not.toHaveBeenCalled();
+  } finally {
+    holdLeaseRelease = false;
+    retireProjection.resolve();
+    vi.useRealTimers();
+    await timed?.catch(() => undefined);
+    await fixture.cleanup();
+  }
 });
 
 function providerSnapshot(

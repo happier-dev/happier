@@ -124,7 +124,7 @@ export class ProviderOperationAbandonedError extends Error {
   }
 }
 
-function abandonProviderOperation(
+export function abandonProviderOperation(
   lifetime: ProviderOperationLifetime,
   reason: 'cancelled' | 'deadline',
 ): ProviderOperationAbandonedError {

@@ -3,7 +3,7 @@ import { ProviderLocalInstallationSummaryV1Schema } from '@happier-dev/protocol/
 import type { ProviderLocalInstallationSummaryV1 } from '@happier-dev/protocol';
 
 import type { ProviderContributionRegistryView } from '@/providers/registry';
-import { awaitWithinProviderOperation, createProviderOperationLifetime, ProviderOperationAbandonedError, type ProviderOperationLifetime } from '@/providers/operationLifetime';
+import { abandonProviderOperation, awaitWithinProviderOperation, createProviderOperationLifetime, type ProviderOperationLifetime } from '@/providers/operationLifetime';
 import {
   resolveDeclaredProviderInstallation,
   runDeclaredProviderLocalCommand,
@@ -53,11 +53,11 @@ export function createProviderLocalInstallationReader(input: ProviderLocalToolRe
     machineId: string;
     contributionKey: string;
     installedCheck: Readonly<{ lookupNames: readonly string[] }>;
-    signal?: AbortSignal;
+    lifetime: ProviderOperationLifetime;
   }>): Promise<boolean> => {
     const serializedKey = JSON.stringify([params.machineId,
       canonicalizeProviderContributionKeyV1(params.contributionKey), params.installedCheck.lookupNames]);
-    if (params.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+    if (params.lifetime.signal?.aborted) throw abandonProviderOperation(params.lifetime, 'cancelled');
 
     // The declared installation lookup reaches an OS filesystem/PATH boundary
     // with no abort handle, so waiter cancellation never stops it. Custody of the
@@ -108,9 +108,9 @@ export function createProviderLocalInstallationReader(input: ProviderLocalToolRe
             machineId: params.machineId,
             contributionKey,
             installedCheck,
-            signal: params.signal,
+            lifetime,
           });
-          if (params.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+          if (lifetime.signal?.aborted) throw abandonProviderOperation(lifetime, 'cancelled');
           if (!installed) return null;
           return inspectPresence({
             machineId: params.machineId,
