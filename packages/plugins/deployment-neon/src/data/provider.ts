@@ -601,20 +601,45 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
 export async function deleteBranch(input: Input & { branchId?: string; correlation?: Correlation }, context: Context) {
   const selected = selection(input);
   const targetBranchId = input.branchId ?? selected.branchId;
+  if (targetBranchId !== selected.branchId) throw new PluginError({ code: 'deployment_conflict' });
   const path = `${projectPath(selected.providerProjectId)}/branches/${segment(targetBranchId)}`;
-  const body = await request(context, path);
+  let body: RecordValue;
+  try {
+    body = await request(context, path);
+  } catch (error) {
+    if (httpStatus(error, 404)) {
+      return { status: 'deleted' as const, providerProjectId: selected.providerProjectId, branchId: targetBranchId, ready: true, operationIds: [] };
+    }
+    throw error;
+  }
   const found = branch(body.branch, selected.providerProjectId);
   const expectedAnnotation = input.correlation
     ? annotation(input, input.correlation)
     : { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input) };
-  if (found.branchId !== selected.branchId || targetBranchId !== selected.branchId || found.isDefault || found.protected
+  if (found.branchId !== selected.branchId || found.isDefault || found.protected
     || !matches(body.annotation, targetBranchId, expectedAnnotation)) throw new PluginError({ code: 'deployment_conflict' });
   try {
     const deleted = await request(context, path, 'DELETE');
     const observed = mutationResponse(() => operations(deleted));
-    const ready = observed.every(item => item.status === 'finished' || item.status === 'skipped');
-    return { status: ready ? 'deleted' as const : 'provisioned' as const, providerProjectId: selected.providerProjectId,
-      branchId: targetBranchId, ready, operationIds: observed.map(item => item.id) };
+    if (!observed.every(operationFinished)) {
+      try {
+        await waitForBranchOperations(selected.providerProjectId, targetBranchId, observed, context);
+      } catch (waitError) {
+        if (!context.signal.aborted) {
+          try { await request(context, path); }
+          catch (probe) {
+            if (httpStatus(probe, 404)) {
+              return { status: 'deleted' as const, providerProjectId: selected.providerProjectId,
+                branchId: targetBranchId, ready: true, operationIds: observed.map(item => item.id) };
+            }
+          }
+        }
+        return { status: 'outcome_unknown' as const, providerProjectId: selected.providerProjectId,
+          branchId: targetBranchId, code: unknownCode(waitError) };
+      }
+    }
+    return { status: 'deleted' as const, providerProjectId: selected.providerProjectId,
+      branchId: targetBranchId, ready: true, operationIds: observed.map(item => item.id) };
   }
   catch (error) {
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;

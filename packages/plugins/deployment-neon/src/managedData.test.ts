@@ -771,14 +771,40 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('deletes only the exact owned preview and preserves the provider operation until settled', async () => {
-    const h = await host(request => request.method === 'DELETE' ? { branch, operations: [nativeOperation(deleteOperationId, branch.id, 'delete_timeline')] }
-      : { branch, annotation: { object: { type: 'console/branch', id: branch.id }, value: annotation } });
+  it('deletes only the exact owned preview and waits until provider delete operations finish', async () => {
+    const h = await host(request => {
+      const url = new URL(request.url);
+      if (request.method === 'DELETE') {
+        return { branch, operations: [
+          nativeOperation(deleteOperationId, branch.id, 'delete_timeline'),
+          { ...nativeOperation('op-schedule', branch.id, 'delete_timeline'), status: 'scheduling' },
+        ] };
+      }
+      if (url.pathname.endsWith(`/operations/${deleteOperationId}`)) {
+        return { operation: { ...nativeOperation(deleteOperationId, branch.id, 'delete_timeline'), status: 'finished' } };
+      }
+      if (url.pathname.endsWith('/operations/op-schedule')) {
+        return { operation: { ...nativeOperation('op-schedule', branch.id, 'delete_timeline'), status: 'finished' } };
+      }
+      return { branch, annotation: { object: { type: 'console/branch', id: branch.id }, value: annotation } };
+    });
     try {
       expect(await h.kit.invokeAction('branches-delete', { ...previewLink, branchId: branch.id, correlation }))
-        .toMatchObject({ status: 'provisioned', branchId: branch.id, ready: false, operationIds: [deleteOperationId] });
+        .toMatchObject({ status: 'deleted', branchId: branch.id, ready: true, operationIds: [deleteOperationId, 'op-schedule'] });
       expect(h.requests.filter(request => request.method === 'DELETE').map(request => request.url))
         .toEqual(['https://console.neon.tech/api/v2/projects/project-example/branches/br-preview']);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('settles idempotently as deleted when GET before DELETE returns 404, while refusing mismatched branchId before GET', async () => {
+    const h = await host(() => ({ message: 'not found' }), undefined, () => 404);
+    try {
+      await expect(h.kit.invokeAction('branches-delete', { ...previewLink, branchId: 'br-other', correlation }))
+        .rejects.toMatchObject({ code: 'deployment_conflict' });
+      expect(h.requests).toEqual([]);
+      expect(await h.kit.invokeAction('branches-delete', { ...previewLink, branchId: branch.id, correlation }))
+        .toEqual({ status: 'deleted', providerProjectId: project.id, branchId: branch.id, ready: true, operationIds: [] });
+      expect(h.requests.map(request => request.method)).toEqual(['GET']);
     } finally { await h.kit.dispose(); }
   });
 
