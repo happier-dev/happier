@@ -902,6 +902,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
   'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
+  'unrelated SDK declaration source', 'packet-imported SDK declaration source',
   'lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
@@ -911,7 +912,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const suppliedManifest = scenario === 'verified manifest' || scenario === 'changed decoder';
     const appSourceReplay = scenario.endsWith(' source');
     const pluginReplay = scenario.endsWith(' plugin source');
-    const packetImportsSource = scenario === 'packet-imported CLI source' || scenario === 'packet-imported plugin source';
+    const sdkReplay = scenario.endsWith(' SDK declaration source');
+    const packetImportsSource = scenario.startsWith('packet-imported ');
     const alsoImported = scenario === 'also imported tooling source';
     const packaging = scenario === 'packaging-only source' || alsoImported;
     const eagerCommand = scenario === 'eager and lazy CLI source';
@@ -936,7 +938,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const unrelatedStack = 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs';
     const compiler = 'scripts/workspaces/commitPackageTypecheck.mjs';
     const importedCli = 'apps/cli/src/unrelated/generatorInput.mjs';
-    const packetInput = pluginReplay ? 'packages/plugins/other/src/provider.mjs' : 'apps/cli/src/unrelated/packetInput.mjs';
+    const packetInput = sdkReplay ? 'packages/plugin-sdk/src/actions/dtos/example.generated.ts'
+      : pluginReplay ? 'packages/plugins/other/src/provider.mjs' : 'apps/cli/src/unrelated/packetInput.mjs';
     const renderLog = join(mkdtempSync(join(tmpdir(), 'happier-bundle-replay-')), 'runs');
     t.after(() => rmSync(dirname(renderLog), { recursive: true, force: true }));
     const source = title => 'export const title = ' + JSON.stringify(title) + ';';
@@ -975,7 +978,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
           'export const prepare = () => import("../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs");',
       }),
       [importedCli]: 'export const suffix = "";',
-      [packetInput]: 'export const suffix = "";',
+      ...(sdkReplay && { 'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}' }),
+      [packetInput]: sdkReplay && !packetImportsSource ? 'export type Result = string;' : 'export const suffix = "";',
       ...(pluginReplay && { 'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}' }),
       'apps/server/scripts/schemaSync.ts': 'export {};',
 
@@ -1063,6 +1067,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
         const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
         parent = commit(codec, decoder);
+      } else if (sdkReplay && !packetImportsSource) {
+        parent = commit(packetInput, 'export type Result = number;');
       } else if (appSourceReplay) {
         const path = packaging ? compiler : packetImportsSource || pluginReplay ? packetInput : importedCliSource || lazyCommand ? importedCli
           : scenario === 'unrelated CLI source' || scenario === 'unselected reader of CLI source' ? unrelatedCli : unrelatedStack;

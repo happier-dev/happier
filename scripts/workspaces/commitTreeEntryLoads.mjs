@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, canDeferSdkDeclarations, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, canDeferSdkDeclarations, isActionDtoOutput, isSdkActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { readBundledPluginPublicationFailures } from './bundledPluginPublicationFailure.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
@@ -1503,7 +1503,9 @@ async function canReuseBundledProducts({ repo, git, base, tree, paths, previous 
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (selectBundledManifestChecks(moved).generatorChanged
     || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return false;
-  const other = moved.filter(path => !isPluginSource(path));
+  // The SDK capture includes rolling type declarations. Keep them in the
+  // runtime import walk below, but the manifest writer does not read them directly.
+  const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path));
   if (recordedGeneratedInputsChanged(direct, other)
     || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return false;
   let bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
