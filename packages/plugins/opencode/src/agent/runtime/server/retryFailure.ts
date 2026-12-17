@@ -23,9 +23,10 @@ function buildOpenCodeRetryUsageLimitDetails(
     v: 1,
     resetAtMs: null,
     retryAfterMs: normalizeRetryAfterMs(retryError.retryAfterMs),
-    quotaScope: 'account',
+    // A native retry status names no account metering; the label stays honest.
+    quotaScope: 'unknown',
     recoverability: 'wait',
-    limitCategory: retryError.name === 'GoUsageLimitError' ? 'rate_limit' : 'usage_limit',
+    limitCategory: 'usage_limit',
   };
 }
 

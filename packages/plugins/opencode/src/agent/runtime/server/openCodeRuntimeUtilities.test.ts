@@ -15,7 +15,7 @@ describe('OpenCode server runtime utilities', () => {
     expect(error).toMatchObject({
       code: 'opencode_session_retry',
       type: 'opencode_session_retry',
-      name: 'FreeUsageLimitError',
+      name: 'OpenCodeUsageLimitRetryError',
       metadata: { attempt: 2 },
     });
     expect(error?.nextRetryAtMs).toBe(nowMs + 10_000);

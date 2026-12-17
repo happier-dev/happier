@@ -1959,7 +1959,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     if (type.startsWith('session.next.')) {
       if (type === 'session.next.retried') {
-        if (eventSessionId && eventSessionId === state.providerSessionId) retryProgress.observeRetry();
+        if (!eventSessionId || eventSessionId !== state.providerSessionId) return;
+        const retryStatus = asRecord(properties.status);
+        await maybeFailOnOpenCodeRetryStatus({
+          ctx: params.ctx,
+          publishRuntimeEvent,
+          status: retryStatus,
+          state,
+          scope: params.scope,
+          stopNativeRetry,
+        });
+        retryProgress.observeRetry(retryStatus ?? undefined);
         return;
       }
       const messageId = readNonBlankOpaqueIdentifier(properties.messageID)

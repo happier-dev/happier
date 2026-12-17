@@ -1,3 +1,5 @@
+import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+
 import { asRecord, normalizeNonNegativeInteger, normalizeString } from './openCodeParsing.js';
 
 export type OpenCodeRetryStatusError = Error & Readonly<{
@@ -9,12 +11,18 @@ export type OpenCodeRetryStatusError = Error & Readonly<{
   metadata?: Readonly<{ attempt: number }>;
 }>;
 
-function openCodeRetryStatusLooksLikeRateLimit(message: string): boolean {
-  return /\brate\s+limit\b/iu.test(message);
-}
+/**
+ * Native allowance retries that never succeed by waiting a few seconds. OpenCode v1.19.6
+ * (`session/retry.ts:99-144`) marks the Zen free tier `free_tier_limit` and the Go allowance
+ * (5 hour / weekly / monthly) `account_rate_limit`; both are capped allowances, not throttles.
+ */
+const ALLOWANCE_RETRY_REASONS = new Set(['free_tier_limit', 'account_rate_limit']);
 
-function openCodeRetryStatusLooksLikeUsageLimit(message: string): boolean {
-  return /\b(usage\s+limit|quota|limit\s+reached|insufficient\s+credits|billing)\b/iu.test(message);
+/** Structured allowance reason first; otherwise the canonical provider-limit evidence owner judges the text. */
+function isUsageLimitRetry(record: Readonly<Record<string, unknown>>, message: string): boolean {
+  const reason = normalizeString(asRecord(record.action)?.reason);
+  if (reason && ALLOWANCE_RETRY_REASONS.has(reason)) return true;
+  return classifyProviderLimitEvidence(message).category === 'usage_limit';
 }
 
 export function buildOpenCodeRetryStatusError(status: unknown): OpenCodeRetryStatusError | null {
@@ -27,11 +35,7 @@ export function buildOpenCodeRetryStatusError(status: unknown): OpenCodeRetrySta
   const nextRetryAtMs = normalizeNonNegativeInteger(record.next);
   const attempt = normalizeNonNegativeInteger(record.attempt);
   const error = new Error(endpointUnreachable ? 'The Provider endpoint is unreachable.' : message) as OpenCodeRetryStatusError;
-  error.name = openCodeRetryStatusLooksLikeRateLimit(message)
-    ? 'GoUsageLimitError'
-    : openCodeRetryStatusLooksLikeUsageLimit(message)
-      ? 'FreeUsageLimitError'
-      : 'OpenCodeRetryStatusError';
+  error.name = isUsageLimitRetry(record, message) ? 'OpenCodeUsageLimitRetryError' : 'OpenCodeRetryStatusError';
   Object.defineProperties(error, {
     code: { value: endpointUnreachable ? 'provider_endpoint_unreachable' : 'opencode_session_retry', enumerable: true },
     type: { value: 'opencode_session_retry', enumerable: true },
@@ -54,7 +58,7 @@ export function buildOpenCodeRetryStatusError(status: unknown): OpenCodeRetrySta
 }
 
 export function isOpenCodeUsageLimitRetryStatusError(error: OpenCodeRetryStatusError): boolean {
-  return error.name === 'FreeUsageLimitError' || error.name === 'GoUsageLimitError';
+  return error.name === 'OpenCodeUsageLimitRetryError';
 }
 
 export function formatOpenCodeRetryStatusMessage(error: OpenCodeRetryStatusError): string {

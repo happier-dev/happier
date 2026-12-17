@@ -6161,6 +6161,27 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
+  it('fails the turn on a long V2 scheduled retry through the same native retry owner as V1', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, harness, client });
+    runtime.beginTurnLifecycle('v2-long-retry-turn');
+    // V2 v2.0.15 `session.retry.scheduled` {attempt, at (epoch ms), error: StructuredError}
+    // (research "OpenCode" §2: upstream packages/schema/src/session-event.ts:585-596).
+    const scheduled = normalizeOpenCodeV2Event('session.retry.scheduled', {
+      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: Date.now() + 600_000,
+      error: { type: 'provider.rate-limit', message: 'Rate limit exceeded', retryAfterMs: 600_000 },
+    });
+    await expect(runtime.handleProviderEvent({ payload: scheduled })).rejects.toThrow('Rate limit exceeded');
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({
+      kind: 'turn-failed',
+      turnId: 'v2-long-retry-turn',
+      issue: expect.objectContaining({ code: 'opencode_session_retry', source: 'agent_status_error' }),
+    }));
+    expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
+    await runtime.resetOrDisposeRuntime();
+  });
+
   it.each(['session', 'run'] as const)('preserves native usage-limit retry evidence for the $0 runtime scope', async (scope) => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
     const client = createClientFixture();
@@ -6195,7 +6216,7 @@ describe('createOpenCodeServerRuntime', () => {
           agentId: 'opencode',
           code: 'opencode_session_retry',
           usageLimit: expect.objectContaining({
-            quotaScope: 'account',
+            quotaScope: 'unknown',
             recoverability: 'wait',
             resetAtMs: null,
             retryAfterMs: expect.any(Number),
@@ -6206,7 +6227,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(nativeEvents).toContainEqual(expect.objectContaining({
       kind: 'turn-failed', diagnostic: expect.objectContaining({
         details: expect.objectContaining({ usageLimit: expect.objectContaining({
-          limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: expect.any(Number),
+          limitCategory: 'usage_limit', quotaScope: 'unknown', retryAfterMs: expect.any(Number),
         }) }),
       }),
     }));
@@ -6799,6 +6820,53 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
     expect(client.sessionAbort).toHaveBeenCalledOnce();
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
+  });
+
+  it('keeps a transient "Rate limit exceeded" retry on native retry instead of failing with a pool switch', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    vi.mocked(client.sessionStatus).mockResolvedValue({
+      type: 'retry', attempt: 1, message: 'Rate limit exceeded', next: Date.now() + 2_000,
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    runtime.beginTurnLifecycle('test-turn');
+    await expect(runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID: 'ses-1', status: {
+      type: 'retry', attempt: 1, message: 'Rate limit exceeded', next: Date.now() + 2_000,
+    } } })).resolves.toBeUndefined();
+
+    expect(runtimeEvents.filter((event) => event.kind === 'turn-failed')).toHaveLength(0);
+    expect(client.sessionAbort).not.toHaveBeenCalled();
+  });
+
+  // OpenCode 1.19.6 session/retry.ts emits these two allowance statuses. The Free
+  // status depends on its action reason because its message does not label a limit.
+  it.each([
+    {
+      name: 'Go',
+      message: '5 hour usage limit reached. It will reset in 2 hours. To continue using this model now, enable usage from your available balance - https://opencode.ai/workspace/wrk/go',
+      action: { reason: 'account_rate_limit', title: 'Go limit reached', label: 'enable', link: 'https://opencode.ai/workspace/wrk/go' },
+    },
+    {
+      name: 'Free',
+      message: 'Free usage exceeded, subscribe to Go',
+      action: { reason: 'free_tier_limit', title: 'Free limit reached', label: 'subscribe', link: 'https://opencode.ai/go' },
+    },
+  ])('fails a $name allowance retry (structured action reason) as a usage limit of unevidenced scope', async ({ message, action }) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    vi.mocked(client.sessionStatus).mockResolvedValue({
+      type: 'retry', attempt: 1, next: Date.now() + 5_000, message, action,
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    runtime.beginTurnLifecycle('test-turn');
+
+    await expect(runtime.waitForTurnCompletion()).rejects.toThrow(message);
+    expect(runtimeEvents).toEqual(expect.arrayContaining([expect.objectContaining({
+      kind: 'turn-failed',
+      issue: expect.objectContaining({ source: 'usage_limit', usageLimit: expect.objectContaining({
+        limitCategory: 'usage_limit', quotaScope: 'unknown',
+      }) }),
+    })]));
   });
 
   describe('exact managed-service handle loss recovery (Lane E)', () => {

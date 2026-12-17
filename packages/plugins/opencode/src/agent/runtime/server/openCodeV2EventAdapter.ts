@@ -104,8 +104,24 @@ export function normalizeOpenCodeV2Event(type: string, rawData: unknown): OpenCo
         properties: { sessionID: data.sessionID, executionOutcome: 'failed', error: data.error ?? { message: 'OpenCode V2 execution failed' } },
       };
 
-    case 'session.retry.scheduled':
-      return { type: 'session.next.retried', properties: { ...data, next: data.at } };
+    // `{ attempt, at (epoch ms), error: StructuredError }` becomes the V1 retry status the native
+    // retry owner (`retryFailure.ts`) already judges; V2 never retries a QuotaExceeded error.
+    case 'session.retry.scheduled': {
+      const error = asRecord(data.error);
+      const message = normalizeString(error?.message);
+      return {
+        type: 'session.next.retried',
+        properties: {
+          sessionID: data.sessionID,
+          status: {
+            type: 'retry',
+            ...(data.attempt === undefined ? {} : { attempt: data.attempt }),
+            ...(message ? { message } : {}),
+            ...(data.at === undefined ? {} : { next: data.at }),
+          },
+        },
+      };
+    }
 
     // The canonical compaction owner (`openCodeCompactionEvents.ts`) already understands this
     // vocabulary; a failure is an ended phase carrying an error.
