@@ -1,6 +1,7 @@
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
+import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { ManagedInstallationResponseV1Schema, type ManagedInstallationResponseV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -39,7 +40,7 @@ export async function invokeManagedInstallationResponse(params: Readonly<{
 export async function withAccountInstallationCapability<T>(input: Readonly<{
     credentials: AuthCredentials;
     assertCurrent: () => void;
-    resolveHomeTarget: LazyActionAccountContext['resolveHomeTarget'];
+    resolveHomeTarget: () => Promise<ResolvedHomeTarget>;
     homeId: string;
     machineId: string;
     signal?: AbortSignal;

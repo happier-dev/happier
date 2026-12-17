@@ -1135,8 +1135,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             resolveHomeTarget, shareableServerUrl,
             request, requestEffectReceipt, requestHomeAction, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
             resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness, withAccountEncryptionReadRequest,
-            prepareAutomationArmingGrant: (input: ScopedAutomationArmingGrantInput, operationSignal?: AbortSignal):
-                ReturnType<typeof prepareScopedAutomationArmingGrant> =>
+            prepareAutomationArmingGrant: (input: ScopedAutomationArmingGrantInput, operationSignal?: AbortSignal) =>
                 withActionAccountRequestSignal({ accountLifetime, invocationSignal: signal }, operationSignal, ownedSignal =>
                     prepareScopedAutomationArmingGrant({
                         homeId: serverIdentityId, accountId, credentials,
