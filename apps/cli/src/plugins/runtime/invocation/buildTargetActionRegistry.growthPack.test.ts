@@ -7,6 +7,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
 import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
+import axios from '@/api/client/credentialAxios';
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
@@ -16,6 +18,8 @@ import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { crawlSite } from '../../../../../../packages/plugins/seo/src/crawler';
+import { createCrawlRecord, persistMachineCrawl } from '../../../../../../packages/plugins/seo/src/crawlRepository';
 import { seoDatabase } from '../../../../../../packages/plugins/seo/src/database';
 import { GSC_API_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from '../../../../../../packages/plugins/seo/src/gscAccount';
 import { activate as activateSeo, PLUGIN_MANIFEST as seoManifest } from '../../../../../../packages/plugins/seo/src/manifest';
@@ -50,6 +54,10 @@ async function actionFixture(options: {
     serviceId: string;
     purpose: string;
     additionalProfileId?: string;
+    authenticationModeId?: string;
+    surface?: 'plugin';
+    requesterHome?: SavedSecretOperationContextV1;
+    inputWithoutAccount?: JsonValue;
     input: (account: { service: { pluginId: string; localId: string }; accountId: string }) => JsonValue;
     secrets: (owner: string, accountId: string) => Readonly<Record<string, string>>;
     request: ProviderRequest;
@@ -91,13 +99,14 @@ async function actionFixture(options: {
     const foreign = { service, accountId: 'custodian-only-profile' };
     const additional = options.additionalProfileId ? { service, accountId: options.additionalProfileId } : null;
     const authentication = descriptor.authentication;
+    const modeId = options.authenticationModeId ?? authentication.defaultModeId;
     const revision = 'csr_abcdefghijklmnopqrstuv';
     const request = vi.fn<ProviderRequest>(options.request);
     const materialized = vi.fn<(owner: string) => void>();
     const reviews: TargetActionCurrentIntentRequest[] = [];
     const http = createStablePluginHttpHost({ adapter: { request, openWebSocket: unexpected } });
 
-    function targetFor(owner: string, accounts: readonly (typeof account)[]) {
+    function targetFor(owner: string, accounts: readonly (typeof account)[], accountAccess = true) {
         const custody = createConnectedAccountPurposeBindingOwner({
             credentialOwnerAccountId: owner,
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
@@ -105,7 +114,7 @@ async function actionFixture(options: {
             resolveTarget: createPurposeTargetResolver({
                 available: true, resolveService: async () => ({ service, authentication }),
                 listAccounts: async () => accounts.map(ref => QualifiedConnectedAccountProfileV4Schema.parse({
-                    ref, status: 'connected', authenticationModeId: authentication.defaultModeId,
+                    ref, status: 'connected', authenticationModeId: modeId,
                     revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true,
                     configurationRevision: null, kind: 'token', expiresAt: null, displayName: owner, scopes: [],
                 })),
@@ -117,6 +126,7 @@ async function actionFixture(options: {
                 const secrets = options.secrets(owner, account.accountId);
                 const credentialContext = {
                     signal, credentials: { get: async (key: string) => secrets[key] ?? null },
+                    configuration: { target: { kind: 'account', service, accountId: account.accountId, modeId } },
                     services: { http: { request } },
                 };
                 return materialize(material, credentialContext as Parameters<typeof materialize>[1], { signal });
@@ -138,8 +148,7 @@ async function actionFixture(options: {
                 generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
                 resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [],
             }),
-            resolveOptionalAccess: () => [optionalAccess],
-            actionFormConnectedAccounts: custody,
+            ...(accountAccess ? { resolveOptionalAccess: () => [optionalAccess], actionFormConnectedAccounts: custody } : {}),
             targetActivationFacts: [{
                 pluginId, pluginVersion: canonical!.version, source: 'localPath', occurrenceId, host: 'daemon', platform: 'linux',
                 occurredAtMs: 1, status: 'active', required: [binding], bound: [binding], diagnostics: [],
@@ -154,10 +163,12 @@ async function actionFixture(options: {
     // The host must refuse the custodian inventory even when that reference resolves there.
     const requesterTarget = targetFor(requester, additional ? [account, additional] : [account]);
     const daemonTarget = targetFor(custodian, [account, foreign]);
-    const invoke = (target: typeof requesterTarget, selected: typeof account) => target.invoke({
-        pluginId, localId, surface: 'agent', sessionId: 'requester-session',
+    const surface = options.surface ?? 'agent';
+    const invoke = (target: typeof requesterTarget, selected: typeof account, input = options.input(selected)) => target.invoke({
+        pluginId, localId, surface, sessionId: 'requester-session',
+        ...(options.requesterHome ? { requesterAccount: options.requesterHome } : {}),
         approvalContext: {
-            surface: 'agent',
+            surface,
             runtimeAccountId: custodian,
             machineAdmission: { ...machine, actorAccountId: requester, custodianAccountId: custodian, role: 'use', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: async () => true,
@@ -167,7 +178,7 @@ async function actionFixture(options: {
             if (options.additionalProfileId) expect(request).not.toHaveBeenCalled();
             return { status: 'approved', fingerprint: review.fingerprint };
         },
-        input: options.input(selected),
+        input,
     });
     const expectRefusal = async (result: ReturnType<typeof invoke>) => {
         await expect(result).resolves.toMatchObject({
@@ -179,6 +190,7 @@ async function actionFixture(options: {
     return {
         request, materialized, reviews,
         invokeOwn: () => invoke(requesterTarget, account),
+        invokeWithoutAccount: () => invoke(targetFor(requester, [], false), account, options.inputWithoutAccount),
         refuseForeign: () => expectRefusal(invoke(requesterTarget, foreign)),
         refuseDaemonFallback: () => expectRefusal(invoke(daemonTarget, account)),
     };
@@ -186,6 +198,18 @@ async function actionFixture(options: {
 
 function providerResponse(url: string, status: number, body: JsonValue) {
     return { status, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+}
+
+function requesterMachineHistory() {
+    const requesterHome = createInvocationSavedSecretOperationContextV1({
+        serverHttpBaseUrl: 'https://requester-home.example', credentials: { token: 'requester-token', encryption: null },
+        snapshot: null, isCurrent: async () => true,
+    });
+    const placementRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+        placement: { revision: 1, placement: { kind: 'machine', machineId: machine.machineId } },
+    } });
+    disposals.push(() => { placementRead.mockRestore(); });
+    return { requesterHome, placementRead };
 }
 
 describe('Growth Pack Agent Session Connected Account custody', () => {
@@ -211,7 +235,9 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             },
         });
         const fixture = await actionFixture({
-            manifest: seoManifest, activate: activateSeo, localId: SEO_ACTION_IDS.gscReport, serviceId: GSC_SERVICE, purpose: GSC_PURPOSE,
+            manifest: seoManifest, activate: activateSeo, localId: SEO_ACTION_IDS.gscReportLocal,
+            serviceId: GSC_SERVICE, purpose: GSC_PURPOSE, authenticationModeId: 'service-account',
+            surface: 'plugin', requesterHome: requesterMachineHistory().requesterHome,
             input: connectedAccount => ({ siteId: 'site', connectedAccount, device: 'desktop', startDate: date, endDate: date }),
             secrets: owner => ({ client_email: email(owner), private_key: privateKey }),
             request: async ({ url, body }) => {
@@ -235,6 +261,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         });
         await fixture.refuseForeign();
         const result = await fixture.invokeOwn();
+        expect(result.status, result.status === 'failed' ? result.code : undefined).toBe('executed');
         expect(result).toMatchObject({ status: 'executed', value: { daily: [{ date, clicks: 4, impressions: 20 }] } });
         expect(fixture.materialized.mock.calls).toEqual([[requester]]);
         expect(fixture.request).toHaveBeenCalledTimes(2);
@@ -250,6 +277,87 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         fixture.materialized.mockClear();
         fixture.request.mockClear();
         await fixture.refuseDaemonFallback();
+    });
+
+    it('audits a retained Crawl for the requester with no Search Console selection', async () => {
+        const sqlite = createCaptureSqliteFixture();
+        disposals.push(sqlite.close);
+        await sqlite.db.transaction(async transaction => {
+            for (const migration of seoDatabase.migrations) await migration.up(transaction);
+        });
+        const baseUrl = 'https://audit.example.com/';
+        const site = {
+            id: 'site', displayName: 'Example', baseUrl, homeMachineId: machine.machineId,
+            serverId: 'server', environmentId: null, noSitemapPageLimit: 1, createdAt: 1, updatedAt: 1,
+        };
+        const signal = new AbortController().signal;
+        const crawl = await crawlSite(site, { request: async ({ url }) => url === baseUrl ? {
+            status: 200, finalUrl: url, headers: { 'content-type': 'text/html' },
+            body: new TextEncoder().encode('<html><head><meta name="robots" content="noindex"></head></html>'),
+        } : providerResponse(url, 404, {}) }, signal, undefined, {
+            lookup: async () => [{ address: '93.184.216.34', family: 4 }], minHostDelayMs: 0,
+        });
+        const retained = createCrawlRecord('baseline-crawl', {
+            trigger: 'manual', environmentId: null, deploymentId: null, receiptRevision: null,
+            deploymentObservedAt: null, commitSha: null, servingUrl: baseUrl, startedAt: 1, finishedAt: 2,
+        }, crawl);
+        await persistMachineCrawl(sqlite.db, site.id, retained, signal);
+        const input = { siteId: site.id, crawlId: retained.crawlId };
+        const { requesterHome, placementRead } = requesterMachineHistory();
+        const fixture = await actionFixture({
+            manifest: seoManifest, activate: activateSeo, localId: SEO_ACTION_IDS.auditLocal,
+            serviceId: GSC_SERVICE, purpose: GSC_PURPOSE, surface: 'plugin', requesterHome,
+            input: connectedAccount => ({ ...input, connectedAccount }), inputWithoutAccount: input,
+            secrets: () => ({}), request: unexpected,
+            storage: {
+                accountStorage: { bind: () => ({ collection: () => ({ get: async () => ({
+                    rowId: site.id, revision: 1, value: site,
+                }) }) }) as PluginAccountStorageScope },
+                daemonDatabase: { bind: () => ({ database: async () => sqlite.db,
+                    databaseExists: async () => true,
+                    acquireDatabase: async () => ({ database: sqlite.db, close: async () => {} }),
+                }) },
+            },
+        });
+        await fixture.refuseForeign();
+        await expect(fixture.invokeWithoutAccount()).resolves.toMatchObject({ status: 'executed', value: {
+            crawl: { crawlId: retained.crawlId },
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'noindex', urls: [baseUrl] })]),
+        } });
+        expect(placementRead).toHaveBeenCalledWith(`https://requester-home.example/v1/growth/sites/${site.id}/placement`,
+            expect.objectContaining({ headers: { authorization: 'Bearer requester-token' } }));
+        expect(fixture.materialized).not.toHaveBeenCalled();
+        expect(fixture.request).not.toHaveBeenCalled();
+    });
+
+    it('refuses an omitted account for the registered Search Console sync requiring it', async () => {
+        const fixture = await actionFixture({
+            manifest: seoManifest, activate: activateSeo, localId: SEO_ACTION_IDS.gscSync,
+            serviceId: GSC_SERVICE, purpose: GSC_PURPOSE,
+            input: connectedAccount => ({ siteId: 'site', connectedAccount }), inputWithoutAccount: { siteId: 'site' },
+            secrets: () => ({}), request: unexpected, storage: {},
+        });
+        await expect(fixture.invokeWithoutAccount()).resolves.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+        expect(fixture.materialized).not.toHaveBeenCalled();
+        expect(fixture.request).not.toHaveBeenCalled();
+    });
+
+    it('sends a contributed-only Social group to the contributed provider owner without a native selection', async () => {
+        const contributedAccount = { service: { pluginId: 'fixture.social', localId: 'missing' }, accountId: 'requester-only' };
+        const parts = [{ text: 'Release notes' }];
+        const fixture = await actionFixture({
+            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish,
+            serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            input: account => ({ targets: [{ account, parts }] }),
+            inputWithoutAccount: { targets: [{ contributedAccount, parts }] },
+            secrets: () => ({}), request: unexpected,
+            storage: { accountStorage: { bind: () => ({ collection: () => ({ put: unexpected }) }) as PluginAccountStorageScope } },
+        });
+        await expect(fixture.invokeWithoutAccount()).resolves.toMatchObject({ status: 'executed', value: {
+            targets: [{ account: contributedAccount, outcome: { status: 'failed', cause: { code: 'unsupported_by_provider' } } }],
+        } });
+        expect(fixture.materialized).not.toHaveBeenCalled();
+        expect(fixture.request).not.toHaveBeenCalled();
     });
 
     it('publishes with the requesting person’s X account and preserves typed provider refusals', async () => {

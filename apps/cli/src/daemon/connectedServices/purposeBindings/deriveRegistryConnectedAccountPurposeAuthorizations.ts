@@ -457,8 +457,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
 /**
  * Resolves one Action's explicitly declared credential-ref mappings into the
  * immutable operation snapshot consumed by the host target-Action lifetime.
- * A mapped but absent ref remains a covered, unbound purpose so an old durable
- * selection cannot silently regain authority.
+ * An omitted optional ref inherits the incumbent binding without opening a new lease.
  */
 export async function resolveRegistryConnectedAccountActionPurposeBindingSnapshot(input: Readonly<{
   registry: RegistryConnectedAccountActionAuthorizationProjection;
@@ -498,7 +497,6 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
     return Object.freeze({ purposes: [], bindings: [] });
   }
   const actionFormConnectedAccounts = input.actionFormConnectedAccounts;
-  if (!actionFormConnectedAccounts) return actionFormUnavailable();
 
   const purposes: QualifiedConnectedAccountPurposeV1[] = [];
   const bindings: QualifiedConnectedAccountPurposeBindingV1[] = [];
@@ -521,19 +519,19 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         ? { resolveOptionalAccess: input.resolveOptionalAccess }
         : {}),
     });
-    if (!authorization) return actionFormUnavailable();
     const [listPath, itemPath] = mapping.manyPath?.split('.[].') ?? [];
     const list = listPath ? readActionInputPath(input.value, listPath) : undefined;
     if (list !== undefined) {
-      const resolve = actionFormConnectedAccounts.resolveBindingIntentSelection;
-      if (!resolve || !itemPath || !Array.isArray(list) || readActionInputPath(input.value, mapping.path) !== undefined) {
+      if (!itemPath || !Array.isArray(list) || readActionInputPath(input.value, mapping.path) !== undefined) {
         return actionFormUnavailable();
       }
+      const selections = list.map(item => readActionInputPath(item, itemPath)).filter(value => value !== undefined);
+      if (selections.length === 0) continue;
+      const resolve = actionFormConnectedAccounts?.resolveBindingIntentSelection;
+      if (!authorization || !resolve) return actionFormUnavailable();
       purposes.push(authorization.purpose);
       try {
-        for (const item of list) {
-          const value = readActionInputPath(item, itemPath);
-          if (value === undefined) continue;
+        for (const value of selections) {
           const account = QualifiedConnectedAccountRefSchema.safeParse(value);
           if (!account.success) return actionFormUnavailable();
           accountSelections.push(await resolve({ purpose: authorization.purpose,
@@ -548,12 +546,12 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
       if (!input.isCurrent()) return actionGenerationRetired();
       continue;
     }
-    const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization.serviceRefs);
-    if (selected.kind === 'invalid') return actionFormUnavailable();
+    const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization?.serviceRefs ?? []);
     // Optional Account operands inherit the incumbent purpose unless the
     // caller explicitly chose a native service. An empty operation lease
     // would hide a valid Session/global binding instead.
     if (selected.kind === 'inherit') continue;
+    if (selected.kind === 'invalid' || !authorization || !actionFormConnectedAccounts) return actionFormUnavailable();
     const purposeKey = JSON.stringify([
       authorization.purpose.consumer.pluginId,
       authorization.purpose.consumer.localId,
@@ -641,7 +639,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
 
   if (requiresHistoryGapSourceBinding) {
     const reset = PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse(input.value);
-    if (!reset.success || !input.resolveAutomationEventHistoryGapSource) {
+    if (!reset.success || !input.resolveAutomationEventHistoryGapSource || !actionFormConnectedAccounts) {
       return historyGapSourceUnavailable();
     }
     let currentSource: Awaited<ReturnType<ResolveRegistryCurrentAutomationEventHistoryGapSource>>;
