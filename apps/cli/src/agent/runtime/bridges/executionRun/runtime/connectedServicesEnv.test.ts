@@ -329,7 +329,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
     it('retains the unsupported Team service and selected backend as a non-retryable Run refusal', async () => {
         const deps = createDeps();
         const serviceId = 'happier.agent.muse/muse-account';
-        const result = await resolveExecutionRunConnectedServicesEnv({
+        const localError = await resolveExecutionRunConnectedServicesEnv({
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -338,17 +338,22 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             } },
             cwd: '/tmp/project',
             deps,
-        }).then(() => null, error => projectExecutionRunError(toVoiceAgentStartError(error, 'codex', 'Voice startup failed')));
+        }).then(() => null, (error: unknown) => error);
+
+        expect(localError).toBeInstanceOf(ExecutionRunConnectedServicesError);
+        expect(localError).toHaveProperty('message', expect.stringContaining(serviceId));
+        expect(localError).toHaveProperty('message', expect.stringContaining('codex'));
+
+        const result = projectExecutionRunError(toVoiceAgentStartError(localError, 'codex', 'Voice startup failed'));
 
         expect(result).toMatchObject({
             code: 'connected_service_binding_unsupported',
             runtimeIssueV1: { failureCause: {
                 code: 'connected_service_binding_unsupported', retryable: false,
-                providerErrorMessage: expect.stringContaining(serviceId),
             } },
         });
-        expect(result?.message).toContain('codex');
-        expect(result?.message).not.toContain('private-resource');
+        expect(result.runtimeIssueV1?.failureCause).not.toHaveProperty('providerErrorMessage');
+        expect(JSON.stringify(result)).not.toContain('private-resource');
         expect(deps.requestMaterialization).not.toHaveBeenCalled();
         expect(loggerWarnMock).toHaveBeenCalledExactlyOnceWith('[EXECUTION RUN] Connected Services selection refused', {
             code: 'connected_service_binding_unsupported', stage: 'connected_services_selection', runId: 'run_1',
