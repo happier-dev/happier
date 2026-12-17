@@ -32,6 +32,7 @@ describe('built-in ACP config', () => {
       supportsModels: 'yes',
       promptImageSupport: 'yes',
       mcpServers: 'pass',
+      approvalPresetPresentation: { 'read-only': 'manualApproval', 'safe-yolo': 'smartApproval' },
       permissionModeMapping: {
         default: null,
         'read-only': 'approve',
@@ -103,6 +104,7 @@ describe('built-in ACP config', () => {
       promptImageSupport: 'auto',
       mcpServers: 'pass',
       formElicitation: true,
+      approvalPresetPresentation: { 'read-only': 'manualApproval' },
       permissionModeMapping: {
         default: null,
         'read-only': 'default',

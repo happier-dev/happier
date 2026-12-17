@@ -68,6 +68,7 @@ export async function runCommandCapture(params: Readonly<{
   if (result.kind === 'timed-out') throw new CommandTimeoutError(params.command, timeoutMs);
   if (result.kind === 'aborted') throw result.error;
   if (result.kind === 'spawn-failed') throw result.error;
+  if (result.kind === 'termination-failed') throw new Error(result.message);
   return {
     status: typeof result.status === 'number' ? result.status : 1,
     ...(result.signal ? { signal: result.signal } : {}),
