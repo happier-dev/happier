@@ -3,6 +3,7 @@ import { Appearance, Platform } from 'react-native';
 import { setStatusBarStyle } from 'expo-status-bar';
 import { resolveStatusBarStyleForThemePreference, type ThemePreference } from '@/components/ui/layout/statusBarStyle';
 import type { ThemeProfileView } from '@/sync/domains/settings/themeProfiles';
+import { readThemeProfileAppearance } from '@/sync/store/settingsWriters';
 import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
 import { applyThemeRuntimeSelection } from '@/theme/profiles/themeProfileRuntime';
 import { runThemePreferenceChange } from './themePreferenceTransition';
@@ -24,14 +25,15 @@ export function useApplyThemeSelection(input: Readonly<{
             forceAnimate: true,
             systemTheme,
             mutation: async () => {
-                const accepted = await setThemeProfiles(nextThemeProfiles);
+                await setThemeProfiles(nextThemeProfiles);
                 await setThemePreference(nextThemePreference);
+                const { themePreference: committedPreference, themeProfileView } = readThemeProfileAppearance();
                 applyThemeRuntimeSelection({
-                    themePreference: nextThemePreference,
-                    themeProfiles: accepted.state,
+                    themePreference: committedPreference,
+                    themeProfiles: themeProfileView.state,
                     systemTheme,
                 });
-                setStatusBarStyle(resolveStatusBarStyleForThemePreference(nextThemePreference, systemTheme), true);
+                setStatusBarStyle(resolveStatusBarStyleForThemePreference(committedPreference, systemTheme), true);
             },
         });
     }, [reduceMotion, setThemePreference, setThemeProfiles, themePreference]);

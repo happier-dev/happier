@@ -1,6 +1,7 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { storage, useLocalSettingMutable, useThemeProfilesMutable } from '@/sync/domains/state/storage';
 import { getPersistenceStorage } from '@/sync/domains/state/persistence';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
@@ -30,10 +31,15 @@ const profile = (id: string, color: string): ThemeProfileV1 => ({
     base: { light: 'light', dark: 'dark' }, overrides: { light: { 'background.canvas': color }, dark: { 'background.canvas': color } },
 });
 
-function useSelection() {
+function useSelection(beforePreferenceCommit?: () => Promise<void>) {
     const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
     const [themeProfiles, setThemeProfiles] = useThemeProfilesMutable();
-    const apply = useApplyThemeSelection({ themePreference, setThemePreference, setThemeProfiles, reduceMotion: false });
+    const apply = useApplyThemeSelection({ themePreference, setThemeProfiles, reduceMotion: false,
+        setThemePreference: beforePreferenceCommit ? async next => {
+            await beforePreferenceCommit();
+            await setThemePreference(next);
+        } : setThemePreference,
+    });
     return { themeProfiles, apply };
 }
 
@@ -80,5 +86,34 @@ describe('theme selection commit', () => {
             await act(async () => { await expect(commit?.()).rejects.toThrow(); });
             expect(storage.getState().localSettings.themePreference).toBe('light');
         } finally { await hook.unmount(); }
+    });
+
+    it('applies the newest profile after the preference write completes', async () => {
+        const selected = profile('selected', '#123456');
+        const preferenceWaiting = createDeferred<void>();
+        const resumePreference = createDeferred<void>();
+        storage.setState({ settingsScope: { serverId: 'server', accountId: 'account' },
+            settings: { ...settingsDefaults, themeProfiles: [selected] } });
+        await storage.getState().applyLocalSettings({ themePreference: 'dark',
+            themeProfileSelection: { light: null, dark: selected.id } });
+        const themes: Record<'light' | 'dark', Theme> = { light: lightTheme, dark: darkTheme };
+        boundary.updateTheme.mockImplementation((name, update) => { themes[name] = update(themes[name]); });
+        const hook = await renderHook(() => useSelection(async () => {
+            preferenceWaiting.resolve();
+            await resumePreference.promise;
+        }));
+        try {
+            await act(async () => {
+                const current = hook.getCurrent();
+                current.apply('dark', current.themeProfiles);
+                await preferenceWaiting.promise;
+                storage.getState().applySettingsLocal({ themeProfiles: [profile(selected.id, '#654321')] });
+                resumePreference.resolve();
+            });
+            expect(themes.dark.colors.background.canvas).toBe('#654321');
+        } finally {
+            resumePreference.resolve();
+            await hook.unmount();
+        }
     });
 });

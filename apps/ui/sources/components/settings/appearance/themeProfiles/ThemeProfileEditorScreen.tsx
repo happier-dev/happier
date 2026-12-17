@@ -1,6 +1,6 @@
 import { useThemeProfilesMutable } from '@/sync/domains/state/storage';
 import { createThemeProfileNavigationParams, rebaseThemeProfileUiChange, resolveThemeProfileNavigationId, type ThemeProfileView } from '@/sync/domains/settings/themeProfiles';
-import { applyThemeProfilesFromUi } from '@/sync/store/settingsWriters';
+import { applyThemeProfilesFromUi, readThemeProfileAppearance } from '@/sync/store/settingsWriters';
 import * as React from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Appearance, View } from 'react-native';
@@ -45,6 +45,7 @@ import {
     createThemeProfileId,
     nowThemeProfileTimestamp,
     removeThemeProfile,
+    savedThemeProfileEditorRoute,
     upsertThemeProfile,
 } from './themeProfileScreenUtils';
 
@@ -81,11 +82,6 @@ const resolveInitialEditorMode = (themePreference: 'adaptive' | 'light' | 'dark'
 const profileHasAnyColorOverrides = (profile: ThemeProfileV1): boolean => (
     Object.keys(profile.overrides.light).length > 0 || Object.keys(profile.overrides.dark).length > 0
 );
-
-const profileEditorRoute = (profileId: string, view?: ThemeProfileView) => ({
-    pathname: '/settings/appearance/themes/[profileId]' as const,
-    params: createThemeProfileNavigationParams(view, profileId),
-});
 
 const profileExportRoute = (profileId: string, view?: ThemeProfileView) => ({
     pathname: '/settings/appearance/themes/export' as const,
@@ -228,9 +224,10 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
             now,
             sourceProfile: draft,
         });
-        await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
-        router.push(profileEditorRoute(id, themeProfileView));
-    }, [draft, profileDisplayName, router, setThemeProfiles, themeProfiles, themeProfileView]);
+        const accepted = await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
+        const route = savedThemeProfileEditorRoute(id, accepted);
+        if (route) router.push(route);
+    }, [draft, profileDisplayName, router, setThemeProfiles, themeProfiles]);
 
     const exportProfile = React.useCallback(() => {
         if (!draft) return;
@@ -272,50 +269,44 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
     const saveAndActivate = React.useCallback(async () => {
         if (!draft || readonly || saveDisabled) return;
         const editSession = editSessionRef.current;
-        const commit: { view?: ThemeProfileView } = {};
         const nextThemeProfiles = {
             ...setActiveThemeProfileForMode(upsertThemeProfile(editSession.themeProfiles, draft), assetAppearance, draft.id),
         };
-        await activateThemeProfileFromSettingsScreen({
+        const accepted = await activateThemeProfileFromSettingsScreen({
             profileId: draft.id,
             profileMode: assetAppearance,
             themePreference,
             themeProfiles: nextThemeProfiles,
             setThemePreference,
-            setThemeProfiles: async next => {
-                const accepted = await editSession.setThemeProfiles(next);
-                commit.view = accepted;
-                return accepted;
-            },
+            setThemeProfiles: editSession.setThemeProfiles,
             forceAnimate: true,
             reduceMotion,
         });
+        if (!accepted || editSessionRef.current.routeKey !== routeKey) return;
+        const identity = createThemeProfileNavigationParams(editSession.themeProfileView, draft.id).themeProfileIdentity;
+        const acceptedId = resolveThemeProfileNavigationId(accepted, draft.id, identity ?? null);
+        if (!acceptedId || !accepted.state.profiles.some(profile => profile.id === acceptedId)) return;
         committedRef.current = true;
-        if (commit.view && editSessionRef.current.routeKey === routeKey) {
-            const accepted = commit.view;
-            const identity = createThemeProfileNavigationParams(editSession.themeProfileView, draft.id).themeProfileIdentity;
-            const acceptedId = editSession.themeProfiles.profiles.some(profile => profile.id === draft.id)
-                ? resolveThemeProfileNavigationId(accepted, draft.id, identity ?? null) : draft.id;
-            editSessionRef.current = { routeKey, themeProfiles: accepted.state, themeProfileView: accepted,
-                setThemeProfiles: next => applyThemeProfilesFromUi(next, accepted) };
-            setDraft(current => current && acceptedId ? { ...current, id: acceptedId } : current);
-        }
+        editSessionRef.current = { routeKey, themeProfiles: accepted.state, themeProfileView: accepted,
+            setThemeProfiles: next => applyThemeProfilesFromUi(next, accepted) };
+        setDraft(current => current ? { ...current, id: acceptedId } : current);
     }, [assetAppearance, draft, readonly, reduceMotion, routeKey, saveDisabled, setThemePreference, themePreference]);
 
     const deactivate = React.useCallback(async () => {
         if (draft) {
             const editSession = editSessionRef.current;
             const nextThemeProfiles = clearActiveThemeProfileReferences(editSession.themeProfiles, draft.id);
-            const accepted = await editSession.setThemeProfiles(nextThemeProfiles);
+            await editSession.setThemeProfiles(nextThemeProfiles);
+            const { themePreference: committedPreference, themeProfileView } = readThemeProfileAppearance();
             committedRef.current = true;
             applyThemeRuntimeSelection({
-                themePreference,
-                themeProfiles: accepted.state,
+                themePreference: committedPreference,
+                themeProfiles: themeProfileView.state,
                 systemTheme: Appearance.getColorScheme() === 'dark' ? 'dark' : 'light',
             });
         }
         router.back();
-    }, [draft, router, setThemeProfiles, themePreference, themeProfiles]);
+    }, [draft, router]);
 
     const previewThemeProfiles = React.useMemo(() => {
         if (!draft || readonly) return themeProfiles;

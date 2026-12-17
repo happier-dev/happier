@@ -1,5 +1,4 @@
 import { useThemeProfilesMutable } from '@/sync/domains/state/storage';
-import { createThemeProfileNavigationParams, type ThemeProfileView } from '@/sync/domains/settings/themeProfiles';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -26,13 +25,10 @@ import {
     createThemeProfileId,
     nowThemeProfileTimestamp,
     removeThemeProfile,
+    savedThemeProfileEditorRoute,
+    themeProfileEditorRoute,
     upsertThemeProfile,
 } from './themeProfileScreenUtils';
-
-const profileEditorRoute = (profileId: string, view?: ThemeProfileView) => ({
-    pathname: '/settings/appearance/themes/[profileId]' as const,
-    params: createThemeProfileNavigationParams(view, profileId),
-});
 
 const createProfileName = (count: number): string => t('settingsAppearance.themeProfiles.newProfileName', { count });
 
@@ -53,7 +49,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
     }, [router]);
 
     const openCreate = React.useCallback(() => {
-        router.push(profileEditorRoute('new'));
+        router.push(themeProfileEditorRoute('new'));
     }, [router]);
 
     const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemePreference, setThemeProfiles, reduceMotion });
@@ -68,9 +64,10 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
             now,
             sourceProfile: option.profile ?? undefined,
         });
-        await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
-        router.push(profileEditorRoute(id, themeProfileView));
-    }, [profileLimitReached, router, setThemeProfiles, themeProfiles, themeProfileView]);
+        const accepted = await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
+        const route = savedThemeProfileEditorRoute(id, accepted);
+        if (route) router.push(route);
+    }, [profileLimitReached, router, setThemeProfiles, themeProfiles]);
 
     const selectBaseTheme = React.useCallback((mode: ThemeProfileMode) => {
         applyThemeSelection(themePreference, setActiveThemeProfileForMode(themeProfiles, mode, null));
@@ -134,7 +131,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
                 icon: 'pencil-simple',
                 color: theme.colors.accent.blue,
                 inlineTestID: `settings-theme-edit-${option.id}`,
-                onPress: () => router.push(profileEditorRoute(profile.id, themeProfileView)),
+                onPress: () => router.push(themeProfileEditorRoute(profile.id, themeProfileView)),
             });
             actions.push({
                 id: `delete-${option.id}`,
