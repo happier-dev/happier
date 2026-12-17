@@ -48,22 +48,25 @@ export function discussionStorageMessageKey(
   return `${discussionId}\u0000${messageId}`;
 }
 
-/** A file's name in its message: the file's own name, or its path in a folder. */
-export function readDiscussionAttachmentName(
+/** A file's name and size in its message, including files within a folder attachment. */
+export function readDiscussionAttachmentDetails(
   message: DiscussionStorageMessage,
   blobId: string,
-): string | null {
+): Readonly<{ name: string; sizeBytes: number }> | null {
   if (!message.content) return null;
   for (const attachment of readDiscussionAttachmentPayloadsV1(
     message.content,
   )) {
     if (attachment.kind === 'file' && attachment.file.blobId === blobId)
-      return attachment.name;
+      return { name: attachment.name, sizeBytes: attachment.file.sizeBytes };
     if (attachment.kind !== 'folder') continue;
     const entry = attachment.entries.find(
       (candidate) => candidate.file.blobId === blobId,
     );
-    if (entry) return `${attachment.name}/${entry.relativePath}`;
+    if (entry) return {
+      name: `${attachment.name}/${entry.relativePath}`,
+      sizeBytes: entry.file.sizeBytes,
+    };
   }
   return null;
 }

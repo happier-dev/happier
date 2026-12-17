@@ -4,7 +4,7 @@ import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/prom
 import { projectArtifactBrowserRow, type ArtifactBrowserRow } from '@/components/artifacts/artifactBrowserModel';
 import {
     discussionStorageMessageKey,
-    readDiscussionAttachmentName,
+    readDiscussionAttachmentDetails,
     type DiscussionStorageExactMessages,
     type DiscussionStorageMessage,
 } from '@/components/storage/discussion/discussionStorageMessages';
@@ -113,8 +113,10 @@ export type AccountStorageItem = Readonly<{
     /** The owner's item id (an Artifact's id, a Discussion file's blob id). */
     id: string;
     kind: StorageInventoryKindV1;
-    /** `undefined` while the server has not measured it. */
+    /** Stored bytes measured by the server, also used to estimate space freed. */
     bytes: number | undefined;
+    /** Size shown in the list. Discussion files use their opened message's size. */
+    listedBytes: number | undefined;
     createdAt: number | null;
     location: StorageInventoryItemV1['location'];
     /** The Artifact it lives in, once this device has its header; `null` for other kinds, or while it is read. */
@@ -170,16 +172,21 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
         const messageKey = location.kind === 'discussion' ? discussionStorageMessageKey(location.discussionId, location.messageId) : null;
         const exact = messageKey === null ? undefined : files?.exact.messages.get(messageKey);
         const own = exact ? exact.message.authorAccountId !== null && exact.message.authorAccountId === files?.accountId : false;
+        const attachment = exact && location.kind === 'discussion'
+            ? readDiscussionAttachmentDetails(exact.message, location.attachmentId ?? item.id)
+            : null;
+        const bytes = item.storedSizeBytes ?? undefined;
         return {
             key: item.kind === 'artifacts' ? item.id : `${item.kind}-${item.id}`,
             id: item.id,
             kind: item.kind,
-            bytes: item.storedSizeBytes ?? undefined,
+            bytes,
+            listedBytes: location.kind === 'discussion' ? attachment?.sizeBytes : bytes,
             createdAt: item.createdAt,
             location: item.location,
             row,
             discussionFile: exact && files && location.kind === 'discussion' ? {
-                name: readDiscussionAttachmentName(exact.message, location.attachmentId ?? item.id),
+                name: attachment?.name ?? null,
                 discussionTitle: exact.discussionTitle,
                 from: files.from(exact.message, own),
                 own,

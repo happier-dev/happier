@@ -22,7 +22,7 @@ import { t } from '@/text';
 import { DiscussionStorageView, type DiscussionStorageFile } from './DiscussionStorageView';
 import {
     discussionStorageMessageKey,
-    readDiscussionAttachmentName,
+    readDiscussionAttachmentDetails,
     useDiscussionStorageAuthorLabel,
     useDiscussionStorageExactMessages,
     type DiscussionStorageExactMessages,
@@ -71,14 +71,15 @@ export function projectDiscussionStorageFiles(items: readonly StorageInventoryIt
         const key = discussionStorageMessageKey(item.location.discussionId, item.location.messageId);
         const message = byId.get(item.location.messageId) ?? exact.messages.get(key)?.message;
         const blobId = item.location.attachmentId ?? item.id;
+        const attachment = message ? readDiscussionAttachmentDetails(message, blobId) : null;
         return [{
             key: item.id,
-            name: (message ? readDiscussionAttachmentName(message, blobId) : null) ?? t('artifacts.browser.storageView.items.titles.discussionAttachments'),
+            name: attachment?.name ?? t('artifacts.browser.storageView.items.titles.discussionAttachments'),
             pending: message === undefined && exact.reading && !exact.messages.has(key) && !exact.failed.has(key),
             unavailable: message === undefined && exact.messages.get(key) === null,
             author: message ? authorLabel(message) : null,
             at: item.createdAt,
-            bytes: item.storedSizeBytes,
+            bytes: attachment?.sizeBytes ?? null,
             canRemove: item.viewerMayRemove === true,
         }];
     });
@@ -149,7 +150,7 @@ function DiscussionStorage(props: Readonly<{
         const author = (source.messages?.find((message) => message.id === messageId)
             ?? exact.messages.get(discussionStorageMessageKey(item.location.discussionId, messageId))?.message)?.authorAccountId;
         void run({ discussionId: item.location.discussionId, messageId, blobId: item.location.attachmentId ?? item.id,
-            name: file.name, bytes: file.bytes ?? 0, discussionTitle: title, own: author === source.scope.accountId });
+            name: file.name, bytes: item.storedSizeBytes ?? 0, discussionTitle: title, own: author === source.scope.accountId });
     }, [exact.messages, read.items, run, source.messages, source.scope.accountId, title]);
     const showInMessage = React.useCallback((file: DiscussionStorageFile) => {
         const item = read.items.find((candidate) => candidate.id === file.key);

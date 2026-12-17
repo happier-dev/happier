@@ -10,18 +10,21 @@ import type {
   StorageInventoryV1,
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
+import { readDiscussionAttachmentPayloadsV1 } from '@happier-dev/protocol/discussions/content';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import {
   captureActiveServerAccountScopeLifetime,
   getActiveServerAccountScope,
   retireActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { createDiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import {
   PaneHeaderSlotProvider,
@@ -58,7 +61,9 @@ vi.mock('@/text', async () => {
 
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DiscussionDetailsPanel } from '@/components/discussions/DiscussionDetailsPanel';
+import { DiscussionMessageAttachments } from '@/components/discussions/DiscussionMessageAttachments';
 import { buildDiscussionRouteHref, buildDiscussionStorageRouteHref } from '@/components/discussions/discussionRoutes';
+import { AccountStorageView } from '@/components/storage/account/AccountStorageView';
 import { WorkspaceRouteBody as DiscussionStorageRoute } from '@/app/(app)/discussions/storage';
 import type { DiscussionStorageSource } from './DiscussionStorage';
 
@@ -85,6 +90,7 @@ const VIDEO = '44444444-4444-4444-8444-000000000001';
 const TRACE = '44444444-4444-4444-8444-000000000002';
 const ORPHAN = '44444444-4444-4444-8444-000000000003';
 const MB = 1_000_000;
+const TRACE_FILE_BYTES = 7.3 * MB;
 const storage = (bytes: number) =>
   formatHappierDataBytes(bytes, { kind: 'storage' });
 
@@ -182,7 +188,7 @@ const fileMessage = (
 
 const MESSAGES = [
   fileMessage('message-1', 'mika', VIDEO, 'checkout-bug-repro.mov', 64.2 * MB),
-  fileMessage('message-2', ACCOUNT, TRACE, 'network-trace.har', 9.8 * MB),
+  fileMessage('message-2', ACCOUNT, TRACE, 'network-trace.har', TRACE_FILE_BYTES),
 ];
 
 /** The same messages as the Home stores them in a plain Discussion, for its exact message read. */
@@ -213,6 +219,7 @@ let removals: string[] = [];
 let exactReads: Array<ReadonlyArray<Readonly<{ discussionId: string; messageId: string }>>> = [];
 
 async function serve(options: Readonly<{
+  accountFileRows?: boolean;
   offWindowReadable?: boolean;
   refuseFirstOnce?: boolean;
   /** The Home refuses the first ask for the next page with its typed cursor refusal. */
@@ -262,7 +269,8 @@ async function serve(options: Readonly<{
             refuseRefresh = undefined;
             return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
           }
-          return Response.json({ ...summary((afterRemoval ? 1_830.2 : 1_840) * MB), page: { items: [] } });
+          const items = options.accountFileRows && request.url.searchParams.get('kinds') !== '' ? [...PAGE_1, ...PAGE_2] : [];
+          return Response.json({ ...summary((afterRemoval ? 1_830.2 : 1_840) * MB), page: { items } });
         }
         scopedReads.push(request.url);
         scopedAccepts.push(request.headers.get('accept'));
@@ -428,6 +436,65 @@ async function invokeDiscussionStorageCommand(title: string) {
 }
 
 describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', () => {
+  it('shows the same file size on the message chip and in both Storage views', async () => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    const disconnect = await serve({ accountFileRows: true });
+    try {
+      const { scope } = source();
+      const client = createDiscussionClient({ scope, availability: 'available' });
+      const repository = createDiscussionRepository({ scope, address: { serverId: scope.serverId }, client });
+      const message = MESSAGES[1]!;
+      const expected = storage(TRACE_FILE_BYTES);
+      const chip = await renderScreen(<DiscussionMessageAttachments
+        reader={{ repository, client, discussionId: DISCUSSION }}
+        messageId={message.id}
+        attachments={readDiscussionAttachmentPayloadsV1(message.content)}
+      />);
+      try {
+        expect(textOf(chip.findHostByTestId('message-attachments-row'))).toContain(expected);
+      } finally {
+        await chip.unmount();
+      }
+
+      const href = buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION });
+      const url = new URL(href, 'https://app.test');
+      routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+      const discussion = await renderScreen(<AppPaneProvider><DiscussionStorageRoute /></AppPaneProvider>);
+      let discussionSize: string;
+      try {
+        await layOut(discussion);
+        const row = `storage:discussion:file:${TRACE}`;
+        await vi.waitFor(() => expect(textOf(discussion.findHostByTestId(row))).toContain('network-trace.har'));
+        discussionSize = textOf(discussion.findHostByTestId(`${row}:size`));
+        expect(textOf(discussion.findHostByTestId('storage:discussion:say'))).toContain(storage(77.6 * MB));
+      } finally {
+        await discussion.unmount();
+      }
+
+      routerMock.state = { pathname: '/settings/storage', params: {} };
+      const account = await renderScreen(<AppPaneProvider><AccountStorageView initialFilter="all" /></AppPaneProvider>);
+      try {
+        const stage = 'storage:collection:stage';
+        await vi.waitFor(() => expect(account.findHostByTestId(stage)).not.toBeNull());
+        await act(async () => {
+          invokeTestInstanceHandler(account.findHostByTestId(stage), 'onLayout',
+            { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } });
+        });
+        const row = `storage:item:discussionAttachments-${TRACE}`;
+        await vi.waitFor(() => expect(textOf(account.findHostByTestId(row))).toContain('network-trace.har'));
+        expect({ discussion: discussionSize, account: textOf(account.findHostByTestId(`${row}:size`)) })
+          .toEqual({ discussion: expected, account: expected });
+        const unreadableSize = account.findHostByTestId(`storage:item:discussionAttachments-${ORPHAN}:size`);
+        expect(unreadableSize?.props.accessibilityLabel).toBe('artifacts.browser.storage.sizeUnknown');
+        expect(textOf(account.findHostByTestId('storage:account-figure'))).toContain(storage(1_840 * MB));
+      } finally {
+        await account.unmount();
+      }
+    } finally {
+      await disconnect();
+    }
+  });
+
   it.each(['discussion', 'account'] as const)('retries only the failed %s inventory after a successful file removal', async (failedRead) => {
     const disconnect = await serve({ refuseRefreshOnce: failedRead });
     const inventoryFetch = vi.spyOn(await import('@/sync/api/artifacts/apiArtifacts'), 'fetchStorageInventory');

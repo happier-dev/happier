@@ -740,7 +740,7 @@ function AccountStorageItems(
   const { open } = React.useContext(ItemCommandsContext)!;
   // The owner's pages as they are: already narrowed to the chosen kind and in its order.
   const page = props.items;
-  const largest = page.reduce((max, item) => Math.max(max, item.bytes ?? 0), 0);
+  const largest = page.reduce((max, item) => Math.max(max, item.listedBytes ?? 0), 0);
   const pageRef = React.useRef(page);
   pageRef.current = page;
   const model = useHappierCollection<AccountStorageItem>({
@@ -822,8 +822,8 @@ function AccountStorageItems(
             {[itemKindSaid(item) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
           </Text>
           {/* The meter under the line, against the largest listed item (lab 390). */}
-          {item.bytes === undefined ? null : (
-            <StorageSizeMeter label={itemTitle(item)} bytes={item.bytes} largest={largest}
+          {item.listedBytes === undefined ? null : (
+            <StorageSizeMeter label={itemTitle(item)} bytes={item.listedBytes} largest={largest}
               hatched={marks[item.kind].hatched} color={marks[item.kind].color} />
           )}
         </View>
@@ -840,9 +840,9 @@ function AccountStorageItems(
           name: itemTitle(item),
           kind: itemKindLabel(item),
           size:
-            item.bytes === undefined
+            item.listedBytes === undefined
               ? t('artifacts.browser.storage.sizeUnknown')
-              : formatBytes(item.bytes),
+              : formatBytes(item.listedBytes),
         }),
       testID: (item) => `storage:item:${item.key}`,
       columnTitles: { title: t('artifacts.browser.storageView.items.name') },
@@ -1174,10 +1174,10 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () 
   return { busy, run };
 }
 
-/** The item's stored size through the shared storage size cell (the Artifacts table draws the same cell). */
+/** The item's listed size through the size cell shared with the Artifacts table. */
 function ItemSize(props: Readonly<{ item: AccountStorageItem; bar?: boolean; largest?: number; mark?: StorageKindMark }>) {
   return (
-    <StorageSizeCell label={itemTitle(props.item)} bytes={props.item.bytes} largest={props.largest ?? 0} bar={props.bar === true}
+    <StorageSizeCell label={itemTitle(props.item)} bytes={props.item.listedBytes} largest={props.largest ?? 0} bar={props.bar === true}
       color={props.mark?.color} hatched={props.mark?.hatched === true} testID={`storage:item:${props.item.key}:size`}
       unknownLabel={t('artifacts.browser.storage.sizeUnknown')} />
   );
