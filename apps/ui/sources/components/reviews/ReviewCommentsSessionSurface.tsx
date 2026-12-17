@@ -235,7 +235,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         if (original.finding && (original.reviewId || original.runId)) {
             if (!await comments.decide(original.id, 'accept')) throw new Error(t('runPage.review.couldNotSaveChoice'));
             await props.execute('review.apply', original.reviewId
-                ? { sessionId: props.sessionId, reviewId: original.reviewId }
+                ? { sessionId: props.sessionId, reviewId: original.reviewId, commentIds: [original.id] }
                 : { sessionId: props.sessionId, reviews: [{ runId: original.runId!, findings: [{ ...original.finding,
                     comment: { id: original.id, state: original.state, serverRevision: original.serverRevision,
                         projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] }, operation);

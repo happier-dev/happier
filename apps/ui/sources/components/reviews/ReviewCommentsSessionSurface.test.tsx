@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { ReviewCommentListRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -527,14 +528,27 @@ describe('ReviewCommentsSessionSurface', () => {
     });
 
     it.each([{ kind: 'gutter', state: 'open' }, { kind: 'gutter', state: 'proposed' }, { kind: 'native', state: 'open' }] as const)('routes the delegation transition made here through its canonical Action ($kind, $state)', async ({ kind, state }) => {
-        const sent: string[] = [];
+        const sent: Array<{ sessionId: string; message: string }> = [];
         let current = comment({ sessionId: 'chosen-session', state, serverRevision: 3,
             ...(kind === 'native' ? { reviewId: 'review-1', findingId: 'finding-1', findingIdentity: 'f'.repeat(64),
                 finding: { id: 'finding-1', title: 'A finding', summary: 'body', severity: 'high', category: 'correctness' } } : {}) });
+        const other = kind === 'native' ? comment({
+            id: 'comment-other', sessionId: 'chosen-session', reviewId: 'review-1',
+            reviewTriageStatus: 'accept', findingId: 'finding-other', findingIdentity: 'a'.repeat(64),
+            body: 'An independently accepted finding.',
+            finding: { id: 'finding-other', title: 'Another finding', summary: 'Unrelated', severity: 'medium', category: 'correctness' },
+        }) : null;
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-            sessionSendMessage: async ({ message }) => { sent.push(message); return { status: 'accepted', localId: 'delegate' }; },
+            sessionSendMessage: async ({ sessionId, message }) => {
+                sent.push({ sessionId, message });
+                return { status: 'accepted', localId: 'delegate' };
+            },
             reviewCommentAction: async ({ actionId, input }) => {
-                if (actionId === 'reviews.comments.list') return { items: [current], cursor: null };
+                if (actionId === 'reviews.comments.list') {
+                    const { commentIds } = ReviewCommentListRequestV1Schema.parse(input);
+                    const items = other ? [current, other] : [current];
+                    return { items: items.filter(item => commentIds === undefined || commentIds.includes(item.id)), cursor: null };
+                }
                 if (actionId === 'reviews.comments.transition') {
                     const request = ReviewCommentTransitionRequestV1Schema.parse(input);
                     current = { ...current, state: request.toState, serverRevision: current.serverRevision + 1,
@@ -550,17 +564,22 @@ describe('ReviewCommentsSessionSurface', () => {
             return result.result;
         });
         const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} sessionId="chosen-session" execute={execute} />);
-        await flushHookEffects();
+        await vi.waitFor(() => {
+            expect(screen.findHostByTestId('review-comment-comment-1')).not.toBeNull();
+            if (other) expect(screen.findHostByTestId('review-comment-comment-other')).not.toBeNull();
+        });
         await screen.pressByTestIdAsync('review-comment-comment-1-more');
         await settleMenu();
         await screen.pressByTestIdAsync('review-comment-comment-1-delegate');
         await settleMenu();
         await flushHookEffects();
         expect(sent).toHaveLength(1);
-        expect(sent[0]).toContain('body');
+        expect(sent[0]?.sessionId).toBe('chosen-session');
+        expect(sent[0]?.message).toContain('body');
         if (kind === 'native') {
             expect(current.reviewTriageStatus).toBe('accept');
-            expect(execute).toHaveBeenCalledWith('review.apply', { sessionId: 'chosen-session', reviewId: 'review-1' }, expect.any(Object));
+            expect(sent[0]?.message).toContain('"commentId": "comment-1"');
+            expect(sent[0]?.message).not.toContain('"commentId": "comment-other"');
         } else {
             expect(current.state).toBe('delegated');
             expect(current.serverRevision).toBe(state === 'open' ? 4 : 5);
