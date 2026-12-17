@@ -1743,6 +1743,67 @@ test('the admitted task opens measured capacity from inside its real payload', l
   assert.equal(result, 0);
 });
 
+test('focused setup keeps the measured scope peak for concurrent esbuild growth and releases it after use', linux, async t => {
+  const gib = 1024 * 1024;
+  const peak = 5.25 * gib;
+  let free = 100;
+  const usage = new Map();
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: free * gib, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: free * gib, hostTotalMemoryKiB: 125 * gib }),
+    readSlotWorkingSetKiB: pid => usage.get(pid) ?? null,
+  });
+  const identity = { resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'vitest', projects: ['.'] };
+  const key = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [peak] }));
+  const holders = [];
+  for (const pid of [23101, 23102]) {
+    usage.set(pid, peak / 2);
+    holders.push(await (await acquire(root, 3 * gib, t, { ...identity, pid, cpuCost: 1 })).admit());
+  }
+  // Two scopes can each grow another 2.625 GiB together, as on nl1.
+  // Leave 12.5 GiB host margin and exactly 1.5 GiB for a new job.
+  free = 19.25;
+  const probe = (pid, size) => acquire(root, size * gib, t, { pid, noWait: true, cpuCost: 1 });
+  assert.equal((await (await probe(23103, 2)).next()).reason, 'HSTACK_MEMORY_BUSY');
+  await (await (await probe(23104, 1.5)).admit()).release();
+
+  // Reaching the recorded peak suffices even below the rounded 5.5 GiB
+  // grant. On a subsequent dip protect one rebound, not both.
+  free = 60;
+  for (const pid of usage.keys()) usage.set(pid, peak);
+  await sampleHolderWorkingSet(root, t, 2 * peak, 2);
+  for (const pid of usage.keys()) usage.set(pid, peak / 2);
+  free = 17.125;
+  await (await (await probe(23105, 2)).admit()).release();
+  for (const holder of holders) await holder.release();
+});
+
+test('a live focused setup keeps its measured demand when the broker adopts its slot', linux, async t => {
+  const gib = 1024 * 1024;
+  const peak = 5.25 * gib;
+  const identity = { className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
+  const key = JSON.stringify([identity.className, identity.component, identity.entry, identity.projects]);
+  const readSlotWorkingSetKiB = () => peak / 2;
+  const { root, broker, memoryReaders } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib }), readSlotWorkingSetKiB,
+  });
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [peak] }));
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const task = runAdmittedTask({ root, repoDir: root, env: {}, floorKiB: 2 * gib, ...identity }, () => {
+    started.resolve();
+    return finish.promise;
+  });
+  t.after(async () => { finish.resolve(0); await task; });
+  await Promise.race([started.promise, task.then(() => assert.fail('focused job exited before setup'))]);
+  await broker.close();
+  const successor = createAdmissionBroker({ root, ...memoryReaders, readSlotWorkingSetKiB, readCpuCapacity: () => 128 });
+  t.after(() => successor.close());
+  await successor.start();
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, peak);
+});
+
 test('focused validations cannot spend one another’s pending growth during setup', linux, async t => {
   const gib = 1024 * 1024;
   // nl1 admitted 23 jobs from 42.86 GiB available. Nineteen stayed below

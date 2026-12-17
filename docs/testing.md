@@ -1529,9 +1529,11 @@ to this policy. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
 clients, the existing stall observer can also establish CPU progress between
 scope readings. A successor measures running scopes when it adopts them.
-Resident pages count once. Focused tests can leave setup together. Until
-each reaches the smaller of its grant and its class's cold memory estimate,
-the broker keeps that amount charged even if setup briefly uses less.
+Resident pages count once. Focused tests can leave setup together. During
+setup the broker reserves the working-set peak used to size each job,
+before rounding, with the class's cold estimate as a minimum and the
+actual grant as a maximum. Once a scope reaches that demand, the broker
+charges its current working set.
 Keep room for the largest rise from a running job's charge
 back to its observed working-set peak. Peaks from
 different times do not add up. The scope's lifetime `memory.peak` includes

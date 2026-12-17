@@ -147,12 +147,14 @@ function slotResidentKiB(slot, residentByRoot) {
 function slotMemoryChargeKiB(slot) {
   const { workingSetKiB, peakWorkingSetKiB, floorKiB } = slot;
   if (workingSetKiB === undefined) return Math.max(floorKiB, peakWorkingSetKiB ?? 0);
-  // Focused tests can spend minutes in setup before growing together. Keep
-  // the smaller of the grant and cold demand until the scope reaches it.
+  // Focused tests can grow together after minutes in setup. Use the same
+  // working-set estimate as admission, before rounding the grant. A scope
+  // that reaches its measured peak can release memory on the next dip.
   const resourceClass = slot.resourceClass ?? slot.className;
   if (FOCUSED_TEST_CLASSES.has(resourceClass)) {
-    const coldKiB = Math.min(floorKiB, HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
-    if ((peakWorkingSetKiB ?? workingSetKiB) < coldKiB) return coldKiB;
+    const demandKiB = Math.min(floorKiB, Math.max(slot.setupPeakKiB ?? 0,
+      HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB));
+    if ((peakWorkingSetKiB ?? workingSetKiB) < demandKiB) return demandKiB;
   }
   return workingSetKiB;
 }
@@ -587,6 +589,7 @@ export function createAdmissionBroker({ root,
    * smallest), each reserving that peak, never the modelled maximum. */
   function sizeWaitingItem(item, peak = recordedIdentityPeakKiB(item)) {
     const resourceClass = item.resourceClass ?? item.className;
+    if (FOCUSED_TEST_CLASSES.has(resourceClass)) item.setupPeakKiB = peak;
     const reservationFloorKiB = recordedIdentityFloorKiB(item, peak);
     item.floorKiB = item.compilerBudget
       ? compilerBudgetFloorKiB(item, peak, reservationFloorKiB, resourceClass)
@@ -1298,7 +1301,7 @@ export function createAdmissionBroker({ root,
       }
       slot.workingSetKiB = workingSetKiB;
       return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
-        resourceClass: slot.resourceClass ?? slot.className,
+        resourceClass: slot.resourceClass ?? slot.className, setupPeakKiB: slot.setupPeakKiB,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, peakWorkingSetKiB: slot.peakWorkingSetKiB };
     });
   }
@@ -2123,7 +2126,7 @@ export function createAdmissionBroker({ root,
       const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
       const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
-        slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key,
+        slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key, setupPeakKiB: item.setupPeakKiB,
         compilerMemoryMeasurement: item.compilerMemoryMeasurement, compilerBudget: Boolean(item.compilerBudget),
         identityDuration: item.identityDuration, pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
@@ -2262,6 +2265,9 @@ export function createAdmissionBroker({ root,
           }
           const peaks = recordedIdentityPeaks().get(key);
           const peak = peaks && nearestRank(peaks, 0.95);
+          if (slot.recovered && FOCUSED_TEST_CLASSES.has(slot.resourceClass ?? slot.className)) {
+            slot.setupPeakKiB = peak ?? recordedIdentityPeakKiB(metadata);
+          }
           if (!slot.compilerMemoryMeasurement && !slot.compilerBudget) {
             if (slot.recovered && isCoherence(metadata)) {
               slot.floorKiB = Math.max(slot.floorKiB, recordedIdentityFloorKiB({ ...metadata, floorKiB: slot.floorKiB }, peak));
