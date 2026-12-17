@@ -6,6 +6,8 @@ import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/proc
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
+import { spawnSleepyDetachedProcess, spawnStoppableHttpDaemon } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 
 async function denyCurrentProcessCommandRead(): Promise<void> {
   if (process.platform !== 'linux') {
@@ -58,6 +60,53 @@ describe('acquireDaemonLock', () => {
     restoreEnvValues(envBackup);
     vi.resetModules();
     await removeTempDir(homeDir);
+  });
+
+  it.each([200, 503])('preserves a published incumbent when its PID names an unrelated local process and ping returns %i', async (pingStatus) => {
+    const { configuration } = await import('@/configuration');
+    const { acquireDaemonLock, releaseDaemonLock, writeDaemonState } = await import('@/persistence');
+    const httpPort = await reserveEphemeralPort();
+    const controlToken = 'published-daemon-token';
+    const unrelated = spawnSleepyDetachedProcess();
+    const incumbent = spawnStoppableHttpDaemon(httpPort, 200, { controlToken, pingStatus });
+    try {
+      expect(await waitForHttpReady(httpPort)).toBe(true);
+      await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
+      await writeFile(configuration.daemonLockFile, String(unrelated.pid));
+      writeDaemonState({
+        pid: unrelated.pid,
+        httpPort,
+        startedAt: Date.now(),
+        startedWithCliVersion: configuration.currentCliVersion,
+        controlToken,
+      });
+
+      const lock = await acquireDaemonLock(2, 1);
+      try {
+        expect(lock).toBeNull();
+        expect(await readFile(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        if (lock) await releaseDaemonLock(lock);
+      }
+    } finally {
+      await incumbent.kill();
+      await unrelated.kill();
+    }
+  });
+
+  it('fails startup without disturbing a legacy lock whose owner cannot be verified', async () => {
+    const { configuration } = await import('@/configuration');
+    const { acquireDaemonStartupLock } = await import('@/daemon/startup/acquireDaemonStartupLock');
+    const unrelated = spawnSleepyDetachedProcess();
+    try {
+      await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
+      await writeFile(configuration.daemonLockFile, String(unrelated.pid));
+      await expect(acquireDaemonStartupLock()).rejects.toThrow('Unable to verify the existing daemon lock owner');
+      expect(await readFile(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
+    } finally {
+      await unrelated.kill();
+    }
   });
 
   it('records the same Linux process generation used by the runner lock', async () => {

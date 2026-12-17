@@ -3,6 +3,8 @@
  * This is not an author-facing Plugin SDK entrypoint.
  */
 export {
+  jsonOwnerFileLockSnapshotStillMatches,
+  readJsonOwnerFileLockSnapshot,
   reclaimJsonOwnerFileLockSnapshot,
   unlinkCreatedJsonOwnerFileLock,
   withJsonOwnerFileLock,

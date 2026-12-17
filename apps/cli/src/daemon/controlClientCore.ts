@@ -30,6 +30,9 @@ import {
 
 export type { DaemonControlRequestOptions } from './controlHttp';
 
+const readDaemonLockFileSnapshot = async (path: string) =>
+  await (await import('@/utils/fs/jsonOwnerFileLock')).readJsonOwnerFileLockSnapshot(path);
+
 const DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS = 12_000;
 const DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS';
 
@@ -164,11 +167,10 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
       }
     }
   }
-  const {
-    readDaemonLockSnapshot,
-    readDaemonState,
-    reclaimDeadDaemonPublication,
-  } = await import('@/persistence');
+  const [{ readDaemonState, reclaimDeadDaemonPublication }, { configuration }] = await Promise.all([
+    import('@/persistence'),
+    import('@/configuration'),
+  ]);
   const state = await readDaemonState();
   if (!state) {
     const lockStartup = await inspectDaemonLockStartupProgress();
@@ -183,7 +185,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
     return { status: 'not-running' };
   }
 
-  const observedLock = readDaemonLockSnapshot();
+  const observedLock = await readDaemonLockFileSnapshot(configuration.daemonLockFile);
   const presence = await inspectPublishedDaemonPresence(state);
   if (presence.status === 'running') {
     return state.httpPort === 0
@@ -195,7 +197,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   // own lock cannot override the presence owner's foreign-endpoint evidence.
   const startup = await inspectDaemonLockStartupProgress();
   if (startup && startup.pid !== state.pid) return startup;
-  await reclaimDeadDaemonPublication({ expectedState: state, expectedLockRaw: observedLock?.raw ?? null });
+  await reclaimDeadDaemonPublication({ expectedState: state, expectedLock: observedLock });
   return { status: 'not-running' };
 }
 
@@ -680,18 +682,13 @@ export function createPublishedDaemonOwnerObservation(
   lockFile: string,
   options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {},
 ): PublishedDaemonOwnerObservation {
-  let observedLock: DaemonLockSnapshot | null = null;
-  let observedLockRaw: string | null | undefined;
+  const observedLock = readDaemonLockFileSnapshot(lockFile);
+  const observedOwner = observedLock.then((lock) =>
+    lock && parseDaemonLockSnapshot(lock.raw).pid === state.pid ? lock : null,
+  );
   let hiddenPid = false;
   let unobservablePid = false;
   let shutdownAcknowledged = false;
-  try {
-    const snapshot = readDaemonLockSnapshotStrict(lockFile);
-    observedLockRaw = snapshot?.raw ?? null;
-    if (snapshot?.pid === state.pid) observedLock = snapshot;
-  } catch {
-    // No readable matching lifecycle lock means hidden-process exit cannot be confirmed.
-  }
   return {
     hasHiddenPid: () => hiddenPid,
     acknowledgeStop: () => {
@@ -699,23 +696,24 @@ export function createPublishedDaemonOwnerObservation(
       if (unobservablePid) hiddenPid = true;
     },
     async reclaimIfDead() {
-      if (hiddenPid || observedLockRaw === undefined || options.unobservablePidIsUnverified) return;
+      if (hiddenPid || options.unobservablePidIsUnverified) return;
       const stateFile = lockFile.slice(0, -'.lock'.length);
       if (!existsSync(stateFile) && !existsSync(lockFile)) return;
       const { reclaimDeadDaemonPublication } = await import('@/persistence');
       await reclaimDeadDaemonPublication({
         stateFile: lockFile.slice(0, -'.lock'.length),
         expectedState: state,
-        expectedLockRaw: observedLockRaw,
+        expectedLock: await observedLock,
       });
     },
     async isPresent() {
+      const owner = await observedOwner;
       if (shutdownAcknowledged && !hiddenPid) {
         if (isPidProvablyAbsent(state.pid)) return false;
-        if (observedLock) {
+        if (owner) {
           try {
             const snapshot = readDaemonLockSnapshotStrict(lockFile);
-            return snapshot !== null && (snapshot.pid === null || snapshot.raw === observedLock.raw);
+            return snapshot !== null && (snapshot.pid === null || snapshot.raw === owner.raw);
           } catch {
             return true;
           }
@@ -734,12 +732,12 @@ export function createPublishedDaemonOwnerObservation(
       // after authenticated control accepted shutdown, including a visible PID.
       if (!hiddenPid && !shutdownAcknowledged) return options.unobservablePidIsUnverified === true;
       if (!hiddenPid && isPidProvablyAbsent(state.pid)) return false;
-      if (!observedLock) return true;
+      if (!owner) return true;
       // Control closes before final cleanup. Only release of the observed owner lock
       // proves that the existing shutdown sequence reached its final exit phase.
       try {
         const snapshot = readDaemonLockSnapshotStrict(lockFile);
-        return snapshot !== null && (snapshot.pid === null || snapshot.raw === observedLock.raw);
+        return snapshot !== null && (snapshot.pid === null || snapshot.raw === owner.raw);
       } catch {
         return true;
       }

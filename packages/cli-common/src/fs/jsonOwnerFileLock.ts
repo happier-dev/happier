@@ -403,12 +403,17 @@ async function publishReclaimGuard(path: string): Promise<{ snapshot: FileSnapsh
   }
 }
 
+export {
+  readSnapshot as readJsonOwnerFileLockSnapshot,
+  snapshotStillMatches as jsonOwnerFileLockSnapshotStillMatches,
+};
+
 export async function reclaimJsonOwnerFileLockSnapshot(
   path: string,
-  expectedRaw: string,
+  expected: string | FileSnapshot,
   readQuarantinedRaw: (path: string) => Promise<string> = async (quarantinePath) => await readFile(quarantinePath, 'utf8'),
 ): Promise<ReclaimResult> {
-  return await reclaimFileLock(path, expectedRaw, readQuarantinedRaw);
+  return await reclaimFileLock(path, expected, readQuarantinedRaw);
 }
 
 async function reclaimFileLock(

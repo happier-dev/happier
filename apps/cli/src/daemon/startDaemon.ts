@@ -167,6 +167,7 @@ import {
 export { buildTmuxSpawnConfig, buildTmuxWindowEnv } from './platform/tmux/spawnConfig';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
+import { acquireDaemonStartupLock } from './startup/acquireDaemonStartupLock';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { createDaemonSelfVitalsReader } from './diagnostics/daemonEventLoopStallMonitor';
 import { ensureDaemonStartupOwnership } from './startup/ensureDaemonStartupOwnership';
@@ -583,7 +584,7 @@ export async function startDaemon(
 
     // Publish local ownership before authentication or Home transport can wait.
     // The same lock and state owner govern startup, the live listener and cleanup.
-    daemonLockHandle = await acquireDaemonLock(5, 200);
+    daemonLockHandle = await acquireDaemonStartupLock();
     if (!daemonLockHandle) return;
     const startupState = {
       pid: process.pid,
@@ -610,7 +611,6 @@ export async function startDaemon(
       waitForAuthTimeoutMs,
       credentialsPath: configuration.privateKeyFile,
       readCredentials: readStoredCredentials,
-      acquireDaemonLock: () => acquireDaemonLock(5, 200),
       releaseDaemonLock: async handle => {
         if (daemonStateOwner) clearDaemonStateForLockOwner(handle, daemonStateOwner);
         await releaseDaemonLock(handle);
@@ -633,7 +633,6 @@ export async function startDaemon(
     const bootstrapContext = await prepareDaemonBootstrapContext({
       daemonLockHandle,
       initialMachineMetadata,
-      startupSource,
       prepareServerTransport: async ({ persistedCredentials }) => {
         const applicationCarrierEligibility = readHomeApplicationCarrierEligibilityFromEnv(process.env);
         const initialHomeProfile = await resolveCurrentDaemonHomeProfile();
@@ -826,7 +825,6 @@ export async function startDaemon(
           });
         }
       : null;
-    let preflightMachineRegistration = bootstrapContext.preflightMachineRegistration;
     let machineId = bootstrapContext.machineId;
     // The local lock is held: recover the supervised restart identity before any
     // Machine client or runtime captures it. Reuse this adapter for operation recovery.
@@ -4207,7 +4205,7 @@ export async function startDaemon(
       processEnv: process.env,
       resolvePositiveIntEnv,
       resolvesWhenShutdownRequested,
-      initialPreflightMachineRegistration: preflightMachineRegistration,
+      initialPreflightMachineRegistration: null,
       resolveMachineId: () => machineId,
       setMachineId: (resolvedMachineId) => {
         if (admissionDrain.isPublicationQuiescing()) return;

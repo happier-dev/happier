@@ -6,18 +6,17 @@ export async function waitForInitialCredentials<TDaemonLockHandle>(opts: {
   waitForAuthTimeoutMs: number;
   credentialsPath: string;
   readCredentials: () => Promise<unknown | null>;
-  acquireDaemonLock: () => Promise<TDaemonLockHandle | null>;
   releaseDaemonLock: (handle: TDaemonLockHandle) => Promise<void>;
   resolvesWhenShutdownRequested: Promise<unknown>;
   logger: {
     debug: (message: string, details?: unknown) => void;
     warn: (message: string) => void;
   };
-  daemonLockHandle: TDaemonLockHandle | null;
+  daemonLockHandle: TDaemonLockHandle;
   sleepMs?: number;
 }): Promise<
-  | { action: 'continue'; daemonLockHandle: TDaemonLockHandle | null }
-  | { action: 'exit'; exitCode: 0 | 1; daemonLockHandle: TDaemonLockHandle | null }
+  | { action: 'continue'; daemonLockHandle: TDaemonLockHandle }
+  | { action: 'exit'; exitCode: 1; daemonLockHandle: TDaemonLockHandle }
   | { action: 'shutdown'; daemonLockHandle: null }
 > {
   if (opts.isInteractive) {
@@ -34,14 +33,7 @@ export async function waitForInitialCredentials<TDaemonLockHandle>(opts: {
     return { action: 'exit', exitCode: 1, daemonLockHandle: opts.daemonLockHandle };
   }
 
-  let daemonLockHandle = opts.daemonLockHandle;
-  if (!daemonLockHandle) {
-    daemonLockHandle = await opts.acquireDaemonLock();
-  }
-  if (!daemonLockHandle) {
-    opts.logger.debug('[DAEMON RUN] Daemon lock file already held, another daemon is running');
-    return { action: 'exit', exitCode: 0, daemonLockHandle: null };
-  }
+  const daemonLockHandle = opts.daemonLockHandle;
 
   opts.logger.debug(`[DAEMON RUN] Waiting for credentials at ${opts.credentialsPath}...`);
 

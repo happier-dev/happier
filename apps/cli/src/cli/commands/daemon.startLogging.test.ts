@@ -12,7 +12,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { waitForDaemonRunningWithinBudget } from '@/daemon/waitForDaemonRunningWithinBudget';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { handleDaemonCliCommand } from './daemon';
 
 const { checkIfDaemonRunningMock, inspectDaemonRunningStateMock, getLatestDaemonLogMock, restartDaemonAndWaitMock } = vi.hoisted(() => ({
@@ -71,7 +71,7 @@ function buildJwtWithSub(sub: string): string {
 }
 
 const { spawnDetachedDaemonStartSyncMock } = vi.hoisted(() => ({
-  spawnDetachedDaemonStartSyncMock: vi.fn(async (): Promise<{ pid?: number; unref: () => void }> => ({ unref: () => {} })),
+  spawnDetachedDaemonStartSyncMock: vi.fn(async (): Promise<{ pid?: number; exitCode?: number; unref: () => void }> => ({ unref: () => {} })),
 }));
 
 vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
@@ -308,6 +308,32 @@ describe('happier daemon start output', () => {
       expect(stdout).toContain('/tmp/happier-daemon.log');
     } finally {
       envScope.restore();
+    }
+  }, 60_000);
+
+  it('fails with the recovery step when the start process exited on a PID-only lock of another program', async () => {
+    vi.useRealTimers();
+    const homeDir = await createTempDir('happier-daemon-start-pid-only-lock-');
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS']);
+    try {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '1' });
+      reloadConfiguration();
+      // 0.2 wrote only the PID; after an unclean exit this live test process can own that number.
+      await writeTextFile(configuration.daemonLockFile, String(process.pid));
+      checkIfDaemonRunningMock.mockResolvedValue(false);
+      inspectDaemonRunningStateMock
+        .mockResolvedValueOnce({ status: 'not-running' })
+        .mockResolvedValue({ status: 'starting', pid: process.pid });
+      spawnDetachedDaemonStartSyncMock.mockResolvedValue({ pid: 4242, exitCode: 1, unref: () => {} });
+
+      const output = await runDaemonStartAndCapture(1);
+
+      expect(output).not.toContain('Daemon is still starting in the background');
+      expect(output).toContain(configuration.daemonLockFile);
+      expect(output).toContain(`process ${process.pid}`);
+    } finally {
+      envScope.restore();
+      await removeTempDir(homeDir);
     }
   }, 60_000);
 

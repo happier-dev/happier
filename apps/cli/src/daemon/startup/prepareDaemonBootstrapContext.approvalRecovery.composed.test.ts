@@ -150,7 +150,7 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       const bootstrapPromise = prepareDaemonBootstrapContext({ daemonLockHandle: lock,
         initialMachineMetadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
           homeDir: configuration.happyHomeDir, happyHomeDir: configuration.happyHomeDir,
-          happyLibDir: configuration.happyHomeDir }, startupSource: 'manual',
+          happyLibDir: configuration.happyHomeDir },
         prepareServerTransport: async ({ persistedCredentials }) => {
           preparedHomeCredentials.push(persistedCredentials);
         } });

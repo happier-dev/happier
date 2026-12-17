@@ -10496,14 +10496,21 @@ lifecycle-lock snapshot, because control closes before shutdown cleanup complete
 An unobservable PID requires the lock-release proof. Ordinary exited publications remain absent when no hidden
 owner was observed. Stop asks persistence to reclaim their unchanged state and matching lock,
 using its exact-owner file primitive. Reclamation requires proven process absence and captured
-lock bytes, accepts structured and predecessor PID-only locks through the canonical parser, and
-preserves changed state/lock publications. Live, inaccessible, unverified and hidden owners are
+lock identity. The canonical parser accepts structured and predecessor PID-only locks. Reclamation
+preserves replaced state or lock files, including a replacement lock containing the same PID. Live, inaccessible, unverified and hidden owners are
 not reclaimed by the observer. Persistence owns lock parsing and inspection; control transport retains
 its canonical token headers. Initial startup-only locks with no observable PID or endpoint
 remain outside this namespace proof. Status output preserves unverified publication presence.
-`persistence.inspectDaemonLockOwner` classifies startup locks through the same lifecycle
-incarnation classifier, including lock paths supplied by stop-all; it does not acquire or
-remove another owner's lock.
+`persistence.inspectDaemonLockOwner` classifies structured startup locks through the lifecycle
+incarnation classifier, including lock paths supplied by stop-all. When a predecessor PID-only
+lock's PID is live locally, ownership stays unverified. That PID may name an unrelated process
+in the observer’s namespace. Acquisition and stale-lock cleanup preserve the legacy lock.
+Startup reports a nonzero exit if it can neither acquire the lock nor verify its owner.
+The refusal names the lock file and its PID. After checking that no other daemon is running, a person
+deletes that file. `daemon start` reports the same refusal when its start process has already exited.
+A matching version on an unverified publication cannot establish startup success.
+Both start commands use the same incumbent verification as lifecycle-lock acquisition.
+Bootstrap runs after exclusive acquisition through the startup owner.
 
 Single-daemon Stop waits for accepted shutdown to finish under caller cancellation or an
 explicit stop deadline; the generic HTTP timeout and a guessed drain duration do not prove exit.

@@ -13,6 +13,19 @@ async function printDaemonJson(payload: unknown): Promise<void> {
   await writeJsonStdout(payload);
 }
 
+async function exitIfDaemonStartupOwnerUnverified(status: 'starting' | 'running', jsonRequested: boolean): Promise<void> {
+  if (status === 'running') return;
+  const { getDaemonStartupOwnerVerificationFailure } = await import('@/daemon/startup/acquireDaemonStartupLock');
+  const failure = await getDaemonStartupOwnerVerificationFailure();
+  if (!failure) return;
+  if (jsonRequested) {
+    await printDaemonJson({ ok: false, ...failure });
+  } else {
+    console.error(failure.message);
+  }
+  process.exit(1);
+}
+
 function flattenDaemonMessage(title: string, lines: readonly string[]): string {
   return [title, ...lines].join(' ').trim();
 }
@@ -137,6 +150,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const ownership = await evaluateCurrentDaemonOwner();
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     if (ownership.kind === 'compatible') {
+      await exitIfDaemonStartupOwnerUnverified(ownership.owner.status, jsonRequested);
       if (jsonRequested) {
         await printDaemonJson({
           ok: true,
@@ -233,15 +247,17 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const steps = createStepPrinter({ enabled: !jsonRequested });
     steps.start('Starting daemon');
     let started = false;
+    let startProcessExited = () => false;
     try {
       const child = await spawnDetachedDaemonStartSync(spawnOptions);
       child.unref();
+      startProcessExited = () => daemonWaitMod.hasObservableDaemonStartProcessExited(child);
 
       const timeoutMs = readDaemonStartWaitTimeoutMs();
       const pollMs = readDaemonStartWaitPollMs();
       started = await daemonWaitMod.waitForDaemonRunningWithinBudget({
         isRunning: () => checkIfDaemonRunningAndCleanupStaleState(),
-        shouldAbort: () => daemonWaitMod.hasObservableDaemonStartProcessExited(child),
+        shouldAbort: startProcessExited,
         // Source loading may outlast the checkpoint before ownership is published.
         // Published startup keeps the existing `starting` response below.
         isStillStarting: async () => daemonWaitMod.hasObservableDaemonStartProcessRunning(child)
@@ -286,6 +302,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       const inspection = await inspectDaemonRunningStateAndCleanupStaleState().catch(() => ({ status: 'not-running' as const }));
       const latestDaemonLog = await getLatestDaemonLog().catch(() => null);
       if (inspection.status === 'starting') {
+        // A start process that already exited is not the one still starting.
+        if (startProcessExited()) await exitIfDaemonStartupOwnerUnverified(inspection.status, jsonRequested);
         if (jsonRequested) {
           await printDaemonJson({
             ok: true,
@@ -378,6 +396,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       && startupSource !== 'self-restart'
       && takeoverDecision.kind !== 'default-following-owner-yield'
     ) {
+      await exitIfDaemonStartupOwnerUnverified(ownership.owner.status, false);
       console.log(ok('Daemon already running'));
       console.log(`  ${kv('Relay:', configuration.serverUrl)}`);
       console.log(`  ${kv('Relay ID:', configuration.activeServerId)}`);
