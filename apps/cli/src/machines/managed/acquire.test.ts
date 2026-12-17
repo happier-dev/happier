@@ -1928,7 +1928,8 @@ describe('opaque managed preset admission', () => {
             artifact: { contributionRef: launch.provider, schemaVersion: 1, value: freshness === 'missing-launch' ? {}
                 : { launch: freshness === 'invalid-launch' ? { image: 7 } : { image: 'owned-artifact' } } },
             cliBinaryPath: '/opt/happier/cli/current/happier', bakedSetup: { items: setup.items } } };
-        let retainedContent: { t: 'plain'; v: ManagedMachinePresetContentV1 } = { t: 'plain', v: content };
+        const parsedContent = ManagedMachinePresetContentV1Schema.parse(content);
+        let retainedContent: { t: 'plain'; v: ManagedMachinePresetContentV1 } = { t: 'plain', v: parsedContent };
         let retained = ManagedOpaquePresetMachineV1Schema.parse({ ...carrier.admission.machine,
             preset: { ...carrier.admission.machine.preset, contentEncryptionMode: 'plain' }, machineSetup: { state: 'pending' },
             ...(acquisitionMode === 'resource-bound' ? { acquisitionMode } : {}) });
@@ -1961,7 +1962,7 @@ describe('opaque managed preset admission', () => {
             if (path.endsWith('/report')) { const report = ManagedControllerReportV1Schema.parse(body);
                 if ('presetContent' in report) {
                     const parsed = ManagedMachinePresetContentV1Schema.parse(report.presetContent.t === 'plain' ? report.presetContent.v : null);
-                    retainedContent = { t: 'plain', v: { ...content, ...parsed, prepared: content.prepared } };
+                    retainedContent = { t: 'plain', v: { ...parsedContent, ...parsed, prepared: parsedContent.prepared } };
                 }
                 retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: report.result.kind === 'bound' ? 'bound' : 'may-exist' });
             }
@@ -4029,7 +4030,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const native = nativeFixture({ fixtureManifest: manifest, reconciliation: true, actionHandlers });
         const homeId = 'srv_author_recovery';
         const provider = { pluginId, localId: 'guest' };
-        const producer = await createPluginTestkit({ manifest: machineProvisionerAuthorFixture.manifest, module: { activate: machineProvisionerAuthorFixture.activate, activateAccount: machineProvisionerAuthorFixture.activateAccount } });
+        const producer = await createPluginTestkit({ manifest: machineProvisionerAuthorFixture.manifest, module: { activate: machineProvisionerAuthorFixture.activate, activateAccount: machineProvisionerAuthorFixture.activateAccount } as Parameters<typeof createPluginTestkit>[0]['module'] });
         let submitted: ReturnType<typeof AcquireResultV1Schema.parse>;
         try { submitted = AcquireResultV1Schema.parse(await producer.invokeAction('acquire', { launch: { name: 'lost-response' } })); }
         finally { await producer.dispose(); }
