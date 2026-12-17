@@ -1148,6 +1148,107 @@ function installSingleClaim(
 }
 
 describe('GitLab single-comment publication Actions', () => {
+  it.each([
+    { title: 'publishes a current added line with the current MR position', side: 'after', line: 12, evidence: 'matching', published: true },
+    { title: 'refuses a line present only in an intervening mutable MR diff', side: 'after', line: 13, evidence: 'matching', published: false },
+    { title: 'rejects a version response for different commits', side: 'after', line: 12, evidence: 'wrongHead', published: false },
+    { title: 'refuses when the matching MR diff version cannot be read', side: 'after', line: 12, evidence: 'refused', published: false },
+    { title: 'refuses an older base line without reading a diff version', side: 'before', line: 11, evidence: 'matching', published: false },
+  ] as const)('$title', async ({ side, line, evidence, published }) => {
+    const capturedBase = 'd'.repeat(40);
+    const capturedStart = 'e'.repeat(40);
+    const versionUrl = `${ITEM_URL}/versions/23`;
+    const currentVersion = {
+      id: 23,
+      base_commit_sha: OBSERVED_BASE,
+      start_commit_sha: OBSERVED_START,
+      head_commit_sha: OBSERVED_HEAD,
+      state: 'collected',
+    };
+    const exactFile = {
+      old_path: 'src/index.ts',
+      new_path: 'src/index.ts',
+      new_file: false,
+      renamed_file: false,
+      deleted_file: false,
+      collapsed: false,
+      too_large: false,
+      diff: '@@ -11 +11,2 @@\n const base = 40;\n+const answer = 42;\n',
+    };
+    const transport = createStubGitlabTransport({ respond: (request) => {
+      if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+      if (request.method === 'GET' && request.url.startsWith(`${ITEM_URL}/diffs?`)) {
+        return { status: 200, body: [{
+          ...exactFile,
+          diff: '@@ -11 +11,3 @@\n const base = 40;\n+const answer = 42;\n+const intervening = true;\n',
+        }] };
+      }
+      if (request.method === 'GET' && (request.url === `${ITEM_URL}/versions`
+        || request.url.startsWith(`${ITEM_URL}/versions?`))) {
+        return { status: 200, body: [currentVersion] };
+      }
+      if (request.method === 'GET' && (request.url === versionUrl || request.url.startsWith(`${versionUrl}?`))) {
+        if (evidence === 'refused') return { status: 403, body: { message: 'Forbidden' } };
+        return { status: 200, body: {
+          ...currentVersion,
+          head_commit_sha: evidence === 'wrongHead' ? 'f'.repeat(40) : OBSERVED_HEAD,
+          diffs: [exactFile],
+        } };
+      }
+      if (request.method === 'GET' && request.url === DISCUSSIONS_LIST_URL) return { status: 200, body: [] };
+      if (request.method === 'POST' && request.url === DISCUSSIONS_URL) {
+        return { status: 201, body: discussion(101, String(bodyOf(request).body)) };
+      }
+      return undefined;
+    } });
+    installSingleClaim(transport);
+    const capture = plan().entries[0]!;
+    const result = await publishGitlabMergeRequestReviewComment(actionInput({
+      publicationPlan: plan({
+        verdict: null,
+        entries: [{
+          ...capture,
+          anchor: { ...capture.anchor, line, side },
+          snapshot: {
+            ...capture.snapshot,
+            diffContext: { ...capture.snapshot.diffContext, baseSha: capturedBase, startSha: capturedStart, side },
+          },
+        }],
+      }),
+    }), transport.context);
+
+    const writes = transport.requests.filter((request) => request.method !== 'GET');
+    if (published) {
+      expect(result.kind === 'rejected' ? result.reason : result.kind, 'The verified added line must be admitted')
+        .toBe('settled');
+      expect(result).toMatchObject({
+        kind: 'settled',
+        publication: { entries: [{ outcome: { kind: 'published', externalRef: '101' } }] },
+      });
+      expect(writes).toHaveLength(1);
+      expect(bodyOf(writes[0]).position).toEqual({
+        base_sha: OBSERVED_BASE,
+        start_sha: OBSERVED_START,
+        head_sha: OBSERVED_HEAD,
+        position_type: 'text',
+        old_path: 'src/index.ts',
+        new_path: 'src/index.ts',
+        new_line: 12,
+      });
+    } else {
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
+      expect(writes).toHaveLength(0);
+    }
+    const versionReads = transport.requests
+      .filter((request) => request.method === 'GET' && request.url.startsWith(`${ITEM_URL}/versions`))
+      .map((request) => new URL(request.url).pathname);
+    expect(versionReads).toEqual(side === 'before' ? [] : [
+      new URL(`${ITEM_URL}/versions`).pathname,
+      new URL(versionUrl).pathname,
+    ]);
+    expect(transport.requests.some((request) => request.url.startsWith(`${ITEM_URL}/diffs?`))).toBe(false);
+  });
+
   it.each([200, 201, 'lost'] as const)('uses the created discussion note ID or reconciles a lost answer (%s)', async (answer) => {
     let markedBody = '';
     const transport = createStubGitlabTransport({ respond: (request) => {

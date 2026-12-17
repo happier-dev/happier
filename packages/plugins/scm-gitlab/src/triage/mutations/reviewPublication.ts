@@ -1,6 +1,11 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
+import { parseUnifiedDiffHunks } from '@happier-dev/plugin-sdk/scm';
+import {
+  isTriageReviewPublicationHeadAnchorCoveredV1,
+  projectTriageSourceInvocationFailureV1,
+  readTriageReviewPublicationHeadAnchorV1,
+} from '@happier-dev/triage-sources/runtime';
 import {
   createReviewCommentPublicationSettlementRequestV1,
   parseReviewCommentPublicationPlanV1,
@@ -18,6 +23,7 @@ import {
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { GITLAB_PLUGIN_ID } from '../contribution.js';
+import { projectGitlabPatchEvidence } from '../detail/projection.js';
 import { buildGitlabItemUrl } from '../detail/routes.js';
 import {
   GITLAB_REST_MAX_PAGE_SIZE,
@@ -239,13 +245,45 @@ type SummaryEntrySpec = Readonly<{
 }>;
 type EntrySpec = DraftSpec | SummaryEntrySpec;
 
+type Revisions = ReturnType<typeof rawReviewRevisions>;
+type VersionEvidence = Readonly<{ files?: readonly unknown[]; failure?: TriageSourceFailureV1 }>;
+
+function matchesDiffVersion(raw: RecordValue | null, revisions: Revisions): boolean {
+  return raw !== null
+    && raw.base_commit_sha === revisions.base
+    && raw.start_commit_sha === revisions.start
+    && raw.head_commit_sha === revisions.head;
+}
+
+async function readDiffVersionEvidence(preflight: PublicationPreflight, revisions: Revisions): Promise<VersionEvidence> {
+  const versionsUrl = `${buildGitlabItemUrl(preflight.route)}/versions`;
+  const { invocation, fetcher, signal, nowMs } = preflight.dependencies;
+  const versions = await requestGitlabJson({ invocation, url: versionsUrl, fetcher, signal, nowMs });
+  if (versions.kind === 'failed') return { failure: projectGitlabSourceFailure(versions.failure) };
+  if (!Array.isArray(versions.response.body)) return {};
+  const matching = versions.response.body.map(record).filter(row => matchesDiffVersion(row, revisions));
+  if (matching.length !== 1) return {};
+  const versionId = externalId(matching[0]?.id);
+  if (versionId === null) return {};
+
+  const version = await requestGitlabJson({
+    invocation, url: `${versionsUrl}/${encodeURIComponent(versionId)}`, fetcher, signal, nowMs,
+  });
+  if (version.kind === 'failed') return { failure: projectGitlabSourceFailure(version.failure) };
+  const raw = record(version.response.body);
+  return matchesDiffVersion(raw, revisions) && externalId(raw?.id) === versionId && Array.isArray(raw?.diffs)
+    ? { files: raw.diffs }
+    : {};
+}
+
 async function projectEntry(
   entry: ReviewCommentPublicationEntryV1,
   plan: ReviewCommentPublicationPlanV1,
   startRevision: string,
   correlationId: string,
   route: 'inline' | 'summary',
-): Promise<EntrySpec | null> {
+  readEvidence: () => Promise<VersionEvidence>,
+): Promise<EntrySpec | null | Readonly<{ failure: TriageSourceFailureV1 }>> {
   if (route === 'summary') {
     const marker = formatReviewCommentPublicationMarkerV1('entry', correlationId);
     return {
@@ -257,12 +295,32 @@ async function projectEntry(
   }
   if (entry.snapshot.kind !== 'text' || entry.snapshot.diffContext === undefined) return null;
   const diff = entry.snapshot.diffContext;
+  if (entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range' && entry.anchor.kind !== 'file') return null;
+  let oldPath = entry.anchor.filePath;
   if (diff.baseSha !== plan.baseRevision
     || diff.headSha !== plan.headRevision
     || diff.startSha !== startRevision
     || (entry.snapshot.commitSha !== undefined && entry.snapshot.commitSha !== plan.headRevision)
-  ) return null;
-  if (entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range' && entry.anchor.kind !== 'file') return null;
+  ) {
+    const anchor = readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
+    if (anchor === null) return null;
+    const evidence = await readEvidence();
+    if (evidence.failure !== undefined) return { failure: evidence.failure };
+    const matching = (evidence.files ?? []).map(record).filter(raw => raw?.new_path === anchor.path);
+    const file = matching[0];
+    if (matching.length !== 1 || !file || file.deleted_file === true) return null;
+    const previousPath = string(file.old_path);
+    const patch = projectGitlabPatchEvidence(file);
+    if (previousPath === null || patch.state !== 'available') return null;
+    const spans = parseUnifiedDiffHunks(patch.patch).flatMap(hunk =>
+      hunk.newLines > 0
+      && hunk.lines.filter(line => line.kind !== 'remove').length === hunk.newLines
+      && hunk.lines.filter(line => line.kind !== 'add').length === hunk.oldLines
+        ? [{ startLine: hunk.newStart, lineCount: hunk.newLines }]
+        : []);
+    if (!isTriageReviewPublicationHeadAnchorCoveredV1(anchor, spans)) return null;
+    oldPath = previousPath;
+  }
   const side = entry.anchor.kind === 'file' ? diff.side : entry.anchor.side ?? diff.side;
   const lineKey = side === 'before' ? 'old_line' : 'new_line';
   const pathDigest = await globalThis.crypto.subtle.digest('SHA-1', new TextEncoder().encode(entry.anchor.filePath));
@@ -284,9 +342,9 @@ async function projectEntry(
   const position = {
     base_sha: plan.baseRevision,
     head_sha: plan.headRevision,
-    start_sha: diff.startSha,
+    start_sha: startRevision,
     position_type: entry.anchor.kind === 'file' ? 'file' : 'text',
-    old_path: entry.anchor.filePath,
+    old_path: oldPath,
     new_path: entry.anchor.filePath,
     ...(entry.anchor.kind === 'line' ? { [lineKey]: entry.anchor.line } : {}),
     ...(lineRange === undefined ? {} : { line_range: lineRange }),
@@ -634,13 +692,25 @@ export async function publishGitlabMergeRequestReview(
     preexistingDraftCount: preexistingDrafts.length,
     failure,
   });
-  const specs = await Promise.all(plan.entries.map((entry, index) => projectEntry(
-    entry,
-    plan,
-    revisions.start!,
-    claim.entries[index]!.publicationCorrelationId,
-    routing.verdictSummaryEntryIndexes.includes(index) ? 'summary' : 'inline',
-  )));
+  let versionEvidence: Promise<VersionEvidence> | undefined;
+  let positionFailure: TriageSourceFailureV1 | undefined;
+  const specs = await Promise.all(plan.entries.map(async (entry, index) => {
+    const spec = await projectEntry(
+      entry,
+      plan,
+      revisions.start!,
+      claim.entries[index]!.publicationCorrelationId,
+      routing.verdictSummaryEntryIndexes.includes(index) ? 'summary' : 'inline',
+      () => claim.instructions.entries[index] === 'dispatch'
+        ? versionEvidence ??= readDiffVersionEvidence(current, revisions)
+        : Promise.resolve({}),
+    );
+    if (spec !== null && 'failure' in spec) {
+      positionFailure ??= spec.failure;
+      return null;
+    }
+    return spec;
+  }));
   if (specs.some((spec, index) => spec === null && claim.instructions.entries[index] === 'dispatch')) {
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(plan, claim, {
       publicationPlanId: claim.publicationPlanId,
@@ -665,7 +735,8 @@ export async function publishGitlabMergeRequestReview(
           ? claim.priorResult.verdict
           : { ...claim.verdict, outcome: { kind: 'skippedPriorFailure' } },
     });
-    const failure = await reportPublication(plan, claim, publication, context, current.dependencies.signal);
+    const settlementFailure = await reportPublication(plan, claim, publication, context, current.dependencies.signal);
+    const failure = positionFailure ?? settlementFailure;
     return rejected('unsupported_anchor', { observed: current.row, ...(failure === null ? {} : { failure }) });
   }
 
@@ -1002,7 +1073,7 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
   buildWrite: (markedBody: string, correlationId: string) => Readonly<{
     url: string;
     body: unknown;
-  }> | null | Promise<Readonly<{ url: string; body: unknown }> | null>;
+  }> | null | Promise<Readonly<{ url: string; body: unknown }> | Readonly<{ failure: TriageSourceFailureV1 }> | null>;
 }>): Promise<GitlabReviewPublicationResultV1> {
   const before = await readRawCollection(options.readUrl, options.preflight, options.discussionId);
   if (!before.ok) {
@@ -1051,14 +1122,15 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
   }
 
   const write = await options.buildWrite(bodyWithMarker(options.plan.entries[0]!.body, marker), correlationId);
-  if (write === null) {
-    const failure = await reportPublication(
+  if (write === null || 'failure' in write) {
+    const settlementFailure = await reportPublication(
       options.plan,
       claim,
       singleEntryPublication(options.plan, claim, { kind: 'failed', code: 'unsupported_anchor' }),
       options.context,
       options.preflight.dependencies.signal,
     );
+    const failure = write?.failure ?? settlementFailure;
     return rejected('unsupported_anchor', { observed: options.preflight.row, ...(failure === null ? {} : { failure }) });
   }
   const sent = await sendJson(options.preflight, { url: write.url, method: 'POST', body: write.body });
@@ -1145,7 +1217,11 @@ export async function publishGitlabMergeRequestReviewComment(
     readUrl: discussionsUrl(current),
     responseKind: 'discussion',
     buildWrite: async (_markedBody, correlationId) => {
-      const spec = await projectEntry(plan.entries[0]!, plan, revisions.start!, correlationId, 'inline');
+      const spec = await projectEntry(
+        plan.entries[0]!, plan, revisions.start!, correlationId, 'inline',
+        () => readDiffVersionEvidence(current, revisions),
+      );
+      if (spec !== null && 'failure' in spec) return spec;
       return spec === null || spec.kind !== 'entry' ? null : {
         url: `${buildGitlabItemUrl(current.route)}/discussions`,
         body: { body: spec.body, position: spec.position },

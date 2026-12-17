@@ -704,7 +704,7 @@ function countGitlabPatchLines(patch: string): Readonly<{ additions: number; del
   return Object.freeze({ additions, deletions });
 }
 
-function projectGitlabPatchEvidence(raw: JsonRecord): GitlabPatchEvidenceV1 {
+export function projectGitlabPatchEvidence(raw: JsonRecord): GitlabPatchEvidenceV1 {
   if (typeof raw.diff !== 'string' || raw.diff.length === 0) return { state: 'unavailable', reason: 'provider_patch_missing' };
   const reason = raw.too_large === true ? 'provider_patch_truncated'
     : raw.collapsed === true ? 'provider_patch_collapsed'
