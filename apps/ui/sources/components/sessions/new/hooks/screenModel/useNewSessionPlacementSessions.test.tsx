@@ -63,6 +63,29 @@ describe('useNewSessionPlacementSessions', () => {
         await hook.unmount();
     });
 
+    it('scans current folders once when history opens and never again for unchanged parent renders', async () => {
+        const first = createSessionFixture({ id: 's1', updatedAt: 20, metadata: { path: '/w/app', host: 'mac', machineId: 'm1' } as never });
+        let scans = 0;
+        const sessions = new Proxy({ s1: first }, {
+            ownKeys(target) {
+                scans++;
+                return Reflect.ownKeys(target);
+            },
+        });
+        storage.setState({ sessions, isDataReady: true });
+        let live = false;
+        const hook = await renderHook(() => useNewSessionPlacementSessions(live));
+        scans = 0;
+        live = true;
+        await hook.rerender();
+        expect(scans).toBe(1);
+        scans = 0;
+        for (let index = 0; index < 10; index++) await hook.rerender();
+        expect(scans).toBe(0);
+        expect(hook.getCurrent()()?.map(session => session.id)).toEqual(['s1']);
+        await hook.unmount();
+    });
+
     it('renders the live wizard history only when its folder order changes', async () => {
         const first = createSessionFixture({ id: 's1', updatedAt: 20, metadata: { path: '/w/app', host: 'mac', machineId: 'm1' } as never });
         const second = createSessionFixture({ id: 's2', updatedAt: 10, metadata: { path: '/w/site', host: 'mac', machineId: 'm1' } as never });
