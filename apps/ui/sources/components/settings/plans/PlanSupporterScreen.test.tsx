@@ -917,6 +917,119 @@ describe('PlanSupporterScreen', () => {
         await screen.unmount();
     });
 
+    function retainedStorage(presented: boolean) {
+        return (
+            <DestinationInstanceHost
+                tabId="storage"
+                ref={{ kind: 'settings', params: { pageId: 'storage' } }}
+                pathname={SETTINGS_ROUTES.storage}
+                focused={false}
+                visible={presented}
+                stackOwned
+            >
+                <PlanHistoryBody />
+            </DestinationInstanceHost>
+        );
+    }
+
+    it('defers a retained Storage plan invalidation until the page is presented', async () => {
+        respond = () => Response.json(freeOnCloud([]));
+        const screen = await renderScreen(retainedStorage(true));
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-history-stats')).not.toBeNull());
+            const initial = planReads;
+            await screen.update(retainedStorage(false));
+            await act(async () => invalidateAccountPlan());
+            await flush();
+            const hidden = planReads - initial;
+
+            await screen.update(retainedStorage(true));
+            expect(screen.findHostByTestId('plan-history-stats')).not.toBeNull();
+            await flush();
+            expect({ initial, hidden, returned: planReads - initial - hidden })
+                .toEqual({ initial: 1, hidden: 0, returned: 1 });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('defers the first Storage summary when its eligible plan arrives behind a retained page', async () => {
+        const scope = await activateStorageAccountScope({
+            accountId: 'retained-storage-account', serverId: getActiveServerSnapshot().serverId,
+        });
+        const plan = Promise.withResolvers<Response>();
+        respond = () => plan.promise;
+        let summaryReads = 0;
+        summary = () => {
+            summaryReads += 1;
+            return Response.json({ rule: null, windowDays: 90, sessions: 173, ticks: [], pinnedOlderThanCutoff: 0 });
+        };
+
+        const screen = await renderScreen(retainedStorage(true));
+        try {
+            await vi.waitFor(() => expect(planReads).toBe(1));
+            const initial = summaryReads;
+            await screen.update(retainedStorage(false));
+            await act(async () => plan.resolve(Response.json(freeOnCloud([]))));
+            await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+            await flush();
+            const hidden = summaryReads - initial;
+
+            respond = () => Response.json(freeOnCloud([]));
+            await screen.update(retainedStorage(true));
+            await vi.waitFor(() => expect(screen.findAllByType('Text').map(node => node.props.children)).toContain('173'));
+            expect({ initial, hidden, returned: summaryReads - initial - hidden })
+                .toEqual({ initial: 0, hidden: 0, returned: 1 });
+        } finally {
+            await screen.unmount();
+            scope.dispose();
+        }
+    });
+
+    it('defers a foreground leaving-session refresh while Storage is retained offscreen', async () => {
+        const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        const previousDocument = globalThis.document;
+        vi.stubGlobal('document', documentBoundary);
+        respond = () => Response.json(freeOnCloud([]));
+        const day = 86_400_000;
+        const leavesAt = Date.now() + 3 * day;
+        let leavingReads = 0;
+        leaving = () => {
+            leavingReads += 1;
+            return Response.json({
+                rule: { retentionDays: 60, noticeDays: 7, floorAt: Date.now() - day },
+                count: 1,
+                newestLeavesAt: leavesAt,
+                sessions: [{ id: 'leaving-session', leavesAt }],
+                nextCursor: null,
+            });
+        };
+
+        const screen = await renderScreen(retainedStorage(true));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('plan-review-leaving')).not.toBeNull());
+            const initial = leavingReads;
+            await screen.update(retainedStorage(false));
+            await act(async () => {
+                documentBoundary.visibilityState = 'hidden';
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+                documentBoundary.visibilityState = 'visible';
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+            });
+            await flush();
+            const hidden = leavingReads - initial;
+
+            await screen.update(retainedStorage(true));
+            await vi.waitFor(() => expect(screen.findByTestId('plan-review-leaving')).not.toBeNull());
+            await flush();
+            expect({ initial, hidden, returned: leavingReads - initial - hidden })
+                .toEqual({ initial: 1, hidden: 0, returned: 1 });
+        } finally {
+            await screen.unmount();
+            vi.stubGlobal('document', previousDocument);
+        }
+    });
+
     it('marks the Supporter Pack included for a supporter on Cloud, and links the leaving batch on Storage to Keep or let go', async () => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const supporterOnly = freeOnCloud([plus]);

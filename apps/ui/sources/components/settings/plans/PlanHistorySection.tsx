@@ -15,6 +15,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -47,8 +48,9 @@ function exportEverything(totalSessions: number | null): void {
 type SummaryState = Readonly<{ status: 'idle' | 'ready' | 'error'; summary: SessionRetentionSummary | null; readAtMs: number }>;
 const IDLE_SUMMARY: SummaryState = { status: 'idle', summary: null, readAtMs: 0 };
 
-/** Read once per eligible scope while Storage is open. */
+/** Start one summary read per eligible scope when Storage is presented. */
 function useRetentionSummaryOnOpen(enabled: boolean, serverId: string): SummaryState {
+    const presentation = useLayoutPresentationSignal();
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const [state, setState] = React.useState<(SummaryState & Readonly<{
         serverId: string;
@@ -60,19 +62,35 @@ function useRetentionSummaryOnOpen(enabled: boolean, serverId: string): SummaryS
         const account = lifetime ?? captureActiveServerAccountScopeCurrentness();
         const retirement = account.onRetire(() => controller.abort());
         const isCurrent = () => !controller.signal.aborted && account.isCurrent();
-        fetchSessionRetentionSummary(controller.signal).then(
-            (summary) => {
-                if (isCurrent()) setState({ serverId, lifetime, status: 'ready', summary, readAtMs: Date.now() });
-            },
-            () => {
-                if (isCurrent()) setState({ serverId, lifetime, status: 'error', summary: null, readAtMs: Date.now() });
-            },
-        );
+        const read = () => {
+            if (!isCurrent()) return;
+            void fetchSessionRetentionSummary(controller.signal).then(
+                (summary) => {
+                    if (isCurrent()) setState({ serverId, lifetime, status: 'ready', summary, readAtMs: Date.now() });
+                },
+                () => {
+                    if (isCurrent()) setState({ serverId, lifetime, status: 'error', summary: null, readAtMs: Date.now() });
+                },
+            );
+        };
+        let stopWaiting: (() => void) | undefined;
+        if (presentation.get()) {
+            read();
+        } else {
+            // Parking defers a new read. A read already issued can still settle in this scope.
+            stopWaiting = presentation.subscribe(() => {
+                if (!presentation.get()) return;
+                stopWaiting?.();
+                stopWaiting = undefined;
+                read();
+            });
+        }
         return () => {
+            stopWaiting?.();
             retirement.dispose();
             controller.abort();
         };
-    }, [enabled, serverId, lifetime]);
+    }, [enabled, serverId, lifetime, presentation]);
     return enabled && state?.serverId === serverId && state.lifetime === lifetime ? state : IDLE_SUMMARY;
 }
 
@@ -118,7 +136,8 @@ function YourHistoryGroup(props: Readonly<{ title: string; totalSessions: number
 /** The history card over the plan read (the Storage section mounts it where the `plans` bit is on). */
 export function PlanHistoryBody() {
     const { theme } = useUnistyles();
-    const data = useAccountPlan(selectData);
+    const presented = useLayoutPresentationActive();
+    const data = useAccountPlan(selectData, { enabled: presented });
     const settledWithoutPlan = useAccountPlanValue(selectSettledWithoutPlan);
     const { serverId, serverUrl } = useActiveServerSnapshot();
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
@@ -135,7 +154,7 @@ export function PlanHistoryBody() {
     return (
         <YourHistoryGroup title={showHistory ? serverTitle : t('planSurface.yourHistoryTitle')} totalSessions={summary?.sessions ?? null}>
             {showHistory ? (
-            <LeavingSessionsProvider enabled={showRetention}>
+            <LeavingSessionsProvider enabled={showRetention && presented}>
             <View style={[styles.historyTop, compact ? styles.historyTopCompact : null]} testID="plan-history-stats">
                 {summary ? (
                     <View style={styles.stat}>
