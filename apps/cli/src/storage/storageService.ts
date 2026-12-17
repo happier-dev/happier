@@ -530,6 +530,7 @@ export function createStorageService(deps: StorageServiceDeps) {
     });
     const operations = createStorageOperations({ readPolicy: requirePolicy, deps: { ...deps, readCompletedStorageScan,
         readIndexedStorageItem: deps.readIndexedStorageItem ?? (async ref => (await scans()).index.readNode(ref.itemId) ?? null) }, catalog, revision: () => revision, invalidate,
+        pileChanged: () => { if (!disposed) { revision += 1; notify(); } },
         setTrashRoots: paths => { currentTrashRoots = paths; },
         readSizedItems: async signal => { await readMeasured(signal); return items; },
         readIncomplete: () => cached?.incomplete ?? [],

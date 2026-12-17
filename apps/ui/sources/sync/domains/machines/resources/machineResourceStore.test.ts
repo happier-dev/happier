@@ -124,6 +124,7 @@ describe('machine resources subscription owner', () => {
     const held: { deliver?: (point: MachineVitalsSampleV1) => void } = {};
     const open = vi.fn(async (request: Parameters<NonNullable<import('./machineResourceStore').MachineResourceClients['streamClient']>>[0]) => {
       request.onDispatched();
+      request.onUpdate({ v: 1, kind: 'snapshot', snapshot: snapshot(Date.now()) });
       held.deliver = point => request.onUpdate({ v: 1, kind: 'sample', sample: point });
       await new Promise<void>(resolve => request.signal?.addEventListener('abort', () => resolve(), { once: true }));
       return { kind: 'closed' as const, reasonCode: 'viewer_closed' };
@@ -139,6 +140,8 @@ describe('machine resources subscription owner', () => {
       }
       expect(store.getState(input).snapshot?.sample?.sampledAt).toBe(until);
       expect(open).toHaveBeenCalledTimes(1);
+      // S5-04: frame one owns initial hydration, without a serial snapshot RPC.
+      expect(h.snapshotClient).not.toHaveBeenCalled();
       expect(h.watchClient).not.toHaveBeenCalled();
       release();
       await Promise.resolve();
@@ -162,6 +165,8 @@ describe('machine resources subscription owner', () => {
     try {
       await settle();
       if (legacy) {
+        expect(h.snapshotClient).toHaveBeenCalledTimes(1);
+        expect(store.getState(input).snapshot?.sample?.sampledAt).toBe(60_000);
         expect(h.watchClient).toHaveBeenCalledTimes(1);
         h.watches[0]?.answer.resolve({ ok: true, value: { changed: true, samples: [sample(62_000)] } });
         await settle();
@@ -169,6 +174,7 @@ describe('machine resources subscription owner', () => {
         expect(open).toHaveBeenCalledTimes(1);
       } else {
         expect(h.watchClient).not.toHaveBeenCalled();
+        expect(h.snapshotClient).not.toHaveBeenCalled();
         expect(store.getState(input).errorCode).toBe(reasonCode);
       }
     } finally { release(); store.reset(); }

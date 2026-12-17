@@ -5,6 +5,15 @@ function withoutServices(record: MachineVitalsMinuteRecordV1): MachineVitalsMinu
   return machine;
 }
 
+/** The projection owns range and bucket alignment for both its producer and reader. */
+export function machineVitalsHistoryWindow(range: MachineVitalsHistoryV1['range'], now: number): Readonly<{ bucketMs: number; start: number; end: number }> {
+  const minuteMs = 60_000;
+  const bucketMs = range === '7d' ? 30 * minuteMs : range === '24h' ? 5 * minuteMs : minuteMs;
+  const rangeMs = range === '7d' ? 7 * 86_400_000 : range === '24h' ? 86_400_000 : 60 * minuteMs;
+  const end = range === '1h' ? Math.floor(now / bucketMs) * bucketMs : Math.ceil(now / bucketMs) * bucketMs;
+  return { bucketMs, start: end - rangeMs, end };
+}
+
 export function downsampleMachineVitalsHistory(input: Readonly<{
   records: readonly MachineVitalsMinuteRecordV1[];
   range: MachineVitalsHistoryV1['range'];
@@ -13,10 +22,8 @@ export function downsampleMachineVitalsHistory(input: Readonly<{
   livePoints?: readonly MachineVitalsHistoryPointV1[];
 }>): MachineVitalsHistoryV1 {
   const minuteMs = 60_000;
-  const bucketMs = input.range === '7d' ? 30 * minuteMs : input.range === '24h' ? 5 * minuteMs : minuteMs;
-  const rangeMs = input.range === '7d' ? 7 * 86_400_000 : input.range === '24h' ? 86_400_000 : 60 * minuteMs;
-  const end = input.range === '1h' ? Math.floor(input.now / bucketMs) * bucketMs : Math.ceil(input.now / bucketMs) * bucketMs;
-  const start = end - rangeMs;
+  const { bucketMs, start, end } = machineVitalsHistoryWindow(input.range, input.now);
+  const rangeMs = end - start;
   const buckets: MachineVitalsMinuteRecordV1[][] = Array.from({ length: rangeMs / bucketMs }, () => []);
   for (const record of input.records) {
     if (record.t <= start || record.t > input.now) continue;

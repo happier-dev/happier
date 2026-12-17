@@ -227,11 +227,17 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         defaultSnapshotClient: clients.snapshotClient, defaultWatchClient: clients.watchClient,
         retainState: true, watchAfterRefresh: true,
         subscribeRecovery: subscribeMachineRpcRecovery,
-        shouldWatch: state => !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
+        shouldWatch: state => clients.streamClient !== undefined && state.status === 'loading'
+            || !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
             || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE)) && state.snapshot?.state === 'reporting',
-        refresh: async ({ input, state, snapshotClient, signal }): Promise<MachineResourceState> => {
+        refresh: async ({ input, state, snapshotClient, signal, subscriberCount }): Promise<MachineResourceState> => {
             if (unsupported.has(machineKey(input))) return retainState(state, { ...state, status: 'not_reported' });
             if (!daemonVersions.has(machineKey(input)) && input.daemonStateVersion !== undefined) daemonVersions.set(machineKey(input), input.daemonStateVersion);
+            // A live stream starts with the full snapshot. Passive reads still use the snapshot RPC.
+            if (subscriberCount > 0 && clients.streamClient && !views.get(machineKey(input))?.legacyWatch) {
+                return state.status === 'error' || state.status === 'slow' || state.snapshot?.state === 'unavailable'
+                    ? retainState(state, { ...state, status: 'loading' }) : state;
+            }
             const result = await snapshotClient({ ...input, signal });
             if (signal?.aborted) return state;
             const held = getHeldState(input);
@@ -280,11 +286,16 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                         },
                     }).catch(error => ({ kind: 'closed' as const, reasonCode: projectMachineDaemonRpcFailure(error).errorCode ?? 'live_stream_relay_start_failed' }));
                     if (signal?.aborted) return { status: 'unavailable' };
-                    if (stream.kind === 'unsupported') activeViews.legacyWatch = true;
+                    if (stream.kind === 'unsupported') {
+                        activeViews.legacyWatch = true;
+                        await store.read(input, { nowMs });
+                        if (signal?.aborted || unsupported.has(machineKey(input))
+                            || getHeldState(input).snapshot?.state !== 'reporting') return { status: 'unavailable' };
+                    }
                     else result = projectMachineDaemonRpcFailure({ errorCode: stream.reasonCode });
                 }
                 result ??= await watchClient({ ...input,
-                    ...(state.snapshot?.sample ? { sinceSampledAt: state.snapshot.sample.sampledAt } : {}), signal, onDispatched: markDispatched })
+                    ...(getHeldState(input).snapshot?.sample ? { sinceSampledAt: getHeldState(input).snapshot!.sample!.sampledAt } : {}), signal, onDispatched: markDispatched })
                     .catch(projectMachineDaemonRpcFailure);
                 if (signal?.aborted) return { status: 'unavailable' };
                 if (!result.ok) {

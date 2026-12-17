@@ -95,6 +95,31 @@ describe('createMachineVitalsSampler', () => {
         return createMachineVitalsSampler({ readers: reader, historyStore, monotonicMs: () => Date.now() - initialTime, ...options });
     }
 
+    it.each(['1h', '24h', '7d'] as const)('S5-05 reads only the %s projection and today, retaining minute slots at midnight', async range => {
+        const minute = 60_000;
+        const hour = 60 * minute;
+        const now = initialTime + 90_000; // half a minute after midnight's first bucket
+        vi.setSystemTime(now);
+        const history = await createMinuteHistoryStore({ directory: join(directory, 'bounded-history'), nowMs: () => now });
+        const record = (t: number, rx: number) => MachineVitalsMinuteRecordV1Schema.parse({
+            t, cpu: 20, cpuMax: 20, mem: 100, memMax: 100, lvl: 'calm', swp: null, rx, tx: 0 });
+        await history.append(record(initialTime - hour + 2 * minute, 7));
+        await history.append(record(initialTime + minute, 11));
+        // Observe the persistence boundary's actual read, keeping the real minute store.
+        const minutes = vi.spyOn(history, 'minutes');
+        const sampler = createMachineVitalsSampler({
+            readers: { read: async () => ({ state: 'unavailable', reason: 'helper_missing' }) },
+            historyStore: history, nowMs: () => now,
+        });
+        const result = sampler.history(range);
+        const window = range === '7d' ? 7 * 24 * hour : range === '24h' ? 24 * hour : hour;
+        const end = initialTime + (range === '1h' ? minute : range === '24h' ? 5 * minute : 30 * minute);
+        expect(minutes).toHaveBeenCalledExactlyOnceWith(Math.min(end - window, initialTime));
+        expect(result.today.rxBytes).toBe(11);
+        if (range === '1h') expect(result.points.some(point => point?.rx === 7)).toBe(true);
+        await sampler.stop();
+    });
+
     it.each([
         { view: 'summary' as const, intervalMs: 5_000, samples: 12 },
         { view: 'summary' as const, intervalMs: 60_000, samples: 1 },

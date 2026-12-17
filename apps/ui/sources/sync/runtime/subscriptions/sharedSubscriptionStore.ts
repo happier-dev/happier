@@ -24,6 +24,8 @@ export type SharedSubscriptionRefreshParams<TInput, TState, TSnapshotClient> = R
     input: TInput;
     state: TState;
     snapshotClient: TSnapshotClient;
+    /** Live demand is owned by this store, distinct from a one-shot read. */
+    subscriberCount: number;
     nowMs: () => number;
     signal?: AbortSignal;
 }>;
@@ -281,6 +283,7 @@ export function createSharedSubscriptionStore<
                 input: entry.input,
                 state,
                 snapshotClient: entry.snapshotClient,
+                subscriberCount: entry.refCount,
                 nowMs: entry.nowMs,
                 signal: abortController?.signal,
             });

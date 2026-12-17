@@ -68,10 +68,10 @@ export function createStorageOperations(input: Readonly<{
     /** The service's policy owner; throws `policy_unavailable` rather than defaulting. */
     readPolicy(): MachineStoragePolicyV1;
     setTrashRoots(paths: readonly string[]): void;
-    revision(): number; invalidate(): void;
+    revision(): number; invalidate(): void; pileChanged(): void;
 }>) {
     const { deps, catalog } = input;
-    const pile = createPileStore({ activeServerDir: deps.catalog.activeServerDir, now: deps.nowMs, onChanged: input.invalidate });
+    const pile = createPileStore({ activeServerDir: deps.catalog.activeServerDir, now: deps.nowMs, onChanged: input.pileChanged });
     // Last published detail facts, qualified by the caller's actual projection scope.
     const detailPublications = new Map<string, { facts: unknown; revision: number }>();
     let detailContentRevision = 0;
@@ -322,8 +322,8 @@ export function createStorageOperations(input: Readonly<{
             summary: { count: visible.length, freesBytes: review?.totalFreesBytes ?? 0,
                 // Missing refs have no current Session scope proof; their paths stay custodian-only.
                 droppedSinceLastView: actor.sessionIds === undefined ? state.droppedSinceLastView : [] } };
-        return { result, review, volumeFrees,
-            contentRevision: detailRevision(actor, 'pile', { items: result.items, summary: result.summary }) };
+        const contentRevision = detailRevision(actor, 'pile', { items: result.items, summary: result.summary });
+        return { result: { ...result, revision: contentRevision }, review, volumeFrees, contentRevision };
     }
     async function pileResult(actor: StorageOperationActor, snapshot?: Awaited<ReturnType<typeof protectionSnapshot>>) {
         return (await pileProjection(actor, snapshot)).result;
@@ -465,14 +465,16 @@ export function createStorageOperations(input: Readonly<{
             const snapshot = request.add?.length
                 ? await protectionSnapshot(actor.sessionIds === undefined ? request.add.map(ref => ref.path) : []) : undefined;
             const additions: StorageCleanupItem[] = [];
+            const fingerprints = new Map<string, string | undefined>();
             for (const ref of request.add ?? []) {
                 const resolved = await resolveRef(ref, actor, snapshot);
                 if (!resolved || !(await classifyItem(resolved.item, resolved.item.path, snapshot?.facts)).collectable) {
                     throw Object.assign(new Error('Storage item cannot be collected'), { code: 'storage_item_not_collectable' });
                 }
                 additions.push(resolved.item);
+                fingerprints.set(ref.itemId, resolved.fingerprint);
             }
-            await pile.set(actor.accountId, request, { accountId: actor.accountId, kind: actor.kind }, async ref => (await resolveRef(ref, actor, snapshot))?.fingerprint,
+            await pile.set(actor.accountId, request, { accountId: actor.accountId, kind: actor.kind }, async ref => fingerprints.get(ref.itemId),
                 async () => {
                     await assertEffectActor(actor);
                     if (additions.some(item => !permitted(item, actor))) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
@@ -572,9 +574,11 @@ export function createStorageOperations(input: Readonly<{
                 for (const path of measured.perPath) changedAt.set(path.path, path.lastChangedAtMs);
                 return measured;
             } });
-            await pile.decline(actor.accountId, reviewed.items.filter(item => request.items.some(chosen => chosen.ref.itemId === item.ref.itemId
+            const declined = reviewed.items.filter(item => request.items.some(chosen => chosen.ref.itemId === item.ref.itemId
                 && chosen.expect === item.expect)).map(item => ({ ref: item.ref, size: item.size,
-                lastChangedAt: changedAt.get(item.ref.path) })), () => assertEffectActor(actor));
+                lastChangedAt: changedAt.get(item.ref.path) }));
+            await pile.decline(actor.accountId, declined, () => assertEffectActor(actor));
+            if (declined.length > 0) input.invalidate();
             await assertActor(actor);
             return { revision: input.revision(), declinedCount: (await suggestions({ ...actor, kind: 'agent' })).declinedCount };
         },

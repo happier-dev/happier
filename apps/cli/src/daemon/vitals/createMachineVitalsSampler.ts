@@ -6,7 +6,7 @@ import type { MachineServiceUsageV1, MachineVitalsHistoryPointV1 } from '@happie
 
 import { logger } from '@/ui/logger';
 
-import { downsampleMachineVitalsHistory } from './history/downsample';
+import { downsampleMachineVitalsHistory, machineVitalsHistoryWindow } from './history/downsample';
 import type { MinuteHistoryStore } from './history/minuteHistoryStore';
 import { createCounterRateReader } from './readers/counterRates';
 import type { MachineVitalsMinuteCountersV1, MachineVitalsReader, MachineVitalsReaderResult } from './readers/types';
@@ -371,7 +371,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         },
         history: (range: MachineVitalsHistoryV1['range'], serviceId?: string) => {
             const now = nowMs();
-            const livePoints: MachineVitalsHistoryPointV1[] = ring.map(({ sample: point }) => ({
+            const livePoints: MachineVitalsHistoryPointV1[] = range === '1h' ? ring.map(({ sample: point }) => ({
                 t: point.sampledAt, cpu: point.cpu.reported ? point.cpu.busyPct : null,
                 cpuMax: point.cpu.reported ? point.cpu.busyPct : null,
                 mem: point.memory.reported ? point.memory.usedBytes : null,
@@ -382,8 +382,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 tx: point.network.reported && point.network.txBps !== null ? point.network.txBps * point.intervalMs / 1000 : null,
                 ...(point.network.reported && point.network.rxBps !== null ? { rxObservedMs: point.intervalMs } : {}),
                 ...(point.network.reported && point.network.txBps !== null ? { txObservedMs: point.intervalMs } : {}),
-            }));
-            return downsampleMachineVitalsHistory({ records: input.historyStore.minutes(now - 7 * 24 * HOUR_MS), range, now, livePoints, serviceId });
+            })) : [];
+            const { start } = machineVitalsHistoryWindow(range, now);
+            // Today totals can need records preceding the selected range.
+            const todayStart = Math.floor(now / (24 * HOUR_MS)) * 24 * HOUR_MS;
+            return downsampleMachineVitalsHistory({ records: input.historyStore.minutes(Math.min(start, todayStart)), range, now, livePoints, serviceId });
         },
     };
 }

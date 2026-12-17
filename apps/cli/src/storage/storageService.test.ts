@@ -472,6 +472,11 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(item.verdict).toBe('safe');
             expect((await service.suggestionsList({ machineId: 'machine' }, { actor })).items.some(item => item.path === source)).toBe(true);
             const pile = await service.pileSet({ machineId: 'machine', add: [{ itemId: item.itemId, path: source }] }, { actor });
+            const beforeCategory = measurements();
+            expect((await service.categoryList('temporary')).items.some(row => row.itemId === item.itemId)).toBe(true);
+            // S5-01: membership changes publish, but do not dirty measured catalog sizes.
+            expect(measurements() - beforeCategory).toBe(0);
+            expect((await service.summary({ actor })).pileRevision).toBe(pile.revision);
             return service.itemsCheck(pile.items, { actor });
         };
         try {
