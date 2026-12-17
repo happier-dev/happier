@@ -131,11 +131,11 @@ describe('W101-2 Team Artifact candidate index plans and authorization parity (S
         const otherTeamItem = { ...base, id: `w101-other-team-${randomUUID().slice(0, 6)}`, kind: promptKind, updatedAt: new Date(t0 + 9_000) };
 
         // Seed 1,200 multi-tenant noise artifacts & grants across 15 unrelated teams to exercise index selection.
-        const noiseTeams = [];
+        const noiseTeams: Array<typeof team> = [];
         for (let i = 0; i < 15; i += 1) {
             noiseTeams.push(await db.team.create({ data: { name: `Noise Team ${i}` } }));
         }
-        const noiseGroups = [];
+        const noiseGroups: Array<typeof group> = [];
         for (let i = 0; i < noiseTeams.length; i += 1) {
             noiseGroups.push(await db.teamGroup.create({
                 data: { teamId: noiseTeams[i]!.id, name: storedPlainPrivateLabel(`Noise Group ${i}`) },
