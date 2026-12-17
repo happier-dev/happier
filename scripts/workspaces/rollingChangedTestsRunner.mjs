@@ -153,6 +153,9 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   await mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
   process.chdir(worktree);
   const home = installTestHomeEnvironment();
+  // This checkout consumes the prepared lane installation mounted above.
+  // Set this after Home isolation, which clears inherited Stack settings.
+  process.env.HAPPIER_STACK_SKIP_REFRESH_DEPS = '1';
   try {
     return { tree, rows: await runFiles(worktree, dirs, files, tree) };
   } finally {

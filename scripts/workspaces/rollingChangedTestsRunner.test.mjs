@@ -7,10 +7,10 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-function runFixture(checkout, worktree, files, installDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? checkout) {
+function runFixture(checkout, worktree, files, installDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? checkout, overrides = {}) {
   const runner = new URL('./rollingChangedTestsRunner.mjs', import.meta.url);
   const request = { worktree, installDir, tree: 'fixture', files };
-  const env = { ...process.env };
+  const env = { ...process.env, ...overrides };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { runChangedTests } from ${JSON.stringify(runner.href)};
@@ -48,6 +48,41 @@ test('uses the requested export', () => assert.equal(value, '${expected}'));`);
   }
   const { report, output } = runFixture(checkout, worktree, files, worktree);
   assert.deepEqual(report.rows, files.map(file => ({ file, status: 'pass' })), output);
+});
+
+test('changed Node tests can load validation preparation from a borrowed checkout', async t => {
+  const checkout = fileURLToPath(new URL('../..', import.meta.url));
+  const fixture = await mkdtemp(join(tmpdir(), 'happier-changed-borrowed-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const installDir = join(fixture, 'lender');
+  const worktree = join(fixture, 'capture');
+  const tooling = 'apps/stack/scripts/utils';
+  const file = 'apps/stack/preparation.test.mjs';
+  const packageDir = join(installDir, 'node_modules/@fixture/borrowed');
+  await mkdir(packageDir, { recursive: true });
+  await writeFile(join(packageDir, 'index.js'), 'module.exports = "lender";');
+  await mkdir(join(worktree, tooling, 'dev_targets'), { recursive: true });
+  await writeFile(join(worktree, 'package.json'), '{"name":"capture","packageManager":"pnpm@10.29.2"}');
+  await writeFile(join(worktree, 'apps/stack/package.json'), '{"name":"@fixture/stack","type":"module"}');
+  await cp(join(checkout, tooling, 'dev_targets/remote_validation_preparation.mjs'),
+    join(worktree, tooling, 'dev_targets/remote_validation_preparation.mjs'));
+  for (const [source, target] of [
+    [join(tooling, 'proc'), join(tooling, 'proc')],
+    [join(tooling, 'dev_targets/remote_validation_workspace.mjs'), join(tooling, 'dev_targets/remote_validation_workspace.mjs')],
+  ]) {
+    await symlink(join(checkout, source), join(worktree, target), target.endsWith('.mjs') ? 'file' : 'junction');
+  }
+  await writeFile(join(worktree, file), `// @happier-test-preparation source
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import borrowed from '@fixture/borrowed';
+import { prepareRemoteValidationWorkspace } from './scripts/utils/dev_targets/remote_validation_preparation.mjs';
+test('uses borrowed dependencies through the preparation entry point', async () => {
+  assert.equal(borrowed, 'lender');
+  assert.equal((await prepareRemoteValidationWorkspace({ validationKind: 'source-test' })).ok, true);
+});`);
+  const { report, output } = runFixture(checkout, worktree, [file], installDir, { HAPPIER_DEV_TARGET_EXECUTION: '1' });
+  assert.deepEqual(report.rows, [{ file, status: 'pass' }], output);
 });
 
 test('the exact-tree runner uses the owning projects and separates assertion and collection failures', async t => {
