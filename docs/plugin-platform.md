@@ -858,10 +858,16 @@ native health `subject`. The owning Check page combines that source identity,
 the retained `checkId` and its captured Account Home to address attached
 Automations. Older checkpoints remain readable without `source`; the next
 ordinary observation supplies it without an extra probe or inventory read.
-Plugin saved-check controls and core controls share `runSavedHealthCheck`: it
-resolves the saved kind through the public catalog and invokes that kind's public
-Action with the exact saved selector. Core dispatch uses `action.invoke` through
+Plugin saved-check controls and core controls share `runSavedHealthCheck`.
+**Check now** asks the active Machine Services observer to run the selected saved
+check with the admitted requester. The observer uses the Kind's read-only Action
+for the measurement, retains it in the same checkpoint as scheduled observations,
+and applies the existing alert and scheduling policy. Both observations are
+available after reopening the check. Core dispatch uses `action.invoke` through
 the ordinary UI Action front door, including approval and Machine targeting.
+The request uses the existing saved selector and result schemas. Matching 0.3
+development clients and daemon supply this Action; existing checkpoints retain
+their format.
 
 The SDK's authored `definePlugin` adapter projects these descriptors without a
 registration API, scheduler or additional registry. CLI normalization and daemon

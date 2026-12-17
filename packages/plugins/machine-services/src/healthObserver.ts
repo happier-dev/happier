@@ -7,7 +7,7 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1 } from '@happier-dev/plugin-sdk/background-services';
 
-import { savedBuiltinHealthCheckActionId } from './actionIds.js';
+import { HEALTH_CHECK_NOW_ACTION_ID, savedBuiltinHealthCheckActionId } from './actionIds.js';
 import { HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT, MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
 import { healthResultCheckpointKey, healthResultProjectionSchema, healthResultProjectionIdentity, retainHealthResult } from './healthResultProjection.js';
 import { fitHealthResultCheckpoint } from './healthResultCheckpoint.js';
@@ -19,12 +19,23 @@ import { healthTransitionCursorSchema as cursorSchema, healthTransitionCursorSto
 export const healthTransition = HealthCheckTransitionV1ProtocolSchema;
 type Cursor = ReturnType<typeof cursorSchema.parse>;
 type Candidate = Readonly<{ key: string; expectedVersion: number | 'absent'; value: Cursor }>;
+type Selector = ReturnType<typeof SavedHealthCheckSelectorV1ProtocolSchema.parse>;
+type CheckNowRequest = Readonly<{
+    checkId: string;
+    read(): ReturnType<PluginInvocationContext['services']['healthChecks']['read']>;
+    resolve(result: HealthCheckResultV1): void;
+    reject(error: unknown): void;
+}>;
+
+function checkUnavailable(): PluginError {
+    return new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
+}
 
 /** The shared SDK runner owns lifecycle/adoption/wakes/admission. This finite
  * adapter owns only due times, incomplete live streaks and transition custody. */
 function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
     host?: BackgroundServiceContext['services']['events']['host'],
-    pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate> {
+    pluginEvents?: BackgroundServiceContext['services']['events']['plugin']) {
     const live = new Map<string, { basis: string; source: HealthCheckSourceConfigV1;
         checksById: Map<string, HealthCheckSourceConfigV1['checks'][number]>;
         due: Map<string, number | null>; failures: Map<string, number>; pendingChecks: Set<string>; monitorResults: Map<string, string>;
@@ -38,7 +49,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const parsed = HealthCheckSourceConfigV1ProtocolSchema.safeParse(definition.sourceConfig);
             return parsed.success ? parsed.data : null;
         },
-        async observe({ context, definition, definitions, source }) {
+        async observe({ context, definition, definitions, source }, request?: CheckNowRequest) {
             const storage = requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv;
             const key = healthResultCheckpointKey(definition.sourceInstanceId);
             const basis = createCanonicalJsonSigningInput({ sourceInstanceId: definition.sourceInstanceId,
@@ -56,14 +67,28 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const { due, failures, pendingChecks } = state;
             const savedSource = { sourceInstanceId: definition.sourceInstanceId, subject: source.subject };
             const time = now();
+            // A manual read uses its admitted requester. If it refuses, the
+            // scheduled pass still uses the background service's own context.
+            let manual: Awaited<ReturnType<CheckNowRequest['read']>>[number] | undefined;
+            if (request) {
+                try {
+                    if (state.checksById.has(request.checkId)) {
+                        manual = (await request.read()).find(result => result.checkId === request.checkId);
+                    }
+                    if (!manual) request.reject(checkUnavailable());
+                } catch (error) {
+                    request.reject(error);
+                }
+            }
             const selected = source.checks.filter(check => {
+                if (manual) return check.checkId === manual.checkId;
                 const deadline = due.get(check.checkId);
                 return pendingChecks.has(check.checkId) || deadline === undefined || deadline !== null && deadline <= time;
             });
             // Consume only hints admitted to this read. A receipt arriving
             // during it remains pending for the next finite observation.
             for (const check of selected) pendingChecks.delete(check.checkId);
-            const results = selected.length ? await context.services.healthChecks.read({
+            const results = manual ? [manual] : selected.length ? await context.services.healthChecks.read({
                 sourceInstanceId: definition.sourceInstanceId, checkIds: selected.map(check => check.checkId),
             }, { signal: context.signal }) : [];
             const commit = async (useCached: boolean) => {
@@ -195,6 +220,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                     throw error;
                 }
             }
+            if (manual) request?.resolve(manual.result);
             const { cursor, version, pending, replaying, baselineChanged } = settled;
             const recoveredRefsMap = new Map<string, (typeof definitions)[number]['eventRef']>();
             const failedRefsMap = new Map<string, (typeof definitions)[number]['eventRef']>();
@@ -222,7 +248,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             let minDeadline: number | null = null;
             if (!pendingChecks.size) {
                 for (const check of source.checks) {
-                    const value = due.has(check.checkId) ? due.get(check.checkId) : time + check.periodMs;
+                    const value = due.has(check.checkId) ? due.get(check.checkId) : time;
                     if (typeof value === 'number' && (minDeadline === null || value < minDeadline)) minDeadline = value;
                 }
             }
@@ -333,19 +359,57 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const parsed = HealthCheckSourceConfigV1ProtocolSchema.safeParse(definition?.sourceConfig);
             return parsed.success ? time + Math.min(...parsed.data.checks.map(check => check.periodMs)) : null;
         },
-    };
+    } satisfies PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate>;
 }
 
 type HealthSource = HealthCheckSourceConfigV1 | SavedHealthTransitionSource;
 type HealthCheckpoint = { kind: 'probe'; value: Candidate } | { kind: 'saved'; value: SavedHealthTransitionCheckpoint };
 
 /** Saved probes and saved-transition selection share the incumbent observer lifecycle. */
+type RequestCheck = (selector: Selector, context: PluginInvocationContext, observerSignal: AbortSignal) => Promise<HealthCheckResultV1>;
+const activeObservers = new Map<string, Readonly<{ checkNow: RequestCheck; signal: AbortSignal }>>();
+
 export function createHealthCheckSourceAdapter(now: () => number = Date.now,
     host?: BackgroundServiceContext['services']['events']['host'],
-    pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthSource, HealthCheckpoint> {
+    pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthSource, HealthCheckpoint>
+        & Readonly<{ checkNow: RequestCheck }> {
     const probe = createNativeHealthCheckSourceAdapter(now, host, pluginEvents);
     const saved = createSavedHealthTransitionReader(host);
+    const queued = new Map<string, Set<CheckNowRequest>>();
+    let wakeSource: ((sourceInstanceId: string) => Promise<void>) | undefined;
+    const wakeFirst = (sourceInstanceId: string) => {
+        const waiting = queued.get(sourceInstanceId)?.values().next().value;
+        if (!waiting) return;
+        if (!wakeSource) {
+            waiting.reject(checkUnavailable());
+            return;
+        }
+        void wakeSource(sourceInstanceId).then(() => {
+            if (queued.get(sourceInstanceId)?.has(waiting)) waiting.reject(checkUnavailable());
+        }, waiting.reject);
+    };
     return {
+        async checkNow({ sourceInstanceId, checkId }, context, observerSignal) {
+            const signal = AbortSignal.any([context.signal, observerSignal]);
+            signal.throwIfAborted();
+            const { promise, resolve, reject } = Promise.withResolvers<HealthCheckResultV1>();
+            const request: CheckNowRequest = { checkId, resolve, reject,
+                read: () => context.services.healthChecks.read({ sourceInstanceId, checkIds: [checkId] }, { signal }) };
+            const checks = queued.get(sourceInstanceId) ?? new Set<CheckNowRequest>();
+            queued.set(sourceInstanceId, checks);
+            checks.add(request);
+            const abort = () => reject(signal.reason);
+            signal.addEventListener('abort', abort, { once: true });
+            if (checks.size === 1) wakeFirst(sourceInstanceId);
+            try {
+                return await promise;
+            } finally {
+                signal.removeEventListener('abort', abort);
+                const waiting = checks.delete(request);
+                if (checks.size === 0) queued.delete(sourceInstanceId);
+                else if (waiting) wakeFirst(sourceInstanceId);
+            }
+        },
         observeWhileAdmissionPending: true,
         decode(definition) {
             if (definition.eventRef.pluginId !== MACHINE_SERVICES_PLUGIN_ID) return null;
@@ -357,8 +421,19 @@ export function createHealthCheckSourceAdapter(now: () => number = Date.now,
         },
         async observe(input) {
             if ('checks' in input.source) {
-                const { checkpoint, ...result } = await probe.observe({ ...input, source: input.source });
-                return { ...result, ...(checkpoint ? { checkpoint: { kind: 'probe' as const, value: checkpoint } } : {}) };
+                const id = input.definition.sourceInstanceId;
+                const waiting = queued.get(id);
+                const request = waiting?.values().next().value;
+                if (request) waiting?.delete(request);
+                try {
+                    const { checkpoint, ...result } = await probe.observe({ ...input, source: input.source }, request);
+                    return { ...result, ...(checkpoint ? { checkpoint: { kind: 'probe' as const, value: checkpoint } } : {}) };
+                } catch (error) {
+                    request?.reject(error);
+                    throw error;
+                } finally {
+                    if (request) wakeFirst(id);
+                }
             }
             const { checkpoint, ...result } = await saved.observe(input.context, input.definition, input.source);
             return { ...result, ...(checkpoint ? { checkpoint: { kind: 'saved' as const, value: checkpoint } } : {}) };
@@ -373,17 +448,41 @@ export function createHealthCheckSourceAdapter(now: () => number = Date.now,
         },
         retryAt(input) { return probe.retryAt(input); },
         subscribeWake(wake) {
-            const native = probe.subscribeWake!(wake);
+            wakeSource = wake;
+            const native = probe.subscribeWake(wake);
             const transitions = saved.subscribeWake(wake);
-            return { dispose() { native.dispose(); transitions.dispose(); } };
+            return { dispose() { wakeSource = undefined; native.dispose(); transitions.dispose(); } };
         },
     };
 }
 
 export async function runHealthCheckObserver(context: BackgroundServiceContext): Promise<void> {
-    await runCheckpointedPluginEventObserverV1({ context, source: createHealthCheckSourceAdapter(Date.now,
-        context.services.events.host, context.services.events.plugin) });
+    const source = createHealthCheckSourceAdapter(Date.now, context.services.events.host, context.services.events.plugin);
+    const machineId = context.materialization?.machineId;
+    const lifetime = new AbortController();
+    if (machineId) activeObservers.set(machineId, { checkNow: source.checkNow,
+        signal: AbortSignal.any([context.signal, lifetime.signal]) });
+    try {
+        await runCheckpointedPluginEventObserverV1({ context, source });
+    } finally {
+        lifetime.abort(checkUnavailable());
+        if (machineId && activeObservers.get(machineId)?.checkNow === source.checkNow) activeObservers.delete(machineId);
+    }
 }
+
+export const checkNowHealthActions = {
+    [HEALTH_CHECK_NOW_ACTION_ID]: {
+        title: 'Run saved health check now',
+        scopes: ['machine', 'global'] as const, surfaces: ['ui', 'plugin'] as const,
+        dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
+        inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
+        async run(value: unknown, context: PluginInvocationContext): Promise<HealthCheckResultV1> {
+            const observer = context.chosenMachine && activeObservers.get(context.chosenMachine.machineId);
+            if (!observer || !context.requesterAccount) throw checkUnavailable();
+            return observer.checkNow(SavedHealthCheckSelectorV1ProtocolSchema.parse(value), context, observer.signal);
+        },
+    },
+};
 
 export const savedHealthActions = Object.fromEntries(HEALTH_CHECK_KINDS_V1.map(kind => [savedBuiltinHealthCheckActionId(kind), {
     title: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}`,
@@ -395,7 +494,7 @@ export const savedHealthActions = Object.fromEntries(HEALTH_CHECK_KINDS_V1.map(k
         const results = await context.services.healthChecks.read({ sourceInstanceId: selector.sourceInstanceId,
             checkIds: [selector.checkId] }, { signal: context.signal });
         const selected = results.find(check => check.checkId === selector.checkId);
-        if (!selected) throw new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
+        if (!selected) throw checkUnavailable();
         return selected.result;
     },
 }]));

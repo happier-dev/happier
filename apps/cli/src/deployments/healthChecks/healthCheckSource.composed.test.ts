@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
-import { healthResultProjectionSchema, healthResultProjectionAt, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
-import { createHealthCheckSourceAdapter } from '../../../../../packages/plugins/machine-services/src/healthObserver';
+import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
+import { createHealthCheckSourceAdapter, runHealthCheckObserver } from '../../../../../packages/plugins/machine-services/src/healthObserver';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -24,6 +24,17 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/pr
 import { PluginAccountStorageMutationRequestV1Schema } from '@happier-dev/protocol';
 import { createAccountPluginDataStorageHost } from '@/plugins/runtime/context/accountPluginDataStorage';
 import { PluginAccountStorageRowV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
+
+import { createHealthCheckSourceInstanceIdV1, type PluginServices } from '@happier-dev/plugin-sdk';
+import { databaseActionLocalIdV1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
+import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DATABASE_CAPTURE_PLUGIN } from '../../../../../packages/plugins/telemetry/src/index';
+import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
+import { captureMigrations } from '../../../../../packages/plugins/telemetry/src/store/capture';
+import { localCaptureBackground } from '../../../../../packages/plugins/telemetry/src/background';
+import { activate as activateAccount } from '../../../../../packages/plugins/machine-services/src/accountRuntime';
+import { HEALTH_RESULTS_ACTION_ID } from '../../../../../packages/plugins/machine-services/src/actionIds';
+import { runSavedHealthCheck } from '../../../../../packages/plugins/machine-services/src/savedHealthCheckRun';
 
 const materialization = { pluginId: 'happier.machine.services', machineId: 'observer', materializationId: 'installed' };
 const source: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'machineService', machineId: 'subject', serviceId: 'service' },
@@ -65,7 +76,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         },
         async transaction<T>(operation: (store: AccountKvService) => Promise<T>) { return operation(kv as AccountKvService); },
     };
-    const read = vi.fn(async () => [{ checkId: 'http', result: result(status, now) }]);
+    const read = vi.fn(async (_input: { sourceInstanceId: string; checkIds: readonly string[] }): Promise<readonly { checkId: string; result: HealthCheckResultV1 }[]> => [{ checkId: 'http', result: result(status, now) }]);
     const execute = vi.fn(async (id: string, input: unknown) => {
         if (id === 'automation.event.sources.list') return { kind: 'page', revision: String(revision),
             definitions: !active ? [] : enrolledDefinition ? [enrolledDefinition] : events.map((localId, index) => ({ ...definition, triggerId: `health-trigger-${index}`, triggerRevision,
@@ -137,6 +148,100 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
 }
 
 describe('saved health source registration and finite cycles', () => {
+    it('keeps the failed and recovered manual Key flow results after reopening', async () => {
+        const subject = { kind: 'environment', environmentId: 'batch-sqlite' } as const;
+        const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+        const kind = TELEMETRY_KEY_FLOW_HEALTH_KIND_V1;
+        const check = { checkId: 'key-flow', kind, binding: { kind: 'healthCheck' as const }, periodMs: 300_000,
+            consecutiveFailuresBeforeAlerting: 1, config: { environmentId: subject.environmentId, serviceName: 'batch',
+                windowMs: 1000, measure: { kind: 'route', routes: [{ method: 'GET', route: '/shipments' }], statistic: 'p95' }, threshold: { operator: 'above', value: 50 } } };
+        const configured: HealthCheckSourceConfigV1 = { ...source, subject, checks: [check] };
+        const f = fixture(configured, undefined, undefined, { ...definition, sourceInstanceId, sourceConfig: configured });
+        const sqlite = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(sqlite.db);
+        const lifetime = new AbortController();
+        const storage = { daemon: { database: async () => sqlite.db } } as unknown as PluginServices['storage'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+        const chosenMachine = { machineId: materialization.machineId, installationId: 'fixture-installation' };
+        const requesterAccount = { accountId: 'batch-owner' };
+        const agentMember = { accountId: 'environment-member' };
+        const localId = databaseActionLocalIdV1(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1);
+        const telemetryServices = {
+            healthChecks: { readSource: async () => configured, readCollectorTelemetry: async () => ({ kind: 'local' as const }) },
+            deploymentTelemetry: { readAssignments: async () => [{
+                environmentId: subject.environmentId, tokenHash: null,
+                capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+            }] },
+        } as unknown as Pick<PluginServices, 'healthChecks' | 'deploymentTelemetry'>;
+        const telemetry = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: telemetryServices });
+        const evaluate = async (selector: { sourceInstanceId: string; checkId: string }, account = requesterAccount) =>
+            HealthCheckResultV1Schema.parse(await telemetry.invokeAction(localId, selector, { chosenMachine, requesterAccount: account }));
+        const context = { ...f.context, chosenMachine, signal: lifetime.signal };
+        const services = { healthChecks: context.services.healthChecks, storage: context.services.storage };
+        const actions = await createPluginTestkit({ manifest: plugin.manifest,
+            module: { activate: plugin.activate, activateAccount }, services });
+        f.read.mockImplementation(async ({ sourceInstanceId, checkIds }: { sourceInstanceId: string; checkIds: readonly string[] }) =>
+            Promise.all(checkIds.map(async checkId => ({ checkId, result: await evaluate({ sourceInstanceId, checkId }) }))));
+        const observeAt = async (observedAt: number, durationMs: number) => {
+            vi.setSystemTime(observedAt);
+            await lease.runtime.store.write([{ id: String(observedAt), kind: 'span', source: 'otlp',
+                worktree: 'environment:batch-sqlite', at: observedAt - 100, serviceName: 'batch', spanKind: 2,
+                endpointMethod: 'GET', endpointRoute: '/shipments', durationMs }]);
+        };
+        let observer: Promise<void> | undefined;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const startedAt = Date.UTC(2026, 11, 16, 1, 0);
+            await observeAt(startedAt, 10);
+            const first = new Promise<void>(resolve => f.onSourceReport(resolve));
+            observer = runHealthCheckObserver(context);
+            await Promise.race([first, observer]);
+            const readHistory = async () => {
+                const reopened = await createPluginTestkit({ manifest: plugin.manifest,
+                    module: { activate: plugin.activate, activateAccount }, services });
+                try {
+                    const page = await reopened.invokeAction(HEALTH_RESULTS_ACTION_ID, { sourceInstanceIds: [sourceInstanceId] });
+                    return healthResultProjectionPageSchema.parse(page).items[0];
+                } finally { await reopened.dispose(); }
+            };
+            expect(await readHistory()).toMatchObject({ key: healthResultCheckpointKey(sourceInstanceId),
+                projection: { checks: [{ checkId: check.checkId, result: { status: 'up', observedAt: startedAt } }] } });
+            const checkNow = (allowed = true) => runSavedHealthCheck({ subject, check, signal: lifetime.signal },
+                (action, input, { signal }) => actions.invokeAction(action.localId, input, {
+                    chosenMachine, requesterAccount: allowed ? agentMember : { accountId: 'other-person' },
+                    surface: 'plugin', agentCaller: true, sessionId: 'agent-session', signal,
+                    // Each admitted invocation's host service carries its own Account access.
+                    services: { ...services, healthChecks: { ...services.healthChecks, async read({ sourceInstanceId, checkIds }) {
+                        if (!allowed) throw new PluginError({ code: 'deployment_access_denied' });
+                        return Promise.all(checkIds.map(async checkId => ({ checkId,
+                            result: await evaluate({ sourceInstanceId, checkId }, agentMember) })));
+                    } } },
+                }));
+            await observeAt(startedAt + 2000, 90);
+            await expect(checkNow(false)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+            expect((await readHistory())?.projection.checks[0]?.result.observedAt).toBe(startedAt);
+            const failed = await checkNow();
+            expect(failed).toMatchObject({ status: 'degraded', observedAt: startedAt + 2000 });
+            await observeAt(startedAt + 4000, 10);
+            const recovered = await checkNow();
+            expect(recovered).toMatchObject({ status: 'up', observedAt: startedAt + 4000 });
+            expect(await readHistory()).toMatchObject({ key: healthResultCheckpointKey(sourceInstanceId),
+                projection: { checks: [{ checkId: check.checkId, recentResults: expect.arrayContaining([
+                    expect.objectContaining({ status: failed.status, observedAt: failed.observedAt }),
+                    expect.objectContaining({ status: recovered.status, observedAt: recovered.observedAt }),
+                ]) }] } });
+        } finally {
+            lifetime.abort();
+            await observer;
+            await actions.dispose();
+            await telemetry.dispose();
+            await lease.release();
+            sqlite.close();
+            vi.useRealTimers();
+        }
+    });
+
     it.each(['current', 'pending', 'acknowledgement', 'unauthorized', 'invalid content'] as const)('settles %s Account KV failures through the native observer', async phase => {
         // The HTTP boundary retains the opaque Account row and implements only
         // server CAS. Both logical writes use the real Account KV owner.

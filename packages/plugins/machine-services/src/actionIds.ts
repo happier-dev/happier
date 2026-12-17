@@ -11,6 +11,9 @@ export function readSavedBuiltinHealthCheckAction(kind: PluginContributionRef): 
     return builtin ? { pluginId: kind.pluginId, localId: savedBuiltinHealthCheckActionId(builtin) } : null;
 }
 
+export const HEALTH_CHECK_NOW_ACTION_ID = 'saved-check/run';
+export const HEALTH_CHECK_NOW_ACTION_REF = { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: HEALTH_CHECK_NOW_ACTION_ID } as const;
+
 export const HEALTH_REMOVE_ACTION_ID = 'health/remove';
 export const HEALTH_REMOVE_ACTION_REF = { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: HEALTH_REMOVE_ACTION_ID } as const;
 

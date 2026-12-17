@@ -17,7 +17,7 @@ import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1Protoco
     HealthCheckHttpConfigV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, embedProtocolJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { savedHealthActions, HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT,
+import { checkNowHealthActions, savedHealthActions, HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT,
     healthTransition, runHealthCheckObserver } from './healthObserver.js';
 import { savedHealthTransitionActions, savedHealthTransitionSourceSchema } from './healthSavedTransitions.js';
 import { deploymentEvents, deploymentEventActions, deploymentEventBackgroundServices } from './deploymentEvents.js';
@@ -47,7 +47,7 @@ export const plugin = definePlugin({
         translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [], configuration: { automationEventSources: true } },
-    actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions, ...folderArrivalEventActions,
+    actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...checkNowHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions, ...folderArrivalEventActions,
         [HEALTH_SETUP_OPEN_ACTION_ID]: {
             title: 'Open health check setup', scopes: ['global', 'machine'], surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'safe',
             placementBindings: [],

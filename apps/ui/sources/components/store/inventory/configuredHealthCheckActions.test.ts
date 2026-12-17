@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createHealthCheckSourceInstanceIdV1, type HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
-import { plugin } from '../../../../../../packages/plugins/machine-services/src/manifest';
+import { HEALTH_CHECK_NOW_ACTION_REF } from '../../../../../../packages/plugins/machine-services/src/actionIds';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import * as configured from './configuredHealthResults';
@@ -89,47 +86,33 @@ describe('configured saved health public Action bridge', () => {
         const expected = { status: 'down', observedAt: 1000, latencyMs: 12,
             cause: { kind: 'http', vantage: 'outside', observerMachineId: 'observer', httpStatus: 503, expectStatus: 200 },
             evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'HTTP check failed.' }] } } satisfies HealthCheckResultV1;
-        const parsed = ingestPluginManifestV2(plugin.manifest);
-        if (!parsed.ok) throw new Error('Expected bundled health plugin manifest');
-        const catalog = parsed.manifest.contributes.healthCheckKinds.map(kind => ({ ...kind, pluginId: plugin.manifest.id }));
-        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
-            healthChecks: { listKinds: async () => catalog,
-                readSource: async () => { throw new Error('Unexpected saved source lookup'); },
-                manageHeartbeat: async () => { throw new Error('Unexpected heartbeat mutation'); },
-                setup: async () => { throw new Error('Unexpected health setup'); },
-                read: async ({ sourceInstanceId, checkIds }) => {
-                expect(sourceInstanceId).toBe(createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: 'production' }));
-                expect(checkIds).toEqual(['site']);
+        const subject = { kind: 'environment', environmentId: 'production' } as const;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            presentUserActionConfirmation: async () => {
+                confirmations++;
+                return approved;
+            },
+            // The exact daemon on the other side of the Action transport is the process boundary.
+            invokeContributedAction: async request => {
+                if (request.context.externalActionTarget?.kind !== 'machine' || request.context.externalActionTarget.machineId !== 'observer') {
+                    return { ok: false, errorCode: 'observer_unavailable', error: 'Saved observer was not reached' };
+                }
+                expect(request.action).toEqual(HEALTH_CHECK_NOW_ACTION_REF);
+                expect(request.input).toEqual({ sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject), checkId: 'site' });
                 probes++;
-                return [{ checkId: 'site', result: expected }];
-            } },
-        } });
-        try {
-            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-                // The saved built-in Check goes directly to the finite Action.
-                presentUserActionConfirmation: async () => {
-                    confirmations++;
-                    return approved;
-                },
-                // Only contributed code/finite observation is a substituted process boundary.
-                invokeContributedAction: async request => {
-                    if (request.context.externalActionTarget?.kind !== 'machine' || request.context.externalActionTarget.machineId !== 'observer') {
-                        return { ok: false, errorCode: 'observer_unavailable', error: 'Saved observer was not reached' };
-                    }
-                    return { ok: true, result: await kit.invokeAction(request.action.localId, normalizeStrictJsonValue(request.input)) };
-                },
-            }));
-            const execute = createFrontDoorUiActionExecutor({ ...executor, execute: (id, input, context) => executor.execute(id, input, {
-                ...context, authority: 'present_user', runtimeAccountId: 'account', actionCaller: { kind: 'host' },
-                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'action.invoke': { approvalRequiredSurfaces: ['ui'] } } }),
-            }) }, { serverId: 'home' });
-            const operation = configured.checkNowConfiguredHealthCheck({ serverId: 'home', subject: { kind: 'environment', environmentId: 'production' },
-                check: { checkId: 'site', kind: { pluginId: plugin.manifest.id, localId: 'http' } }, observerMachineId: 'observer',
-                signal: new AbortController().signal }, execute);
-            if (approved) expect(await operation).toEqual(expected);
-            else await expect(operation).rejects.toMatchObject({ code: 'approval_canceled' });
-            expect(confirmations).toBe(1);
-            expect(probes).toBe(approved ? 1 : 0);
-        } finally { await kit.dispose(); }
+                return { ok: true, result: expected };
+            },
+        }));
+        const execute = createFrontDoorUiActionExecutor({ ...executor, execute: (id, input, context) => executor.execute(id, input, {
+            ...context, authority: 'present_user', runtimeAccountId: 'account', actionCaller: { kind: 'host' },
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'action.invoke': { approvalRequiredSurfaces: ['ui'] } } }),
+        }) }, { serverId: 'home' });
+        const operation = configured.checkNowConfiguredHealthCheck({ serverId: 'home', subject,
+            check: { checkId: 'site' }, observerMachineId: 'observer',
+            signal: new AbortController().signal }, execute);
+        if (approved) expect(await operation).toEqual(expected);
+        else await expect(operation).rejects.toMatchObject({ code: 'approval_canceled' });
+        expect(confirmations).toBe(1);
+        expect(probes).toBe(approved ? 1 : 0);
     });
 });

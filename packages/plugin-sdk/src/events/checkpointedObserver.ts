@@ -416,7 +416,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                                 await source.save({ ...completed.context, checkpoint: completed.result.checkpoint, disposition });
                             }
                             await finish(completed.result, disposition, completed.nextEligibleAt);
-                            continue;
+                            if (!requested) continue;
                         }
                         const next = sourceState.nextEligibleAt;
                         if (!requested && (next === null || (next !== undefined && next > now()))) {

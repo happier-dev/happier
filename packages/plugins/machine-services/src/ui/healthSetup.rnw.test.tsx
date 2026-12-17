@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { HEALTH_CHECK_NOW_ACTION_REF } from '../actionIds.js';
 import { TelemetryKeyFlowConfigV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
   createPluginUiTestkit,
@@ -392,7 +393,7 @@ it('maps a Gatus endpoint with an empty group and requires its name before savin
   }) })]);
 });
 
-it('checks a saved Domain through its declared finite Action and preserves its result when a retry is unavailable', async () => {
+it('checks a saved Domain through its observer and preserves its result when a retry is unavailable', async () => {
   const calls: unknown[] = [];
   let refuse = false;
   const check = { checkId: 'public-http', kind: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: 'http' },
@@ -410,7 +411,7 @@ it('checks a saved Domain through its declared finite Action and preserves its r
   });
   expect(calls).toEqual([]);
   await act(async () => { await page.press(await page.getByRole('button', { name: 'Check now' })); });
-  expect(calls).toEqual([expect.objectContaining({ action: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: 'health/http' },
+  expect(calls).toEqual([expect.objectContaining({ action: HEALTH_CHECK_NOW_ACTION_REF,
       input: expect.objectContaining({ checkId: 'public-http', sourceInstanceId: expect.stringMatching(/^health:/) }),
     })]);
   await expect(page.getByText('Up')).resolves.toBeDefined();

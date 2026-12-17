@@ -33,8 +33,8 @@ export async function checkNowConfiguredHealthCheck(input: SavedHealthCheckRunIn
     operation?: UiActionOperation): Promise<HealthCheckResultV1> {
     const externalActionTarget = input.observerMachineId === null
         ? operation?.externalActionTarget : { kind: 'machine' as const, machineId: input.observerMachineId };
-    return (await runSavedHealthCheck(input, (action, value, options) => execute('action.invoke', { action, input: value },
-        { ...operation, externalActionTarget, signal: options.signal }))).result;
+    return runSavedHealthCheck(input, (action, value, options) => execute('action.invoke', { action, input: value },
+        { ...operation, externalActionTarget, signal: options.signal }));
 }
 
 /** observedAt is the actual probe time retained with the current sample history. */

@@ -382,7 +382,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         }
                         return check;
                     });
-                    const sourceAccountId = input.sourceAccountId;
+                    const sourceAccountId = seed.admittedRequesterAccountId ?? input.sourceAccountId;
                     const bindAdmittedActions = (environment?: AdmittedSavedHealthCheck['environment']) =>
                         contributions.size && sourceAccountId ? services.bindAdmittedActions?.({
                             sourceInstanceId: request.sourceInstanceId, source: batch.source, accountId: sourceAccountId, observer,

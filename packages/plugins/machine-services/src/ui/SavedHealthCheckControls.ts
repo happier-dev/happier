@@ -1,6 +1,6 @@
 import { createElement as h, useState, type ReactElement } from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
-    type HealthCheckKindCatalogV1, type HealthCheckResultV1, type HealthCheckSetupInputV1,
+    type HealthCheckResultV1, type HealthCheckSetupInputV1,
     type HealthCheckSubjectV1 } from '@happier-dev/plugin-sdk';
 import { Action, Button, Field, Row, Select, Stack, Text, projectPluginActionRejectionV1,
     usePluginHostApi, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
@@ -9,12 +9,11 @@ import { runSavedHealthCheck } from '../savedHealthCheckRun.js';
 type Check = HealthCheckSetupInputV1['checks'][number];
 const K = 'machineServices.healthSetup.saved';
 
-/** Finite, person-requested runs use exactly the Action declared by the saved kind. */
+/** The saved observer settles the immediate result for this control. */
 export function SavedHealthCheckControls(props: Readonly<{ subject: HealthCheckSubjectV1; check: Check;
     checks: readonly Check[]; onSelect: (checkId: string) => void; signal: AbortSignal }>): ReactElement {
     const t = usePluginTranslation();
     const host = usePluginHostApi();
-    const [catalog, setCatalog] = useState<HealthCheckKindCatalogV1 | null>(null);
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState<Readonly<{ checkId: string; execution: PluginActionExecution }> | null>(null);
     const [settled, setSettled] = useState<Readonly<{ checkId: string; result: HealthCheckResultV1 }> | null>(null);
@@ -41,10 +40,9 @@ export function SavedHealthCheckControls(props: Readonly<{ subject: HealthCheckS
                 setBusy(true);
                 setFailure(null);
                 try {
-                    const { catalog: kinds, result } = await runSavedHealthCheck({ subject: props.subject, check,
-                        signal: props.signal, catalog }, (action, input, options) => host.executeAction(action, input, options));
+                    const result = await runSavedHealthCheck({ subject: props.subject, check,
+                        signal: props.signal }, (action, input, options) => host.executeAction(action, input, options));
                     if (props.signal.aborted) return;
-                    setCatalog(kinds);
                     setSettled({ checkId: check.checkId, result });
                 } catch (error) {
                     if (!props.signal.aborted) setFailure({ checkId: check.checkId, execution: projectPluginActionRejectionV1(error, t) });

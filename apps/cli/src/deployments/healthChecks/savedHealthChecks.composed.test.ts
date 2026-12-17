@@ -253,7 +253,10 @@ describe('saved source finite native producer binding', () => {
             heartbeatContributionId: 'health-heartbeat' })).resolves.toEqual(sourceConfig);
         expect(execute).not.toHaveBeenCalled();
     });
-    it.each(['app-machine', null])('dispatches a contributed check on its saved observer with controller %s', async controllerMachineId => {
+    it.each([
+        { controllerMachineId: 'app-machine', requester: 'environment-member' },
+        { controllerMachineId: null, requester: null },
+    ])('dispatches a contributed check from the saved observer with controller $controllerMachineId', async ({ controllerMachineId, requester }) => {
         const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId });
         const kind = { pluginId: 'com.example.health', localId: 'external-health' };
         const sourceConfig: HealthCheckSourceConfigV1 = { v: 1,
@@ -280,6 +283,7 @@ describe('saved source finite native producer binding', () => {
             execute: async (action: unknown, value: unknown) => {
                 expect(action).toEqual({ pluginId: kind.pluginId, localId: 'observe-health' });
                 expect(value).toEqual({ sourceInstanceId: 'health:subject', checkId: 'external' });
+                expect(admittedSavedHealthCheck.accountId).toBe(requester ?? 'check-owner');
                 const producer = host.bind({ ...f.seed, plugin: { id: kind.pluginId, version: '1.0.0' },
                     approvalContext: { admittedSavedHealthCheck },
                     contribution: { id: 'observe-health', qualifiedId: `${kind.pluginId}/actions/observe-health` },
@@ -294,7 +298,7 @@ describe('saved source finite native producer binding', () => {
                 return observed;
             },
         }) as unknown as ActionsService;
-        const service = host.bind(f.seed, { actions, http, bindAdmittedActions })!;
+        const service = host.bind({ ...f.seed, admittedRequesterAccountId: requester }, { actions, http, bindAdmittedActions })!;
         expect(await service.read({ sourceInstanceId: 'health:subject', checkIds: ['external'] }))
             .toEqual([{ checkId: 'external', result: observed }]);
         expect(f.readStoredDefinitions).toHaveBeenCalledTimes(1);
