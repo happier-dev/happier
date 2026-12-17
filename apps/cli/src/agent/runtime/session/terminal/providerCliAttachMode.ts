@@ -129,9 +129,15 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         pendingLocalRestore = null;
     };
     lifecycleSignal.addEventListener('abort', () => completeLocalRestore(false), { once: true });
-    const publishAttached = async (attached: boolean, expectedAttachmentId = externalClient?.attachmentInfo.attachmentId ?? params.readPresentationAttachmentId?.()): Promise<void> => {
-        if (!attached && expectedAttachmentId
-            && params.session.getMetadataSnapshot()?.terminal?.controlServiceabilityV1?.attachmentId !== expectedAttachmentId) return;
+    const readLocalAttachmentId = () => externalClient?.attachmentInfo.attachmentId ?? params.readPresentationAttachmentId?.();
+    const publishAttached = async (attached: boolean, expectedAttachmentId = readLocalAttachmentId()): Promise<void> => {
+        if (!attached && expectedAttachmentId) {
+            // A protected runner holds its attachment locally while the daemon seals the owner metadata.
+            const currentAttachmentId = params.publishOwnerRuntimeFacts && !params.session.canWriteOwnerMetadata()
+                ? readLocalAttachmentId() ?? expectedAttachmentId
+                : params.session.getMetadataSnapshot()?.terminal?.controlServiceabilityV1?.attachmentId;
+            if (currentAttachmentId !== expectedAttachmentId) return;
+        }
         await params.session.updateAgentState((current) => ({
             ...current,
             controlledByUser: false,
@@ -358,7 +364,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         remoteWritable: params.remoteWritable,
         ownsCurrentTerminalDisplay: true,
         async runTerminal() {
-            let presentationAttachmentId = externalClient?.attachmentInfo.attachmentId ?? params.readPresentationAttachmentId?.();
+            let presentationAttachmentId = readLocalAttachmentId();
             const receipt = beginLocalRestore();
             activeAttach = receipt.promise;
             let attached = false;
@@ -388,7 +394,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 if (clientAdmission && !(await clientAdmission).ok) {
                     throw new Error('Restored native client admission did not complete');
                 }
-                presentationAttachmentId = externalClient?.attachmentInfo.attachmentId ?? params.readPresentationAttachmentId?.();
+                presentationAttachmentId = readLocalAttachmentId();
                 if (externalClient) {
                     const resource = externalClient;
                     if (!signal.aborted && !resource.retirement.requested) {

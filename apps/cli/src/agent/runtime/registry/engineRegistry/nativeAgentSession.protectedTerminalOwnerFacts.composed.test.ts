@@ -273,6 +273,9 @@ it.skipIf(process.platform === 'win32')('seals a protected runner\'s hosted term
             await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'remote' })).resolves.toBe(true);
             await vi.waitFor(() => expect(ownerRecord()?.ownerMetadata.runtime).toMatchObject({ terminal: {
                 controlServiceabilityV1: { attachmentId, retired: true } } }), { timeout: 30_000 });
+            await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.localControl).toMatchObject({
+                attached: false, canDetach: false,
+            }), { timeout: 30_000 });
             expect(api.requests.filter(request => request.method === 'pane.close')).toHaveLength(1);
             expect(sharedLayer()).not.toContain(attachmentId);
             expect(session.getMetadataSnapshot()).not.toHaveProperty('terminal');
