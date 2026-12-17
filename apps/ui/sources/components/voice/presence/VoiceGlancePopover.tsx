@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
-import { Popover } from '@/components/ui/popover';
+import { Popover, type PopoverCloseReason } from '@/components/ui/popover';
 import { useVoiceSurfaceModel, type VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
@@ -71,6 +73,7 @@ function OpenVoiceGlancePopover(props: VoiceGlanceOverlayProps): React.ReactElem
 export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ model: VoiceSurfaceViewModel }>): React.ReactElement {
     const { model } = props;
     const readAloud = useVoiceReadAloud();
+    const { theme } = useUnistyles();
     const testID = props.testID ?? 'voice-glance-popover';
     return (
         <Popover
@@ -101,13 +104,21 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
                             readAloud={readAloud}
                             testID={testID}
                             menu={(
-                                <IconButton
-                                    testID={`${testID}-collapse`}
-                                    accessibilityLabel={t('common.collapse')}
-                                    iconName="caret-down"
-                                    variant="plain"
-                                    onPress={() => requestClose('dismiss')}
-                                />
+                                <View style={styles.headerControls}>
+                                    <VoiceGlanceSettingsButton
+                                        testID={testID}
+                                        requestClose={requestClose}
+                                        interactiveTargetGapPx={theme.space.s8}
+                                    />
+                                    <IconButton
+                                        testID={`${testID}-collapse`}
+                                        accessibilityLabel={t('common.collapse')}
+                                        iconName="caret-down"
+                                        variant="plain"
+                                        interactiveTargetGapPx={theme.space.s8}
+                                        onPress={() => requestClose('dismiss')}
+                                    />
+                                </View>
                             )}
                         />
                     </React.Suspense>
@@ -121,7 +132,13 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
                 >
                     <View style={styles.inset}>
                         <React.Suspense fallback={null}>
-                            <LazyVoiceGlance model={model} presentation="popover" readAloud={readAloud} testID={testID} />
+                            <LazyVoiceGlance
+                                model={model}
+                                presentation="popover"
+                                readAloud={readAloud}
+                                testID={testID}
+                                menu={<VoiceGlanceSettingsButton testID={testID} requestClose={requestClose} />}
+                            />
                         </React.Suspense>
                     </View>
                 </FloatingOverlay>
@@ -130,10 +147,35 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
     );
 }
 
-const styles = StyleSheet.create({
+/** The same destination the Companion's "…" offers; the attempt lives above the route, so it keeps running. */
+function VoiceGlanceSettingsButton(props: Readonly<{
+    testID: string;
+    requestClose: (reason: PopoverCloseReason) => void;
+    /** The space to a neighbouring control, so their hit areas meet halfway. */
+    interactiveTargetGapPx?: number;
+}>): React.ReactElement {
+    const router = useRouter();
+    return (
+        <IconButton
+            testID={`${props.testID}-settings`}
+            accessibilityLabel={t('voicePresence.settings')}
+            iconName="gear"
+            variant="plain"
+            interactiveTargetGapPx={props.interactiveTargetGapPx}
+            onPress={() => {
+                // A choice, not a dismissal: focus goes back to the opener before this button unmounts.
+                props.requestClose('selection');
+                router.push(SETTINGS_ROUTES.voice as never);
+            }}
+        />
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    headerControls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // The plain frame already ends its body on the section's bottom inset; adding the popover's own
     // would leave twice the space under End as beside it.
     inset: { paddingHorizontal: 14, paddingTop: 4 },
     // Lab `.vo-sheet`: the glance sits 18 in from the sheet's edges; the sheet pads the safe area.
     sheetInset: { paddingHorizontal: 18, paddingBottom: 8 },
-});
+}));

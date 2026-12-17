@@ -122,6 +122,7 @@ export const VoiceGlance = React.memo(function VoiceGlance(
       // the service line always reads beneath it instead of being pushed out of the header.
       sourcePlacement={boundName ? 'below' : undefined}
       menu={props.menu}
+      controlsStayShown={props.presentation !== 'companion'}
       // Alone on its own floating surface (popover, sheet) the surface is the boundary; the
       // "next item" hairline belongs only between Companion items.
       grouped={props.presentation !== 'companion'}

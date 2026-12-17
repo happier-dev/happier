@@ -809,6 +809,25 @@ describe('WidgetFrame', () => {
         expect(touch.findByTestId('frame-menu')).not.toBeNull();
     });
 
+    it('keeps a plain frame\'s controls shown and in the header\'s flow when its host is the surface', async () => {
+        pointer.hoverCapable = true;
+        const own = await renderFrame({
+            frameStyle: 'plain', placement: 'companion', controlsStayShown: true, menu: <Text testID="frame-menu">menu</Text>,
+        });
+        const controls = own.findByTestId('frame.controls')!;
+        const expectShownInFlow = () => {
+            expect(StyleSheet.flatten(own.findByTestId('frame.controls')!.props.style)?.opacity).not.toBe(0);
+        };
+        expectShownInFlow();
+        act(() => { own.findByTestId('frame.hover')!.props.onPointerEnter(); });
+        act(() => { own.findByTestId('frame.hover')!.props.onPointerLeave(); });
+        expectShownInFlow();
+        // In the flow the title stops short of them; an overlay slot would let a long title run underneath.
+        for (let slot = controls.parent; slot; slot = slot.parent) {
+            expect(StyleSheet.flatten(slot.props.style)?.position).not.toBe('absolute');
+        }
+    });
+
     it('rests a plain widget\'s meta on the header\'s end while its hover controls are out of sight, and moves it aside when they show', async () => {
         const menu = <Text testID="frame-menu">menu</Text>;
         pointer.hoverCapable = true;

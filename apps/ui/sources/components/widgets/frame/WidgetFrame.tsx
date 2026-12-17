@@ -144,6 +144,11 @@ export type WidgetFrameProps = Readonly<{
     /** The widget's controls at the end of the header: its ⋯ menu. */
     menu?: React.ReactNode;
     /**
+     * A plain frame that is a surface of its own (a popover, a sheet) rather than a section of a column: its
+     * controls stay shown, in the header's flow, instead of resting out of sight until the pointer is over it.
+     */
+    controlsStayShown?: boolean;
+    /**
      * The body draws a live picture (an agent's or plugin's HTML page): arbitrary pixels, so the menu
      * and grip open their floating surfaces with the live-picture coat, readable over a white page in dark.
      */
@@ -487,7 +492,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // sight and appear while the pointer is over it or focus is inside it. A finger cannot hover, so on touch they
     // stay shown; a card always shows them.
     const hoverCapable = useHoverCapablePrimaryPointer();
-    const revealOnHover = props.frameStyle === 'plain' && hoverCapable && Boolean(props.menu || props.grip);
+    const revealOnHover = props.frameStyle === 'plain' && !props.controlsStayShown && hoverCapable && Boolean(props.menu || props.grip);
     const [engagement] = React.useState(createPlainControlsEngagement);
     // One element topology for every style: switching Card and Plain never remounts the menu that made the switch.
     const plainControls = controls

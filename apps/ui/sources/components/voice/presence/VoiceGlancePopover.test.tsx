@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
@@ -7,9 +7,19 @@ import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popover
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
 const viewport = vi.hoisted(() => ({ width: 390, height: 844 }));
+const routerMock = vi.hoisted(() => ({
+    current: null as null | ReturnType<typeof import('@/dev/testkit/mocks/router')['createExpoRouterMock']>,
+}));
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    routerMock.current = createExpoRouterMock({ pathname: () => '/' });
+    return routerMock.current.module;
+});
 
 installPopoverCommonModuleMocks({
     reactNative: async () => {
@@ -19,6 +29,13 @@ installPopoverCommonModuleMocks({
             Dimensions: { get: () => ({ ...viewport, scale: 1, fontScale: 1 }) },
         });
     },
+});
+
+// The primary pointer is a platform fact: a mouse or trackpad hovers, a finger does not.
+const pointer = vi.hoisted(() => ({ hoverCapable: undefined as boolean | undefined }));
+vi.mock('@/utils/platform/webMobileHeuristics', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/platform/webMobileHeuristics')>();
+    return { ...actual, useHoverCapablePrimaryPointer: () => { const measured = actual.useHoverCapablePrimaryPointer(); return pointer.hoverCapable ?? measured; } };
 });
 
 // Safe-area measurements come from the device SDK; overlay and glance policy remain real.
@@ -108,12 +125,17 @@ afterEach(async () => {
     screen = null;
     viewport.width = 390;
     viewport.height = 844;
+    pointer.hoverCapable = undefined;
 });
 
-async function renderOverlay(model: VoiceSurfaceViewModel, onRequestClose: () => void) {
-    const anchorRef = React.createRef<View>();
+async function renderOverlay(
+    model: VoiceSurfaceViewModel,
+    onRequestClose: () => void,
+    opener?: React.RefObject<View | null>,
+) {
+    const anchorRef = opener ?? React.createRef<View>();
     const rendered = await renderScreen(<>
-        <View ref={anchorRef} testID="anchor" />
+        {opener ? null : <View ref={anchorRef} testID="anchor" />}
         <VoiceGlanceOverlay model={model} anchorRef={anchorRef} placement="top" onRequestClose={onRequestClose} />
     </>);
     // The real glance body is lazy (0db98425e66). Both layouts must reach its
@@ -153,5 +175,79 @@ describe('Voice glance presentation', () => {
 
         expect(screen.findAll((node) => node.props?.role === 'dialog')).toHaveLength(0);
         expect(screen.findByTestId('voice-glance-popover-collapse')).toBeNull();
+    });
+
+    it.each([
+        { layout: 'phone sheet', width: 390, height: 844 },
+        { layout: 'anchored popover', width: 1440, height: 900 },
+    ])('leads from the live $layout to Voice settings and leaves the conversation running', async ({ width, height }) => {
+        viewport.width = width;
+        viewport.height = height;
+        const voice = liveAttempt();
+        const onClose = vi.fn();
+        screen = await renderOverlay(surface(voice), onClose);
+        const push = routerMock.current!.spies.push!;
+        push.mockClear();
+
+        const gear = screen.findHostByTestId('voice-glance-popover-settings');
+        expect(gear?.props.accessibilityLabel).toBe(t('voicePresence.settings'));
+        await screen.pressByTestIdAsync('voice-glance-popover-settings');
+
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(push.mock.calls).toEqual([[SETTINGS_ROUTES.voice]]);
+        // Opening settings is navigation: it never ends, mutes or restarts the attempt it came from.
+        expect(voice.onToggle).not.toHaveBeenCalled();
+        expect(voice.onToggleMute).not.toHaveBeenCalled();
+        expect(voice.onPrimaryAction).not.toHaveBeenCalled();
+    });
+
+    it('keeps the settings gear in sight beside a mouse, not only while the pointer is over the glance', async () => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        pointer.hoverCapable = true;
+        screen = await renderOverlay(surface(liveAttempt()), vi.fn());
+
+        let node = screen.findHostByTestId('voice-glance-popover-settings');
+        expect(node).not.toBeNull();
+        const glance = screen.findHostByTestId('voice-glance-popover.hover');
+        expect(glance).not.toBeNull();
+        for (; node && node !== glance; node = node.parent) {
+            const style = StyleSheet.flatten(node.props.style);
+            expect(style?.opacity).not.toBe(0);
+            // Out of the header's flow it would stand over a long Session title and its clock.
+            expect(style?.position).not.toBe('absolute');
+        }
+    });
+
+    it('splits the space between the sheet\'s gear and its collapse, so neither takes the other\'s taps', async () => {
+        screen = await renderOverlay(surface(liveAttempt()), vi.fn());
+        const reach = (testID: string) => {
+            const host = screen!.findHostByTestId(testID)!;
+            act(() => { host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 28, height: 28 } } }); });
+            return screen!.findHostByTestId(testID)!.props.hitSlop as Readonly<{ left: number; right: number }>;
+        };
+        let row = screen.findHostByTestId('voice-glance-popover-settings')!.parent;
+        const collapse = screen.findHostByTestId('voice-glance-popover-collapse')!;
+        while (row && row.findAll((node) => node === collapse).length === 0) row = row.parent;
+        const gap = Number(StyleSheet.flatten(row?.props.style)?.gap ?? 0);
+
+        const between = reach('voice-glance-popover-settings').right + reach('voice-glance-popover-collapse').left;
+        expect(between).toBeGreaterThan(0);
+        expect(between).toBeLessThanOrEqual(gap);
+    });
+
+    it('gives focus back to the control that opened the glance before the gear leaves', async () => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        const focus = vi.fn();
+        const opener = { current: {
+            focus,
+            measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(1200, 8, 120, 28),
+        } as unknown as View };
+        screen = await renderOverlay(surface(liveAttempt()), vi.fn(), opener);
+        focus.mockClear();
+
+        await screen.pressByTestIdAsync('voice-glance-popover-settings');
+        expect(focus).toHaveBeenCalledTimes(1);
     });
 });
