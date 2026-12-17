@@ -5,6 +5,8 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { planCompareFactIds, planPrintFactIds } from '@happier-dev/protocol/plans/planFactIds';
 
+import { PLANS_COPY } from '../../../data/plansCopy';
+
 let cloudPlans: typeof import('../../data/cloudPlans');
 let plansPage: typeof import('./plans');
 
@@ -80,6 +82,20 @@ describe('/plans reads the Happier Cloud catalog', () => {
     expect(lede).toMatch(/guests are free/i);
     expect(doc.querySelector('[data-seat-less]')?.getAttribute('aria-label')).toContain('billable member');
     expect(doc.querySelector('[data-seat-more]')?.getAttribute('aria-label')).toContain('billable member');
+  });
+
+  it('lists Teams with what every plan includes when a Team offer is published', () => {
+    const html = plansPage.renderPlans(CATALOG.analytics, { ...PLANS_COPY, teamsItem: 'Équipes' }, 'fr');
+    const included = [...page(html).querySelectorAll('.roof__list li')].map((item) => item.textContent);
+    expect(included).toContain('Équipes');
+    expect(html).not.toContain('${');
+  });
+
+  it('gives a paid Team seat the Team limits rather than the limits of the plan it takes features from', () => {
+    const seatPlan = CATALOG.config.plans.find((plan) => plan.id === CATALOG.config.teams!.limitsFromPlanId)!;
+    const lede = page().querySelector('#teams .lede')!.textContent!;
+    expect(lede).toContain(seatPlan.name);
+    expect(lede).toContain('Team limits');
   });
 
   it('shows catalog allowances and retention in one hosted analytics comparison row', () => {

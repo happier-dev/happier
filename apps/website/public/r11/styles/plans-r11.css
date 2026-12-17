@@ -83,6 +83,7 @@
 .mate__checkout { display: flex; flex-wrap: wrap; gap: 8px; }
 .mate__checkout [role="status"] { flex-basis: 100%; margin: 0; color: var(--fg-2); }
 .mate__checkout [role="status"]:empty { position: absolute; }
+.mate__checkout .mate__note { flex-basis: 100%; margin: 0 0 4px; }
 
 .below { margin-top: 18px; padding-inline: 6px; }
 .plainhero__note { margin-top: 14px; font-size: 15px; color: var(--fg-3); }

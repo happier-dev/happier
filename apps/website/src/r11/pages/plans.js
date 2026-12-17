@@ -90,7 +90,7 @@ if (seats) {
     const note = $('[data-seat-note]'); note.replaceChildren();
     note.textContent = paid
       ? substitute(copy.paidSeats, {
-          count: number.format(paid), price: usd(SEAT_MINOR), plan: SEATS.paidPlan,
+          count: number.format(paid), price: usd(SEAT_MINOR),
           guests: number.format(paid * GUESTS_PER_SEAT),
         })
       : substitute(copy.freeSeats, { count: number.format(FREE_SEATS) });

@@ -90,7 +90,9 @@ it.each([undefined, 700_123])('renders only the Team allowance published by Home
       hostedAnalyticsEventsPerMonthPooled: pooledEvents,
     }, addOns: null });
   const { HTML } = await import('../pages/html/plans');
-  expect(HTML).toContain('data-seats data-seat-price-minor="2600" data-free-members="4"');
+  const seats = HTML.match(/<div [^>]*\bdata-seats\b[^>]*>/)?.[0];
+  expect(seats).toContain('data-seat-price-minor="2600"');
+  expect(seats).toContain('data-free-members="4"');
   if (pooledEvents === undefined) {
     expect(HTML).not.toContain('pooled events');
   } else {

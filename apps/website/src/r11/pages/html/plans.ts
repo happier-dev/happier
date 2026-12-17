@@ -26,6 +26,7 @@ import {
 import { ALPHA_MODE, ZERO_TWO } from '../../engines/alpha-shim.js';
 
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
+const SUPPORTER_IN_APP_URL = `${WEB_PLAN_URL}?offer=supporter`;
 const ext = (href: string) => (href.startsWith('http') ? ' target="_blank" rel="noopener"' : '');
 const ARROW = '<svg class="arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
@@ -105,6 +106,7 @@ export function renderPlans(
         const company = new URL(checkoutLinks.once);
         company.searchParams.set('amount', String(CATALOG.addOns.companySupporterPass.amountMinor));
         return `<form class="mate__checkout" data-supporter-checkout data-checkout-error="${esc(copy.supporterCheckoutStorageError)}">
+            <p class="mate__note">${esc(copy.supporterCheckoutSelfHosted)} <a class="ul" href="${SUPPORTER_IN_APP_URL}"${ext(SUPPORTER_IN_APP_URL)}>${esc(copy.supporterCheckoutOnCloud)}</a></p>
             ${supportChoice('once', copy.supporterOneTime, checkoutLinks.once)}
             ${supportChoice('monthly', copy.supporterMonthly, checkoutLinks.monthly)}
             ${supportChoice('company', copy.supporterCompanyPass, company.href)}
@@ -122,7 +124,7 @@ export function renderPlans(
             lines: [esc(copy.aPermanentSupporterNumber), esc(copy.yourSupporterPassAndBadge), esc(copy.anOptionalListingOnThe)],
             note: esc(substitute(copy.companyPassNote, { price: companyPrice })),
             checkout: supporterCheckout,
-            cta: [esc(copy.supportHappier), `${WEB_PLAN_URL}?offer=supporter`],
+            cta: [esc(copy.supportHappier), SUPPORTER_IN_APP_URL],
         },
     ];
     const PAIR_HTML = PAIR.map((c) => `<article class="mate sheet" aria-labelledby="mate-${c.id}"${c.addon ? ` data-addon="${c.addon}"` : ''}>
@@ -263,7 +265,7 @@ export function renderPlans(
           <li><canvas data-dot-icon="bot" data-size="32" aria-hidden="true"></canvas>${esc(copy.botsAndReviews)}</li>
           <li><canvas data-dot-icon="server" data-size="32" aria-hidden="true"></canvas>${esc(copy.serversAndDeploys)}</li>
           <li><canvas data-dot-icon="workflow" data-size="32" aria-hidden="true"></canvas>${esc(copy.workflowsAndPlugins)}</li>
-          ${team ? '<li><canvas data-dot-icon="team" data-size="32" aria-hidden="true"></canvas>${esc(copy.teamsItem)}</li>' : ''}
+          ${team ? `<li><canvas data-dot-icon="team" data-size="32" aria-hidden="true"></canvas>${esc(copy.teamsItem)}</li>` : ''}
         </ul>
       </div>
       <div class="cloudband" id="cloud"><b>Happier Cloud</b><span>${esc(copy.weRunTheServerEvery)}</span></div>
@@ -330,10 +332,10 @@ export function renderPlans(
     <div class="teams">
       <div data-quiet>
         <h2 class="h2" id="teams-h">${esc(copy.teams)}</h2>
-        <p class="lede">${esc(substitute(copy.teamFreeCoversUpTo, { members: number.format(team.freeMaxMembers), seatPrice: money(team.seatPriceMinor), guests: number.format(team.maxFreeGuestsPerPaidSeat) }))} <span class="nw">${TEAM_LIMITS_PLAN_NAME}</span>.</p>
+        <p class="lede">${esc(substitute(copy.teamFreeCoversUpTo, { members: number.format(team.freeMaxMembers), seatPrice: money(team.seatPriceMinor), guests: number.format(team.maxFreeGuestsPerPaidSeat), plan: TEAM_LIMITS_PLAN_NAME ?? '' }))}</p>
       </div>
       <div>
-        <div class="seats sheet" data-seats data-currency="${CATALOG.currency.toUpperCase()}" data-seat-price-minor="${team.seatPriceMinor}" data-free-members="${team.freeMaxMembers}" data-guests-per-seat="${team.maxFreeGuestsPerPaidSeat}" data-seat-label="${esc(substitute(copy.seatLabel, { price: money(team.seatPriceMinor) }))}" data-paid-plan="${esc(TEAM_LIMITS_PLAN_NAME ?? '')}">
+        <div class="seats sheet" data-seats data-currency="${CATALOG.currency.toUpperCase()}" data-seat-price-minor="${team.seatPriceMinor}" data-free-members="${team.freeMaxMembers}" data-guests-per-seat="${team.maxFreeGuestsPerPaidSeat}" data-seat-label="${esc(substitute(copy.seatLabel, { price: money(team.seatPriceMinor) }))}">
           <div class="seats__row" data-seat-row></div>
           <div class="seats__bar">
             <div class="stepper" role="group" aria-label="${esc(copy.billableMembersOnTheTeam)}">
