@@ -101,6 +101,48 @@ describe('capture Action producer bindings', () => {
         }
     });
 
+    it('dispatches both required Environment status SQL reads before the cold coverage read settles', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const coverageStarted = Promise.withResolvers<void>();
+        const releaseCoverage = Promise.withResolvers<void>();
+        const source = { kind: 'environment' as const, serverId: project.serverId, environmentId: 'environment' };
+        let coverageReads = 0;
+        let sampleReads = 0;
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            const partition = captureSourcePartition(source, undefined);
+            const runtime = await createCaptureRuntime({
+                database: { ...fixture.db, async query<T extends DaemonDatabaseRow>(...args: Parameters<typeof fixture.db.query>) {
+                    const [statement] = args;
+                    if (statement.includes("summary.kind = 'coverage'")) {
+                        coverageReads++;
+                        coverageStarted.resolve();
+                        await releaseCoverage.promise;
+                    }
+                    if (statement.includes('AS appLlmCost') && statement.includes('AS exceptions')) sampleReads++;
+                    return fixture.db.query<T>(...args);
+                } },
+                normalizeStatement: createPostgresqlObservationNormalizer(), publish() {},
+            });
+            await runtime.store.write([{ id: 'request', worktree: partition, at: 1217, kind: 'span', source: 'otlp', spanKind: 2 }]);
+            const readers = createCaptureSelectedSourceReaders({ source, partition, runtime, assignmentStamped: true });
+            const plugin = definePlugin({ id: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, version: '0.0.0',
+                displayName: 'Capture status', actions: createCaptureActions(readers) });
+            const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+            try {
+                const read = host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source });
+                await Promise.race([coverageStarted.promise, read]);
+                const dispatchedBeforeCoverageSettled = coverageReads + sampleReads;
+                releaseCoverage.resolve();
+                const result = database.DatabaseCaptureStatusResultV1Schema.parse(await read);
+                expect(result).toMatchObject({ ok: true, source, lastReceivedAt: 1217, environmentReadiness: 'receiving',
+                    coverage: { lostObservations: 0 } });
+                expect({ coverageReads, sampleReads }).toEqual({ coverageReads: 1, sampleReads: 1 });
+                expect(dispatchedBeforeCoverageSettled).toBe(2);
+            } finally { await host.dispose(); }
+        } finally { fixture.close(); }
+    });
+
     it('sets the Capture preference on a cold daemon without opening Capture SQLite', async () => {
         const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);

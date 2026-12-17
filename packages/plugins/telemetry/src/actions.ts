@@ -211,10 +211,11 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             }) };
         },
         async captureStatus(_input: database.DatabaseCaptureStatusInputV1): Promise<Extract<database.DatabaseCaptureStatusResultV1, { ok: true }>> {
-            const status = { ok: true as const, source: selected.source, coverage: await selected.runtime.ingest.readCoverage(selected.partition) };
-            if (selected.source.kind !== 'environment') return status;
-            const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
-            const [capture, events] = await Promise.all([
+            const status = { ok: true as const, source: selected.source };
+            const coverage = selected.runtime.ingest.readCoverage(selected.partition);
+            if (selected.source.kind !== 'environment') return { ...status, coverage: await coverage };
+            const [retainedCoverage, capture, events] = await Promise.all([
+                coverage,
                 selected.runtime.store.environmentStatus(selected.partition),
                 selected.capabilities?.events === true ? selected.analytics?.lastSampleAt(selected.partition).catch((error: unknown) => {
                     // Analytics schema creation can be deferred at the Machine reserve.
@@ -222,14 +223,15 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                     throw error;
                 }) : undefined,
             ]);
+            const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
             const observations = events === undefined ? capture : { ...capture,
                 lastReceivedAt: events === null ? capture.lastReceivedAt : Math.max(events, capture.lastReceivedAt ?? 0),
                 capabilityLastSampleAt: { ...capture.capabilityLastSampleAt, events },
             };
-            if (selected.assignmentStamped === undefined) return { ...status, ...observations, ...writeStatus };
+            if (selected.assignmentStamped === undefined) return { ...status, coverage: retainedCoverage, ...observations, ...writeStatus };
             const environmentReadiness = !selected.assignmentStamped ? 'redeploy_required'
                 : observations.lastReceivedAt === null ? 'waiting_for_first_data' : 'receiving';
-            return { ...status, ...observations, ...writeStatus, environmentReadiness };
+            return { ...status, coverage: retainedCoverage, ...observations, ...writeStatus, environmentReadiness };
         },
         async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1, signal?: AbortSignal) {
             const selection = { ...input.page, since: input.since, until: input.until,
