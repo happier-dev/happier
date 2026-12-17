@@ -22,6 +22,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { isSyncOwnedOrdinarySessionListHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { readConcurrentOrdinarySessionListLifecycle, startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { sync } from '@/sync/sync';
 
@@ -51,12 +52,39 @@ export async function createSessionListQuerySourceHarness() {
     storage.setState(storage.getInitialState(), true);
     const http = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(http);
-    const sockets = new Map<string, Socket>();
+    const syncSockets = new Map<string, Socket>();
+    const concurrentSockets = new Map<string, Socket>();
+    const unreachableOrigins = new Set<string>();
     const events: Array<Readonly<{ kind: 'connected'; origin: string }> | Readonly<{ kind: 'query' | 'probe'; serverId: string }>> = [];
+    const homeOrigin = (serverId: string) => {
+        const profile = getServerProfileById(serverId);
+        if (!profile) throw new Error('Query Home is unavailable');
+        return new URL(profile.serverUrl).origin;
+    };
+    const homeSocket = (serverId: string): Socket => {
+        const sockets = isSyncOwnedOrdinarySessionListHome(serverId) ? syncSockets : concurrentSockets;
+        const socket = sockets.get(homeOrigin(serverId));
+        if (!socket) throw new Error('Query Home has no transport');
+        return socket;
+    };
     const configureSocket = (socket: Socket, url?: string) => {
-        if (url) sockets.set(new URL(url).origin, socket);
-        if (url) socket.on('connect', () => { events.push({ kind: 'connected', origin: new URL(url).origin }); });
         configureConnectedServerSocketBoundary(socket);
+        if (!url) return;
+        const origin = new URL(url).origin;
+        socket.on('connect', () => { events.push({ kind: 'connected', origin }); });
+        const auth = socket.auth;
+        if (typeof auth !== 'object' || auth === null || auth.clientType !== 'user-scoped') return;
+        if (auth.clientPurpose === 'sync') syncSockets.set(origin, socket);
+        else if (auth.clientPurpose === 'concurrent-server-cache') concurrentSockets.set(origin, socket);
+        else return;
+
+        // A dropped transport cannot successfully redial the same offline Home.
+        const connect = socket.connect.bind(socket);
+        socket.connect = () => {
+            if (!unreachableOrigins.has(origin)) return connect();
+            for (const listener of socket.listeners('connect_error')) listener(new Error('Query Home is unreachable'));
+            return socket;
+        };
     };
     installDisconnectedServerSocketBoundary(configureSocket);
     const queryRequests: QueryRequest[] = [];
@@ -64,13 +92,13 @@ export async function createSessionListQuerySourceHarness() {
     const gates = new Map<string, Promise<void>>();
     const releases = new Map<string, () => void>();
     const failures = new Map<string, 'all' | 'nextPage'>();
-    const unreachableHomes = new Set<string>();
     const accountIds = new Map<string, string>();
     const serverIds: string[] = [];
     const urls = ['https://query-source-a.test', 'https://query-source-b.test', 'https://query-source-c.test'];
     const setReachable = (serverId: string, reachable: boolean) => {
-        if (reachable) unreachableHomes.delete(serverId);
-        else unreachableHomes.add(serverId);
+        const origin = homeOrigin(serverId);
+        if (reachable) unreachableOrigins.delete(origin);
+        else unreachableOrigins.add(origin);
         for (const path of ['/health', '/v1/auth/ping']) {
             http.answer(serverId, path, { select() {
                 events.push({ kind: 'probe', serverId });
@@ -121,7 +149,7 @@ export async function createSessionListQuerySourceHarness() {
             signal?.addEventListener('abort', () => { aborts.count += 1; }, { once: true });
             queryRequests.push({ serverId, cursor, signal, aborts });
             events.push({ kind: 'query', serverId });
-            if (unreachableHomes.has(serverId)) return { dispatchThenFail: true };
+            if (unreachableOrigins.has(serverUrl)) return { dispatchThenFail: true };
             const failure = failures.get(serverId);
             if (failure === 'all' || (failure === 'nextPage' && cursor)) return { body: {}, status: 503, respondAfter: gates.get(serverId) };
             const currentAccountId = accountIds.get(serverId)!;
@@ -139,7 +167,7 @@ export async function createSessionListQuerySourceHarness() {
     startConcurrentSessionCacheSync();
     await Promise.all(serverIds.map(serverId => getServerFeaturesSnapshot({ serverId, force: true })));
     await waitForHomeGovernance(() => {
-        for (const url of urls) expect(sockets.get(url)?.connected).toBe(true);
+        for (const serverId of serverIds) expect(homeSocket(serverId).connected).toBe(true);
     });
     await sync.refreshSessions({ awaitSessionListHydration: true });
     await waitForHomeGovernance(() => {
@@ -154,24 +182,13 @@ export async function createSessionListQuerySourceHarness() {
         serverIds,
         queryRequests,
         events,
-        origin(serverId: string) {
-            const profile = getServerProfileById(serverId);
-            if (!profile) throw new Error('Query Home is unavailable');
-            return new URL(profile.serverUrl).origin;
-        },
+        origin: homeOrigin,
         accountId: (serverId: string) => accountIds.get(serverId)!,
         focusedHome: () => getActiveServerSnapshot().serverId,
-        socket(serverId: string) {
-            const profile = getServerProfileById(serverId);
-            const socket = profile ? sockets.get(new URL(profile.serverUrl).origin) : undefined;
-            if (!socket) throw new Error('Query Home has no transport');
-            return socket;
-        },
+        socket: homeSocket,
         setReachable,
         loseTransport(serverId: string) {
-            const profile = getServerProfileById(serverId);
-            const socket = profile ? sockets.get(new URL(profile.serverUrl).origin) : undefined;
-            if (!socket) throw new Error('Query Home has no transport to lose');
+            const socket = homeSocket(serverId);
             socket.connected = false;
             for (const listener of socket.listeners('disconnect')) listener('transport close');
         },
