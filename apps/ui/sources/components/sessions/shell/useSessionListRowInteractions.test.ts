@@ -231,11 +231,13 @@ describe('useSessionListRowInteractions', () => {
 
     it.each([
         { inputKind: 'pointer', status: 200, direction: 'file' },
+        { inputKind: 'pointer', status: 200, direction: 'file', overlappingList: true },
         { inputKind: 'keyboard', status: 200, direction: 'unfile' },
         { inputKind: 'pointer', status: 500, direction: 'file' },
         { inputKind: 'pointer', status: 200, direction: 'unfile' },
         { inputKind: 'chooser', status: 200, direction: 'unfile' },
-    ] as const)('publishes Section membership and row placement in one commit after a $inputKind $direction drop ($status)', async ({ inputKind, status, direction }) => {
+    ] as const)('publishes Section membership and row placement in one commit after a $inputKind $direction drop ($status)', async (scenario) => {
+        const { inputKind, status, direction } = scenario;
         const serverId = ACTIVE_SCOPE.serverId;
         const sectionId = 'payments';
         const sourceRowId = treeRowId.session(serverId, 's1');
@@ -260,6 +262,9 @@ describe('useSessionListRowInteractions', () => {
         const response = new Promise<void>(resolve => { answer = resolve; });
         home.answer(serverId, folderAssignmentPath, { respondAfter: response, status,
             body: status === 200 ? folderAssignmentAnswer('s1', destination) : { error: 'rejected' } });
+        const overlappingList = 'overlappingList' in scenario
+            ? await renderInteractions({ listItems: twoSessionListItems })
+            : null;
         const commits: { members: number; filed: boolean; present: boolean }[] = [];
         const hook = await renderHook(() => {
             const projections = useSessionOrganizationProjections([serverId]);
@@ -284,6 +289,9 @@ describe('useSessionListRowInteractions', () => {
             });
             await act(async () => {
                 const current = hook.getCurrent().interactions;
+                overlappingList?.getCurrent().handleTreeViewportMeasure({
+                    measureInWindow: callback => callback(0, 0, 300, 240),
+                });
                 current.handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 600) });
                 current.registerTreeRowBounds(sectionRowId, { measureInWindow: callback => callback(0, 100, 300, 40) });
                 current.registerTreeRowBounds(treeRowId.workspaceRoot('project-a'), { measureInWindow: callback => callback(0, 180, 300, 40) });
@@ -308,13 +316,14 @@ describe('useSessionListRowInteractions', () => {
                 if (inputKind === 'pointer') {
                     const resolved = current.resolveDropResult({ sessionKey: SESSION_ONE_KEY, groupKey: 'project-a',
                         pointer: { x: 10, y: direction === 'file' ? 120 : 200 } });
-                    expect(current.entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
+                    const admission = current.entityDragDrop.runtime.getSnapshot().admission;
+                    expect(admission, JSON.stringify(admission)).toMatchObject({ status: 'allowed' });
                     completion = current.handleTreeDropResult({ sessionKey: SESSION_ONE_KEY, groupKey: 'project-a', result: resolved.result });
                 } else if (inputKind === 'keyboard') {
                     expect(current.entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
                     expect(folderAssignmentRequests()).toEqual([]);
                     current.stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'One', key: 'Enter' });
-                } else completion = current.moveToFolder(serverId, 's1', destination).then(() => {});
+                } else completion = current.moveToFolder(sourceRowId, destination).then(() => {});
             });
             await waitForHomeGovernance(() => expect(hook.getCurrent().members).toBe(committedMembers));
             expect(hook.getCurrent().interactions.entityDragDrop.runtime.getSnapshot().phase).toBe('pending');
@@ -329,6 +338,40 @@ describe('useSessionListRowInteractions', () => {
         } finally {
             answer();
             await completion;
+            await hook.unmount();
+            await overlappingList?.unmount();
+        }
+    });
+
+    it('returns the Home refusal when a row menu files a Session the Home no longer has', async () => {
+        const serverId = ACTIVE_SCOPE.serverId;
+        const folderId = 'intake';
+        home.answer(serverId, 'GET /v2/session-organization', {
+            body: createSectionSnapshotResponseFixture({ folderId, name: 'Intake' }),
+        });
+        home.answer(serverId, folderAssignmentPath, {
+            body: { results: [{ sessionId: 's1', ok: false, error: 'session-not-found' }] },
+        });
+        const hook = await renderInteractions({
+            sessionSections: [{ address: { serverId, sectionId: folderId },
+                display: { status: 'available', value: { name: 'Intake', icon: null } }, sortKey: null }],
+        });
+        try {
+            const sourceRowId = treeRowId.session(serverId, 's1');
+            await act(async () => {
+                expect(await hook.getCurrent().moveToFolder(sourceRowId, folderId)).toMatchObject({
+                    status: 'refused', reason: { code: 'session-not-found', message: 'That place just went away' },
+                });
+            });
+            expect(folderAssignmentRequests()).toHaveLength(1);
+            expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[SESSION_ONE_KEY]?.folderId ?? null).toBeNull();
+            home.answer(serverId, folderAssignmentPath, { body: folderAssignmentAnswer('s1', folderId) });
+            await act(async () => {
+                expect(await hook.getCurrent().moveToFolder(sourceRowId, folderId)).toEqual({ status: 'applied' });
+            });
+            expect(folderAssignmentRequests()).toHaveLength(2);
+            expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[SESSION_ONE_KEY]).toMatchObject({ folderId });
+        } finally {
             await hook.unmount();
         }
     });
@@ -368,11 +411,13 @@ describe('useSessionListRowInteractions', () => {
             });
             home.requests.length = 0;
             await act(async () => {
-                expect(await hook.getCurrent().moveToFolder(serverId, 'other', 'section-a')).toBe(false);
+                expect(await hook.getCurrent().moveToFolder(treeRowId.session(serverId, 'other'), 'section-a'))
+                    .toMatchObject({ status: 'refused', reason: { code: 'unavailable' } });
             });
             expect(folderAssignmentBatchRequests('other')).toEqual([]);
             await act(async () => {
-                expect(await hook.getCurrent().moveToFolder(serverId, 'other', 'section-b')).toBe(true);
+                expect(await hook.getCurrent().moveToFolder(treeRowId.session(serverId, 'other'), 'section-b'))
+                    .toEqual({ status: 'applied' });
             });
             expect(folderAssignmentBatchRequests('other')).toEqual([expect.objectContaining({
                 serverUrl, token: createAccountTokenForTests(accountId), input: { sessionIds: ['other'], op: { kind: 'folder', request: { folderId: 'section-b' } } },
@@ -1157,7 +1202,8 @@ describe('useSessionListRowInteractions', () => {
         expect(output).toEqual({ status: 'refused', reason: 'unsupported_operation' });
         expect(folderAssignmentRequests()).toEqual([]);
         await act(async () => {
-            expect(await hook.getCurrent().moveToFolder(ACTIVE_SCOPE.serverId, 's1', 'folder-a')).toBe(true);
+            expect(await hook.getCurrent().moveToFolder(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'), 'folder-a'))
+                .toEqual({ status: 'applied' });
         });
 
         expect(folderAssignmentRequests()).toEqual([expect.objectContaining({

@@ -329,7 +329,8 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             id: targetId,
             scopeMode: 'source',
             acceptedKinds: ACCEPTED_KINDS,
-            getBounds: () => inputRef.current.getListBounds(),
+            // Pointer geometry is list-local. A retained pane's bounds cannot take another list's carry.
+            getBounds: () => carriedSnapshotRef.current ? inputRef.current.getListBounds() : null,
             listDestinations: (item, query) => {
                 const context = buildContext(item.scope);
                 return context ? listSessionListEntityDropDestinations({ item, context, preview: previewForPlacement,

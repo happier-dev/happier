@@ -16,6 +16,11 @@ export function projectActionOutcome(actionId: string, executed: ActionExecuteRe
         if (result.errorCode === 'invalid-parent-folder' || result.errorCode === 'folder_project_mismatch') {
             return { status: 'refused', reason: describeSessionListDropReason(result.errorCode) };
         }
+        if (actionId === 'session.folder.set' && (result.errorCode === 'session-not-found'
+            || result.errorCode === 'folder_not_found' || result.errorCode === 'folder_scope_mismatch'
+            || result.errorCode === 'invalid-request')) {
+            return { status: 'refused', reason: describeSessionListDropReason(result.errorCode) };
+        }
         if (result.errorCode === 'credential_scope_denied') {
             return { status: 'refused', reason: { code: result.errorCode, message: t('errors.permissionDenied') } };
         }

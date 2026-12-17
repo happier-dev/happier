@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { captureSessionListPlacementFlight } from './sessionListLayoutFlight';
 import { useSharedValue } from 'react-native-reanimated';
+import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
+import { describeSessionListDropReason } from './dropPreview/sessionListDropPresentation';
 
 import {
     measureWindowBounds,
@@ -640,15 +642,15 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         } catch { return null; }
     }, [performTreeResult]);
 
-    const moveToFolder = React.useCallback((serverId: string, sessionId: string, folderId: string | null) => {
-        const row = latestTreeRef.current.rowMetadataById.get(treeRowId.session(serverId, sessionId))
-            ?? [...latestTreeRef.current.rowMetadataById.values()].find(candidate => candidate.kind === 'session'
-                && candidate.serverId === serverId && candidate.sessionId === sessionId);
-        const source = row ? prepareTreeRowSource(row.rowId) : null;
-        const targetId = entityDragDrop.targetId;
-        if (!source || !targetId) { source?.dispose(); return Promise.resolve(false); }
-        return entityDragRuntime.perform(source.sourceId, targetId, { kind: 'folder-assignment', folderId }, 'chooser')
-            .then(outcome => outcome?.status === 'applied').finally(() => source.dispose());
+    const moveToFolder = React.useCallback(async (sourceRowId: string, folderId: string | null): Promise<EntityDropOutcomeV1 | null> => {
+        const source = prepareTreeRowSource(sourceRowId);
+        if (!source) return { status: 'refused', reason: describeSessionListDropReason('source-missing') };
+        try {
+            return await entityDragRuntime.perform(source.sourceId, entityDragDrop.targetId,
+                { kind: 'folder-assignment', folderId }, 'chooser');
+        } finally {
+            source.dispose();
+        }
     }, [entityDragDrop.targetId, entityDragRuntime, prepareTreeRowSource]);
 
     React.useEffect(() => {

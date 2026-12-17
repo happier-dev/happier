@@ -78,6 +78,7 @@ import {
 } from './useSessionListAttentionInteraction';
 import { readSessionListDestinationIntent } from './useSessionListEntityDragDrop';
 import { readSessionListFolderAssignmentDestination } from './drag/resolveSessionListEntityDrop';
+import { ENTITY_DROP_UNCHANGED_CODES } from '@/components/ui/treeDragDrop/entityDropNoChange';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice, type SessionSectionMoveChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
 import { buildSessionSpaceMembershipMenu, type SessionSpaceMembershipMenuChoice } from '@/components/sessions/organization/sessionSpaceMembershipMenu';
 import type { SessionSpaceDrop } from './search/SessionSpaceTabDropZone';
@@ -1708,33 +1709,32 @@ export function useSessionListViewStateFromPaneState(
         const row = readSessionListRowForServerId(getStorage().getState().sessionListRowsByServerId, item.serverId ?? null, item.sessionId);
         return row ? getSessionName(row, item.serverId ?? null) : null;
     }, []);
-    // Move to section files a row through the same drop destination its drag uses (one Action, one admission).
+    const findSessionItemForTreeRow = React.useCallback((sourceRowId: string) => {
+        const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
+            && resolveTreeRowIdForSessionItem(candidate) === sourceRowId);
+        return item?.type === 'session' && item.serverId ? item : null;
+    }, []);
+    // The chosen folder is already known. Submit it to the same admission owner as the picker.
     const moveTreeRowToFolder = React.useCallback((sourceRowId: string, sourceLabel: string, folderId: string | null, destinationLabel: string) => {
         runOrganizationMutation(async () => {
-            const source = rowInteractions.prepareTreeRowSource(sourceRowId);
-            if (!source) {
-                Modal.alert(t('sessionsList.moveToFolder'), t('sessionsList.moveSheetEmpty'));
+            const serverId = findSessionItemForTreeRow(sourceRowId)?.serverId;
+            const outcome = await rowInteractions.moveToFolder(sourceRowId, folderId);
+            if (!outcome) return;
+            if (outcome.status !== 'applied') {
+                if (!ENTITY_DROP_UNCHANGED_CODES.has(outcome.reason.code)) {
+                    throw new HappyError(outcome.reason.message, false, { code: outcome.reason.code });
+                }
                 return;
             }
-            try {
-                const runtime = rowInteractions.entityDragDrop.runtime;
-                const destination = runtime.getDestinations(source.sourceId).find(entry => entry.targetId === rowInteractions.entityDragDrop.targetId
-                    && (readSessionListFolderAssignmentDestination(entry.destination)?.folderId === folderId
-                        || (folderId === null && readSessionListDestinationIntent(entry.destination, source.scope)?.instructionKind === 'move-to-root')));
-                if (!destination || destination.admission.status !== 'allowed') return;
-                const outcome = await runtime.perform(source.sourceId, destination.targetId, destination.destination, 'chooser');
-                if (outcome?.status === 'applied') sessionListA11y.announceDropResult({ label: sourceLabel,
-                    destinationLabel, result: { instruction: folderId === null
-                        ? { kind: 'move-to-root', containerId: sourceRowId, rootId: sourceRowId, depth: 0 }
-                        : { kind: 'nest-into', targetId: treeRowId.folder(source.scope.serverId, folderId),
-                            containerId: treeRowId.folder(source.scope.serverId, folderId),
-                            parentId: treeRowId.folder(source.scope.serverId, folderId), depth: 0 },
-                    visual: { kind: 'none' } } });
-            } finally {
-                source.dispose();
-            }
+            if (!serverId) return;
+            const folderRowId = folderId === null ? null : treeRowId.folder(serverId, folderId);
+            sessionListA11y.announceDropResult({ label: sourceLabel,
+                destinationLabel, result: { instruction: folderRowId === null
+                    ? { kind: 'move-to-root', containerId: sourceRowId, rootId: sourceRowId, depth: 0 }
+                    : { kind: 'nest-into', targetId: folderRowId, containerId: folderRowId, parentId: folderRowId, depth: 0 },
+                visual: { kind: 'none' } } });
         });
-    }, [rowInteractions.entityDragDrop.runtime, rowInteractions.entityDragDrop.targetId, rowInteractions.prepareTreeRowSource, runOrganizationMutation, sessionListA11y]);
+    }, [findSessionItemForTreeRow, rowInteractions.moveToFolder, runOrganizationMutation, sessionListA11y]);
     const moveTreeRowToWorkspaceRoot = React.useCallback((sourceRowId: string, sourceLabel: string) => {
         moveTreeRowToFolder(sourceRowId, sourceLabel, null, t('sessionsList.moveToWorkspaceRoot'));
     }, [moveTreeRowToFolder]);
@@ -1744,11 +1744,6 @@ export function useSessionListViewStateFromPaneState(
         sections: readonly SessionSection[];
         projectDisplayByKey: ReadonlyMap<string, ProjectGroupDisplay>;
     }> | null>(null);
-    const findSessionItemForTreeRow = React.useCallback((sourceRowId: string) => {
-        const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
-            && resolveTreeRowIdForSessionItem(candidate) === sourceRowId);
-        return item?.type === 'session' && item.serverId ? item : null;
-    }, []);
     const spaceMembershipMenuSources = filterController.spacesEnabled && filterController.spaceSettingsScope
         ? { spaces: filterController.spaces, target: filterController.spaceSettingsScope } : null;
     const spaceMembershipMenuSourcesRef = React.useRef(spaceMembershipMenuSources);

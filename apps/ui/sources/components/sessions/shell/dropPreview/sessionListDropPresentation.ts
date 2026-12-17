@@ -135,6 +135,8 @@ function reasonMessage(code: string): string {
         case 'source-retired':
         case 'target-missing':
         case 'source-missing':
+        case 'session-not-found':
+        case 'folder_not_found':
         case 'container-missing':
             return t('entityDragDrop.reasons.gone');
         default:
