@@ -4,7 +4,7 @@ import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
 export { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
-import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS } from './actionIds.js';
+import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
   TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
@@ -97,10 +97,17 @@ export function isAutomationApprovalRequestSurface(
 
 /**
  * The exact reviewed consequences a receiving executor would run for this invocation: the operands and the
- * preview its one approval builder produces. A person's confirmation bound to this digest admits only that review.
+ * receiving-side facts its review binds. A person's confirmation bound to this digest admits only that review.
  */
 export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly<{ actionArgs: unknown; preview: unknown }>): string {
   let preview = review.preview;
+  if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && preview != null) {
+    // Home signs the reviewed requester disclosure with the exact Workflow Start. The summary and
+    // disclosure copy are App presentation. Keep the operands and structured host review in this digest.
+    const { requesterCredentialDisclosure: _disclosure, requesterDisclosureSummary: _copy,
+      summary: _summary, ...reviewed } = readRecord(preview);
+    preview = reviewed;
+  }
   if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
     const carried = readRecord(preview);
     const deploymentReview = readRecord(carried.deploymentReview);

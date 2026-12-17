@@ -11491,6 +11491,13 @@ UI interaction retains the designed confirmation without a self-approval request
 Contextual safety uses that same policy; it does not grant execution authority. The executor supplies contextual safety
 after input admission, never from a caller's assertion that a target is private.
 
+In unreleased 0.3, when the App opens confirmation for a Workflow Start on
+another Account’s Machine, it displays the requester credential disclosure.
+Home signs the exact Run input, custodian and effective access class. The
+receiving Action compares the operands and structured host facts using the
+carried review digest. Localized summary and disclosure copy stay in the
+preview. A changed structured review still requires confirmation.
+
 In unreleased 0.3, an exact witnessed `workflow.run.start` approval can retain
 its reviewed child Action ids and materialized inputs in the Run's private
 `approvedOperation` accepted-snapshot field. The existing Run owner prepares

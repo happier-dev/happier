@@ -14,10 +14,18 @@ import { createPqAccountForeignMachineFailure } from '../sessions/creation/sessi
 import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../workflows/builtins/planWithAPanel.js';
 import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
 import { evaluateMetricAnomaly } from '../workflows/workflowMetricAnomalyV1.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { prepareApprovalRequest } from './executor/approvalPreparation.js';
+import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
+import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from './decisionAuthority.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
+import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import type { ActionExecutorContext } from './executor/types.js';
 
 function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Parameters<typeof createWorkflowActionExecutor>[0]['resolveIngressContext']>) {
   const unexpected = (): never => { throw new Error('unexpected_workflow_effect'); };
@@ -431,6 +439,84 @@ describe('createActionExecutor (Workflow family)', () => {
       definition: { blocks: ['Summarize'] },
     }, context)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
     expect(readIngress).toHaveBeenCalledOnce();
+  });
+
+  it('admits a Home-confirmed foreign saved Workflow Start with the App-only credential disclosure', async () => {
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const input = WorkflowRunStartRequestV1Schema.parse({
+      runId: '11111111-1111-4111-8111-111111111111',
+      source: { kind: 'saved', definitionId: 'saved-workflow', revision: { headerVersion: 1, bodyVersion: 2 } },
+    });
+    const target = { kind: 'machine', machineId: 'controller',
+      project: { machineId: 'controller', directory: '/workflow-project' } } as const;
+    const context = {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      actionRequestId: 'start-press', serverId: 'home', runtimeAccountId: 'requester', externalActionTarget: target,
+    } satisfies ActionExecutorContext;
+    const requesterDisclosure = { custodianAccountId: 'custodian', effectiveAccessClass: 'full' } as const;
+    const requesterDisclosureSummary = 'This Workflow signs in on the custodian’s Machine.';
+    // Supply the App-specific presentation port and the already verified Home transport boundary.
+    // Preparation, binding, comparison and dispatch use the real Action owners.
+    const appReview = await prepareApprovalRequest({
+      actionId, input, actionArgs: input, context,
+      deps: {
+        buildApprovalPreview: async ({ defaultPreview }) => ({
+          ...defaultPreview,
+          requesterCredentialDisclosure: {
+            custodian: { accountId: requesterDisclosure.custodianAccountId, displayName: 'Custodian' },
+            effectiveAccessClass: requesterDisclosure.effectiveAccessClass,
+          },
+          requesterDisclosureSummary,
+          summary: [defaultPreview.summary, requesterDisclosureSummary].join('\n\n'),
+        }),
+      },
+    });
+    if (!appReview || 'ok' in appReview) throw new Error('Expected the App to prepare the Workflow review');
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'home-verified', binding: {
+        serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'custodian',
+        authentication: { kind: 'account', tokenEpoch: 0 },
+        machineId: target.machineId, installationId: 'installed', actionId, requestId: context.actionRequestId,
+        target, accountEncryptionMode: 'plain', admittedMachineRole: 'use', requestEnvelopeDigest: 'A'.repeat(43),
+        workflowRequesterConfirmation: {
+          runId: input.runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), requesterDisclosure,
+        },
+      },
+    });
+    const admitted = WorkflowRunStartResultV1Schema.parse({
+      admission: 'created',
+      run: {
+        id: input.runId, machineId: target.machineId, sourceArtifactId: 'saved-workflow',
+        ownerAccountId: 'requester', visibleTeamId: null, origin: { kind: 'direct' }, state: 'queued',
+        revision: 0, workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+        finishedAt: null, attentionSeenFailureAt: null, failureUnseen: false,
+        invocationAttentionRequired: false, attentionRequired: false,
+        availability: { pause: true, resumeBoundary: false, restoreWorkspace: false,
+          cancel: true, inspectExecution: false, disabledReasons: [] },
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    const workflowAction = vi.fn(async () => admitted);
+    const receiver = createActionExecutor({ workflowAction,
+      actionAutomations: createEmptyActionAutomationPortV1(context.runtimeAccountId) });
+    const execute = (review: typeof appReview) => receiver.execute(actionId, input, {
+      ...bindPresentUserActionConfirmationV1(actionId, input, context, computeActionReviewDigestV1(actionId, review)),
+      externalActionExecutionAuthorization, interactivePresentation: 'unavailable',
+    });
+    const changedReview = {
+      ...appReview,
+      preview: { ...readRecord(appReview.preview), hostReviewedContent: { repositoryDigest: 'a'.repeat(64) } },
+    };
+    await expect(execute(changedReview)).resolves.toMatchObject({
+      ok: false, errorCode: 'action_interactive_review_required',
+    });
+    expect(workflowAction).not.toHaveBeenCalled();
+
+    const result = await execute(appReview);
+    expect(result, result.ok ? undefined : JSON.stringify(result)).toMatchObject({
+      ok: true, result: { run: { id: input.runId }, admission: 'created' },
+    });
+    expect(workflowAction).toHaveBeenCalledOnce();
   });
 
   it('preserves a receiving host review before Workflow admission', async () => {
