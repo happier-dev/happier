@@ -6,6 +6,8 @@ import { readProcessRunState } from '@/daemon/processRunState';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import { logger } from '@/ui/logger';
 import type { HerdrProcessInfo } from '@/integrations/herdr/client';
+import type { TerminalAttachmentId } from '@/integrations/terminalHost/_types';
+import { withBorrowedTerminalClientCustody } from '@/terminal/attachment/terminalAttachmentInfo';
 import type { OwnedTerminalProcessIdentity } from './ownedTerminalProcess';
 import { readProcessAncestry } from './processAncestry';
 
@@ -27,14 +29,33 @@ export async function readTerminalClientProcessState(identity: OwnedTerminalProc
   return processInstanceFingerprintMatches(identity.processInstanceFingerprint, fingerprint) ? 'alive' : 'dead';
 }
 
-export async function retireTerminalClientProcess(identity: OwnedTerminalProcessIdentity): Promise<void> {
+export async function retireTerminalClientProcess(identity: OwnedTerminalProcessIdentity, custody?: Readonly<{
+  retainedDescendants?: readonly OwnedTerminalProcessIdentity[];
+  retainDescendants: (descendants: readonly OwnedTerminalProcessIdentity[]) => Promise<boolean>;
+}>): Promise<void> {
   const state = await readTerminalClientProcessState(identity);
-  if (state === 'dead') return;
-  if (state !== 'alive') throw new Error('terminal_native_client_custody_unknown');
-  await killProcessTree(identity);
-  if (await readTerminalClientProcessState(identity) !== 'dead') {
-    throw new Error('terminal_native_client_exit_unverified');
+  if (state === 'dead' && !custody?.retainedDescendants?.length) return;
+  if (state === 'unknown') throw new Error('terminal_native_client_custody_unknown');
+  const targets = new Map((custody?.retainedDescendants ?? []).map(target => [target.pid, target]));
+  await killProcessTree(identity, custody && {
+    retainedDescendants: custody.retainedDescendants,
+    retainDescendants: async descendants => {
+      for (const descendant of descendants) targets.set(descendant.pid, descendant);
+      return await custody.retainDescendants([...targets.values()]);
+    },
+  });
+  for (const target of [identity, ...targets.values()]) {
+    if (await readTerminalClientProcessState(target) !== 'dead') throw new Error('terminal_native_client_exit_unverified');
   }
+}
+
+export async function retireBorrowedTerminalClient(input: Readonly<{
+  happyHomeDir: string;
+  sessionId: string;
+  attachmentId: TerminalAttachmentId;
+  identity: OwnedTerminalProcessIdentity;
+}>): Promise<void> {
+  await withBorrowedTerminalClientCustody(input, custody => retireTerminalClientProcess(input.identity, custody));
 }
 
 /** The API foreground snapshot and real OS ancestry must prove the exact native invocation. */

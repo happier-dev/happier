@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
+import { createTerminalAttachmentId, readTerminalAttachmentInfo, writeTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHostDisposition';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 const os = vi.hoisted(() => ({
   initialCreationDate: '2026-10-02T12:00:00.0000000Z',
@@ -39,6 +43,56 @@ afterEach(() => {
 });
 
 describe('native terminal client retirement custody', () => {
+  it('retries a known native descendant after its launcher and parent exit', async () => {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
+    await withTempDir('borrowed-native-retry-', async happyHomeDir => {
+      const root = 123_456_789;
+      const parent = root + 1;
+      const leaf = parent + 1;
+      const alive = new Set([root, parent, leaf]);
+      let permitLeaf = false;
+      const realKill = process.kill.bind(process);
+      let witnessedBeforeSignal: boolean | undefined;
+      vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid < root || pid > leaf) return realKill(pid, signal);
+        if (!alive.has(pid)) throw Object.assign(new Error('exited'), { code: 'ESRCH' });
+        if (!signal) return true;
+        if (witnessedBeforeSignal === undefined) {
+          const descriptor = readFileSync(join(happyHomeDir, 'terminal', 'sessions', 'native-retry.json'), 'utf8');
+          witnessedBeforeSignal = JSON.parse(descriptor).nativeClientDescendants?.some((target: { pid: number }) => target.pid === leaf) === true;
+        }
+        if (pid === leaf && !permitLeaf) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+        alive.delete(pid);
+        return true;
+      });
+      os.census.mockImplementation(async () => [
+        { pid: parent, ppid: root, name: 'parent', cmd: '' },
+        { pid: leaf, ppid: alive.has(parent) ? parent : 1, name: 'leaf', cmd: '' },
+      ].filter(row => alive.has(row.pid)));
+      const attachmentId = createTerminalAttachmentId();
+      const target = { happyHomeDir, sessionId: 'native-retry' };
+      await writeTerminalAttachmentInfo({ ...target, attachmentId, lifecycle: 'borrowed',
+        handle: { attachmentId, kind: 'tmux', sessionName: 'user', paneId: 'shell', socketDir: happyHomeDir,
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine',
+            maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' } },
+        terminal: { mode: 'tmux', tmux: { target: 'user:shell', tmpDir: happyHomeDir } },
+        nativeClientProcess: { pid: root, processInstanceFingerprint: `win32-cim:${os.creationDate}` },
+      });
+      const request = { ...target, expectedAttachmentId: attachmentId,
+        intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' } } as const;
+      await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      expect(witnessedBeforeSignal).toBe(true);
+      expect([...alive]).toEqual([leaf]);
+      await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      expect((await readTerminalAttachmentInfo(target))?.version).toBe(3);
+
+      permitLeaf = true;
+      await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'retired' });
+      expect(alive.size).toBe(0);
+      await expect(readTerminalAttachmentInfo(target)).resolves.toBeNull();
+    });
+  });
+
   it.each(['discovery', 'grace'] as const)('leaves a replacement launcher untouched during %s', async (when) => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     vi.useFakeTimers();

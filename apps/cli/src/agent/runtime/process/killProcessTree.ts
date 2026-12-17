@@ -9,7 +9,7 @@ import {
 } from '../../../../scripts/process_tree.cjs';
 import { logger } from '@/ui/logger';
 
-type ProcessTreeOptions = Pick<ProcessTreeOwnerOptions, 'graceMs'>;
+type ProcessTreeOptions = Omit<ProcessTreeOwnerOptions, 'readProcessInstanceFingerprint'>;
 
 export function isProcessTreeTerminationIncomplete(error: unknown): error is Error & { code: 'process_tree_termination_incomplete' } {
   return error instanceof Error && 'code' in error && error.code === 'process_tree_termination_incomplete';

@@ -24,7 +24,7 @@ function isPidAliveBySignal(pid, onProbeFailure) {
   }
 }
 
-async function resolveDescendantPidsOnce(rootPid, enumerate) {
+async function readDescendantPids(enumerate) {
   const processes = await enumerate();
   const childrenByParent = new Map();
   for (const p of processes) {
@@ -34,27 +34,25 @@ async function resolveDescendantPidsOnce(rootPid, enumerate) {
     childrenByParent.set(p.ppid, list);
   }
 
-  const out = [];
-  const seen = new Set();
-  const visit = (pid) => {
-    const kids = childrenByParent.get(pid) ?? [];
-    for (const childPid of kids) {
-      if (seen.has(childPid)) continue;
-      seen.add(childPid);
-      visit(childPid);
-      out.push(childPid);
-    }
+  return (roots) => {
+    const out = [];
+    const seen = new Set();
+    const visit = (pid) => {
+      if (seen.has(pid)) return;
+      seen.add(pid);
+      for (const childPid of childrenByParent.get(pid) ?? []) visit(childPid);
+      out.push(pid);
+    };
+    for (const root of roots) visit(root);
+    return out;
   };
-
-  visit(rootPid);
-  return out;
 }
 
-async function resolveDescendantPids(rootPid, enumerate) {
+async function resolveDescendantPids(enumerate) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await resolveDescendantPidsOnce(rootPid, enumerate);
+      return await readDescendantPids(enumerate);
     } catch (error) {
       lastError = error;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -145,6 +143,14 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   });
   const expectedFingerprints = proc.processInstanceFingerprint === undefined
     ? null : new Map([[pid, proc.processInstanceFingerprint]]);
+  const retainedRoots = new Set([pid]);
+  if (expectedFingerprints) {
+    for (const target of opts?.retainedDescendants ?? []) {
+      if (retainedRoots.has(target.pid)) continue;
+      retainedRoots.add(target.pid);
+      expectedFingerprints.set(target.pid, target.processInstanceFingerprint);
+    }
+  }
   const readFingerprint = opts?.readProcessInstanceFingerprint;
   // A ChildProcess can revoke custody through its exit observation. A saved
   // root and its discovered children keep the OS birth witness instead.
@@ -173,7 +179,8 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   // also lets the exit guard release the fence. A retained PID requires a readable birth
   // witness at every effect. If that read fails after SIGSTOP, we cannot safely resume it.
   let rootObservedAlive = isAlive(pid) && stillOwned(pid);
-  if (expectedFingerprints && !rootObservedAlive && !probeFailed) return { rootObservedAlive };
+  const roots = expectedFingerprints ? [...retainedRoots].filter(target => isAlive(target) && stillOwned(target)) : [pid];
+  if (expectedFingerprints && roots.length === 0 && !probeFailed) return { rootObservedAlive };
   const rootStopped = !expectedFingerprints && process.platform !== 'win32' && rootObservedAlive;
   if (rootStopped) {
     holdFencedRoot(releaseOnOwnerExit);
@@ -182,13 +189,14 @@ async function killProcessTree(proc, opts, enumerate = psList) {
 
   let descendants;
   try {
-    descendants = expectedFingerprints && !rootObservedAlive
-      ? [] : await resolveDescendantPids(pid, enumerate);
+    const first = roots.length ? await resolveDescendantPids(enumerate) : () => [];
+    const verifiedRoots = new Set([pid, ...roots]);
+    descendants = first(roots).filter(target => !verifiedRoots.has(target));
     if (expectedFingerprints) {
       // PID-only census rows cannot identify children by themselves. Capture
       // their fingerprints, then confirm the same candidates still descend
       // from the exact root before allowing any of them to be signalled.
-      if (!stillOwned(pid)) {
+      if (!roots.some(stillOwned)) {
         discoveryFailed = descendants.length > 0;
         descendants = [];
       } else {
@@ -197,20 +205,23 @@ async function killProcessTree(proc, opts, enumerate = psList) {
           if (fingerprint) expectedFingerprints.set(childPid, fingerprint);
           else if (isAlive(childPid)) probeFailed = true;
         }
-        const retainedDescendants = new Set(await resolveDescendantPids(pid, enumerate));
-        const rootStillOwned = stillOwned(pid);
-        // Any still-live generation that was not witnessed by the first
-        // census needs another attempt while the root can still prove its ancestry.
-        for (const childPid of retainedDescendants) {
-          if (rootStillOwned && isAlive(childPid) && !stillOwned(childPid)) discoveryFailed = true;
+        const confirm = async () => {
+          const observed = await resolveDescendantPids(enumerate);
+          const confirmed = observed(roots.filter(stillOwned));
+          const present = new Set(confirmed);
+          // A live generation absent from either observation is not admitted.
+          if (confirmed.some(target => isAlive(target) && !stillOwned(target))
+            || descendants.some(target => !present.has(target) && stillOwned(target))) discoveryFailed = true;
+          return confirmed.filter(target => expectedFingerprints.has(target));
+        };
+        let admitted = await confirm();
+        if (!discoveryFailed && !probeFailed && opts?.retainDescendants) {
+          const observed = admitted.filter(target => target !== pid).map(target => ({
+            pid: target, processInstanceFingerprint: expectedFingerprints.get(target),
+          }));
+          if (await opts.retainDescendants(observed)) admitted = await confirm();
         }
-        descendants = descendants.filter(childPid => {
-          if (!expectedFingerprints.has(childPid)) return false;
-          if (rootStillOwned && retainedDescendants.has(childPid)) return true;
-          // Losing ancestry does not grant signal authority or establish exit.
-          if (stillOwned(childPid)) discoveryFailed = true;
-          return false;
-        });
+        descendants = admitted.filter(target => target !== pid);
       }
     }
   } catch (error) {

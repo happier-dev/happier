@@ -1958,6 +1958,11 @@ confirmed exit of any recorded native client process before publishing retiremen
 and removing the descriptor. A cleanup failure keeps Stop available for retry
 and yields an incomplete result. A failed process census or newly observed child
 leaves a retained launcher running so its descendants can still be found on retry.
+Before a successful census can authorize signaling, the shared process-tree owner
+records its verified descendants in the exact borrowed descriptor under the existing
+attachment lock. A retry in the runner or daemon rechecks those birth identities
+even after the launcher dies and a child is reparented. The descriptor stays in
+place until every retained generation is gone.
 Retrying an already published retirement keeps its original observation.
 Runner absence requires a dead `hostPid` and a conclusive absence result from
 `classifySessionRunnerLockPresence`. A resumed runner claims that lock before

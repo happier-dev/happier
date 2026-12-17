@@ -17,6 +17,7 @@ export async function launchForegroundPtyProcess(params: Readonly<{
   processGroup: number;
   deadline: number;
   signal: AbortSignal;
+  retireNativeClient?: (identity: OwnedTerminalProcessIdentity) => Promise<void>;
 }>): Promise<Pick<OwnedTerminalProcess, 'whenExited'> & Readonly<{
   nativeClientProcess: OwnedTerminalProcessIdentity;
   terminate: () => Promise<Readonly<{ nativeExited: true }>>;
@@ -91,7 +92,7 @@ export async function launchForegroundPtyProcess(params: Readonly<{
     nativeClientProcess,
     whenExited,
     terminate: () => {
-      termination ??= retireTerminalClientProcess(nativeClientProcess).then(async () => {
+      termination ??= (params.retireNativeClient ?? retireTerminalClientProcess)(nativeClientProcess).then(async () => {
         await pty.terminate();
         return { nativeExited: true } as const;
       }).catch((error: unknown) => {
