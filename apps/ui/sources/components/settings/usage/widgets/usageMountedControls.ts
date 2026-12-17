@@ -1,3 +1,4 @@
+import { useRegisterUsageBodyOpened } from './usageBodyHeightMemory';
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { t } from '@/text';
@@ -22,6 +23,7 @@ export function useUsageRetryCommand(onRetry: UsageRetryRead, enabled: boolean):
 
 /** Publish the mounted disclosure's existing callback; no persisted presentation or second writer. */
 export function useUsageDisclosureCommand(title: string, expanded: boolean, onToggle: () => void, enabled = true): () => void {
+    useRegisterUsageBodyOpened(expanded);
     const commands = useCurrentUiContextLocalCommands(enabled ? [{ key: 'toggle',
         title: `${title}: ${t(expanded ? 'usage.showLess' : 'usage.showAll')}`, invoke: onToggle }] : []);
     return React.useCallback(() => { void commands.invoke('toggle'); }, [commands.invoke]);

@@ -45,6 +45,7 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
+  UsageBodyNoUsageLine,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 
@@ -287,6 +288,13 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         // Hatch the partial minority; the exact values still explain individual partial days.
         partialBucketIds: hatchIds,
         partialLabel: t('usage.board.charts.coveragePartialShort'),
+        // The flat days of a measured empty period say why they are flat, over the plot (VISUAL-344 D10).
+        ...(measuredZeroWeek ? { renderFrame: (visual: React.ReactNode) => <View>
+          {visual}
+          <View pointerEvents="box-none" style={zeroWeekLineStyle}>
+            <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} replacesContent={false} />
+          </View>
+        </View> } : {}),
         ...dailyContext,
         ...motion,
         unknownLabel: '—',
@@ -318,3 +326,6 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     </View>
   );
 }
+
+/** The empty period's line stands at the top of its flat plot, so the held room does not move. */
+const zeroWeekLineStyle = { position: 'absolute', top: 0, left: 0, right: 0 } as const;

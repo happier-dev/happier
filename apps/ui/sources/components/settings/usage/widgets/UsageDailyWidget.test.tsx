@@ -620,6 +620,8 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     const chart = read.findByType(StackedSeriesChart);
     expect(chart.props.series.flatMap((entry: { points: { y: number | null }[] }) => entry.points.map(point => point.y))).toEqual([0, 0, 0]);
     expect([chart.props.showScaleValues, chart.props.showPeakValue, chart.props.showLegend]).toEqual([false, false, false]);
+    // The flat days say why they are flat (VISUAL-344 HOP D10): never a wordless plot beside cards that say it.
+    expect(read.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
     const unknown = await renderScreen(<WidgetPresentationProvider value={room}><UsageDailyWidget {...empty(['incomplete_history'])} /></WidgetPresentationProvider>);
     expect(unknown.findAllByType(StackedSeriesChart)).toHaveLength(0);
   });

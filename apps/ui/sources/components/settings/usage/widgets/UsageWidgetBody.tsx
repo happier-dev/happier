@@ -43,7 +43,7 @@ import { UsageSourcesWidget } from './UsageSourcesWidget';
 import { UsageSourceCoverageWidget, UsageUnpricedWidget } from './UsageSourcePanels';
 import { UsageConstellationBody, UsagePlanetBody, UsageRunLengthBody, UsageScoreBody } from './UsageChartStyleBodies';
 import { UsageAtmosphereBody, UsageMachinesBody, UsageOrbitStyleBody, UsageProjectsBody } from './UsagePlanetFamilyBodies';
-import { readUsageQueryBodyReadState, UsageBodyReadingPlaceholderContext, UsageBodySettledReportContext, usageBodyOccurrence, useReportUsageBodySettled, useUsageBodyHeightMemory, type UsageBodyReadState } from './usageBodyHeightMemory';
+import { readUsageQueryBodyReadState, UsageBodyOpenedContext, UsageBodyReadingPlaceholderContext, UsageBodySettledReportContext, usageBodyOccurrence, useReportUsageBodySettled, useUsageBodyHeightMemory, type UsageBodyReadState } from './usageBodyHeightMemory';
 
 const NOT_READ: UsageBodyReadState = Object.freeze({ facts: false, settled: false });
 
@@ -132,8 +132,14 @@ export const UsageWidgetBody = React.memo(function UsageWidgetBody(
   }, []);
   const shown = React.useMemo((): UsageBodyReadState => placeholders > 0 && readState.facts
     ? { facts: false, settled: readState.settled } : readState, [placeholders, readState]);
-  const memory = useUsageBodyHeightMemory(usageBodyOccurrence(props.serverId, props.testID), shown);
+  const opened = React.useRef(0);
+  const registerOpened = React.useCallback(() => {
+    opened.current += 1;
+    return () => { opened.current -= 1; };
+  }, []);
+  const memory = useUsageBodyHeightMemory(usageBodyOccurrence(props.serverId, props.testID), shown, opened);
   return <UsageChartInteractions>
+    <UsageBodyOpenedContext.Provider value={registerOpened}>
     <UsageBodyReadingPlaceholderContext.Provider value={registerPlaceholder}>
     <UsageBodySettledReportContext.Provider value={report}>
       <View style={memory.style === undefined ? styles.body : [styles.body, memory.style]} onLayout={memory.onLayout}>
@@ -145,6 +151,7 @@ export const UsageWidgetBody = React.memo(function UsageWidgetBody(
       </View>
     </UsageBodySettledReportContext.Provider>
     </UsageBodyReadingPlaceholderContext.Provider>
+    </UsageBodyOpenedContext.Provider>
   </UsageChartInteractions>;
 });
 

@@ -19089,7 +19089,7 @@ settingsSession: {
             capacityNoReads: "プランの利用枠はまだ読み込まれていません",
             capacityNoReadsReason: "サブスクリプションアカウントを接続すると、各プランの残りが表示されます。",
             capacitySignInTitle: "接続済みのプランはありません",
-            capacitySignIn: "サインイン",
+            capacitySignIn: "プランを接続",
             capacityNoneConnectedPromise: "各プランの残りとリセット時刻がここに表示されます。",
             projectionsNoneConnected: "まだ予測はありません",
             resetsNoneConnected: "まだリセットはありません",

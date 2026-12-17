@@ -11,6 +11,7 @@ import { happierPageRowDividerWidth, resolveHappierItemBehavior, useHappierPageS
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingColumn';
+import { useListPresentation, useWidgetBodyRowEdge } from '@/components/ui/lists/listPresentation';
 import type { PageRowShape } from '@/components/ui/lists/pageRowMetrics';
 import { t } from '@/text';
 import { useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
@@ -110,6 +111,12 @@ const PAGE_ROW_SKELETON_GEOMETRY_PAST_LEADING_COLUMN = Object.freeze({
     ...PAGE_ROW_SKELETON_GEOMETRY,
     insetStart: PAGE_LIST_METRICS.rowPaddingHorizontalPx + PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
 });
+/** A widget body's rows stand on the body edge with no inset of their own (`Item` on `useWidgetBodyRowEdge`). */
+const BODY_EDGE_SKELETON_GEOMETRY = Object.freeze({ ...PAGE_ROW_SKELETON_GEOMETRY, insetStart: 0, insetEnd: 0 });
+const BODY_EDGE_SKELETON_GEOMETRY_PAST_LEADING_COLUMN = Object.freeze({
+    ...BODY_EDGE_SKELETON_GEOMETRY,
+    insetStart: PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
+});
 
 /**
  * The one loading state of a section's rows: while the owner reads, the rows' space is reserved by
@@ -156,6 +163,10 @@ export const ItemLoadStateRows = React.memo(function ItemLoadStateRows(props: Re
     const bleedStyle = useSectionRowBleedStyle();
     const hasLeadingMark = props.state.kind === 'loading' && props.leadingMark !== undefined;
     const reservesLeadingColumn = useSectionLeadingColumn(hasLeadingMark) || hasLeadingMark;
+    // Where the arriving rows stand on a widget body's edge, the reserved rows do too (VISUAL-344 WCS D3).
+    const onBodyEdge = useWidgetBodyRowEdge();
+    const listPresentation = useListPresentation();
+    const bodyEdge = onBodyEdge && listPresentation !== 'page';
     const rowBox = React.useMemo(
         () => ({ minHeight: rowMetrics.minHeightPx, paddingVertical: rowMetrics.paddingVerticalPx }),
         [rowMetrics],
@@ -211,7 +222,9 @@ export const ItemLoadStateRows = React.memo(function ItemLoadStateRows(props: Re
             rows={Math.max(1, Math.floor(props.rows ?? 2))}
             lineHeights={lineHeights}
             rowBox={rowBox}
-            geometry={reservesLeadingColumn ? PAGE_ROW_SKELETON_GEOMETRY_PAST_LEADING_COLUMN : PAGE_ROW_SKELETON_GEOMETRY}
+            geometry={bodyEdge
+                ? reservesLeadingColumn ? BODY_EDGE_SKELETON_GEOMETRY_PAST_LEADING_COLUMN : BODY_EDGE_SKELETON_GEOMETRY
+                : reservesLeadingColumn ? PAGE_ROW_SKELETON_GEOMETRY_PAST_LEADING_COLUMN : PAGE_ROW_SKELETON_GEOMETRY}
             {...(divided ? { dividerColor: theme.colors.border.subtle, dividerPlacement: trailingDivider ? 'below' as const : 'between' as const } : {})}
             {...(ruleRoom ? { style: ruleRoom } : {})}
         />

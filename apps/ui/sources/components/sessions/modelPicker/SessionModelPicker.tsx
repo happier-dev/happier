@@ -1099,8 +1099,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 connectionRole: view.role, connectionDisplayNameMode: view.displayNameMode })
             : null;
     };
-    // The header refresh re-runs this same projection; the error line then only says what failed.
-    const projectionLineRetry = props.retryProjection && !props.probe?.onRefresh
+    // Every failure line carries its next action, even when the header refresh can run the same read.
+    const projectionLineRetry = props.retryProjection
         ? async () => { await props.retryProjection?.(); }
         : undefined;
     // Source status closes the pane with the hidden sources (lab rpicker-MP1 footer): an unreachable source

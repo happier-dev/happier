@@ -18971,7 +18971,7 @@ settingsSession: {
             capacityNoReads: "Noch keine Tarifkontingente gelesen",
             capacityNoReadsReason: "Verbinde ein Abo-Konto, um zu sehen, was jedem Tarif bleibt.",
             capacitySignInTitle: "Keine Tarife verbunden",
-            capacitySignIn: "Anmelden",
+            capacitySignIn: "Tarif verbinden",
             capacityNoneConnectedPromise: "Was jedem Abo bleibt und wann es zurückgesetzt wird, erscheint hier.",
             projectionsNoneConnected: "Noch keine Prognosen",
             resetsNoneConnected: "Noch keine Zurücksetzungen",

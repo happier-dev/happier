@@ -34,7 +34,7 @@ import {
   canRetryUsageCoverageFailure,
   isUsageCoverageFailure,
   isUsageQuotaOwnershipUnproven,
-  readUsageCoverageGaps,
+  isUsageReadOutstanding,
   usageCoverageLineMode,
   usagePartialHistoryLabel,
   usageSourceTitle,
@@ -485,10 +485,7 @@ export function UsagePlansNothingRead(
     </Text>
   ) : null;
   if (!props.slice) return null;
-  const gaps = readUsageCoverageGaps(props.slice, ['quota']);
-  const outstanding =
-    gaps.length > 0 &&
-    gaps.every((gap) => gap.status === 'pending' || gap.status === 'not_loaded');
+  const outstanding = isUsageReadOutstanding(props.slice, ['quota']);
   const coverage = (
     <UsageCoverageLine
       slice={props.slice}

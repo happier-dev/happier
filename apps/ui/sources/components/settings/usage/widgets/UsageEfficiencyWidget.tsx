@@ -12,7 +12,6 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { ChartTooltip } from '@/components/ui/charts';
 import { Text } from '@/components/ui/text/Text';
-import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
@@ -75,7 +74,6 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const previousPerMtok = useUsageComparisonCost(props.slice, props.query.costBasis, view?.pageCost.selection, 'perMtok');
   const presentation = useWidgetPresentation();
   const phone = useDeviceType() === 'phone';
-  const text = usePlanText();
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
   const { period, basisSaid } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
@@ -231,13 +229,9 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
           })} />
         </View>
       ) : (
-        // The mix keeps its slot when the sources report no token split: an empty track with the reason beneath it.
-        <View style={usageEfficiencyStyles.mixSlot} testID={`${props.testID}.mixUnavailable`}>
-          <View style={[usageEfficiencyStyles.mixTrack, { backgroundColor: theme.colors.surface.inset }]} />
-          <Text style={[usageEfficiencyStyles.mixCaption, text.detail]}>
-            {`${t('usage.context.tokenMixTitle')} · ${t('common.unavailable')}`}
-          </Text>
-        </View>
+        // No token split reported: one quiet line beside the figures, never an empty track that reads as a meter (VISUAL-344 D7).
+        <UsageBodyInsufficient testID={`${props.testID}.mixUnavailable`} replacesContent={false}
+          title={`${t('usage.context.tokenMixTitle')} · ${t('common.unavailable')}`} />
       )}
       <UsageCoverageLine
         slice={props.slice}

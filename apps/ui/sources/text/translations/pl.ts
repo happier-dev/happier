@@ -19162,7 +19162,7 @@ settingsSession: {
       capacityNoReads: "Nie odczytano jeszcze limitów planów",
       capacityNoReadsReason: "Połącz konto z subskrypcją, aby zobaczyć pozostałe limity każdego planu.",
       capacitySignInTitle: "Brak połączonych planów",
-      capacitySignIn: "Zaloguj się",
+      capacitySignIn: "Połącz plan",
       capacityNoneConnectedPromise: "Ile zostało w każdym planie i kiedy się odnawia, pojawi się tutaj.",
       projectionsNoneConnected: "Nie ma jeszcze prognoz",
       resetsNoneConnected: "Nie ma jeszcze odnowień",

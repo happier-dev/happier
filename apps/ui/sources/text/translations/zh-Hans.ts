@@ -18450,7 +18450,7 @@ settingsSession: {
             capacityNoReads: "尚未读取任何套餐额度",
             capacityNoReadsReason: "连接订阅账号即可查看每个套餐的剩余额度。",
             capacitySignInTitle: "尚未连接套餐",
-            capacitySignIn: "登录",
+            capacitySignIn: "连接套餐",
             capacityNoneConnectedPromise: "每个套餐剩余多少、何时重置，会显示在这里。",
             projectionsNoneConnected: "暂无预测",
             resetsNoneConnected: "暂无重置",

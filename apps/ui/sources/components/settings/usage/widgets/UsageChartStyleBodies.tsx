@@ -403,7 +403,8 @@ export function UsagePlanetBody(props: UsageChartStyleBodyProps) {
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.planet`}>
     <UsagePlanetPortrait theme={host.theme} paint={host.paint} model={model} renderPlanet={host.renderPlanet} testID={`${props.testID}.planetChart`} label={t('usage.board.charts.planetA11y')}
-      labels={usagePlanetLabels(model.streakLowerBound)} />
+      labels={isUsageReadFailed(props.slice, ['accounting'])
+        ? { ...usagePlanetLabels(model.streakLowerBound), notShared: t('usage.board.page.notReadTitle') } : usagePlanetLabels(model.streakLowerBound)} />
   </View>;
 }
 

@@ -17,6 +17,18 @@ it('presents the mutation owner conflict carried by Coach Undo, without calling 
     .toBe('usage.board.coach.actionFailed');
 });
 
+// VISUAL-344 WCS D5: the preferences read settles on its own; it cannot make checks out of a failed usage read.
+it('says Coach failed once accounting failed, even while its preferences are still read', async () => {
+  const { readUsageCoachState } = await import('./usageCoachPresentation');
+  const { normalizeUsageQuery } = await import('@happier-dev/protocol/inputs/usageQuery');
+  const query = normalizeUsageQuery({ includeSessionEvidence: true });
+  const slice = (accounting: 'error' | 'pending') => ({ key: 'k', requestedQuery: query, shownQuery: query, pending: true, sources: [
+    { source: 'accounting', status: accounting, ...(accounting === 'error' ? { errorCode: 'usage_query_failed' } : {}) },
+    { source: 'how_you_work', status: 'pending' }, { source: 'how_you_work:coach', status: 'pending' }] }) as const;
+  expect(readUsageCoachState(slice('error'))).toBe('failed');
+  expect(readUsageCoachState(slice('pending'))).toBe('reading');
+});
+
 it('lets canonical snooze expiry and external restore govern mounted finding rows', () => {
   const evidenceKey = 'evidence';
   const finding: UsageCoachFinding = { detectorId: 'compaction_storms', evidenceKey, queryKey: 'query',

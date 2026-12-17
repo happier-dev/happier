@@ -124,7 +124,9 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
     return { series, trailingReading, drawsPartial };
   }, [periodSeries, range, timeUnitMs, flowPeriod]);
   const hasChart = series.length > 0 && (cost || sourceSeries.length > 0 || mix?.hasData === true);
-  const plotsUsage = hasChart && (drawsPartial || usageFlowHasShape(periodSeries));
+  // A running bucket draws with the buckets before it; alone it is one dot on an empty plot (VISUAL-344 D12), so the
+  // running figure then stands with the "needs more history" line.
+  const plotsUsage = hasChart && (drawsPartial && usageFlowLongestRun(periodSeries) >= 2 || usageFlowHasShape(periodSeries));
   const sparseReading = !plotsUsage && trailingReading
     ? trailingReading.reduce((total, entry) => total + (entry.points.at(-1)?.y ?? 0), 0)
     : null;
@@ -256,8 +258,8 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
 /** The fewest recorded buckets in a row that draw as a flow; the chart draws shorter runs as a lone line. */
 const USAGE_FLOW_MIN_RUN = 4;
 
-/** A flow has a shape once some stretch of consecutive buckets carries a recorded value (all of them when the period is shorter). */
-function usageFlowHasShape(series: readonly Readonly<{ points: readonly Readonly<{ y: number | null }>[] }>[]): boolean {
+/** The longest stretch of consecutive buckets that carry a recorded value. */
+function usageFlowLongestRun(series: readonly Readonly<{ points: readonly Readonly<{ y: number | null }>[] }>[]): number {
   const length = Math.max(0, ...series.map(entry => entry.points.length));
   let longest = 0;
   let run = 0;
@@ -265,5 +267,12 @@ function usageFlowHasShape(series: readonly Readonly<{ points: readonly Readonly
     run = series.some(entry => entry.points[index]?.y != null) ? run + 1 : 0;
     longest = Math.max(longest, run);
   }
-  return longest > 0 && longest >= Math.min(USAGE_FLOW_MIN_RUN, length);
+  return longest;
+}
+
+/** A flow has a shape once some stretch of consecutive buckets carries a recorded value (all of them when the period is shorter). */
+function usageFlowHasShape(series: readonly Readonly<{ points: readonly Readonly<{ y: number | null }>[] }>[]): boolean {
+  const length = Math.max(0, ...series.map(entry => entry.points.length));
+  // Fewer than two buckets never make a line, whatever the period's length.
+  return usageFlowLongestRun(series) >= Math.max(2, Math.min(USAGE_FLOW_MIN_RUN, length));
 }

@@ -18758,7 +18758,7 @@ settingsSession: {
             capacityNoReads: "Лимиты тарифов ещё не прочитаны",
             capacityNoReadsReason: "Подключите аккаунт с подпиской, чтобы видеть остаток каждого тарифа.",
             capacitySignInTitle: "Нет подключённых тарифов",
-            capacitySignIn: "Войти",
+            capacitySignIn: "Подключить план",
             capacityNoneConnectedPromise: "Сколько осталось в каждом плане и когда он сбросится — появится здесь.",
             projectionsNoneConnected: "Прогнозов пока нет",
             resetsNoneConnected: "Сбросов пока нет",

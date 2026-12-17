@@ -27,7 +27,7 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
-import type { UsagePlanAccount, UsagePlanPool, UsagePlanWindow } from './plans/usagePlansModel';
+import { capacityMeterTone as capacityTone, type UsagePlanAccount, type UsagePlanPool, type UsagePlanWindow } from './plans/usagePlansModel';
 import {
   accountKeyOf,
   useUsagePlans,
@@ -113,13 +113,6 @@ function useCapacityFill(): (account: UsagePlanAccount) => string | undefined {
     const agentId = resolveBundledAgentIdFromPluginId(account.service.pluginId);
     return agentId === null ? undefined : agentColor(agentId);
   }, [agentColor]);
-}
-
-/** Low quota and a blocked pool are said in amber words; healthy quota and a spent allowance with another route stay in ink. */
-function capacityTone(window: UsagePlanWindow | null, quotaBlocked: boolean): MeterTone {
-  if (!window || window.tone === 'success') return 'neutral';
-  if (window.tone !== 'danger') return window.tone;
-  return window.remainingFraction !== 0 || quotaBlocked ? 'warning' : 'neutral';
 }
 
 /**
@@ -360,7 +353,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       formatMoment(retry.retryAtMs, nowMs)].join(' · ');
   // Until the selector answers, which account leads is not known: the headline's room is held and no caption is said,
   // so the tightest standing in never turns into the next account after arrival (acceptance 11-13 #2).
-  const deciding = singlePool?.reading === true && next === null;
+  // A pool of one has one possible next account, so its order being read decides nothing (VISUAL-344 D13).
+  const deciding = singlePool?.reading === true && next === null && (projection.pools[0]?.accountKeys.length ?? 0) > 1;
   const spentRetry = next === null && !deciding ? singlePool?.firstBack ?? null : null;
   // Beside other widgets the headline account is one figure and one meter and the rest one line: the next account
   // always, the tightest standing in when the pooled bar has no room for a label per segment. Listing them instead
@@ -894,8 +888,9 @@ function CapacityHeroReading(props: Readonly<{ count: number; testID: string }>)
         <HappierSkeletonBlock color={theme.colors.surface.skeleton} width={84} height={HAPPIER_DATA_METRICS.heroValue.fontSize * 0.7}
           radius={8} reducedMotion={reducedMotion} />
       </View>
-      <Text style={[styles.subline, text.detail]}>
-        {props.count > 0 ? t('usage.board.plans.capacityReading', { count: props.count }) : t('common.loading')}
+      {/* The line's room is held; only a count of accounts still reading is said, never a bare "Loading…" (VISUAL-344 D13). */}
+      <Text style={[styles.subline, text.detail, props.count > 0 ? null : styles.undrawn]}>
+        {props.count > 0 ? t('usage.board.plans.capacityReading', { count: props.count }) : '\u00a0'}
       </Text>
     </View>
   );
@@ -1092,7 +1087,8 @@ function CapacityCell(
               : null)}{qualifierAsFigure ? null : rank}</View>}
           {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
               so the bar is never followed by a name that reads as a second fact (review 77B V16). */}
-          {props.lone ? rank : (
+          {/* In the cell's column the badge keeps its own size, never the column's width (VISUAL-344 D14). */}
+          {props.lone ? rank === null ? null : <View style={styles.cellHead}>{rank}</View> : (
             <View style={styles.cellHead}>
               <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
               {qualifierAsFigure ? rank : null}
@@ -1197,4 +1193,5 @@ const styles = StyleSheet.create((theme) => ({
   pooledSegment: { flex: 1, minWidth: 0 },
   pooledLabels: { flexDirection: 'row', gap: theme.space.s4 },
   warning: { color: theme.colors.state.warning.textForeground },
+  undrawn: { opacity: 0 },
 }));

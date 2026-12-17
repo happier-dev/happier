@@ -1556,7 +1556,9 @@ describe('one selected money basis across Usage bodies', () => {
     expect(metrics.find(metric => metric.props.testID === 'facts.total')?.props.value).toBe(3);
     expect(metrics.find(metric => metric.props.testID === 'facts.fact.reported')).toBeUndefined();
     expect(screen.findAllByType(StackedSeriesChart).map(chart => chart.props.series.reduce(
-      (sum: number, entry: { points: { y: number }[] }) => sum + entry.points[0]!.y, 0))).toEqual([3, 3]);
+      (sum: number, entry: { points: { y: number }[] }) => sum + entry.points[0]!.y, 0))).toEqual([3]);
+    // One recorded day is Daily's bar; a flow needs at least two (VISUAL-344 D12).
+    expect(screen.findByTestId('flow.empty')).not.toBeNull();
     expect(screen.findByType(RankedRows).props.rows.map((row: { value: number }) => row.value)).toEqual([3]);
   });
 

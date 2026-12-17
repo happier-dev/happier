@@ -3,7 +3,7 @@ import { readEffectiveUsageCoachSnooze, type UsageCoachFinding } from '@happier-
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageCoachController, UsageCoachSnapshot } from './usageCoachController';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { isUsageReadFailed, readUsageCoverageGaps } from './usageBodyKit';
+import { isUsageAccountingUnread, isUsageReadFailed, readUsageCoverageGaps } from './usageBodyKit';
 
 export function readUsageCoachFailureMessage(error: NonNullable<UsageCoachSnapshot['error']>): 'usage.board.coach.undoConflict' | 'usage.board.coach.actionFailed' {
   return isUsageCoachUndoActionIdV1(error.actionId) && error.failure.errorCode.endsWith('conflict')
@@ -20,7 +20,8 @@ export function readUsageCoachState(slice: UsageQueryResultSlice): 'reading' | '
   // Resource publication. Its base coverage still describes that first frame.
   const reading = settlement ? settlement.status === 'pending'
     : readUsageCoverageGaps(slice, sources).some(source => source.status === 'pending' || source.status === 'not_loaded');
-  if (reading) return 'reading';
+  // Preferences settle on their own read; they cannot make checks out of usage that was not read.
+  if (reading && !isUsageAccountingUnread(slice)) return 'reading';
   // The aggregation owner retains authorized findings through a transient read failure.
   if (slice.accounting && slice.coach?.currentness === 'stale' && slice.coach.findings.length > 0) return 'ready';
   // Checks evaluated over a failed evidence read have nothing to say about the work: they were not read.

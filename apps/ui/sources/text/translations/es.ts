@@ -18807,7 +18807,7 @@ settingsSession: {
             capacityNoReads: "Aún no se han leído cupos de planes",
             capacityNoReadsReason: "Conecta una cuenta de suscripción para ver lo que le queda a cada plan.",
             capacitySignInTitle: "Ningún plan conectado",
-            capacitySignIn: "Iniciar sesión",
+            capacitySignIn: "Conectar un plan",
             capacityNoneConnectedPromise: "Lo que le queda a cada plan, y cuándo se restablece, aparece aquí.",
             projectionsNoneConnected: "Aún no hay proyecciones",
             resetsNoneConnected: "Aún no hay restablecimientos",

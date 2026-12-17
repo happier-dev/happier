@@ -272,10 +272,11 @@ function reconcileQuotaRead(input: Readonly<{
 /** Observe already-admitted B; this path never probes, decrypts or refreshes a provider. */
 function readOpenedQuota(context: UsageQueryAccountContext, queries: readonly UsageQuery[], previous?: UsageQueryBatchResult): OpenedQuotaRead {
     const scope = readOpenedQuotaScope(context);
-    if (!scope) return { status: 'unknown', errorCode: 'account_profile_unavailable' };
+    if (!scope) return { status: 'pending', errorCode: 'account_profile_unavailable' };
     if (scope.quotaUnavailable) return scope.quotaUnavailable;
     const decision = readQuotaFeatureDecision(context, scope);
-    if (decision?.state !== 'enabled') return { status: decision?.state === 'unknown' || !decision ? 'unknown' : 'unsupported' };
+    if (!decision) return { status: 'pending' };
+    if (decision.state !== 'enabled') return { status: decision.state === 'unknown' ? 'unknown' : 'unsupported' };
     const rows = getProviderAccountUsageCacheState().entriesByCredentialScope[scope.providerScope] ?? {};
     const nowMs = Date.now();
     const targets = areServerAccountScopesEqual(scope.state.settingsScope, context.accountLifetime.scope)

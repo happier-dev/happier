@@ -70,7 +70,8 @@ function readHeight(key: string): number | null {
  * never lets it collapse); with facts but reads outstanding, the room is a floor. `onLayout` belongs on the view that
  * carries the style.
  */
-export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ facts: boolean; settled: boolean }>): Readonly<{
+export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ facts: boolean; settled: boolean }>,
+  opened?: Readonly<{ current: number }>): Readonly<{
   style: ViewStyle | undefined;
   onLayout: (event: LayoutChangeEvent) => void;
 }> {
@@ -85,12 +86,13 @@ export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ f
   }, [key, facts, settled]);
   const written = React.useRef<Readonly<{ key: string; height: number | null }>>({ key, height: remembered.height });
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
-    if (!facts) return;
+    // A disclosure the person opened is closed again on the next visit: that height is not the room to hold.
+    if (!facts || opened !== undefined && opened.current > 0) return;
     const height = Math.ceil(event.nativeEvent.layout.height);
     if (!(height > 0) || written.current.key === key && written.current.height === height) return;
     written.current = { key, height };
     store()?.set(key, height);
-  }, [facts, key]);
+  }, [facts, key, opened]);
   return { style: remembered.style, onLayout };
 }
 
@@ -132,4 +134,12 @@ export const UsageBodyReadingPlaceholderContext = React.createContext<(() => () 
 export function useRegisterUsageBodyReadingPlaceholder(): void {
   const register = React.useContext(UsageBodyReadingPlaceholderContext);
   React.useLayoutEffect(() => register?.(), [register]);
+}
+
+/** How a body's disclosures tell the dispatch one is open, so its height is not remembered as the body's room. */
+export const UsageBodyOpenedContext = React.createContext<(() => () => void) | null>(null);
+
+export function useRegisterUsageBodyOpened(open: boolean): void {
+  const register = React.useContext(UsageBodyOpenedContext);
+  React.useLayoutEffect(() => open ? register?.() : undefined, [open, register]);
 }

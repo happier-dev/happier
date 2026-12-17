@@ -63,6 +63,19 @@ export type UsagePlanWindow = Readonly<{
   paceUnavailable: UnavailableReason | 'not_derived' | null;
 }>;
 
+/**
+ * The tone a capacity meter speaks in, wherever quota left is drawn (Limits, the picker's routing hint). Low quota and
+ * a blocked pool are said in amber; healthy quota and a spent allowance with another route stay in ink.
+ */
+export function capacityMeterTone(
+  window: Pick<UsagePlanWindow, 'tone' | 'remainingFraction'> | null,
+  quotaBlocked: boolean,
+): MeterTone {
+  if (!window || window.tone === 'success') return 'neutral';
+  if (window.tone !== 'danger') return window.tone;
+  return window.remainingFraction !== 0 || quotaBlocked ? 'warning' : 'neutral';
+}
+
 export type UsagePlanAccount = Readonly<{
   key: string;
   shared?: true;
@@ -134,6 +147,15 @@ export type UsagePlansProjection = Readonly<{
   events: readonly UsagePlanEvent[];
   hasSettledEmptySchedule: boolean;
 }>;
+
+/** Whether the quota source has answered with an empty connected-plan inventory. */
+export function hasUsageNoPlansAnswer(
+  quota: readonly QuotaRead[] | undefined,
+  sourceStates: readonly UsageQuerySourceState[] | undefined,
+): boolean {
+  return sourceStates?.some(state => state.source === 'quota'
+    && (state.errorCode === 'no_connected_accounts' || (state.status === 'available' && quota?.length === 0))) === true;
+}
 
 const serviceKey = (service: UsagePlanAccount['service']) =>
   `${service.pluginId}/${service.localId}`;
@@ -391,8 +413,7 @@ export function projectUsagePlans(
   events.sort((left, right) => left.atMs - right.atMs || left.key.localeCompare(right.key));
   const readAccounts = accounts.filter(isUsagePlanAccountDrawn);
   const unreadAccounts = accounts.filter(account => !isUsagePlanAccountDrawn(account));
-  const noPlansConnected = accounts.length === 0 && !qualifiedPools?.some(pool => pool.accountKeys.length > 0) && sourceStates?.some(state => state.source === 'quota'
-    && (state.errorCode === 'no_connected_accounts' || (state.status === 'available' && quota?.length === 0))) === true;
+  const noPlansConnected = accounts.length === 0 && !qualifiedPools?.some(pool => pool.accountKeys.length > 0) && hasUsageNoPlansAnswer(quota, sourceStates);
   const hasSettledEmptySchedule = events.length === 0 && accounts.length > 0
     && accounts.every(account => account.source === null
       ? account.state.status === 'available'

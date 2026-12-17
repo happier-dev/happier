@@ -1,5 +1,6 @@
 import { usageProjectDisplayKey } from './usageWorkPresentation';
 import * as React from 'react';
+import { hasUsageNoPlansAnswer } from './plans/usagePlansModel';
 import { usageCostBasisChipRepeatsSelector } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import type { PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import { View } from 'react-native';
@@ -479,9 +480,24 @@ function useUsageReadingNote(waitingOn: Readonly<{ slice: UsageQueryResultSlice;
     .map(gap => usageSourceTitle(usagePageReadFamily(gap.source))))];
   return names.length ? t('usage.board.page.coveragePending', { sources: names.join(', ') }) : null;
 }
+/**
+ * Accounting failed with no answer kept. Activity is read for the Sessions accounting names, so nothing that waits on it
+ * can answer before Retry. A `denied` multi-Session total is the exception: Activity still asks for each Session.
+ */
+export function isUsageAccountingUnread(slice: Pick<UsageQueryResultSlice, 'accounting' | 'sources'>): boolean {
+  return !slice.accounting && slice.sources.some(source => source.source === 'accounting' && source.status === 'error'
+    && source.errorCode !== 'denied');
+}
+
+/** The reads that decide whether an empty body is waiting, unread or short of data. */
+function usageReadDependencies(slice: UsageQueryResultSlice, sources: readonly string[]): readonly string[] {
+  return sources.includes('how_you_work') && !sources.includes('accounting') && isUsageAccountingUnread(slice)
+    ? [...sources, 'accounting'] : sources;
+}
+
 /** True while every read a body depends on is still outstanding (pending or not yet loaded). */
 export function isUsageReadOutstanding(slice: UsageQueryResultSlice, sources: readonly string[]): boolean {
-  const gaps = readUsageCoverageGaps(slice, sources);
+  const gaps = readUsageCoverageGaps(slice, usageReadDependencies(slice, sources));
   return gaps.length > 0 && gaps.every(gap => gap.status === 'pending' || gap.status === 'not_loaded');
 }
 
@@ -499,20 +515,25 @@ export function UsageBodyNoUsage(props: Readonly<{
     return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: USAGE_ACCOUNTING_SOURCES }} {...(props.readingShape ? { shape: props.readingShape } : {})} />;
   if (!props.slice.accounting)
     return <UsageBodyReadFailed slice={props.slice} sources={USAGE_ACCOUNTING_SOURCES} testID={props.testID} onRetry={props.onRetry} />;
-  const reasonKey = readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null
-    ? 'usage.board.page.noAppCallsReason'
-    : 'usage.board.page.noUsageReason';
-  return <UsageBodyNoUsageSettled testID={props.testID} reasonKey={reasonKey} />;
+  return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} />;
 }
 
-function UsageBodyNoUsageSettled(props: Readonly<{ testID: string; reasonKey: TranslationKeyNoParams }>) {
+/**
+ * The settled "nothing recorded" line of an answered usage read. A body that keeps its drawing (the wide Daily chart's
+ * flat days) lays it over that drawing (`replacesContent={false}`), so the card never stands wordless.
+ */
+export function UsageBodyNoUsageLine(props: Readonly<{ slice: UsageQueryResultSlice; testID: string; replacesContent?: boolean }>) {
+  const reasonKey: TranslationKeyNoParams = readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null
+    ? 'usage.board.page.noAppCallsReason'
+    : 'usage.board.page.noUsageReason';
   // The page already said "No usage in this period" and its next step: this card only holds its quiet line.
   if (useUsageWidgetPageNothingRecorded()) return <UsageBodyNothingYet testID={props.testID} />;
   return (
     <UsageBodyInsufficient
       testID={`${props.testID}.empty`}
       title={t('usage.board.page.noUsageTitle')}
-      reason={t(props.reasonKey)}
+      reason={t(reasonKey)}
+      {...(props.replacesContent === false ? { replacesContent: false } : {})}
     />
   );
 }
@@ -539,7 +560,8 @@ export function UsageBodyNothingYet(props: Readonly<{ testID: string }>) {
  * unknown, never zero, so it says it was not read instead of its empty state. A read this Home's server is
  * too old for is its own fact (`readUsageSourceNeedsNewerServer`), not a failure.
  */
-export function isUsageReadFailed(slice: UsageQueryResultSlice, sources: readonly string[]): boolean {
+export function isUsageReadFailed(slice: UsageQueryResultSlice, requested: readonly string[]): boolean {
+  const sources = usageReadDependencies(slice, requested);
   if (isUsageReadOutstanding(slice, sources)) return false;
   if (sources.includes('accounting') && !slice.accounting) return true;
   return readUsageCoverageGaps(slice, sources).some(gap => gap.status === 'error' && !needsNewerServer(gap));
@@ -557,7 +579,7 @@ export function UsageBodyReadFailed(props: Readonly<{
   | Readonly<{ errorCode: string | undefined }>)) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const resourceFailure = 'errorCode' in props;
-  const gaps = resourceFailure ? [] : readUsageCoverageGaps(props.slice, props.sources);
+  const gaps = resourceFailure ? [] : readUsageCoverageGaps(props.slice, usageReadDependencies(props.slice, props.sources));
   const failed = resourceFailure || gaps.some(gap => gap.status === 'error');
   const hidden = pageHasDetail && failed && !resourceFailure && usageCoverageLineMode(gaps, true) === 'hidden';
   const visibleGaps = pageHasDetail ? gaps.filter(gap => !isUsagePageReadSource(gap)) : gaps;
@@ -950,12 +972,18 @@ export const UsagePagePlanOwnershipNoticeContext = React.createContext<Readonly<
   leaderBySource: ReadonlyMap<string, string>;
 }> | null>(null);
 
+/** An allowance card's read that answered "no plan is connected": it shows that, so the page still has something to show. */
+function isUsageNoPlansAnswer(slice: Pick<UsageQueryResultSlice, 'sources' | 'quota'>): boolean {
+  return hasUsageNoPlansAnswer(slice.quota, slice.sources)
+    && !slice.sources.some(source => source.source === 'accounting' && source.status === 'error');
+}
+
 /**
  * One notice for failed reads owned by the page. The same typed failures decide its
  * wording, recovery, and the time of any retained quota reading.
  */
 export function readUsagePageFailure(
-  slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork' | 'accounting'>[],
+  slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork' | 'accounting' | 'quota'>[],
   ownershipShownInLimits?: Pick<ReadonlySet<string>, 'size' | 'has'>,
 ) {
   const failures = slices.flatMap(slice => {
@@ -977,7 +1005,7 @@ export function readUsagePageFailure(
   if (!scopeRefusal && !retryable.length && !ownershipUnproven && !workPartlyRead) return null;
   // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content.
   const pageUnread = retryable.length > 0 && !scopeRefusal && !ownershipUnproven && !workPartlyRead
-    && !slices.some(slice => slice.accounting !== undefined || slice.sources.some(source => isUsagePageReadSource(source)
+    && !slices.some(slice => slice.accounting !== undefined || isUsageNoPlansAnswer(slice) || slice.sources.some(source => isUsagePageReadSource(source)
       && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')));
   const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
   const answeredQuota = new Set(slices.flatMap(slice => slice.sources.flatMap(source =>

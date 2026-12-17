@@ -3132,3 +3132,34 @@ it.each(['waiting', 'unbound'] as const)('conceals hidden reset-plan Session lab
     expect(screen.getTextContent()).toContain('Private reset project');
   } finally { setScreenSharingPrivacyActive(false); await screen.unmount(); storage.setState(previous, true); }
 });
+
+// VISUAL-344 HOP D13: a pool of one has one possible next account, so a switching order still being read holds nothing
+// back: Limits says that account's figure once, never a skeleton and "Loading…" above its own meter.
+it('leads a one-member pool with its figure while the switching order is still read', async () => {
+  const now = Date.now();
+  const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 25, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };
+  const props = bodyProps([quotaRead('solo', now, [weekly])], [{ query, value: [{ group: { service, groupId: 'solo-pool' },
+    memberAccountIds: ['solo'], activeAccountId: 'solo', selection: { status: 'pending' as const, machineId: 'studio' } }] }]);
+  const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const screen = await renderScreen(wrap(<UsageCapacityWidget {...props} id="usage_capacity" testID="cap" />));
+  expect(screen.findHostByTestId('cap.reading')).toBeNull();
+  expect(screen.getTextContent()).toContain('75%');
+  expect(screen.getTextContent()).not.toContain(t('common.loading'));
+});
+
+// VISUAL-344 HOP D8: an allowance read that has not decided whether any plan is connected (the Account profile not
+// open yet) holds the reading room; it never says "No plan allowances read yet" a moment before "No plans connected".
+it.each([
+  { status: 'pending', errorCode: 'account_profile_unavailable' },
+  { status: 'unknown', errorCode: 'quota_query_range_empty' },
+] as const)('renders the Limits lifecycle for $errorCode', async quota => {
+  const undecided = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(),
+    quota }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice: undecided, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false,
+    refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const screen = await renderScreen(wrap(<UsageCapacityWidget model={model} slice={undecided} query={query} serverId={mountedHome!.homes.mounted!.id} id="usage_capacity" testID="cap" />));
+  expect(screen.getTextContent().includes(t('usage.board.plans.capacityNoReads'))).toBe(quota.status === 'unknown');
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.capacitySignInTitle'));
+  expect(screen.root.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.endsWith('.loading')).length > 0).toBe(quota.status === 'pending');
+});

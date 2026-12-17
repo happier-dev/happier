@@ -3260,6 +3260,44 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(text).not.toContain(t('usage.board.work.workUnavailableTitle'));
   });
 
+  // VISUAL-344 WCS D6: the Session's totals were not read; that is not "Not linked to a PR".
+  it('says a Session was not read when its accounting read failed, never that no PR is linked', async () => {
+    const sessionQuery = normalizeUsageQuery({ ...query, session: 's1' });
+    const failed = { ...slice, accounting: undefined, work: undefined, workSummary: undefined, shownQuery: sessionQuery,
+      sources: [{ source: 'accounting', status: 'error', errorCode: 'usage_query_failed' }, { source: 'work', status: 'not_loaded' }] } satisfies UsageQueryResultSlice;
+    const screen = await renderScreen(<UsageWorkAutopsy {...props} id="usage_session_value" query={sessionQuery} slice={failed} testID="w" />);
+    expect(screen.getTextContent()).toContain(t('usage.board.page.readFailedTitle'));
+    expect(screen.findByTestId('w.workUnavailable')).toBeFalsy();
+  });
+
+  // VISUAL-344 WCS D7: checks a person opened are closed again on the next visit, so their height is not the room the
+  // Coach's first read holds (about 550 px for a card that settles near 200).
+  it('never remembers the height of a Coach body with a disclosure open', async () => {
+    const { UsageWidgetBody } = await import('./UsageWidgetBody');
+    const { usageBodyOccurrence, useUsageBodyRememberedHeight } = await import('./usageBodyHeightMemory');
+    const coachSlice = { ...slice, coach: undefined, pending: false };
+    const facts = { authority: { serverId: 'home', accountId: 'a' }, query: coachSlice.shownQuery, slice: coachSlice, pending: false, error: null, refresh: async () => {} };
+    const screen = await renderScreen(<UsageWidgetBody id="usage_coach" input={{}} serverId="home" testID="room-coach" facts={facts} />);
+    const drawAt = async (height: number) => act(async () => {
+      screen.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0]!
+        .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height } } });
+    });
+    const remembered = async () => {
+      const hook = await renderHook(() => useUsageBodyRememberedHeight(usageBodyOccurrence('home', 'room-coach')));
+      const height = hook.getCurrent();
+      await hook.unmount();
+      return height;
+    };
+    await drawAt(200);
+    expect(await remembered()).toBe(200);
+    await screen.pressByTestIdAsync('room-coach.configure-header');
+    await drawAt(550);
+    expect(await remembered()).toBe(200);
+    await screen.pressByTestIdAsync('room-coach.configure-header');
+    await drawAt(210);
+    expect(await remembered()).toBe(210);
+  });
+
   it.each([390, 700])('keeps a one-commit diff distinct from its branch HEAD at %ipx (acceptance 1122 #59)', async width => {
     const sha = '027cb70'.padEnd(40, 'e');
     const branch = { ref: 'refs/heads/usage-outcome-01', headSha: sha };

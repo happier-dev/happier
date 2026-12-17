@@ -10,7 +10,7 @@ import {
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
-import { UsageChartPending, UsageCrewBody, UsageScoreBody } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageCrewBody, UsagePlanetBody, UsageScoreBody } from './UsageChartStyleBodies';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -186,6 +186,38 @@ describe('Usage chart bodies while activity is still being read', () => {
     );
     expect(screen.findByTestId('sky.loading')).not.toBeNull();
     expect(screen.findByTestId('sky.needsData')).toBeNull();
+  });
+
+  // VISUAL-344 WCS D5/D6: Activity is read for the Sessions accounting names. Once accounting failed, nothing that still
+  // says "pending" can answer before Retry, and an empty chart is unread, never short of work.
+  it.each(['pending', 'not_loaded', 'available'] as const)('says a chart was not read when its accounting read failed while activity is %s', async status => {
+    const query = normalizeUsageQuery({ period: { relative: '7days' }, granularity: 'day', includeSessionEvidence: true });
+    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
+    const slice: UsageQueryResultSlice = { ...base, accounting: undefined, sources: [
+      { source: 'accounting', status: 'error', errorCode: 'usage_query_failed' }, { source: 'how_you_work', status }] };
+    const render = (value: UsageQueryResultSlice) => <UsageChartPending slice={value} testID="chart" title="Not enough recorded work"
+      reason="later" onRetry={() => {}} />;
+    const screen = await renderScreen(render(slice));
+    expect(screen.findByTestId('chart.loading')).toBeNull();
+    expect(screen.findByTestId('chart.needsData')).toBeNull();
+    expect(screen.getTextContent()).toContain(t('usage.board.page.readFailedTitle'));
+    // Retry starts accounting again: the chart waits again.
+    await screen.update(render({ ...slice, sources: [{ source: 'accounting', status: 'pending' }, { source: 'how_you_work', status: 'pending' }] }));
+    expect(screen.findByTestId('chart.loading')).not.toBeNull();
+    // A refused multi-Session total still lets Activity answer for each Session, so that wait is real.
+    await screen.update(render({ ...slice, sources: [{ source: 'accounting', status: 'error', errorCode: 'denied' }, { source: 'how_you_work', status: 'pending' }] }));
+    expect(screen.findByTestId('chart.loading')).not.toBeNull();
+  });
+
+  it('says the planet facts accounting supplies were not read, beside the activity fact that was', async () => {
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 604_800_000 }, timeZoneOffsetMinutes: 0, includeActivity: true, includeSessionEvidence: true });
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'error', errorCode: 'usage_query_failed' }],
+      howYouWork: [{ query, asOfMs: 604_800_000, detail: { status: 'available', facts: [{ kind: 'busy', workId: 'work', evidenceId: 'turn',
+        agentId: 'codex', machineId: null, startMs: 3_600_000, endMs: 7_200_000 }] } }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsagePlanetBody id="usage_planet" query={query} slice={slice} serverId="home" testID="planet" model={{ refresh: async () => {} }} />);
+    expect(screen.getTextContent()).toContain(t('usage.board.charts.upToAtOnce', { count: 1 }));
+    expect(screen.getTextContent()).toContain(t('usage.board.page.notReadTitle'));
+    expect(screen.getTextContent()).not.toContain(t('usage.board.charts.notRecorded'));
   });
 
   it('says the measure is not recorded once activity has answered', async () => {

@@ -3728,6 +3728,32 @@ describe('usage query captured Resource adapter', () => {
     } finally { release(); }
   });
 
+  it('publishes quota as pending until the Account profile opens, then settles an empty history range', async () => {
+    const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'range' };
+    const captured = await context(() => undefined, {
+      connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }],
+    });
+    const instant = Date.UTC(2026, 9, 12);
+    const query = normalizeUsageQuery({ period: { startMs: instant, endMs: instant }, includeQuota: true,
+      includeQuotaHistory: true, includeAccounting: false, includeComparison: false,
+      includeSessionEvidence: false, includeWorkEvidence: false, includeActivity: false });
+    const read = () => readUiUsageQueryBatch(captured, { queries: [query] });
+    const { profileScope } = storage.getState();
+    storage.setState({ profileScope: null });
+    try {
+      const waiting = (await read()).results[0]!;
+      expect.soft(waiting.sources.find(source => source.source === 'quota')).toMatchObject({
+        status: 'pending', errorCode: 'account_profile_unavailable',
+      });
+    } finally { storage.setState({ profileScope }); }
+    const settled = (await read()).results[0]!;
+    expect(settled.sources.find(source => source.source === 'quota')).toMatchObject({
+      status: 'unknown', errorCode: 'quota_query_range_empty',
+    });
+    expect(settled.pending).toBe(false);
+  });
+
   it('acquires no provider allowance for cold non-quota demand and preserves Capacity current reads', async () => {
     const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'quota-demand' };
     const source = { bindingKind: 'account' as const, ref };

@@ -21617,7 +21617,7 @@ const enUsage = {
       capacityNoReads: "No plan allowances read yet",
       capacityNoReadsReason: "Connect a subscription account to see what each plan has left.",
       capacitySignInTitle: "No plans connected",
-      capacitySignIn: "Sign in",
+      capacitySignIn: "Connect a plan",
       capacityNoneConnectedPromise: "What each plan has left, and when it resets, shows here.",
       projectionsNoneConnected: "No projections yet",
       resetsNoneConnected: "No resets yet",

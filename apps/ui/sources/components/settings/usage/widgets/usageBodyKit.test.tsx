@@ -374,6 +374,25 @@ describe('shared Usage identity and dependent coverage', () => {
         await screen.update(<UsageFlowWidget query={query} slice={run} model={modelFor(run)} serverId="home" id="usage_flow" testID="flow-sparse" />);
         expect(screen.findAllByType(StackedSeriesChart)).toHaveLength(1);
     });
+    // VISUAL-344 HOP D12 / RI D1: a running month whose only reading is today's draws no lone dot on an empty plot. The
+    // running figure stays, with the flow's one "needs more history" line.
+    it('says a running period with only today recorded needs more history, keeping today\'s figure', async () => {
+        const day = 86_400_000;
+        const query = normalizeUsageQuery({ period: { relative: '30days' }, granularity: 'day', timeZoneOffsetMinutes: 0, metric: 'tokens' });
+        const today = Math.floor(Date.now() / day) * day;
+        const tokens = { input: 34, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 34 };
+        const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+        const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {
+            v: 1, totals: { eventCount: 1, tokens, cost },
+            engineTimeline: [{ bucketStartMs: today, bucketEndMs: today + day, leaders: [{ key: 'claude:local', label: 'Claude', eventCount: 1, tokens, cost,
+                sources: [{ source: 'runtime', path: 'runtime' as const, execution: 'happier' as const, eventCount: 1, tokens, cost }] }] }],
+        } }] }, bundledUsageModelPriceCatalog).results[0]!;
+        const model: UsageWidgetBodyModel = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const screen = await renderScreen(<UsageFlowWidget query={query} slice={slice} model={model} serverId="home" id="usage_flow" testID="flow-today" />);
+        expect(screen.getTextContent()).toContain(t('usage.board.page.flowEmptyTitle'));
+        for (const chart of screen.findAllByType(StackedSeriesChart)) expect(chart.props.showGrid).toBe(false);
+    });
     it('keeps a body-replacing insufficient state to one line at a full-width footprint (USAGE-ACCEPT #5)', async () => {
         const { UsageBodyInsufficient } = await import('./usageBodyKit');
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
@@ -636,6 +655,16 @@ describe('shared Usage identity and dependent coverage', () => {
         ] as const) {
             expect(readUsagePageFailure([...sources, { sources: [work] }])).toMatchObject({ pageUnread: false });
         }
+    });
+    // VISUAL-344 N1: the page error stands only when every widget's read failed. Limits answering "no plan is connected" is
+    // an answer, so the header line and "Not read" per card keep the layout around it.
+    it('keeps the cards when Limits answered that no plan is connected', () => {
+        const failed = { source: 'accounting', status: 'error', errorCode: 'usage_query_failed' } as const;
+        const noPlans = { source: 'quota', status: 'unsupported', errorCode: 'no_connected_accounts' } as const;
+        expect(readUsagePageFailure([{ sources: [failed] }, { sources: [{ source: 'accounting', status: 'not_loaded' }, noPlans] }]))
+            .toMatchObject({ pageUnread: false, retryable: true });
+        // A usage card whose own read also carries the allowance inventory still has nothing to show.
+        expect(readUsagePageFailure([{ sources: [failed, noPlans] }])).toMatchObject({ pageUnread: true });
     });
     it('describes Work that settled with evidence even when Retry cannot help (G1)', () => {
         const slice = (work: Readonly<Record<string, unknown>>) =>

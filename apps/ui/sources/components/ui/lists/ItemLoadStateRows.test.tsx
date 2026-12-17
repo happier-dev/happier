@@ -191,6 +191,36 @@ describe('ItemLoadStateRows', () => {
         expect(trailingRoom(pending)).toBe(0);
     });
 
+    // VISUAL-344 WCS D3: a widget body's rows stand on the body edge (`Item` in `HappierBodyEdgeContext`), so the rows
+    // reserved for them start there too, never a page row's inset inside the card.
+    it('reserves rows on a widget body edge where the arriving rows start', async () => {
+        const { HappierBodyEdgeContext } = await import('@happier-dev/plugin-ui/presentation');
+        const { StyleSheet } = await import('react-native');
+        const { Item } = await import('./Item');
+        const arriving = await renderScreen(
+            <HappierBodyEdgeContext.Provider value>
+                <Item testID="row" title="Studio" subtitle="Counted" />
+            </HappierBodyEdgeContext.Provider>,
+        );
+        const title = arriving.findAll(node => typeof node.type === 'string' && node.children.includes('Studio'))[0]!;
+        let box = title.parent;
+        while (box && typeof StyleSheet.flatten(box.props.style)?.paddingHorizontal !== 'number'
+            && typeof StyleSheet.flatten(box.props.style)?.paddingLeft !== 'number') box = box.parent;
+        const boxStyle = StyleSheet.flatten(box!.props.style);
+        const arrivingStart = boxStyle.paddingLeft ?? boxStyle.paddingHorizontal;
+        await arriving.unmount();
+
+        const waiting = await renderScreen(
+            <HappierBodyEdgeContext.Provider value>
+                <ItemLoadStateRows testID="machine" state={{ kind: 'loading' }} rows={2} lines={2} />
+            </HappierBodyEdgeContext.Provider>,
+        );
+        const placeholder = StyleSheet.flatten(waiting.findHostByTestId('machine-skeleton:0')!.props.style);
+        expect(arrivingStart).toBe(0);
+        expect(placeholder.paddingLeft).toBe(arrivingStart);
+        expect(placeholder.paddingRight).toBe(0);
+    });
+
     it.each([
         { lines: 1, marked: false, last: true },
         { lines: 1, marked: true, last: false },

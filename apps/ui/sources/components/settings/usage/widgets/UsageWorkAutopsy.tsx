@@ -34,6 +34,8 @@ import {
   useUsageSessionPageHost,
   usageQuerySingleSession,
   useUsageAnalyticsView,
+  isUsageAccountingUnread,
+  UsageBodyReadFailed,
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
@@ -375,6 +377,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             </Text>
           </View> : null}
         </View>
+      ) : isUsageAccountingUnread(props.slice) ? (
+        // The Session's totals were not read: that says nothing about its pull requests (VISUAL-344 WCS D6).
+        <UsageBodyReadFailed slice={props.slice} sources={UNWITNESSED_SOURCES} onRetry={props.model.refresh} testID={props.testID} />
       ) : work && !viewerOwn ? (
         <UsageBodyInsufficient
           testID={`${props.testID}.empty`}

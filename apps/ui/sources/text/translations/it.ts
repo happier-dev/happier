@@ -19183,7 +19183,7 @@ settingsSession: {
             capacityNoReads: "Nessuna quota di piano ancora letta",
             capacityNoReadsReason: "Collega un account in abbonamento per vedere cosa resta a ogni piano.",
             capacitySignInTitle: "Nessun piano collegato",
-            capacitySignIn: "Accedi",
+            capacitySignIn: "Collega un piano",
             capacityNoneConnectedPromise: "Quanto resta a ogni piano, e quando si azzera, compare qui.",
             projectionsNoneConnected: "Ancora nessuna proiezione",
             resetsNoneConnected: "Ancora nessun azzeramento",

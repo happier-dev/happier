@@ -9,6 +9,9 @@ import { ConnectedAccountIdentityText } from '@/components/settings/connectedSer
 import { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsagePooledValueDetails } from '@/components/settings/usage/widgets/plans/UsagePooledValueDetails';
 import { formatPoolQuotaEvidence } from '@/components/settings/usage/widgets/plans/formatPoolQuotaEvidence';
+import { capacityMeterTone } from '@/components/settings/usage/widgets/plans/usagePlansModel';
+import { MeterBar, type MeterTone } from '@/components/ui/lists/MeterBar';
+import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
@@ -39,6 +42,15 @@ import {
 } from './sessionModelRoutingHintModel';
 
 const EMPTY_SELECTIONS: ReadonlyMap<string, SessionModelRoutingHintSelection> = new Map();
+// The pool-order meter's track (UsagePoolOrder): a list of accounts, lighter than a Limits hero cell.
+const ROUTING_METER_HEIGHT = 4;
+
+/** The used-first account speaks in the Limits tone; the selector chose it, so its pool is not blocked. */
+function selectedMeterTone(selected: SessionModelRoutingHintCandidate): MeterTone {
+  const remaining = selected.remainingPercent;
+  return remaining === null ? 'neutral'
+    : capacityMeterTone({ tone: resolveQuotaTone(remaining), remainingFraction: remaining / 100 }, false);
+}
 
 /**
  * Shows the daemon's selected account and preference order for the picker's admitted pools.
@@ -239,7 +251,7 @@ function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
                   style={styles.selected}
                   numberOfLines={1}
                 />
-                <Text style={[styles.quiet, styles.selectedEvidence]}>
+                <Text style={[styles.quiet, styles.selectedEvidence, selectedMeterTone(pool.selected) === 'warning' ? styles.warning : null]}>
                   {[
                     formatPoolQuotaEvidence(pool.selected.quotaEvidenceStatus, pool.selected.remainingPercent),
                     pool.selected.sticky
@@ -250,6 +262,10 @@ function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
                     .join(' · ')}
                 </Text>
               </View>
+              {pool.selected.remainingPercent === null ? null : (
+                <MeterBar testID={`session-model-routing-hint.${pool.group.groupId}.meter`} height={ROUTING_METER_HEIGHT}
+                  tone={selectedMeterTone(pool.selected)} fillFraction={pool.selected.remainingPercent / 100} style={styles.meter} />
+              )}
               {pool.next.length > 0 ? (
                 <Text style={styles.quiet} numberOfLines={1}>
                   {t('usage.board.plans.hintThen', {
@@ -310,6 +326,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
   },
   selectedEvidence: { maxWidth: '100%' },
+  warning: { color: theme.colors.state.warning.textForeground },
+  meter: { marginVertical: theme.space.s2 },
   quiet: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,

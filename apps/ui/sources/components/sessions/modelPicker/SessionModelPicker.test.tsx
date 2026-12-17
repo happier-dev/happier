@@ -958,8 +958,9 @@ describe('SessionModelPicker', () => {
         expect(screen.getTextContent()).toContain('Gateway · Work');
     });
 
-    it('leaves retry to the header refresh when the picker already has one', async () => {
+    it('offers retry on the failure line when the header also has a refresh', async () => {
         const headerRefresh = vi.fn();
+        const retryProjection = vi.fn(async () => {});
         const screen = await renderScreen(
             <SessionModelPicker
                 agentTargetKey="agent:happier.agent.codex/codex"
@@ -967,17 +968,18 @@ describe('SessionModelPicker', () => {
                 providerGroups={[]}
                 providerProjectionAuthoritative={false}
                 projectionError={createProviderErrorV1('agent_timeout', { machineId: 'machine-a' })}
-                retryProjection={vi.fn(async () => {})}
+                retryProjection={retryProjection}
                 probe={{ phase: 'idle', onRefresh: headerRefresh }}
                 selected={null}
                 onSelect={() => {}}
             />,
         );
 
-        // The header refresh re-runs the same projection; a second refresh on the error line
-        // would put two identical controls a few pixels apart.
-        const errorItems = screen.findByType(ProviderErrorItems.type);
-        expect(errorItems.props.retry).toBeUndefined();
+        // A warning carries its next action on its own line (VISUAL-344 D17): the header's unlabelled refresh
+        // does not say that it repairs this failure.
+        await screen.pressByTestIdAsync('provider-error-action:agent_timeout');
+        expect(retryProjection).toHaveBeenCalledOnce();
+        expect(headerRefresh).not.toHaveBeenCalled();
     });
 
     it('keeps a favorite in the canonical unavailable group until its source recovers', async () => {

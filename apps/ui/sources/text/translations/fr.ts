@@ -18682,7 +18682,7 @@ settingsSession: {
             capacityNoReads: "Aucun quota de forfait lu pour l'instant",
             capacityNoReadsReason: "Connecte un compte d'abonnement pour voir ce qu'il reste à chaque forfait.",
             capacitySignInTitle: "Aucun forfait connecté",
-            capacitySignIn: "Se connecter",
+            capacitySignIn: "Connecter un forfait",
             capacityNoneConnectedPromise: "Ce qu'il reste à chaque abonnement, et quand il se réinitialise, s'affiche ici.",
             projectionsNoneConnected: "Pas encore de projections",
             resetsNoneConnected: "Pas encore de réinitialisations",

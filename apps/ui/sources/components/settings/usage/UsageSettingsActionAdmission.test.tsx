@@ -49,6 +49,7 @@ const { UsageModelPricesEditor } = await import('./widgets/UsageModelPrices');
 const { UsageSubscriptionPriceEditor } = await import('./widgets/plans/UsagePlanActions');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { SessionModelRoutingHint } = await import('@/components/sessions/modelPicker/SessionModelRoutingHint');
+const { MeterBar } = await import('@/components/ui/lists/MeterBar');
 const { createResolvedAgentCatalogEntryFixture } = await import('@/dev/testkit/fixtures/agentCatalogFixtures');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -1013,6 +1014,35 @@ describe('Usage settings UI Action admission', () => {
             expect(reopened.findAllByProps({ children: t('usage.board.plans.hintReadFailed') })).toHaveLength(0);
             expect(requests).toBe(2);
             await reopened.unmount();
+        } finally { rpc.mockRestore(); }
+    });
+
+    it.each([[75, 'neutral'], [5, 'warning']] as const)('meters the used-first account with %i percent left in the %s tone', async (remainingPercent, tone) => {
+        const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
+        const group = { service: entry.connectedAccounts[0]!.service, groupId: 'fallbacks' };
+        const selected = { profileId: 'first-member', priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
+        const response = ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: 1,
+            selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
+                activeProfileId: selected.profileId, reason: 'selected', strategy: 'priority', selectionBasis: 'preference', sticky: false,
+                orderedEligibleCandidates: [selected], candidates: [
+                    { profileId: selected.profileId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent } },
+                ],
+            } },
+        });
+        // Machine RPC is the network boundary; the routing read and its presentation stay real.
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(input: ServerScopedMachineRpcParams<A>) => {
+            input.onIssued?.();
+            return response as R;
+        });
+        try {
+            const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint
+                entry={entry} serverId={serverId} machineId="routing-machine"
+                connectedServices={routingPoolBindings(group.service, group.groupId)} /></InjectedAuthProvider>);
+            const meterId = 'session-model-routing-hint.fallbacks.meter';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(meterId)).toBeTruthy());
+            expect(screen.findByType(MeterBar).props).toMatchObject({ testID: meterId, tone, fillFraction: remainingPercent / 100 });
+            await screen.unmount();
         } finally { rpc.mockRestore(); }
     });
 

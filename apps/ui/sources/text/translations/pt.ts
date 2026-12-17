@@ -18916,7 +18916,7 @@ settingsSession: {
             capacityNoReads: "Nenhuma cota de plano lida ainda",
             capacityNoReadsReason: "Conecte uma conta de assinatura para ver o que resta em cada plano.",
             capacitySignInTitle: "Nenhum plano conectado",
-            capacitySignIn: "Entrar",
+            capacitySignIn: "Conectar um plano",
             capacityNoneConnectedPromise: "O que resta em cada plano, e quando ele é redefinido, aparece aqui.",
             projectionsNoneConnected: "Ainda não há projeções",
             resetsNoneConnected: "Ainda não há redefinições",
