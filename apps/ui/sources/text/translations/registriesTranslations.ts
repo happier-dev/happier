@@ -48,6 +48,8 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'pets' : 'pet';
     case 'designSystem':
       return plural ? 'design systems' : 'design system';
+    case 'asset':
+      return plural ? 'asset packs' : 'asset pack';
     case 'starter':
       return plural ? 'starters' : 'starter';
   }
