@@ -84,6 +84,33 @@ test('a trim protects transforms written or read in the last two hours even abov
   assert.deepEqual(readdirSync(cache).sort(), ['b', 'c'].map(id => `20000-${id.repeat(40)}`));
 });
 
+test('one-shot Action routing produces the ordinary projections without retaining transforms', { skip: process.platform !== 'linux' }, t => {
+  const root = fixtureRoot(t);
+  const cache = join(root, `tsx-${process.geteuid()}`);
+  mkdirSync(cache);
+  mkdirSync(join(root, 'scripts'));
+  mkdirSync(join(root, 'src/actions'), { recursive: true });
+  symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'));
+  cpSync(new URL('../../packages/protocol/scripts/generateActionSpecFamilies.mjs', import.meta.url),
+    join(root, 'scripts/generateActionSpecFamilies.mjs'));
+  writeFileSync(join(root, 'src/actions/family.ts'), "export const rows = [{ id: 'fixture', surfaces: {} }];");
+  writeFileSync(join(root, 'src/actions/actionSpecs.ts'), `
+    import { rows } from './family.js';
+    const lazyActionSpecArray = create => create();
+    const ACTION_SPECS_WITHOUT_APPROVAL = lazyActionSpecArray(() => [...rows]);
+    export const listActionSpecs = () => ACTION_SPECS_WITHOUT_APPROVAL;
+    export const listActionSpecBindingDeclarations = listActionSpecs;
+  `);
+  const render = oneShot => execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    import { renderCatalogOutputs } from './scripts/generateActionSpecFamilies.mjs';
+    console.log(JSON.stringify([...renderCatalogOutputs({ oneShot: ${oneShot} })]));
+  `], { cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', TMPDIR: root, TSX_DISABLE_CACHE: '' } });
+  const disposable = render(true);
+  assert.deepEqual(readdirSync(cache), []);
+  assert.equal(render(false), disposable);
+  assert.ok(readdirSync(cache).length > 0);
+});
+
 test('disposable publication CLI transforms do not index or populate the host cache', { skip: process.platform !== 'linux' }, t => {
   const root = fixtureRoot(t);
   const tsxRoot = join(root, `tsx-${process.geteuid()}`);

@@ -226,7 +226,7 @@ function renderRpcRegistrations(rows) {
 }
 
 /** Reads each family's ids by evaluating a readers-only module against the current catalog sources. */
-function readFamilyIds(families) {
+function readFamilyIds(families, oneShot) {
   // The catalog imports this module, so a first generation starts from empty routing
   // (lookups then resolve through the whole catalog until the real file is written).
   const stub = renderModule({ readers: [], imports: new Map() }, []);
@@ -251,7 +251,11 @@ function readFamilyIds(families) {
       + 'const rpcRegistrations = c.listActionSpecBindingDeclarations().flatMap(({id, surfaces, bindings}) => {'
       + " return surfaces.rpc && typeof bindings?.rpcMethod === 'string' && bindings.rpcMethod.length ? [[id, bindings]] : []; });"
       + 'console.log(JSON.stringify({ families: m.ACTION_SPEC_FAMILY_READERS.map((read) => read().map((row) => row.id)), placements, mcpToolBindings, rpcRegistrations }));';
-    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], { cwd: PACKAGE_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], {
+      cwd: PACKAGE_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+      // The direct tsx loader does not see the source runtime's one-shot policy.
+      env: oneShot ? { ...process.env, TSX_DISABLE_CACHE: '1' } : process.env,
+    });
     if (result.status !== 0) throw new Error(`reading family ids failed:\n${result.stderr}`);
     return JSON.parse(result.stdout.trim().split('\n').pop());
   } finally {
@@ -259,9 +263,9 @@ function readFamilyIds(families) {
   }
 }
 
-export function renderCatalogOutputs() {
+export function renderCatalogOutputs({ oneShot = false } = {}) {
   const families = readActionSpecCatalogFamilies();
-  const facts = readFamilyIds(families);
+  const facts = readFamilyIds(families, oneShot);
   return new Map([
     [OUTPUT_PATH, renderModule(families, facts.families, undefined, facts.placements, facts.mcpToolBindings)],
     [ASYNC_OUTPUT_PATH, renderAsyncModule(families, facts.families)],
