@@ -19,6 +19,7 @@ import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerD
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
+import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -357,7 +358,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: HAPPIER_PAGE_METRICS.smallControlHeightPx / 2,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  emoji: { color: theme.colors.text.primary },
+  emoji: { color: theme.colors.text.primary, ...EMOJI_TYPOGRAPHY },
   packLabel: { color: theme.colors.text.secondary, flexShrink: 1 },
   count: { fontVariant: ['tabular-nums'] },
 }));

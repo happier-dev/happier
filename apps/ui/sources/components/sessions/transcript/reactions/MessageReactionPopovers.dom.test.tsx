@@ -5,8 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
 
-// W5 real-Chromium QA (Lab 4): the quick bar drew ~512 px for six glyphs and +, and at 390 px the reaction picker
-// hung a 420 px panel off the right edge of the screen.
+// W5 real-Chromium QA (Lab 4): the quick bar drew ~512 px for six glyphs and +.
+// Design D QA (E124): the reaction picker filled the window's height, over the message it reacts to.
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900 }));
 vi.mock('react-native-reanimated', async () => {
   const { View, ScrollView, Text } = await import('react-native');
@@ -109,37 +109,27 @@ it('sizes the quick bar to its six reactions and + instead of the popover width 
   }
 });
 
-it('keeps the phone reaction picker inside a 390 px screen', async () => {
-  // The ☺+ control sits at the message's left edge, as in the Discussion thread.
-  const screen = await renderAt(
-    { width: 390, height: 844 },
-    { x: 24, y: 220 },
-    (anchorRef) => (
-      <MessageReactionPickerPopover
-        testID="react-picker"
-        open
-        anchorRef={anchorRef}
-        onClose={() => {}}
-        onPick={() => {}}
-      />
-    ),
-  );
+it.each([
+  // The composer picker's frame: a panel at its height cap on desktop, never the window's whole height.
+  { name: 'desktop', size: { width: 1440, height: 900 }, trigger: { x: 1100, y: 480 }, sheet: false },
+  { name: 'phone', size: { width: 390, height: 844 }, trigger: { x: 346, y: 520 }, sheet: true },
+])('opens the reaction picker in the composer picker frame on $name', async ({ size, trigger, sheet }) => {
+  const screen = await renderAt(size, trigger, (anchorRef) => (
+    <MessageReactionPickerPopover
+      testID="react-picker"
+      open
+      anchorRef={anchorRef}
+      onClose={() => {}}
+      onPick={() => {}}
+    />
+  ));
   try {
-    const panel = screen.panel();
-    expect(panel).not.toBeNull();
-    const left = Number.parseFloat(panel!.style.left);
-    const right = Number.parseFloat(panel!.style.right);
-    const width = Number.parseFloat(panel!.style.width);
-    const shownLeft = Number.isFinite(left) ? left : 390 - right - width;
-    expect(shownLeft).toBeGreaterThanOrEqual(0);
-    expect(shownLeft + width).toBeLessThanOrEqual(390);
-    // The picker body follows the panel: nothing inside it is wider than the screen.
-    const fixed = [...panel!.querySelectorAll<HTMLElement>('*')].map((node) =>
-      Number.parseFloat(node.style.width),
-    );
-    expect(Math.max(0, ...fixed.filter(Number.isFinite))).toBeLessThanOrEqual(
-      390,
-    );
+    const picker = document.querySelector<HTMLElement>('[data-testid="react-picker"]');
+    expect(picker).not.toBeNull();
+    const height = Number.parseFloat(picker!.parentElement!.style.height);
+    expect(height).toBeGreaterThan(0);
+    expect(height).toBeLessThanOrEqual(420);
+    expect(picker!.closest('[data-testid="popover-phone-sheet"]') !== null).toBe(sheet);
   } finally {
     await screen.unmount();
   }

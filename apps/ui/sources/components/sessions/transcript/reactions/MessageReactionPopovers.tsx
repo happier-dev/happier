@@ -16,11 +16,12 @@ import {
   Popover,
 } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
+import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
-import { AGENT_INPUT_POPOVER_WIDTH_PX } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
+import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 import { MessageReactionGlyph } from './MessageReactions';
 import type { MessageReactionPillModel } from './messageReactionSummary';
@@ -81,7 +82,7 @@ export function MessageQuickReactionPopover(
                   props.onClose();
                 }}
               >
-                <Text variant="body" style={styles.quickEmoji}>
+                <Text variant="title" style={styles.quickEmoji}>
                   {emoji}
                 </Text>
               </HappierPressable>
@@ -118,8 +119,9 @@ export function MessageQuickReactionPopover(
 }
 
 /**
- * The quick bar's +: the Expression Picker in reaction mode (titled React, Emoji only), at the composer picker's
- * bounds and beside the same control, so stickers and GIFs (messages, not reactions) never offer themselves here.
+ * The quick bar's +: the Expression Picker in reaction mode (titled React, Emoji only), in the composer
+ * picker's own frame (its capped panel beside the control, its sheet on a phone). Stickers and GIFs are messages, not
+ * reactions, so they never offer themselves here.
  */
 export function MessageReactionPickerPopover(props: Readonly<{
   testID: string;
@@ -128,27 +130,26 @@ export function MessageReactionPickerPopover(props: Readonly<{
   onClose: () => void;
   onPick: (reaction: MessageReactionV1) => void;
 }>) {
-  const { theme } = useUnistyles();
   const { onClose, onPick } = props;
   const pick = React.useCallback((reaction: MessageReactionV1) => {
     onPick(reaction);
     onClose();
   }, [onClose, onPick]);
   return (
-    <Popover open={props.open} anchorRef={props.anchorRef as React.RefObject<View>} placement="right"
-      anchorAlignVertical="start" gap={theme.space.s4} maxWidthCap={AGENT_INPUT_POPOVER_WIDTH_PX}
-      onRequestClose={onClose} portal={MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS}
-      // The composer picker's phone shape: the screen width less its gutters, above or below the control.
-      phonePresentation="panel">
-      {({ maxHeight }) => (
-        <FloatingOverlay surfaceChrome="theme" scrollEnabled={false} maxHeight={maxHeight}>
-          {/* The panel owns the width (the composer picker's cap on desktop, the screen on a phone). */}
-          <View style={{ height: maxHeight }}>
-            <ExpressionPicker testID={props.testID} mode="react" onPick={pick} onClose={onClose} />
-          </View>
-        </FloatingOverlay>
+    <AgentInputContentPopover
+      open={props.open}
+      anchorRef={props.anchorRef}
+      onRequestClose={onClose}
+      scrollEnabled={false}
+      phonePresentation="sheet"
+      header={{ title: t('agentInput.expressions.react'), placement: 'label' }}
+      testID={`${props.testID}:popover`}
+      content={({ maxHeight }) => (
+        <View style={{ height: maxHeight }}>
+          <ExpressionPicker testID={props.testID} mode="react" onPick={pick} onClose={onClose} />
+        </View>
       )}
-    </Popover>
+    />
   );
 }
 
@@ -249,6 +250,7 @@ export function MessageReactorListPopover(
                 <Text
                   variant="meta"
                   emphasis="semiBold"
+                  style={styles.ink}
                 >{`${t('committedMessageActions.reactionsAll')} ${total}`}</Text>,
                 t('committedMessageActions.reactionsAll'),
               )}
@@ -285,7 +287,7 @@ export function MessageReactorListPopover(
                     size={REACTOR_AVATAR_PX}
                   />
                   <View style={styles.actorText}>
-                    <Text variant="body" numberOfLines={1}>
+                    <Text variant="body" style={styles.ink} numberOfLines={1}>
                       {actor.label}
                     </Text>
                     {you && props.onToggle ? (
@@ -347,7 +349,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     borderRadius: theme.borderRadius.sm,
   },
-  quickEmoji: { color: theme.colors.text.primary },
+  quickEmoji: { color: theme.colors.text.primary, ...EMOJI_TYPOGRAPHY },
   quickDivider: {
     width: StyleSheet.hairlineWidth,
     alignSelf: 'stretch',
@@ -362,6 +364,7 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
+  ink: { color: theme.colors.text.primary },
   tabCount: {
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],

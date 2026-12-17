@@ -966,7 +966,7 @@ export function ExpressionPickerView(
     <View style={styles.root} testID={props.testID ?? 'expression-picker'}>
       <View style={styles.head}>
         {props.mode === 'react' ? (
-          <Text variant="label" emphasis="semiBold" accessibilityRole="header">
+          <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.reactTitle}>
             {t('agentInput.expressions.react')}
           </Text>
         ) : tabs.length > 1 ? (
@@ -1141,6 +1141,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Primary ink and the colour emoji face: a text-presentation glyph never falls back to a faint outline (Plan E).
   emojiGlyph: { textAlign: 'center', color: theme.colors.text.primary, ...EMOJI_TYPOGRAPHY },
+  reactTitle: { color: theme.colors.text.primary },
   cellActive: { backgroundColor: theme.colors.surface.hover },
   stickerCell: {
     flex: 1,
