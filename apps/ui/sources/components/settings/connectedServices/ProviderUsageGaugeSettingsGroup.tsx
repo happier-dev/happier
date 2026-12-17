@@ -29,8 +29,7 @@ export const ProviderUsageGaugeSettingsGroup = React.memo(function ProviderUsage
     const settings = SESSION_PROVIDER_LIMITS_SETTINGS.settings;
     const enabled = useFeatureEnabled('connectedServices.quotas');
     const visibility = useSetting('sessionProviderUsageGaugeMode');
-    const legacyWindow = useSetting('sessionProviderUsageGaugeWindowMode');
-    const windows = useSetting('sessionProviderUsageGaugeWindowModes');
+    const { windowMode, windowModes } = useSetting('currentSessionProviderUsageGaugeWindows');
     const numberWindow = useSetting('sessionProviderUsageGaugeNumberWindowMode');
     const [numberMenuOpen, setNumberMenuOpen] = React.useState(false);
     const labels = useSetting('sessionUsageGaugeLabels');
@@ -42,7 +41,7 @@ export const ProviderUsageGaugeSettingsGroup = React.memo(function ProviderUsage
             setSessionModelRoutingHintDismissed(routingHintScope, false);
         }
     };
-    const selectedIds = resolveQuotaGaugeWindowModes(windows, legacyWindow);
+    const selectedIds = resolveQuotaGaugeWindowModes(windowModes, windowMode);
     const visible = visibility !== 'hidden';
     const candidates = buildGaugeWindowCandidates();
     if (!enabled) return null;

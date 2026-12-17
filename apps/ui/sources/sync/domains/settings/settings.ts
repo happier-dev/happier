@@ -91,7 +91,18 @@ export const SettingsSchema: z.ZodMiniObject<SettingsSchemaShape> = new Proxy(
 type RuntimeAccountSettings = Omit<
     ProtocolAccountSettingsRuntimeProjection,
     'favoriteModelSelectionsV1'
-> & CurrentSessionAuthoringSelectionsRuntimeProjection;
+> & CurrentSessionAuthoringSelectionsRuntimeProjection & {
+    readonly currentSessionProviderUsageGaugeWindows: CurrentSessionProviderUsageGaugeWindows;
+};
+
+type UsageGaugeSettings = Pick<
+    AccountSettingsDefaults,
+    'sessionProviderUsageGaugeWindowMode' | 'sessionProviderUsageGaugeWindowModes'
+>;
+type CurrentSessionProviderUsageGaugeWindows = Readonly<{
+    windowMode: UsageGaugeSettings['sessionProviderUsageGaugeWindowMode'];
+    windowModes: Readonly<NonNullable<UsageGaugeSettings['sessionProviderUsageGaugeWindowModes']>> | null;
+}>;
 
 export type KnownSettings = RuntimeAccountSettings & LocalAccountSettings;
 export type Settings = KnownSettings;
@@ -103,6 +114,7 @@ export type Settings = KnownSettings;
 export type WritableSettingsKey = Exclude<
     keyof Settings,
     | 'currentFavoriteModelSelectionsV1'
+    | 'currentSessionProviderUsageGaugeWindows'
     | 'lastUsedBackendTarget'
     | 'lastUsedAgent'
 >;
@@ -197,6 +209,24 @@ const FAST_PATH_EXCLUDED_KEYS: ReadonlySet<string> = new Set<string>([
 ]);
 
 const EMPTY_FAVORITE_MODEL_SELECTIONS = Object.freeze([]);
+const DEFAULT_USAGE_GAUGE_WINDOWS: CurrentSessionProviderUsageGaugeWindows = Object.freeze({
+    windowMode: 'most_constrained',
+    windowModes: null,
+});
+
+export function projectUsageGaugeWindows(
+    settings: Partial<UsageGaugeSettings>,
+    previous?: CurrentSessionProviderUsageGaugeWindows,
+): CurrentSessionProviderUsageGaugeWindows {
+    const windowModes = settings.sessionProviderUsageGaugeWindowModes ?? null;
+    // A predecessor window has a missing-meter fallback. An explicit list overrides it.
+    const windowMode = windowModes === null
+        ? settings.sessionProviderUsageGaugeWindowMode ?? DEFAULT_USAGE_GAUGE_WINDOWS.windowMode
+        : DEFAULT_USAGE_GAUGE_WINDOWS.windowMode;
+    if (previous?.windowMode === windowMode && previous.windowModes === windowModes) return previous;
+    if (windowMode === DEFAULT_USAGE_GAUGE_WINDOWS.windowMode && windowModes === null) return DEFAULT_USAGE_GAUGE_WINDOWS;
+    return { windowMode, windowModes };
+}
 
 function defineLazyMemoizedGetter(target: Record<string, unknown>, key: string, resolve: () => unknown): void {
     let hasValue = false;
@@ -251,6 +281,9 @@ function createLazySettingsDefaults(): Settings {
         value: EMPTY_FAVORITE_MODEL_SELECTIONS,
         writable: false,
     });
+    Object.defineProperty(defaults, 'currentSessionProviderUsageGaugeWindows', {
+        value: DEFAULT_USAGE_GAUGE_WINDOWS,
+    });
     Object.freeze(defaults);
     fastDefaultSettingsSnapshots.add(defaults);
     return defaults as unknown as Settings;
@@ -262,11 +295,15 @@ export const settingsDefaults: Settings = createLazySettingsDefaults();
  * Apply the remaining Settings-owned runtime projections after Protocol and
  * Voice have preserved their persisted raw carriers for writeback.
  */
-export function projectRuntimeAccountSettings<T extends object>(
+export function projectRuntimeAccountSettings<T extends Partial<UsageGaugeSettings>>(
     settings: T,
     previous?: Settings,
-): T & CurrentSessionAuthoringSelectionsRuntimeProjection {
-    return attachCurrentSessionAuthoringSelectionsRuntimeProjection(settings, previous);
+): T & CurrentSessionAuthoringSelectionsRuntimeProjection & Pick<RuntimeAccountSettings, 'currentSessionProviderUsageGaugeWindows'> {
+    Object.defineProperty(settings, 'currentSessionProviderUsageGaugeWindows', {
+        value: projectUsageGaugeWindows(settings, previous?.currentSessionProviderUsageGaugeWindows),
+    });
+    return attachCurrentSessionAuthoringSelectionsRuntimeProjection(settings, previous) as
+        T & CurrentSessionAuthoringSelectionsRuntimeProjection & Pick<RuntimeAccountSettings, 'currentSessionProviderUsageGaugeWindows'>;
 }
 
 function asSettingsRecord(value: unknown): Record<string, unknown> {
@@ -339,6 +376,11 @@ function tryFastParseCleanSettings(input: unknown): Settings | null {
             enumerable: true,
             writable: true,
             configurable: true,
+        };
+    }
+    if (Object.hasOwn(overrides, 'sessionProviderUsageGaugeWindowMode')) {
+        descriptors.currentSessionProviderUsageGaugeWindows = {
+            value: projectUsageGaugeWindows(overrides as Partial<UsageGaugeSettings>),
         };
     }
     Object.defineProperties(result, descriptors);

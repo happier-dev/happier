@@ -24,7 +24,6 @@ import {
   selectConnectedServiceSessionProviderUsageSnapshot,
   type ConnectedServiceQuotaGaugeLabelFormatter,
   type ConnectedServiceQuotaGaugeViewModel,
-  type ConnectedServiceQuotaGaugeWindowMode,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { resolveSessionUsageAccount } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -69,18 +68,6 @@ function connectedServiceQuotaSnapshotMatchesProfileRef(
   );
 }
 
-function readGaugeWindowMode(
-  value: unknown,
-): ConnectedServiceQuotaGaugeWindowMode {
-  return value === 'daily' ||
-    value === 'weekly' ||
-    value === 'primary' ||
-    value === 'secondary' ||
-    value === 'session'
-    ? value
-    : 'most_constrained';
-}
-
 export type SessionProviderUsageInput = Readonly<{
   session: Session;
   /** The Session's Home. */
@@ -123,10 +110,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
   );
   const { present } = useConnectedAccountIdentityPrivacy();
   const gaugeMode = useSetting('sessionProviderUsageGaugeMode');
-  const windowMode = readGaugeWindowMode(
-    useSetting('sessionProviderUsageGaugeWindowMode'),
-  );
-  const windowModes = useSetting('sessionProviderUsageGaugeWindowModes');
+  const { windowMode, windowModes } = useSetting('currentSessionProviderUsageGaugeWindows');
   const numberWindowMode = useSetting('sessionProviderUsageGaugeNumberWindowMode');
   const pinnedMeterIdsByKey = useSetting(
     'connectedServicesQuotaPinnedMeterIdsByKey',

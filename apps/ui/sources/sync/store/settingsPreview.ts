@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { create } from 'zustand';
-import type { Settings, SettingsWriteDelta } from '../domains/settings/settings';
+import { projectUsageGaugeWindows, type Settings, type SettingsWriteDelta } from '../domains/settings/settings';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { ProjectAtmosphere, AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getStorage, useStorage } from '../domains/state/storageStore';
@@ -72,10 +72,18 @@ export function holdSettingWrite(setting: Readonly<{ anchor: string; target?: Se
         const current = { ...getStorage().getState().settings, ...held };
         const delta = mutate ? mutate(current) : buildBuiltInAccountSettingMutationV1(declaration, current, value);
         if (!delta) return state;
-        // Canonical declaration mutations name keys in this Settings projection.
-        keys.push(...Object.keys(delta) as Array<keyof Settings>);
+        // The Gauge windows binding admits this array through its Settings schema.
+        const gaugeWindowModes = delta.sessionProviderUsageGaugeWindowModes as Settings['sessionProviderUsageGaugeWindowModes'] | undefined;
+        const previewDelta = gaugeWindowModes === undefined ? delta : {
+            ...delta,
+            currentSessionProviderUsageGaugeWindows: projectUsageGaugeWindows({
+                sessionProviderUsageGaugeWindowMode: current.sessionProviderUsageGaugeWindowMode,
+                sessionProviderUsageGaugeWindowModes: gaugeWindowModes,
+            }),
+        };
+        keys.push(...Object.keys(previewDelta) as Array<keyof Settings>);
         return { scope, account: { ...(same ? state.account : {}),
-            ...Object.fromEntries(Object.entries(delta).map(([key, value]) => [key, { owner, value }])) },
+            ...Object.fromEntries(Object.entries(previewDelta).map(([key, value]) => [key, { owner, value }])) },
             projects: same ? state.projects : {}, profiles: same ? state.profiles : {} };
     });
     return () => useSettingsPreviewStore.setState(state => {

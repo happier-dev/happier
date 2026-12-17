@@ -162,6 +162,24 @@ it.each([
     await gated.unmount();
 });
 
+it('shows a held gauge window choice until the Settings write settles', async () => {
+    await act(async () => { storage.getState().applySettings(settingsParse({ sessionProviderUsageGaugeWindowMode: 'weekly' }), 2); });
+    const gauge = await renderHook(() => useSetting('currentSessionProviderUsageGaugeWindows'));
+    const baseline = gauge.getCurrent();
+    expect(baseline).toEqual({ windowMode: 'weekly', windowModes: null });
+
+    let release!: () => void;
+    try {
+        await act(async () => { release = holdSettingWrite({ anchor: 'session.providerLimits.gaugeWindow' }, ['daily']); });
+        expect(storage.getState().settings.currentSessionProviderUsageGaugeWindows).toBe(baseline);
+        expect(gauge.getCurrent()).toEqual({ windowMode: 'most_constrained', windowModes: ['daily'] });
+    } finally {
+        if (release) await act(async () => { release(); });
+        expect(gauge.getCurrent()).toBe(baseline);
+        await gauge.unmount();
+    }
+});
+
 it('shares status words with work columns without rerendering them for unrelated publications', async () => {
     let commits = 0;
     const hook = await renderHook(() => {

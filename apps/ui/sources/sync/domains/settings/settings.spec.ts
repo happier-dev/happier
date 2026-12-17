@@ -16,6 +16,7 @@ import {
     SUPPORTED_SCHEMA_VERSION,
     type Settings,
 } from './settings';
+import { reconcileSettingsReferences } from './reconcileSettingsReferences';
 import { AIBackendProfileSchema } from '../profiles/profileCompatibility';
 import type { AIBackendProfile } from '../profiles/profileCompatibility';
 import type { SavedSecret } from './savedSecretTypes';
@@ -31,6 +32,18 @@ import {
 } from './sessionAuthoringSelectionPersistence';
 
 describe('settings', () => {
+    it('projects gauge windows once while preserving the predecessor missing-window fallback', () => {
+        const key = 'currentSessionProviderUsageGaugeWindows';
+        const legacy = { sessionProviderUsageGaugeWindowMode: 'weekly' };
+        expect(settingsParse(legacy)).toHaveProperty(key, { windowMode: 'weekly', windowModes: null });
+        const active = settingsParse({ ...legacy, sessionProviderUsageGaugeWindowModes: ['daily', 'session'] });
+        expect(active).toHaveProperty(key, { windowMode: 'most_constrained', windowModes: ['daily', 'session'] });
+        const legacyChanged = settingsParse({ ...active, sessionProviderUsageGaugeWindowMode: 'primary' });
+        expect(Reflect.get(reconcileSettingsReferences(active, legacyChanged), key)).toBe(Reflect.get(active, key));
+        expect(Object.keys(active)).not.toContain(key);
+        expect(settingsParse({ sessionProviderUsageGaugeWindowMode: 'unknown' })).toHaveProperty(key,
+            Reflect.get(settingsDefaults, key));
+    });
     const makeSettings = (overrides: Partial<Settings> = {}): Settings => ({
         ...settingsDefaults,
         ...overrides,
