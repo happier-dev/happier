@@ -4,7 +4,7 @@ import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@/integrations/terminalHost/_types';
 
 /**
- * Herdr panes and herdr-core terminals are the hosts whose current terminal shared CLI dispatch verifies.
+ * Herdr panes and herdr-core terminals can be verified as the current terminal at startup.
  * A terminal-started process borrows that terminal; a daemon-started runner was placed in its own.
  */
 export function resolveInheritedTerminalHostLifecycle(metadata: Readonly<{

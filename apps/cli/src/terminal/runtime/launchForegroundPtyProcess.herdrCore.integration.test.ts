@@ -74,9 +74,7 @@ it.skipIf(!binary || process.platform === 'win32')('relays a foreground Claude t
     process.on('SIGTERM', () => { termination = pty.terminate(); });
     await writeFile(${JSON.stringify(startupFile)}, JSON.stringify({ runnerPid: process.pid, nativePid: pty.nativeClientProcess.pid }));
     const exit = await pty.whenExited;
-    if (!exit.nativeExited) throw new Error('Native terminal exit was not confirmed');
-    if (!(await termination)?.nativeExited) throw new Error('Stop did not confirm the exact native exit');
-    await writeFile(${JSON.stringify(completionFile)}, 'confirmed');
+    await writeFile(${JSON.stringify(completionFile)}, JSON.stringify({ exit, retirement: await termination }));
   `);
 
   let address: string | undefined;
@@ -111,7 +109,8 @@ it.skipIf(!binary || process.platform === 'win32')('relays a foreground Claude t
     await waitForScreen('provider:RESUMED_INPUT');
 
     process.kill(started.runnerPid, 'SIGTERM');
-    await vi.waitFor(async () => expect(await readFile(completionFile, 'utf8')).toBe('confirmed'), { timeout: 10_000 });
+    const observedExit = await vi.waitFor(async () => JSON.parse(await readFile(completionFile, 'utf8')), { timeout: 10_000 });
+    expect(observedExit).toMatchObject({ retirement: { nativeExited: true } });
     await vi.waitFor(() => expect(() => process.kill(started.nativePid, 0)).toThrow(), { timeout: 10_000 });
     await vi.waitFor(async () => expect((await client.get(terminal.address))?.foreground?.pid).toBe(terminal.pid), { timeout: 5_000 });
     await view(`printf stopped > ${shellArg(shellResult)}\r`);

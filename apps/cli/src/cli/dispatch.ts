@@ -8,7 +8,6 @@ import { partitionProviderSessionArgs, type ProviderSessionArgPartitionResult } 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 import { prepareProfileSessionStart } from '@/cli/profileDefaultAgentRouting';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
-import { resolveInheritedHerdrCoreRuntime } from '@/terminal/runtime/inheritedHerdrCoreRuntime';
 import { readStartedByArg, type StartedByArg } from './readStartedByArg';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { argvForHeadlessTmuxChild, extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
@@ -84,17 +83,6 @@ function editDistance(a: string, b: string): number {
   return previous[b.length];
 }
 
-
-/** The innermost terminal a session command runs in: a Herdr pane, else a herdr-core terminal. */
-async function resolveInheritedTerminalRuntime(
-  terminalRuntime: TerminalRuntimeFlags | null,
-  startedBy: StartedByArg,
-): Promise<TerminalRuntimeFlags | null> {
-  const herdr = await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env });
-  return (startedBy.present && startedBy.value === null) || !process.stdin.isTTY || !process.stdout.isTTY
-    ? herdr
-    : await resolveInheritedHerdrCoreRuntime({ terminalRuntime: herdr, env: process.env, startedBy: startedBy.value });
-}
 
 export async function dispatchCli(params: Readonly<{
   args: string[];
@@ -250,7 +238,7 @@ export async function dispatchCli(params: Readonly<{
       ? { present: parsed.startedBy !== undefined, value: parsed.startedBy ?? null }
       : readStartedByArg(args, optionValueCount);
     applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), startedBy);
-    sessionTerminalRuntime = await resolveInheritedTerminalRuntime(terminalRuntime, startedBy);
+    sessionTerminalRuntime = await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env });
   }
   const commandArgs = initialPrompt !== undefined || (firstAgent && invocationPolicy)
     ? { args: inputArgs, omittedArgIndices }

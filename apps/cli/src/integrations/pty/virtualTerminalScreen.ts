@@ -8,7 +8,7 @@ export type VirtualTerminalScreen = Readonly<{
 }>;
 
 // These DEC private modes change the local viewer's input or visible shell state.
-const VIEWER_MODES = new Set(['1', '25', '1000', '1002', '1003', '1004', '1005', '1006', '1015', '1047', '1049', '2004']);
+const VIEWER_MODES = new Set(['1', '25', '1000', '1002', '1003', '1004', '1005', '1006', '1015', '1047', '1049', '2004', '2031']);
 
 type ParserState =
   | { kind: 'normal' }

@@ -114,10 +114,11 @@ If you run `happier claude` yourself inside an `hc` terminal (for example from a
 
 - Claude Code appears in your current Herdr pane. Happier gives Claude its own PTY, so local typing, app prompts, and app controls all reach the same Claude process. Herdr shows the status that Claude Code reports.
 - The terminal stays yours. When the session stops or Claude exits, Happier releases it without ending or removing it; your shell is still there.
-- If you suspend the session to your shell (Ctrl+Z), nothing from the app is typed into the shell: prompts wait until you bring the session back with `fg`.
+- Ctrl+Z returns the pane to your shell. `fg` restores Claude's display. App input is scoped to Claude's own PTY.
 - `happier attach <session-id>` names that terminal.
 - This needs the unified runtime. Without it, `happier claude` runs the classic local session in your terminal as before. Other agents also start in your terminal as before.
 - Happier uses the terminal when herdr-core reports it running and `happier claude` is a foreground job in that terminal. A nested tmux pane that inherited herdr-core's variables uses the normal terminal host. If herdr-core cannot be reached, Happier prints a warning and uses the normal terminal host.
+- Running in the same pane requires an available PTY backend. The packaged POSIX CLI can use Python 3 when its native PTY backend is unavailable. You can start from a shell outside Herdr Core to use your usual terminal host.
 
 What it does not do:
 

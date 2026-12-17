@@ -746,18 +746,18 @@ async function readExistingTerminalHostAttachment(params: Readonly<{
     sessionId,
   });
   if (!info) return null;
-  // Borrowed terminals are tied to the live wrapper process and are never recovery candidates.
-  // The current invocation may borrow its own verified foreground terminal below.
-  if (info.version === 3) return null;
-  const handle = info.version === 2
-    ? info.handle
-    : buildLegacyTerminalAttachmentHostHandle(info, configuration.happyHomeDir);
+  // The borrowed Core descriptor carries the private PTY client's exact process identity.
+  // It can authorize retirement below, while the current invocation chooses its own host.
+  if (info.version === 3 && (info.handle.kind !== 'herdr_core' || !parseAdoptedSessionName(info.handle.sessionName))) return null;
+  const handle = info.version === 1
+    ? buildLegacyTerminalAttachmentHostHandle(info, configuration.happyHomeDir)
+    : info.handle;
   if (!handle) return null;
   return {
     attachmentInfo: info,
     handle,
     terminal: info.terminal,
-    attachmentId: info.version === 2 ? info.attachmentId : null,
+    attachmentId: info.version === 1 ? null : info.attachmentId,
   };
 }
 
@@ -1085,7 +1085,9 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
     readAttachmentInfo: opts.readTerminalHostAttachmentInfo ?? readTerminalAttachmentInfo,
   });
   let existingTerminalHost = savedTerminalHost;
-  if (existingTerminalHost && existingTerminalHost.handle.kind !== hostResolution.adapter.kind) {
+  const savedBorrowedCore = existingTerminalHost?.handle.kind === 'herdr_core'
+    && parseAdoptedSessionName(existingTerminalHost.handle.sessionName) !== null;
+  if (existingTerminalHost && !savedBorrowedCore && existingTerminalHost.handle.kind !== hostResolution.adapter.kind) {
     const attachedKind = existingTerminalHost.handle.kind;
     const attachedHostResolution = isClaudeUnifiedReusableTerminalHostKind(attachedKind)
       ? await resolveHostAdapterForPreference(attachedKind)
@@ -1175,7 +1177,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       }
     }
   };
-  if (existingTerminalHost?.handle.kind === 'herdr_core' && parseAdoptedSessionName(existingTerminalHost.handle.sessionName)) {
+  if (existingTerminalHost && savedBorrowedCore) {
     const savedClient = existingTerminalHost.attachmentInfo.version === 3 ? existingTerminalHost.attachmentInfo.nativeClientProcess : undefined;
     if (!savedClient || await readTerminalClientProcessState(savedClient) !== 'dead') {
       throw new TerminalHostStartupError({
@@ -1233,7 +1235,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
     : existingTerminalHost?.handle.sessionName ?? fallbackSessionName;
   let handle: TerminalHostHandle | null = null;
   let terminalHostLifecycle: 'owned' | 'borrowed' = 'owned';
-  let currentTerminalProcess: Pick<OwnedTerminalProcess, 'whenExited' | 'terminate'> | null = null;
+  let currentTerminalProcess: Pick<OwnedTerminalProcess, 'whenExited' | 'terminate'> | Awaited<ReturnType<typeof launchForegroundPtyProcess>> | null = null;
   let runtimeExitError: unknown;
   // The process owner coalesces termination, retains success, and permits retry
   // after failure. A second promise cache here would override that contract.
@@ -1241,10 +1243,10 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
     const ownedProcess = currentTerminalProcess;
     if (!ownedProcess) return;
     try {
-      await ownedProcess.terminate();
+      const retirement = await ownedProcess.terminate();
       // Complete this process's proven exit before another runner can reuse the Session ledger.
       const exit = await ownedProcess.whenExited;
-      if (exit.nativeExited !== true && exit.processTreeStopped !== true) {
+      if (retirement?.nativeExited !== true && exit.nativeExited !== true && exit.processTreeStopped !== true) {
         throw new ClaudeNativeProviderExitUnverifiedError();
       }
     } catch (error) {

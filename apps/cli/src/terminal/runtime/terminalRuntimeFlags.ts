@@ -12,7 +12,7 @@ export type TerminalRuntimeFlags = {
   herdrSocketPath?: string;
   herdrTerminalId?: string;
   herdrPaneId?: string;
-  /** The herdr-core terminal this terminal-started process runs in; resolved at dispatch, never passed as a flag. */
+  /** The herdr-core terminal verified by the starting Claude Unified runtime. */
   herdrCore?: NonNullable<NonNullable<Metadata['terminal']>['herdrCore']>;
   attachmentId?: string;
   windowId?: string;

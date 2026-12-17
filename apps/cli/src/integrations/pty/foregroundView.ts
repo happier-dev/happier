@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 
+import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from '@/agent/runtime/terminal/injection/bracketedPaste';
 import { logger } from '@/ui/logger';
 
 import type { Disposable } from './ptyProvider';
@@ -40,6 +41,25 @@ export function attachPtyForegroundView(params: PtyForegroundViewOptions & Reado
   let attached = false;
   let disposed = false;
   let restoreRawMode = input.isRaw;
+  let inPaste = false;
+  let delimiterLength = 0;
+  const suspendChordAt = (bytes: Buffer) => {
+    for (let index = 0; index < bytes.length; index += 1) {
+      const byte = bytes[index];
+      if (!inPaste && byte === 0x1a) return index;
+      const delimiter = inPaste ? BRACKETED_PASTE_END : BRACKETED_PASTE_START;
+      if (byte === delimiter.charCodeAt(delimiterLength)) {
+        delimiterLength += 1;
+        if (delimiterLength === delimiter.length) {
+          inPaste = !inPaste;
+          delimiterLength = 0;
+        }
+      } else {
+        delimiterLength = byte === delimiter.charCodeAt(0) ? 1 : 0;
+      }
+    }
+    return -1;
+  };
   const onResize = () => {
     try {
       const { cols, rows } = size();
@@ -65,23 +85,26 @@ export function attachPtyForegroundView(params: PtyForegroundViewOptions & Reado
   };
   const onInput = (bytes: Buffer | string) => {
     const chunk = typeof bytes === 'string' ? Buffer.from(bytes) : bytes;
-    if (job && chunk.length === 1 && chunk[0] === 0x1a) {
+    const suspendAt = job ? suspendChordAt(chunk) : -1;
+    const text = suspendAt < 0 ? decoder.write(chunk) : decoder.end(chunk.subarray(0, suspendAt));
+    if (text && !params.writeInput(text)) {
+      logger.warn('[terminal] The private terminal no longer accepts local input');
+      dispose();
+      return;
+    }
+    if (suspendAt >= 0) {
       try { suspend(); } catch (error) {
         logger.warn('[terminal] Could not suspend the current terminal job', { error });
         attach();
       }
-      return;
-    }
-    const text = decoder.write(chunk);
-    if (text && !params.writeInput(text)) {
-      logger.warn('[terminal] The private terminal no longer accepts local input');
-      dispose();
     }
   };
   const attach = () => {
     if (disposed || attached) return;
     restoreRawMode = input.isRaw;
     decoder = new StringDecoder('utf8');
+    inPaste = false;
+    delimiterLength = 0;
     input.setRawMode(true);
     attached = true;
     output.on('resize', onResize);

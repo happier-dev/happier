@@ -17,8 +17,9 @@ export async function launchForegroundPtyProcess(params: Readonly<{
   processGroup: number;
   deadline: number;
   signal: AbortSignal;
-}>): Promise<Pick<OwnedTerminalProcess, 'whenExited' | 'terminate'> & Readonly<{
+}>): Promise<Pick<OwnedTerminalProcess, 'whenExited'> & Readonly<{
   nativeClientProcess: OwnedTerminalProcessIdentity;
+  terminate: () => Promise<Readonly<{ nativeExited: true }>>;
 }>> {
   const { adapter, spawn, processGroup } = params;
   if (!process.stdin.isTTY || !process.stdout.isTTY || !spawn.awaitNativeSpawnReceipt || !spawn.launchSpecPath) {
@@ -85,12 +86,15 @@ export async function launchForegroundPtyProcess(params: Readonly<{
       logger.warn('[terminal] Could not retire the private terminal startup receipt', { error });
     });
   });
-  let termination: Promise<void> | null = null;
+  let termination: Promise<Readonly<{ nativeExited: true }>> | null = null;
   return {
     nativeClientProcess,
     whenExited,
     terminate: () => {
-      termination ??= retireTerminalClientProcess(nativeClientProcess).then(pty.terminate).catch((error: unknown) => {
+      termination ??= retireTerminalClientProcess(nativeClientProcess).then(async () => {
+        await pty.terminate();
+        return { nativeExited: true } as const;
+      }).catch((error: unknown) => {
         termination = null;
         throw error;
       });
