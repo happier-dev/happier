@@ -3704,7 +3704,10 @@ describe('ProviderConnectionDetailScreen', () => {
                 features: { providers: { enabled: true, localDiscovery: { enabled: true }, localModelManagement: { enabled: true } } },
                 capabilities: {
                     serverIdentity: { serverIdentityId: 'srv_provider_detail' },
-                    connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+                    connectedServices: {
+                        ...createRootLayoutFeaturesResponse().capabilities.connectedServices,
+                        qualifiedAccounts: { protocolVersion: 4 },
+                    },
                 },
             }),
         });
