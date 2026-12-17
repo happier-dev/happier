@@ -17,7 +17,7 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 afterEach(() => { vi.restoreAllMocks(); boundary.control = null; });
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(['exception', 'database', 'carried refusal'] as const)(
+it.each(['exception', 'database', 'carried refusal', 'unauthenticated Home', 'Home scope refusal'] as const)(
   'preserves the first cause of a Session Account Action %s instead of inventing a target refusal', async scenario => {
     const home = 'srv_session_action_failure';
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
@@ -43,10 +43,18 @@ it.each(['exception', 'database', 'carried refusal'] as const)(
       : Object.assign(new Error('synthetic-private-query'), { name: 'PrismaClientKnownRequestError', code: 'P2028' });
     const carried = { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { requiredFact: 'machine_installation_origin' } };
+    const homeRefusal = scenario === 'unauthenticated Home'
+      ? { status: 401, responseCode: 'synthetic-private-http-body', code: 'not_authenticated' }
+      : scenario === 'Home scope refusal'
+        ? { status: 403, responseCode: 'credential_scope_denied', code: 'credential_scope_denied' }
+        : undefined;
     let failedRead = false;
     vi.mocked(axios.get).mockImplementation(async (...args) => {
       if (new URL(String(args[0])).pathname === '/v1/account/profile') {
         failedRead = true;
+        if (homeRefusal) {
+          return { status: homeRefusal.status, data: { error: homeRefusal.responseCode, message: 'synthetic-private-http-message' } };
+        }
         throw scenario === 'carried refusal' ? new Error('synthetic-private-wrapper', { cause: carried }) : cause;
       }
       return originalRead(...args);
@@ -60,6 +68,11 @@ it.each(['exception', 'database', 'carried refusal'] as const)(
     expect(failedRead, JSON.stringify(response)).toBe(true);
     if (scenario === 'carried refusal') {
       expect(response).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: carried } });
+    } else if (homeRefusal) {
+      expect(response).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: {
+        ok: false, errorCode: homeRefusal.code, error: homeRefusal.code,
+        failureCause: { phase: 'session_account.credentialed_factory', errorCode: homeRefusal.code, httpStatus: homeRefusal.status },
+      } } });
     } else {
       const failureCause = { phase: 'session_account.credentialed_factory',
         errorClass: scenario === 'exception' ? 'TypeError' : 'PrismaClientKnownRequestError',

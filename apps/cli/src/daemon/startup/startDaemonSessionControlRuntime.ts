@@ -52,6 +52,7 @@ import { matchesCurrentQuotaObservationCredential } from '@/daemon/connectedServ
 
 
 import axios from '@/api/client/credentialAxios';
+import { HttpStatusError, readHomeRefusalCode } from '@/api/client/httpStatusError';
 
 
 
@@ -12782,6 +12783,11 @@ export async function startDaemonSessionControlRuntime(
           const failure = normalizeActionExecutorThrownError(error, phase);
           if (failure.errorCode === 'target_unavailable') {
             return { ok: false, ...failure, error: 'target_unavailable' };
+          }
+          const homeErrorCode = readHomeRefusalCode(error)
+            ?? (error instanceof HttpStatusError && failure.errorCode === 'not_authenticated' ? failure.errorCode : null);
+          if (homeErrorCode) {
+            return { ok: false, errorCode: homeErrorCode, error: homeErrorCode, failureCause: { ...failure.failureCause, errorCode: homeErrorCode } };
           }
           logger.warnLocalFile('[Session Account Action] Failed', {
             actionId: operation.actionId, failureCause: failure.failureCause,
