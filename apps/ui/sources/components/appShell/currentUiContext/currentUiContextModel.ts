@@ -108,14 +108,37 @@ type CurrentUiContextFrameworkPrivacy = Readonly<{
  */
 export type CurrentUiContextRecordRef = NonNullable<SideChatCurrentUiRouteV1['recordPin']>;
 
+/**
+ * The mounted editor's last agent edit, held by that editor with its acknowledged inverse.
+ * Host-private: it names the Session whose turn made the edit so only that Side Chat offers
+ * Undo, and it is never serialized into the agent-facing snapshot.
+ */
+export type CurrentUiContextAgentEdit = Readonly<{
+    sessionId: string;
+    /** `undone` keeps the edit so the person can put it back. */
+    state: 'applied' | 'undone';
+    /** The editor's own words for the change ("4 lines changed") and where it lives. */
+    title: string;
+    detail?: string;
+    undo(): Promise<CurrentUiContextAgentEditOutcome>;
+    redo(): Promise<CurrentUiContextAgentEditOutcome>;
+}>;
+/**
+ * `stale`: the person changed the record since, so the inverse would overwrite their edit.
+ * `approvalRequested`: nothing changed yet; the person's approval decides. `refused` carries the failure owner's words.
+ */
+export type CurrentUiContextAgentEditOutcome = 'done' | 'stale' | 'unavailable' | 'approvalRequested' | Readonly<{ refused: string }>;
+
 export type CurrentUiContextMountedEnrichment = Readonly<{
-    onActionResult?: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1) => void;
+    /** `sessionId` names the Session whose turn invoked the command; host-private, never sent to the surface. */
+    onActionResult?: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1, sessionId: string | null) => void;
     /** Exact durable record identity, host-private and scoped to the current Home. */
     recordRef?: CurrentUiContextRecordRef;
     /** Exact Home and Account that own this mounted record/surface, host-private. */
     recordScope?: ServerAccountScope;
     sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    agentEdit?: CurrentUiContextAgentEdit;
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands?: readonly Readonly<{
@@ -136,6 +159,7 @@ export type CurrentUiContextMountProjection = Readonly<{
     recordScope?: ServerAccountScope;
     sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    agentEdit?: CurrentUiContextAgentEdit;
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];

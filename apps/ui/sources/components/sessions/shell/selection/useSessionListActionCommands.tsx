@@ -15,6 +15,8 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import type { SessionListSelectionSnapshot } from './sessionListSelectionTypes';
 import { resolveSessionListActionEntries } from './sessionListActionTargets';
 import { resolveSessionListRowStoreScopeKey } from '../row/sessionListVisibleRowStoreScopes';
+import { openSideChatFromUi, presentSideChatOpenResult, resolveRowSideChatAddress } from '@/components/sessions/sideChat/openSideChatFromUi';
+import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { SessionListActionCommands } from './SessionListActionCommands';
 
 const EMPTY_TARGETS: readonly SessionActionTarget[] = Object.freeze([]);
@@ -81,13 +83,21 @@ export function useSessionListActionCommands(params: Readonly<{
                 ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
         });
     }, [activeTargets]);
+    const sideChat = useSideChat();
+    const sideChatServerId = sideChat?.serverId ?? null;
+    const sideChatAddress = React.useMemo(() => resolveRowSideChatAddress(sideChatServerId, activeTargets[0]), [activeTargets, sideChatServerId]);
+    // ⌥↵ opens the highlighted row as one Side Chat, through the same Action admission as its row menu item.
+    const openInSideChat = React.useCallback(async () => {
+        if (sideChatAddress) presentSideChatOpenResult(await openSideChatFromUi(execute, sideChatAddress));
+    }, [sideChatAddress]);
     const keyboardCommands = React.useMemo(() => params.focused || palette.presented ? {
         'sessions.triage.settle': () => triage('settle'),
         'sessions.triage.snooze': () => triage('snooze'),
         'sessions.triage.toggleRead': () => triage('toggleRead'),
         'sessions.triage.archive': () => triage('archive'),
         'sessions.triage.open': () => { for (const entry of activeEntries) params.navigate(entry); },
-    } : {}, [params.focused, palette.presented, params.navigate, activeEntries, triage]);
+        ...(sideChatAddress ? { 'sessions.triage.openInSideChat': () => void openInSideChat() } : {}),
+    } : {}, [params.focused, palette.presented, params.navigate, activeEntries, triage, sideChatAddress, openInSideChat]);
     useKeyboardShortcutHandlers(keyboardCommands);
     React.useLayoutEffect(() => params.focused || palette.presented
         ? registerFocusedSessionActionTargets({ read: () => activeTargets, setCommandPalettePresented, keyboardCommands }) : undefined,

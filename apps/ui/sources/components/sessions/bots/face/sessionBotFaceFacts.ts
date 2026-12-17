@@ -17,6 +17,11 @@ export type SessionBotFaceFacts = Readonly<{
   restingMood?: BotFaceMood;
 }>;
 
+/** Whether a Session is a Bot: the same reading `readSessionBotFaceFacts` starts from, without building the face. */
+export function isSessionBot(identity: Parameters<typeof readSessionListRenderableSharedMetadata>[0]): boolean {
+  return readSessionBotV1(readSessionListRenderableSharedMetadata(identity)?.bot) !== null;
+}
+
 /**
  * The one reading of a Session's Bot face: null for an ordinary Session; otherwise its seed (`getSessionAvatarId`
  * decides it) and its saved shared choices. Every identity surface takes this instead of re-reading metadata.
@@ -26,8 +31,8 @@ export function readSessionBotFaceFacts(
   serverId: string | null,
   presentation?: SessionListPresentationSource,
 ): SessionBotFaceFacts | null {
+  if (!isSessionBot(identity)) return null;
   const shared = readSessionListRenderableSharedMetadata(identity);
-  if (!readSessionBotV1(shared?.bot)) return null;
   const session = presentation ? { ...presentation.row, ...readSessionListPresentationRuntime(presentation) } : identity;
   const completedAt = readSessionTurnCompletedAt(session);
   return {

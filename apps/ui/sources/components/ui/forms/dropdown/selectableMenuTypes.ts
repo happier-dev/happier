@@ -35,6 +35,8 @@ export type SelectableMenuItem = Readonly<{
     leftGap?: number;
     /** Used for grouping headers (optional). */
     category?: string;
+    /** A way out to a fuller search (a whole-list picker): listed after the matches while a query narrows the rest. */
+    keepWhileSearching?: true;
     /** Optional left/right visuals (icon, shortcut chip, checkmark, etc). */
     left?: React.ReactNode;
     right?: React.ReactNode;

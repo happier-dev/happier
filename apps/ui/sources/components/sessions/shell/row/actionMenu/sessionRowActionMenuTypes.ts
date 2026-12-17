@@ -17,6 +17,8 @@ export type SessionRowMoreMenuBuildParams = Readonly<{
     /** Which menu this row carries: the ordinary list menu, or the Bots roster's compact one. */
     surface?: 'rowMenu' | 'botsRoster';
     sideChatAvailable?: boolean;
+    /** The bound ⌥↵ that opens the highlighted row in Side Chat, beside its menu item. */
+    sideChatShortcut?: string;
     leadingItems?: readonly DropdownMenuItem[];
     trailingItems?: readonly DropdownMenuItem[];
     canMoveToFolder?: boolean;

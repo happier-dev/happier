@@ -52,6 +52,8 @@ export type SessionViewEmbeddedPresentation = Readonly<{
     readOnlyNotice?: 'openSession' | 'readOnly';
     /** One quiet line under the composer, saying where replies go (the peek). */
     repliesBanner?: React.ReactNode;
+    /** One strip directly above the composer (a Side Chat's Undo for its own agent edit). */
+    composerStrip?: React.ReactNode;
     /** What an empty composer asks in this host (a Workflow step: "Reply in this step…"). Default: the Session's own. */
     composerPlaceholder?: string;
 }>;

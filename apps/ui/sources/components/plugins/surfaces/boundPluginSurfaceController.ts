@@ -64,6 +64,7 @@ import {
     normalizePluginUiMountedContributedActionReferenceV1,
     reconstructPluginUiSelectedActionInput,
     type PluginUiChannelV1,
+    type PluginUiContextEnrichmentV1,
     type PluginUiApplyComposerRequestV1,
     type PluginUiHostMethodV1,
     type PluginUiHostApiRequestEnvelopeV1,
@@ -103,12 +104,16 @@ import { createPluginSurfaceActionFailurePayload } from './actionFailure';
 import {
     createPluginSurfaceHostApiError,
     createPluginSurfaceHostApi,
+    readPluginSurfaceHostApiErrorPayload,
     type PluginSurfaceHostApiRequestOptions,
     type PluginSurfaceHostApiHandlers,
     type PluginSurfaceHostApiMethodHandler,
     type PluginSurfaceHostApiV1,
 } from './createPluginSurfaceHostApi';
-import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { CurrentUiContextAgentEdit, CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import {
     createPluginSurfaceActionHostApi,
     dispatchPluginSurfaceAction,
@@ -794,8 +799,10 @@ function createBoundPluginSurfaceWidgetAreaDispatcher(input: Readonly<{
     };
 }
 
+type PublishedAgentEdit = NonNullable<PluginUiContextEnrichmentV1['agentEdit']>;
+
 type NormalizeCurrentUiContextPublicationResult =
-    | Readonly<{ ok: true; enrichment: CurrentUiContextMountedEnrichment | null }>
+    | Readonly<{ ok: true; enrichment: CurrentUiContextMountedEnrichment | null; agentEdit?: PublishedAgentEdit }>
     | Readonly<{ ok: false }>;
 
 /**
@@ -836,6 +843,7 @@ function normalizeCurrentUiContextPublication(input: Readonly<{
             ...(enrichment.detail === undefined ? {} : { detail: enrichment.detail }),
             ...(enrichment.commands === undefined ? {} : { commands: Object.freeze(commands) }),
         }),
+        ...(enrichment.agentEdit === undefined ? {} : { agentEdit: enrichment.agentEdit }),
     });
 }
 
@@ -1029,6 +1037,41 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         });
         return null;
     };
+    // Whose turn last ran each Action here. An edit keeps its Session when another Action settles before the surface publishes it.
+    const lastCallerByAction = new Map<string, string | null>();
+    let agentEdit: Readonly<{ published: PublishedAgentEdit; offer: CurrentUiContextAgentEdit }> | undefined;
+    // The surface's own Action reverses its edit, run as this person; the Action's revision check is the
+    // only judge of a newer change. Its settlement returns the way the agent's own edit did.
+    const runAgentEdit = async (direction: 'undo' | 'redo'): Promise<CurrentUiContextAgentEditOutcome> => {
+        const deliver = currentUiContextEnrichment?.onActionResult;
+        if (!agentEdit || !deliver || agentEdit.published.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
+        const { published, offer: { sessionId } } = agentEdit;
+        const result = await dispatchAction({ pluginId: surfaceContext.pluginId, localId: published.action }, published.input);
+        const failure = readPluginSurfaceHostApiErrorPayload(result);
+        if (failure?.code === 'version_mismatch') return 'stale';
+        if (failure) {
+            const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            // The host payload names a lost reply by diagnostic; the presenter knows it by the Action's own code.
+            const errorCode = failure.diagnostics?.includes('plugin_ui_action_outcome_unknown')
+                ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE : failure.code;
+            return { refused: presentActionExecutionFailure({ ...failure, ok: false, errorCode },
+                t('artifacts.browser.proposal.actionFailed')).reason };
+        }
+        if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) return 'approvalRequested';
+        deliver({ action: published.action, input: published.input, result }, sessionId);
+        return 'done';
+    };
+    const offerAgentEdit = (published: PublishedAgentEdit | undefined): CurrentUiContextAgentEdit | undefined => {
+        // Selection and tool changes republish the same edit; it keeps its offer and its Session.
+        if (published && agentEdit && sameStrictJsonValue(agentEdit.published, published)) return agentEdit.offer;
+        const sessionId = published ? lastCallerByAction.get(published.action) ?? null : null;
+        agentEdit = published && sessionId !== null ? { published, offer: Object.freeze({
+            sessionId, state: published.state, title: published.title,
+            ...(published.detail === undefined ? {} : { detail: published.detail }),
+            undo: () => runAgentEdit('undo'), redo: () => runAgentEdit('redo'),
+        }) } : undefined;
+        return agentEdit?.offer;
+    };
     const publishCurrentUiContext = (request: PluginUiHostApiRequestEnvelopeV1): PluginUiJsonValueV1 => {
         const normalized = normalizeCurrentUiContextPublication({
             pluginId: surfaceContext.pluginId,
@@ -1041,12 +1084,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         }
         const record = normalized.enrichment?.recordRef;
         const subscription = currentUiActionSubscription;
+        const offeredEdit = record && subscription ? offerAgentEdit(normalized.agentEdit) : undefined;
         const enrichment = normalized.enrichment && record && subscription ? {
             ...normalized.enrichment,
-            onActionResult: (event: Parameters<typeof subscription.publish>[0]) => {
+            ...(offeredEdit ? { agentEdit: offeredEdit } : {}),
+            onActionResult: (event: Parameters<typeof subscription.publish>[0], sessionId: string | null) => {
                 const mountedRecord = currentUiContextEnrichment?.recordRef;
                 if (!isInteractionCurrent() || currentUiActionSubscription !== subscription
                     || mountedRecord?.kind !== record.kind || mountedRecord.id !== record.id) return;
+                lastCallerByAction.set(event.action, sessionId);
                 subscription.publish(event);
             },
         } : normalized.enrichment;

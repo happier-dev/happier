@@ -563,7 +563,9 @@ export function createCurrentUiContextVoiceToolPort(
                 const deliver = resolved.onActionResult;
                 if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
                     const event = { action: action.localId, input: admittedInput, result: outcome.result };
-                    fireAndForget(Promise.resolve().then(() => deliver(event)), {
+                    const caller = (request.context ?? input.hostAction?.context)?.actionCaller;
+                    const sessionId = caller?.kind === 'session' ? caller.sessionId : null;
+                    fireAndForget(Promise.resolve().then(() => deliver(event, sessionId)), {
                         tag: 'current-ui-action-result-delivery', logError: false,
                     });
                 }

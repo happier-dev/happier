@@ -12767,6 +12767,16 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed `PluginUiContextEnrichmentV1` publication accepts an
+optional `agentEdit`: the words for the last edit an agent made through that
+mount, and the surface's own Action call that reverses it or puts it back. The
+host offers it in the Session that made the edit, runs it as the person, and
+returns the settlement through the existing `watchCurrentUiAction` subscription.
+The Action keeps its revision check. Nothing is stored, and the agent-facing
+snapshot does not carry it. Surfaces that omit the field publish unchanged.
+Publishers use matching SDK, Protocol and app builds under the unpublished
+direct cut, because an earlier strict build refuses the unknown field.
+
 In unreleased 0.3, a working SCM snapshot and its Projects List projection can
 carry a typed repository-identification refusal and the Connected Accounts
 purpose that can resolve it. Review Start carries the same purpose in its

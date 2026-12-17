@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
+import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
@@ -103,7 +104,50 @@ const shape = (rows: readonly { kind: string; id: string }[]) =>
         : row.kind,
   );
 
+const screenRead = (seq: number, label: string, reference?: { artifactId: string }): Message => {
+  const read = tool(seq, 'mcp__happier__action_execute', { actionId: CURRENT_UI_CONTEXT_READ_ACTION_ID, input: {} });
+  if (read.kind !== 'tool-call') throw new Error('expected a tool call');
+  return { ...read, tool: { ...read.tool, result: { ok: true, result: {
+    navigation: { area: 'design', screen: 'editor', title: 'Studio' }, entity: { kind: 'document', label, ...(reference ? { reference } : {}) }, commands: [],
+  } } } };
+};
+
 describe('transcript markers', () => {
+  it('marks a change of screen above the prompt that asked from it, and never between two people', () => {
+    const teammate = { serverId: 'home', accountId: 'teammate' };
+    const place = (messages: readonly Message[]) => {
+      const { rows, getMessageById } = rowsFor(messages);
+      return insertTranscriptMarkers({ items: rows, getMessageById, sessionId: 's1',
+        turnEnds: [], viewerScope: viewer, newDividerAfterSeq: null });
+    };
+    const moved = place([
+      user(1, viewer), screenRead(2, 'Launch carousel'), agent(3),
+      user(4, viewer), screenRead(5, 'Launch carousel'), agent(6),
+      user(7, viewer), screenRead(8, 'Launch announcement'), agent(9),
+    ]);
+    const marks = moved.filter(row => row.kind === 'transcript-marker');
+    expect(marks).toMatchObject([{ marker: { type: 'screen-changed', from: 'Launch carousel', to: 'Launch announcement' } }]);
+    expect(moved[moved.indexOf(marks[0]!) + 1]).toMatchObject({ kind: 'message', messageId: 'm7' });
+
+    // Naming the open document is not a move; opening another document is.
+    const untitled = { artifactId: 'doc-1' };
+    const renamed = [user(1, viewer), screenRead(2, 'Untitled', untitled), user(4, viewer), screenRead(5, 'Launch', untitled)];
+    expect(place(renamed).some(row => row.kind === 'transcript-marker')).toBe(false);
+    expect(place([...renamed, user(7, viewer), screenRead(8, 'Roadmap', { artifactId: 'doc-2' })])
+      .filter(row => row.kind === 'transcript-marker')).toMatchObject([{ marker: { from: 'Launch', to: 'Roadmap' } }]);
+
+    // Another person's screen is not a move of yours.
+    expect(place([
+      user(1, viewer), screenRead(2, 'Launch carousel'), agent(3),
+      user(4, teammate), screenRead(5, 'Launch announcement'), agent(6),
+    ]).some(row => row.kind === 'transcript-marker')).toBe(false);
+
+    const refused = { ...screenRead(5, 'Launch announcement') } as Extract<Message, { kind: 'tool-call' }>;
+    expect(place([
+      user(1, viewer), screenRead(2, 'Launch carousel'), user(4, viewer),
+      { ...refused, tool: { ...refused.tool, result: { ok: false, errorCode: 'unavailable' } } },
+    ]).some(row => row.kind === 'transcript-marker')).toBe(false);
+  });
   it('keeps machine readiness above its committed first turn after the pending row disappears', () => {
     const first = { ...user(3), localId: 'creation-first-turn' };
     const { rows, getMessageById } = rowsFor([user(1), agent(2), first, agent(4)]);

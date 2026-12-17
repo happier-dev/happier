@@ -77,11 +77,13 @@ export function useSelectableMenu(params: {
         // Rows whose title matches lead; rows found only by their description follow, each in source order.
         const titleMatches: SelectableMenuItem[] = [];
         const descriptionMatches: SelectableMenuItem[] = [];
+        const exits: SelectableMenuItem[] = [];
         for (const item of allItemsRaw) {
-            if (matchesHappierMenuQuery({ label: item.title, query })) titleMatches.push(item);
+            if (item.keepWhileSearching) exits.push(item);
+            else if (matchesHappierMenuQuery({ label: item.title, query })) titleMatches.push(item);
             else if (matchesHappierMenuQuery({ label: '', description: item.subtitle, query })) descriptionMatches.push(item);
         }
-        const filtered = descriptionMatches.length === 0 ? titleMatches : [...titleMatches, ...descriptionMatches];
+        const filtered = [...titleMatches, ...descriptionMatches, ...exits];
 
         if (filtered.length === 0) {
             if (params.onCreateItem) {

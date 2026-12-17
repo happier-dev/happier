@@ -90,6 +90,16 @@ describe('current UI context contract', () => {
     }).detail).toEqual(enrichment.detail);
   });
 
+  it('carries a whole agent-edit inverse past the launch-input budget and keeps its call same-plugin', () => {
+    const agentEdit = { title: '3 layers changed', detail: 'Saved as revision 15', state: 'applied',
+      action: 'layers/edit', input: { operations: [{ op: 'insert_layers', text: '€'.repeat(8_192) }] } } as const;
+    expect(PluginUiContextEnrichmentV1Schema.safeParse({ agentEdit })).toMatchObject({ success: true, data: { agentEdit } });
+    expect(PluginUiContextEnrichmentV1Schema.safeParse({
+      agentEdit: { ...agentEdit, action: { pluginId: 'acme.other', localId: 'erase' } },
+    }).success).toBe(false);
+    expect(PluginUiContextEnrichmentV1Schema.safeParse({ agentEdit: { ...agentEdit, sessionId: 'session-1' } }).success).toBe(false);
+  });
+
   it('rejects callbacks, unknown command kinds, and semantic payloads in opaque descriptors', () => {
     expect(PluginUiContextEnrichmentV1Schema.safeParse({
       detail: { render: () => undefined },

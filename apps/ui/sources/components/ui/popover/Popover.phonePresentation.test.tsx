@@ -183,6 +183,24 @@ describe('Popover phone presentation', () => {
         expect(screen.findByTestId('modal-card-body-scroll')?.props.scrollEnabled).toBe(true);
     });
 
+    it('holds a short list sheet at its stated fraction of the screen (the Side Chat Switcher at its large detent)', async () => {
+        let renderedBounds: PopoverRenderProps | undefined;
+        const screen = await renderScreen(
+            <Popover open phonePresentation="sheet" sheetHeightFraction={0.74} accessibilityLabel="Side Chat"
+                onRequestClose={() => {}}>
+                {(bounds) => {
+                    renderedBounds = bounds;
+                    return <View testID="switcher-rows"><Text>One row</Text></View>;
+                }}
+            </Popover>,
+        );
+        const held = Math.round(viewport.height * 0.74);
+        // Two short rows still open the full detent; its body room is what the grabber leaves of it.
+        expect(screen.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).height === held).length)
+            .toBeGreaterThan(0);
+        expect(renderedBounds?.maxHeight).toBe(held - SHEET_GRABBER_ZONE_PX);
+    });
+
     it('uses a form completion action as the single sheet header exit', async () => {
         const onComplete = vi.fn();
         const onClose = vi.fn();

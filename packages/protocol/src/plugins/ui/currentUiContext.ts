@@ -3,6 +3,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { normalizePluginJsonSchema } from '../actions/protocolComposableSchema.js';
 
+import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import { PluginUiSemanticCommandV1Schema } from './semanticCommands.js';
 import { SideChatRecordRefV1Schema } from './currentUiContextRoute.js';
@@ -26,6 +28,7 @@ export type CurrentUiContextBoundedIncompletenessV1 = Readonly<
 export const CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1:
   CurrentUiContextBoundedIncompletenessV1 = Object.freeze({ incomplete: true });
 
+const PluginContributionLocalIdZodSchema = asProtocolZod(PluginContributionLocalIdSchema);
 const CurrentUiTextV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
 export const CurrentUiContextEntityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,6 +68,20 @@ export const PluginUiContextEnrichmentV1Schema = lazyZodSchema(() => z.strictObj
   entity: z.optional(CurrentUiContextEntityV1Schema),
   detail: z.optional(PluginUiJsonValueV1Schema),
   commands: z.optional(z.array(CurrentUiCommandDeclarationV1Schema)),
+  /**
+   * The last edit an agent made through this mount, with the call to the same Action that reverses
+   * it (`applied`) or puts it back (`undone`). The host offers it only in the Session that made the
+   * edit, runs it as the person, and returns the settlement through `watchCurrentUiAction`. The
+   * Action's own revision check refuses a stale call. `input` carries a whole inverse, so it has the
+   * context-data budget rather than a semantic command's launch-input budget.
+   */
+  agentEdit: z.optional(z.strictObject({
+    title: CurrentUiTextV1Schema,
+    detail: z.optional(CurrentUiTextV1Schema),
+    state: z.enum(['applied', 'undone']),
+    action: PluginContributionLocalIdZodSchema,
+    input: PluginUiJsonValueV1Schema,
+  })),
 }));
 export type PluginUiContextEnrichmentV1 = z.infer<typeof PluginUiContextEnrichmentV1Schema>;
 

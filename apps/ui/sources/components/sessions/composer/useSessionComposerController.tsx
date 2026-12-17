@@ -46,7 +46,7 @@ import { SessionComposerAgentInput } from "@/components/sessions/composer/Sessio
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
-import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
 import type { AgentInputExtraActionChip, AgentInputStatusBadge, AgentInputStatusBadgeLabelSegment } from "@/components/sessions/agentInput/agentInputContracts";
@@ -572,10 +572,6 @@ export function SessionAuthRecoveryBanner() {
  * Session view: the view reads the text when it acts (send, actions, persistence) and follows
  * only what the text means to it. A pending-message edit shows that edit's own text instead.
  */
-
-function hasSessionWriteAccess(access: Session['access']): boolean {
-    return access?.capabilities.submitAgentInput === true;
-}
 
 export type SessionComposerControllerOptions = Readonly<{
     embedded: SessionViewEmbeddedPresentation | null;
@@ -1615,7 +1611,7 @@ export function useSessionComposerController({
         fingerprint: string;
         status: StaleSessionRunnerOperationStatus;
     }> | null>(null);
-    const hasWriteAccess = !session.historicalContentReadOnly && hasSessionWriteAccess(session.access);
+    const hasWriteAccess = hasSessionAgentInputAccess(session);
     // Changing the model is its own capability: text submission, or an embed credential that grants
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
     const canSelectModel = hasWriteAccess

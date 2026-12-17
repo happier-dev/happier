@@ -39,14 +39,17 @@ vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
 }));
 vi.mock('./useSideChatSwitcherShortcut', () => ({ useSideChatSwitcherShortcut: () => {} }));
 
-import { CurrentUiContextProvider, useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -170,4 +173,129 @@ describe('a new Side Chat draft (owner ruling 2026-12-15)', () => {
     expect(params.machineId).toBeUndefined();
     expect(params.directoryKind).toBeUndefined();
   });
+});
+
+it('keeps a pinned record\'s own title once its editor leaves the screen, also after Dock', async () => {
+  const recordRef = { kind: 'artifact', id: 'launch-announcement' };
+  function Editor() {
+    usePublishCurrentUiContext(React.useMemo(() => ({ recordRef, recordScope: scope,
+      entity: { kind: 'artifact', label: 'Launch announcement' } }), []));
+    return null;
+  }
+  let context: React.ContextType<typeof SideChatContext> = null;
+  function Capture() { context = React.useContext(SideChatContext); return null; }
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const account = await activateStorageAccountScope(scope);
+  const render = (mounted: boolean) => act(async () => root.render(
+    <CurrentRouteLocationProvider value={{ pathname: '/artifacts/launch-announcement', params: { id: 'launch-announcement' } }}>
+      <MainAppTabStateProvider>
+        <AppPaneProvider>
+          <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            <CurrentUiContextProvider>
+              <SideChatHost enabled><Capture />{mounted ? <Editor /> : null}</SideChatHost>
+            </CurrentUiContextProvider>
+          </PluginSurfaceFocusEligibilityProvider>
+        </AppPaneProvider>
+      </MainAppTabStateProvider>
+    </CurrentRouteLocationProvider>,
+  ));
+  const chip = () => container.querySelector('[data-testid="side-chat-window-context"]')?.textContent;
+  const away = `${t('projects.groups.pinned')}Launch announcement · ${t('sideChat.notOnScreen')}`;
+  try {
+    await render(true);
+    await act(async () => { expect(context!.openDraft(scope, { params: { draftId: 'pinned-draft' }, recordRef })).toBe(true); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(chip()).toBe(`${t('projects.groups.pinned')}Launch announcement`);
+    await render(false);
+    expect(chip()).toBe(away);
+    const dock = container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.dock')}"]`);
+    expect(dock, 'the Dock control').not.toBeNull();
+    await act(async () => { dock!.click(); });
+    expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
+    expect(chip()).toBe(away);
+  } finally {
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      account.dispose();
+      container.remove();
+    }
+  }
+});
+
+it('offers the agent\'s edit and its Undo on the minimized bar, and says why when it cannot undo', async () => {
+  const undo = vi.fn(async (): Promise<'stale'> => 'stale');
+  const enrichment = { recordRef: { kind: 'design-work', id: 'carousel' }, recordScope: scope,
+    entity: { kind: 'design-work', label: 'Launch carousel' },
+    agentEdit: { sessionId: 'edited', state: 'applied' as const, title: '3 layers changed', undo, redo: async () => 'done' as const } };
+  function Editor() { usePublishCurrentUiContext(enrichment); return null; }
+  let context: React.ContextType<typeof SideChatContext> = null;
+  function Capture() { context = React.useContext(SideChatContext); return null; }
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const account = await activateStorageAccountScope(scope);
+  // A minimized chat has no body to read it, so a reply that lands there is past the read position.
+  const turn = (sessionId: string, state: 'working' | 'unseen' | 'read') => act(async () => {
+    const now = Date.now();
+    const working = state === 'working';
+    const session = createSessionFixture({
+      id: sessionId, serverId: scope.serverId, active: true, activeAt: now, thinking: working, thinkingAt: now,
+      seq: 5, lastViewedSessionSeq: state === 'unseen' ? 1 : 5,
+      latestTurnStatus: working ? 'in_progress' : 'completed', latestTurnStatusObservedAt: now,
+      ...(working ? {} : { latestReadyEventSeq: 5, latestReadyEventAt: now }),
+    });
+    const row = buildSessionListRenderableFromSession({ ...session, viewer: createSessionOwnerViewerFixture(session) });
+    storage.setState(current => ({ sessionListRowsByServerId: { ...current.sessionListRowsByServerId,
+      [scope.serverId]: { ...current.sessionListRowsByServerId[scope.serverId], [sessionId]: row } } }));
+  });
+  const bar = (sessionId: string) => act(async () => {
+    context!.presentation!.open({ serverId: scope.serverId, sessionId });
+    context!.presentation!.collapse(sessionId);
+  });
+  try {
+    await act(async () => root.render(
+      <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+        <MainAppTabStateProvider>
+          <AppPaneProvider>
+            <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+              <CurrentUiContextProvider>
+                <SideChatHost enabled><Capture /><Editor /></SideChatHost>
+              </CurrentUiContextProvider>
+            </PluginSurfaceFocusEligibilityProvider>
+          </AppPaneProvider>
+        </MainAppTabStateProvider>
+      </CurrentRouteLocationProvider>,
+    ));
+    // Another chat's bar stays without it: the offer belongs to the Session that made the edit.
+    await turn('other', 'unseen');
+    await bar('other');
+    expect(container.textContent).toContain(t('status.unread'));
+    expect(container.textContent).not.toContain('3 layers changed');
+    // Work in progress keeps its own line; the edit takes over when the turn ends, read or not.
+    await turn('edited', 'working');
+    await bar('edited');
+    expect(container.textContent).toContain(t('status.working'));
+    expect(container.textContent).not.toContain('3 layers changed');
+    await turn('edited', 'unseen');
+    expect(container.textContent).toContain('3 layers changed');
+    await turn('edited', 'read');
+    expect(container.textContent).toContain('3 layers changed');
+    const button = container.querySelector<HTMLElement>('[data-testid="side-chat-agent-edit-undo"]');
+    expect(button, 'Undo on the bar').not.toBeNull();
+    await act(async () => { button!.click(); });
+    expect(undo).toHaveBeenCalledOnce();
+    expect(readPresentationNotice()).toMatchObject({ severity: 'warning', message: t('sideChat.agentEdit.changedSince') });
+    expect(container.querySelector('[data-testid="side-chat-agent-edit-undo"]')).toBeNull();
+  } finally {
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      retirePresentationNotice();
+      account.dispose();
+      container.remove();
+    }
+  }
 });

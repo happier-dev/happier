@@ -11,6 +11,7 @@ import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { TranscriptQuietLine, TranscriptQuietLineName } from './TranscriptQuietLine';
 
 /**
  * Quiet transcript furniture between rows (ideas-1118-shell scene 2): the centred "New" divider at the read
@@ -47,6 +48,20 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
       </View>
     );
   }
+  if (marker.type === 'screen-changed') {
+    return (
+      <View style={[styles.column, columnStyle]}>
+        <View style={styles.quietLine}>
+          <TranscriptQuietLine testID="transcript-screen-changed" icon="desktop">
+            {t('session.transcriptLines.screenChanged')}{' · '}
+            <TranscriptQuietLineName>{marker.from}</TranscriptQuietLineName>
+            {' → '}
+            <TranscriptQuietLineName>{marker.to}</TranscriptQuietLineName>
+          </TranscriptQuietLine>
+        </View>
+      </View>
+    );
+  }
   const duration = formatTranscriptNavigationDuration(marker.durationMs);
   if (duration === null) return null;
   const text =
@@ -77,6 +92,10 @@ const styles = StyleSheet.create((theme) => ({
   newDivider: {
     marginHorizontal: theme.space.s16,
     paddingTop: theme.space.s8,
+    paddingBottom: theme.space.s16,
+  },
+  quietLine: {
+    paddingHorizontal: theme.space.s16,
     paddingBottom: theme.space.s16,
   },
   // Sits in the turn's reply column; the space after it closes the turn (or meets its changes card).

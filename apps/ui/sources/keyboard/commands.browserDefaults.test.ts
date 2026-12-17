@@ -96,3 +96,34 @@ describe('browser-delivered defaults', () => {
     expect(model.conflicts.some(c => c.kind === 'browser-reserved' && c.commandIds.includes('settings.open'))).toBe(conflict);
   });
 });
+
+describe('Side Chat keys (lab side-chats-anywhere)', () => {
+  const press = (key: string, code: string, modifiers: Partial<{ metaKey: boolean; altKey: boolean }>) => ({
+    key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, isComposing: false, ...modifiers,
+  });
+  it('opens the highlighted Sessions row in Side Chat on Option+Return, and leaves Option+Return in a code editor to its quick fix', () => {
+    const sideChat = vi.fn();
+    const quickFix = vi.fn();
+    let editable = false;
+    const dispatch = createKeyboardShortcutDispatcher({ platform: 'macos', surface: 'web', webHost: 'browser', singleKeyShortcutsEnabled: true,
+      disabledCommandIds: [], overrides: {}, handlers: { 'sessions.triage.openInSideChat': sideChat, 'code.quickFix': quickFix },
+      getContext: () => ({ isEditableTarget: editable, isComposing: false }) });
+    expect(dispatch(press('Enter', 'Enter', { altKey: true }))).toBe(true);
+    expect(sideChat).toHaveBeenCalledOnce();
+    editable = true;
+    dispatch(press('Enter', 'Enter', { altKey: true }));
+    expect(sideChat).toHaveBeenCalledOnce();
+    expect(quickFix).toHaveBeenCalledOnce();
+  });
+  it.each([['desktop', true], ['browser', false]] as const)('docks or floats the front window on Option+Command+J in the %s host', (webHost, handled) => {
+    const toggle = vi.fn();
+    const dispatch = createKeyboardShortcutDispatcher({ platform: 'macos', surface: 'web', webHost, singleKeyShortcutsEnabled: true,
+      disabledCommandIds: [], overrides: {}, handlers: { 'sideChat.window.togglePlacement': toggle },
+      getContext: () => ({ isEditableTarget: true, isComposing: false }) });
+    dispatch(press('j', 'KeyJ', { metaKey: true, altKey: true }));
+    expect(toggle).toHaveBeenCalledTimes(handled ? 1 : 0);
+    const model = buildKeyboardShortcutSettingsModel({ platform: 'macos', surface: 'web', webHost, settings });
+    const ids: readonly KeyboardCommandId[] = ['sideChat.window.togglePlacement', 'sessions.triage.openInSideChat'];
+    expect(model.conflicts.filter(conflict => conflict.commandIds.some(id => ids.includes(id)))).toEqual([]);
+  });
+});

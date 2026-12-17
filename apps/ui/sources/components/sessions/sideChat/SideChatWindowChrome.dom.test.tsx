@@ -30,7 +30,7 @@ it('names Home in an unpinned draft when there is no scoped record context', asy
   try {
     await act(async () => root.render(
       <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
-        <SideChatContextChip scope={{ serverId: 'home', accountId: 'account' }} />
+        <SideChatContextChip pinTitle={{ current: null }} scope={{ serverId: 'home', accountId: 'account' }} />
       </CurrentRouteLocationProvider>,
     ));
     expect(container.querySelector('[data-testid="side-chat-window-context"]')?.textContent).toBe(t('common.home'));
@@ -99,10 +99,11 @@ it('shows the saved record pin when reopening an existing Side Chat without a ne
     putSession(scope.serverId);
     await act(async () => root.render(
       <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
-        <SideChatContextChip scope={scope} address={address} />
+        <SideChatContextChip pinTitle={{ current: null }} scope={scope} address={address} />
       </CurrentRouteLocationProvider>,
     ));
-    expect(context()).toBe(t('projects.groups.pinned'));
+    // The pinned record is not mounted here: the chip says so instead of reading as a live target.
+    expect(context()).toBe(`${t('projects.groups.pinned')}${t('sideChat.notOnScreen')}`);
     await act(async () => putSession('different-home'));
     expect(context()).toBe(t('common.home'));
   } finally {
@@ -203,6 +204,47 @@ it('titles a window from the live Session row and keeps its content inside one f
       ),
     );
     expect(surface()?.textContent).toContain('The composer is on this page.');
+  } finally {
+    await act(async () => root.unmount());
+    storage.setState(previous);
+    container.remove();
+  }
+});
+
+it('says whose turns read the screen: nobody for a viewer, only this person on a Bot or a shared Session', async () => {
+  const scope = { serverId: 'side-chat-reach-home', accountId: 'account' };
+  const address = { serverId: scope.serverId, sessionId: 'reach-chat' };
+  const previous = storage.getState();
+  const put = (overrides: Parameters<typeof createSessionFixture>[0]) => storage.setState({
+    sessions: { [address.sessionId]: createSessionFixture({ id: address.sessionId, serverId: scope.serverId, ...overrides }) },
+  });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const chip = () => container.querySelector('[data-testid="side-chat-window-context"]')?.textContent ?? null;
+  const note = () => container.querySelector('[data-testid="side-chat-window-context-note"]')?.textContent ?? null;
+  try {
+    put({});
+    await act(async () => root.render(
+      <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+        <SideChatContextChip pinTitle={{ current: null }} scope={scope} address={address} />
+      </CurrentRouteLocationProvider>,
+    ));
+    // The owner's own Session: only the place it follows.
+    expect(chip()).toBe(t('common.home'));
+    expect(note()).toBeNull();
+    // Access this device has not read yet is not a fact about who sees the screen.
+    await act(async () => put({ access: null }));
+    expect(chip()).toBe(t('common.home'));
+    await act(async () => put({ accessLevel: 'view' }));
+    expect(chip()).toBe(t('sideChat.screenNotShared'));
+    expect(note()).toBeNull();
+    await act(async () => put({ accessLevel: 'edit' }));
+    expect(chip()).toBe(t('common.home'));
+    expect(note()).toBe(t('sideChat.onlyYourTurns'));
+    const owned = createSessionFixture({ id: address.sessionId, serverId: scope.serverId });
+    await act(async () => put({ metadata: { ...owned.metadata!, bot: { kind: 'bot' } } }));
+    expect(note()).toBe(t('sideChat.onlyYourTurns'));
   } finally {
     await act(async () => root.unmount());
     storage.setState(previous);

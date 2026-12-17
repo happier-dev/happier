@@ -8,6 +8,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
+import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { seedNewSessionDraftV1 } from '@/components/sessions/new/newSessionDraftSeed';
 import { t } from '@/text';
 
@@ -75,7 +76,7 @@ export async function presentSideChatSessionComposer(input: Readonly<{
             const chat = owner.presentation.read().find(chat => chat.address.sessionId === sessionId);
             if (!chat || chat.collapsed) { finish(false); return; }
             const session = selectHomeQualifiedSession(storage.getState(), sessionId, scope.serverId, owner.lifetime.scope.serverId);
-            if (session && (session.historicalContentReadOnly || session.access?.capabilities.submitAgentInput !== true)) {
+            if (session && !hasSessionAgentInputAccess(session)) {
                 finish(false);
                 return;
             }

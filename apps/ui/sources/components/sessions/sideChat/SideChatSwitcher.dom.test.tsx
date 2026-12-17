@@ -5,9 +5,11 @@ import { createRoot } from 'react-dom/client';
 import { Dimensions } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storageStore';
+import { t } from '@/text';
+import { resolveRowSideChatAddress } from './openSideChatFromUi';
 import { SideChatSwitcher } from './SideChatSwitcher';
 
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
@@ -200,21 +202,19 @@ it('windows accumulated recent rows and reaches the last row with the shared key
         const mounted = document.querySelectorAll('[data-testid^="side-chat-switcher-recent-"]:not([data-testid$=":scroll-frame"])');
         // This fixed desktop viewport materializes its visible range and the shared overscan.
         expect(mounted.length).toBe(41);
-        const first = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-0"]')!;
-        await act(async () => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true })));
-        const typeaheadMatch = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399:scroll-frame"]');
-        expect(typeaheadMatch?.contains(document.activeElement)).toBe(true);
-        await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
-        const final = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-open-bot"]');
-        expect(final).not.toBeNull();
-        for (let index = 0; index < 3; index += 1) {
-            await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
-        }
-        const last = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399"]')!;
-        expect(last).not.toBeNull();
-        const lastFrame = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399:scroll-frame"]')!;
-        expect(lastFrame.contains(document.activeElement)).toBe(true);
-        await act(async () => lastFrame.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        // The search field keeps focus and owns typed text; the arrows move through every row, mounted or not.
+        const last = () => document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399"]');
+        const press = async (key: string) => {
+            const input = document.querySelector<HTMLInputElement>(`input[placeholder="${t('sideChat.findSessionOrBot')}"]`);
+            expect(input).not.toBeNull();
+            await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+        };
+        expect(last()).toBeNull();
+        await press('End');
+        expect(document.querySelector('[data-testid="side-chat-switcher-open-bot"]')).not.toBeNull();
+        for (let index = 0; index < 3; index += 1) await press('ArrowUp');
+        expect(last()).not.toBeNull();
+        await press('Enter');
         expect(open).toHaveBeenLastCalledWith(recents[399]);
     } finally {
         await act(async () => root.unmount());
@@ -223,4 +223,69 @@ it('windows accumulated recent rows and reaches the last row with the shared key
         storage.setState(previous);
         container.remove();
     }
+});
+
+it('finds a chat by name among its grouped rows and keeps the whole-list pickers in reach', async () => {
+    const home = 'side-chat-switcher-search-home';
+    const launch = { serverId: home, sessionId: 'launch' };
+    const notes = { serverId: home, sessionId: 'notes' };
+    const previous = storage.getState();
+    storage.setState({
+        profileScope: { serverId: home, accountId: 'account' },
+        sessionListRowsByServerId: { [home]: {
+            [launch.sessionId]: createSessionListRenderableSessionFixture({ id: launch.sessionId, metadata: { name: 'Launch carousel', host: 'runner', path: '/w' } }),
+            [notes.sessionId]: createSessionListRenderableSessionFixture({ id: notes.sessionId, metadata: { name: 'Release notes', host: 'runner', path: '/w' } }),
+        } },
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 120, width: 200, height: 40, top: 120, left: 100, right: 300, bottom: 160, toJSON: () => ({}),
+    });
+    const ids = () => [...document.querySelectorAll('[data-testid^="side-chat-switcher-"]')]
+        .map(node => node.getAttribute('data-testid'))
+        .filter(id => id !== 'side-chat-switcher');
+    const type = async (value: string) => {
+        const input = document.querySelector<HTMLInputElement>(`input[placeholder="${t('sideChat.findSessionOrBot')}"]`);
+        expect(input).not.toBeNull();
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    };
+    try {
+        function Harness() {
+            const anchorRef = React.useRef<HTMLButtonElement>(null);
+            return <>
+                <button ref={anchorRef}>Switcher</button>
+                <SideChatSwitcher anchorRef={anchorRef} active={[launch]} recents={[notes]} serverId={home}
+                    open={vi.fn(async () => ({ status: 'applied' as const }))} onClose={vi.fn()} />
+            </>;
+        }
+        await act(async () => root.render(<Harness />));
+        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-active-launch', 'side-chat-switcher-recent-notes']));
+        await type('launch');
+        expect(ids()).toContain('side-chat-switcher-active-launch');
+        expect(ids()).not.toContain('side-chat-switcher-recent-notes');
+        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-open-session', 'side-chat-switcher-open-bot']));
+        // Nothing listed matches: the pickers that search every Session and Bot remain the way on.
+        await type('zzz');
+        expect(ids().filter(id => id?.includes('-active-') || id?.includes('-recent-'))).toEqual([]);
+        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-open-session', 'side-chat-switcher-open-bot']));
+    } finally {
+        await act(async () => root.unmount());
+        measure.mockRestore();
+        storage.setState(previous);
+        container.remove();
+    }
+});
+
+it('offers a list row as a Side Chat only on this Home and while its transcript is readable', () => {
+    const readable = createSessionListRenderableSessionFixture({ id: 'row', access: createSessionAccessFixture('view') });
+    const row = { serverId: 'home', sessionId: 'row', session: readable };
+    expect(resolveRowSideChatAddress('home', row)).toEqual({ serverId: 'home', sessionId: 'row' });
+    expect(resolveRowSideChatAddress('other-home', row)).toBeNull();
+    expect(resolveRowSideChatAddress(null, row)).toBeNull();
+    expect(resolveRowSideChatAddress('home', { ...row, session: { ...readable, access: null } })).toBeNull();
 });

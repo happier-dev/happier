@@ -69,6 +69,8 @@ export type DropdownMenuItem = Readonly<{
     category?: string;
     icon?: React.ReactNode;
     shortcut?: string;
+    /** A way out to a fuller search (a whole-list picker): listed after the matches while a query narrows the rest. */
+    keepWhileSearching?: true;
     rightElement?: React.ReactNode;
     rowContainerStyle?: StyleProp<ViewStyle>;
     disabled?: boolean;
@@ -302,6 +304,8 @@ export type DropdownMenuProps = Readonly<{
     popoverSheetSubtitle?: string;
     /** The existing phone-sheet owner pins this below its scrolling menu rows. */
     popoverSheetFooter?: React.ReactNode;
+    /** See `Popover.sheetHeightFraction`. */
+    popoverSheetHeightFraction?: number;
     /** See `Popover.sheetHeader`. */
     popoverSheetHeader?: 'band' | 'none';
     overlayStyle?: ViewStyle;
@@ -711,6 +715,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
             multiSelect: item.multiSelect,
             swatch: item.swatch,
             segments: item.segments,
+            ...(item.keepWhileSearching ? { keepWhileSearching: true as const } : {}),
             // A pending row with an icon draws its spinner in the icon's place, so the title and subtitle keep
             // their width and nothing re-wraps while it works; a row without one takes it on the trailing edge.
             left: item.loading && item.icon
@@ -1050,6 +1055,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
             accessibilityLabel={props.popoverAccessibilityLabel}
             sheetSubtitle={props.popoverSheetSubtitle}
             sheetHeader={props.popoverSheetHeader}
+            sheetHeightFraction={props.popoverSheetHeightFraction}
             onRequestClose={onRequestClose}
         >
             {({ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose }) => {

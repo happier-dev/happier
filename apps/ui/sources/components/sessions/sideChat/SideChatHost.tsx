@@ -60,8 +60,10 @@ import {
     useSideChatTitleRowClaims,
 } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
-import { SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity } from './SideChatWindowChrome';
-import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
+import { SideChatAgentEditStrip } from './SideChatAgentEditStrip';
+import { SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
+import { SIDE_CHAT_SHEET_LARGE as SHEET_LARGE, SIDE_CHAT_SHEET_MEDIUM as SHEET_MEDIUM, type SideChatSheetDetentChange } from './sideChatSheetDetent';
+import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
@@ -187,8 +189,7 @@ const FLOATING_WINDOW_FOOTER = 80;
 const TITLE_STRIP_LAUNCHER_TARGET_EDGES_PX = { leading: 8, trailing: 0, top: 6, bottom: 4 } as const;
 /** Elsewhere the launcher stands on the shell's one title row, level with the page header's trailing controls. */
 const TITLE_ROW_LAUNCHER_TOP_PX = resolveHappierTitleRowInsetPx(HAPPIER_ICON_BUTTON_SIZE);
-const SHEET_MEDIUM = 0.56;
-const SHEET_LARGE = 0.74;
+const NO_SHORTCUTS = Object.freeze({});
 // The floating window's header is its drag handle; touch on a wide tablet browser must not pan the page instead.
 const GRAB_CURSOR_STYLE = (Platform.OS === 'web' ? { cursor: 'grab', touchAction: 'none', userSelect: 'none' } : {}) as ViewStyle;
 
@@ -449,6 +450,18 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const restoreOpener = React.useCallback(() => {
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
     }, []);
+    // ⌥⌘J moves the front window between Dock and Float, as its header control does; a phone has one sheet.
+    const toggleFrontPlacement = React.useCallback(() => {
+        if (!presentation || !desktopRef.current) return;
+        const current = draftPresented.current;
+        const draftFrame = draftVisible && current?.owner === presentation ? current.frame : null;
+        const front = presentation.read().filter(chat => !chat.collapsed).at(-1);
+        const flip = (placement: SideChatPlacement) => placement === 'floating' ? 'docked' : 'floating';
+        if (draftFrame && (!front || draftFrame.zOrder >= front.zOrder)) placeDraft(flip(draftFrame.placement));
+        else if (front) placeChat(front.address.sessionId, flip(front.placement));
+    }, [draftVisible, placeChat, placeDraft, presentation]);
+    useKeyboardShortcutHandlers(React.useMemo(() => presentation && desktop
+        ? { 'sideChat.window.togglePlacement': toggleFrontPlacement } : NO_SHORTCUTS, [desktop, presentation, toggleFrontPlacement]));
     const close = React.useCallback((sessionId: string) => {
         if (!presentation || !lifetime?.isCurrent()) return;
         presentation.close(sessionId);
@@ -865,6 +878,8 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
     floating: boolean;
     address: SideChatTarget | null;
     serverId: string;
+    recordPin?: CurrentUiContextRecordRef;
+    scope: ServerAccountScope;
     draftIdentity?: SideChatDraftIdentity;
     pageTookSeat: boolean;
     collapsed: boolean;
@@ -877,10 +892,15 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
     reclaim: () => void | Promise<void>;
     close: () => void;
 }>) {
+    const barSessionId = props.collapsed ? props.address?.sessionId : undefined;
+    const { recordPin, scope } = props;
+    const renderSettled = React.useCallback((status: React.ReactNode) => barSessionId
+        ? <SideChatAgentEditStrip compact sessionId={barSessionId} recordPin={recordPin} scope={scope} fallback={status} /> : status,
+    [barSessionId, recordPin, scope]);
     return <View ref={props.headerRef} style={[styles.header, { height: props.headerHeight }, props.floating ? GRAB_CURSOR_STYLE : null]}
         testID="side-chat-window-header">
         <SideChatWindowTitle address={props.address} serverId={props.serverId} draftIdentity={props.draftIdentity}
-            note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} compact={props.collapsed} />
+            note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} compact={props.collapsed} renderSettled={renderSettled} />
         {!props.collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
             hasPopup="dialog" testID="side-chat-window-switcher"
             onPress={props.openWindowSwitcher} /> : null}
@@ -900,13 +920,19 @@ const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonl
     focused: boolean;
     withdrawn: boolean;
     desktop: boolean;
+    recordPin?: CurrentUiContextRecordRef;
+    scope: ServerAccountScope;
 }>) {
+    const { sessionId, recordPin, scope } = props;
+    const agentEditStrip = React.useMemo(() => <SideChatAgentEditStrip sessionId={sessionId} recordPin={recordPin} scope={scope} />,
+        [recordPin, scope, sessionId]);
     return <View style={styles.body}>
         <PluginSurfaceFocusEligibilityProvider active={props.focused && !props.withdrawn}
             presentationActive={!props.withdrawn} currentUiContextActive={false}>
             <React.Suspense fallback={null}>
                 <SessionInPane sessionId={props.sessionId} serverId={props.serverId} active composer placement="sideChat"
-                    focused={props.focused && !props.withdrawn} visible={!props.withdrawn} keyboardLiftSuppressed={!props.desktop} />
+                    focused={props.focused && !props.withdrawn} visible={!props.withdrawn} keyboardLiftSuppressed={!props.desktop}
+                    composerStrip={agentEditStrip} />
             </React.Suspense>
         </PluginSurfaceFocusEligibilityProvider>
     </View>;
@@ -950,6 +976,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const pageTookSeat = useSideChatBodyTakenOver(chat?.address ?? null);
     const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : false;
     const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
+    const pinTitle = React.useRef<SideChatPinTitle | null>(null);
     const headerHeight = HAPPIER_ICON_BUTTON_SIZE + (collapsed ? theme.space.s16 : theme.space.s24);
     const focus = React.useCallback(() => focusWindow(sessionId), [focusWindow, sessionId]);
     const collapse = React.useCallback(() => {
@@ -1009,6 +1036,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         floating={floating}
         address={chat?.address ?? null}
         serverId={serverId || props.scope.serverId}
+        recordPin={chat?.recordRef}
+        scope={props.scope}
         draftIdentity={props.draft?.identity}
         pageTookSeat={pageTookSeat}
         collapsed={collapsed}
@@ -1021,13 +1050,14 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         reclaim={reclaim}
         close={close}
     />;
-    const contextChip = collapsed ? null : <SideChatContextChip scope={props.scope} address={chat?.address} recordPin={props.draft?.recordPin} />;
+    const contextChip = collapsed ? null : <SideChatContextChip scope={props.scope} address={chat?.address} recordPin={props.draft?.recordPin}
+        pinTitle={pinTitle} />;
 
     const body = isDraft ? <View ref={portalDraft ? attachDraftBody : undefined} style={styles.body}>
         {portalDraft ? null : props.draft?.content}
     </View>
         : (collapsed ? null : <SideChatWindowBody sessionId={sessionId} serverId={serverId} focused={focused}
-            withdrawn={Boolean(props.withdrawn)} desktop={desktop} />);
+            withdrawn={Boolean(props.withdrawn)} desktop={desktop} recordPin={chat?.recordRef} scope={props.scope} />);
 
     let window: React.ReactNode;
     if (!desktop) {

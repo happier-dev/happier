@@ -397,7 +397,9 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
         // turn-end line depends on whether a changes card follows it.
         return {
             ...base,
-            structuralKey: item.marker.type === 'turn-end' ? `turn-end:${item.marker.joinsChanges ? 'changes' : 'closing'}` : item.marker.type,
+            structuralKey: item.marker.type === 'turn-end' ? `turn-end:${item.marker.joinsChanges ? 'changes' : 'closing'}`
+                // Two names can wrap to a second line.
+                : item.marker.type === 'screen-changed' ? `screen-changed:${item.marker.from}:${item.marker.to}` : item.marker.type,
             expansionKey: 'tools:none|thinking:none',
             rowState: 'stable',
         };

@@ -216,6 +216,11 @@ type PopoverCommonProps = Readonly<{
      * screen and its body scrolls. A tap outside still closes it.
      */
     sheetBackdrop?: 'scrim' | 'none';
+    /**
+     * A phone sheet that holds this fraction of the screen instead of fitting its content, so a searchable list
+     * keeps its height while results narrow (the Side Chat Switcher at its large detent).
+     */
+    sheetHeightFraction?: number;
     /** Controls pinned under the sheet's scrolling body (a filter sheet's Clear and Show results). */
     sheetFooter?: React.ReactNode;
     /** The measured bottom sheet height, reset to zero when it leaves its host. */
@@ -592,8 +597,10 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     const aboutScreen = props.sheetBackdrop === 'none';
     const frameHeight = aboutScreen ? Math.round(windowHeight / 2) : Math.max(0, windowHeight - insets.top);
     // The room under the sheet's grabber (it draws one: the sheet closes on its scrim), so a body sized to it fits.
-    const maxHeight = Math.max(0, Math.min(props.maxHeightCap ?? windowHeight, frameHeight, Math.max(0, windowHeight - insets.top - insets.bottom))
-        - SHEET_GRABBER_ZONE_PX);
+    const heldHeight = props.sheetHeightFraction === undefined ? undefined
+        : Math.min(frameHeight, Math.round(windowHeight * props.sheetHeightFraction));
+    const maxHeight = Math.max(0, Math.min(props.maxHeightCap ?? windowHeight, heldHeight ?? frameHeight,
+        Math.max(0, windowHeight - insets.top - insets.bottom)) - SHEET_GRABBER_ZONE_PX);
     // Stable, so the retained body is not republished (and re-rendered) on every render of the sheet.
     const closeSheet = useEventCallback(() => props.onRequestClose?.());
     // Views pushed inside this sheet (a row's picker): the band then names the top one and leads with Back.
@@ -631,8 +638,8 @@ function PhonePopoverSheet(props: PopoverShellProps) {
             completion={pushed ? undefined : props.sheetHeaderAction}
             footer={pushed ? undefined : props.sheetFooter}
             onClose={props.onRequestClose && (pushed || !props.sheetHeaderAction) ? closeSheet : undefined}
-            style={{ maxHeight: frameHeight }}
-            bodyStyle={{ flexGrow: 0, paddingLeft: insets.left, paddingRight: insets.right }}
+            style={heldHeight === undefined ? { maxHeight: frameHeight } : { maxHeight: frameHeight, height: heldHeight }}
+            bodyStyle={{ flexGrow: heldHeight === undefined ? 0 : 1, paddingLeft: insets.left, paddingRight: insets.right }}
         >
             <FloatingOverlaySheetContext.Provider value={true}>
                 <PhoneSheetPushBody stack={pushStack} renderProps={{

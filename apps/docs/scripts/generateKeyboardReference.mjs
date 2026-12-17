@@ -65,6 +65,7 @@ const GROUPS = [
       'sessions.triage.toggleRead': 'Toggle read/unread for highlighted or selected sessions',
       'sessions.triage.archive': 'Archive highlighted or selected sessions',
       'sessions.triage.open': 'Open the highlighted session',
+      'sessions.triage.openInSideChat': 'Open the highlighted session in a Side Chat',
       'sessionList.filter.open': 'Open list filters',
       ...Object.fromEntries(Array.from({ length: 9 }, (_, index) => [
         `sessionList.space.select${index + 1}`, `Select space ${index + 1}`,
@@ -107,6 +108,13 @@ const GROUPS = [
       'transcript.selection.copy': 'Copy the selected messages',
       'transcript.selection.sendToSession': 'Send the selection to another session',
       'transcript.selection.cancel': 'Cancel the selection',
+    },
+  },
+  {
+    title: 'Side Chats',
+    commands: {
+      'sideChat.switcher.open': 'Open the Side Chat switcher',
+      'sideChat.window.togglePlacement': 'Dock or float the front Side Chat',
     },
   },
   {

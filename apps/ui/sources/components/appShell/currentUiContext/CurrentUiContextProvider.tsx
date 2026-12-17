@@ -51,6 +51,7 @@ import {
     hasActiveDetailsWorkspace,
     hasCurrentSessionRoute,
     readCurrentUiContextSettingsPage,
+    type CurrentUiContextAgentEdit,
     type CurrentUiContextMountedEnrichment,
     type CurrentUiContextMountedCommand,
     type CurrentUiContextMountProjection,
@@ -181,6 +182,8 @@ export type CurrentUiContextReader = Readonly<{
     readCurrentSessionAddress?: () => SessionAddress | null;
     readCurrentSessionRouteHydration?: () => import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState | null;
     readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    /** The pinned (or current) mounted record's last agent edit; host-private, never serialized. */
+    readAgentEdit?: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextAgentEdit | null;
     resolveCurrentUiCommand: (commandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextResolvedCommand | null;
     subscribe: (listener: () => void) => () => void;
 }>;
@@ -334,6 +337,7 @@ function createMountRecord(input: Readonly<{
         recordScope: input.enrichment.recordScope,
         sessionRouteHydration: input.enrichment.sessionRouteHydration,
         selectedActionTargets: input.enrichment.selectedActionTargets,
+        ...(input.enrichment.agentEdit === undefined ? {} : { agentEdit: input.enrichment.agentEdit }),
         ...(input.enrichment.entity === undefined ? {} : { entity: input.enrichment.entity }),
         ...(input.enrichment.detail === undefined ? {} : { detail: input.enrichment.detail }),
         commands: projectedCommands,
@@ -773,6 +777,13 @@ function CurrentUiContextProviderContent(props: Readonly<{
             const record = currentMountRecordRef.current;
             if (!snapshot || !committed || !record || snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return [];
             return currentMountProjection(record, snapshot.navigation.area, committed.visibleModalId, committed.modalVisible)?.selectedActionTargets ?? [];
+        },
+        readAgentEdit: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => {
+            const snapshot = readCurrentUiContext(recordPin, recordScope);
+            const committed = committedSnapshotRef.current;
+            const record = currentMountRecordRef.current;
+            if (!snapshot || !committed || !record || snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return null;
+            return currentMountProjection(record, snapshot.navigation.area, committed.visibleModalId, committed.modalVisible)?.agentEdit ?? null;
         },
         readCurrentSessionId: () => readHostActivelyViewed()
             ? readCurrentSessionAddress()?.sessionId ?? committedSnapshotRef.current?.sessionId ?? null

@@ -728,9 +728,12 @@ describe('current UI context Voice tool port', () => {
             expect(handler).not.toHaveBeenCalled();
             expect(receive).not.toHaveBeenCalled();
             const boundInput = { ref, frameId: 'active-frame', expectedFrameRevision: 4, operations };
-            await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: { operations } }))
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: { operations },
+                context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'editing-chat', starterDepth: 0, turnDepth: 0 } } }))
                 .resolves.toEqual({ ok: true, result: { applied: boundInput } });
-            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result: { applied: boundInput } });
+            // The publisher learns which Session's turn made the edit, so only that Side Chat offers its Undo.
+            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result: { applied: boundInput } },
+                'editing-chat');
         } finally {
             await fixture.composition.unload();
         }

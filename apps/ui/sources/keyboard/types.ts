@@ -94,7 +94,7 @@ export type KeyboardCommandId =
     | 'inbox.item.open'
     | 'inbox.item.close'
     | 'inbox.item.settle' | 'inbox.item.snooze' | 'inbox.item.read.toggle' | 'inbox.item.archive'
-    | `sessions.triage.${'settle' | 'snooze' | 'toggleRead' | 'archive' | 'open'}`
+    | `sessions.triage.${'settle' | 'snooze' | 'toggleRead' | 'archive' | 'open' | 'openInSideChat'}`
     | 'session.new'
     | 'session.pending.next'
     | 'workspace.recent.next' | 'workspace.recent.previous' | 'workspace.recent.open'
@@ -132,6 +132,7 @@ export type KeyboardCommandId =
     | 'workspace.tab.reopen'
     | `workspace.tab.select${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
     | 'sideChat.switcher.open'
+    | 'sideChat.window.togglePlacement'
     | 'terminal.jump'
     | 'terminal.toggle'
     | 'terminal.newShell'
@@ -166,6 +167,8 @@ type SessionKeyboardCommandTitleKey = Extract<
 export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'] | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['titleKey'] | 'settingsKeyboard.groupApp' | Extract<
     TranslationKeyNoParams,
     | 'sideChat.openSwitcher'
+    | 'sideChat.togglePlacement'
+    | 'sideChat.openInSideChat'
     | 'settingsKeyboard.runScript'
     | 'settingsKeyboard.runLastScript'
     | 'actionPresentation.titles.code_definition_get'

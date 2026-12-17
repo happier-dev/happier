@@ -508,6 +508,14 @@ details do not retire it. Removing the command or changing its meaning retires
 the old address, as do mount, target and Account retirement. Always discover the
 current address rather than saving it for a later mount.
 
+In 0.3 development source, an editor can also publish `agentEdit`, so the Side Chat whose
+agent made the last edit can offer Undo and Redo for it. Give the `title` the person reads,
+the `state` (`applied` or `undone`), and the `action` that made the edit with the `input` that
+reverses it or puts it back. Subscribe with `watchCurrentUiAction`: the host runs the
+Action as the person and returns its result there. Adopt that result, then publish the new
+state. Your Action must check the revision in `input` and refuse with `version_mismatch` when
+someone has changed the work since; the Side Chat then explains why Undo is gone.
+
 This publication does not itself send data to a Voice provider. The active
 Voice client's privacy mode decides whether current-UI data leaves that client,
 and automatic mode sends navigation metadata only; semantic detail and

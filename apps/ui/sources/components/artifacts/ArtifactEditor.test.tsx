@@ -163,7 +163,8 @@ describe('ArtifactEditor', () => {
         const record = current.readCurrentRecordRef?.();
         expect(record).toMatchObject({ kind: 'artifact-draft', id: expect.any(String) });
         // What a Side Chat says it sees is the document, not the name of its text field.
-        expect(current.readCurrentUiContext(record ?? undefined)?.entity?.label).toBe('artifacts.untitled');
+        // The reference lets a transcript tell a rename from a move to another document.
+        expect(current.readCurrentUiContext(record ?? undefined)?.entity).toMatchObject({ label: 'artifacts.untitled', reference: { draftId: record!.id } });
         const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
         const command = (title: string) => {
             const result = current.readCurrentUiContext(record ?? undefined)?.commands.find(item => item.title === title);
@@ -188,6 +189,94 @@ describe('ArtifactEditor', () => {
             commandId: command('common.undo'), recordPin: record ?? undefined,
         })).toMatchObject({ ok: false, errorCode: 'version_mismatch' }));
         expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My newer draft');
+        await screen.unmount();
+    });
+
+    it('keeps an agent edit\'s Redo after a refusal and takes Undo away while it waits for approval', async () => {
+        await restoreEditorHome('https://artifact-editor-agent-edit-outcomes.test');
+        navigation.pathname = '/artifacts/new';
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { SideChatAgentEditStrip } = await import('@/components/sessions/sideChat/SideChatAgentEditStrip');
+        const notices = await import('@/components/sessions/presentation/presentationNotices');
+        const { t } = await import('@/text');
+        const undo = vi.fn(async (): Promise<'done' | 'approvalRequested'> => 'done');
+        const redo = vi.fn(async (): Promise<'done' | 'unavailable'> => 'unavailable');
+        const enrichment = { recordRef: { kind: 'artifact-draft', id: 'mounted-draft' }, agentEdit: {
+            sessionId: 'side-chat-a', state: 'applied' as const, title: '3 layers changed', undo, redo } };
+        function Publisher() { usePublishCurrentUiContext(enrichment); return null; }
+        const screen = await renderMountedCurrentUiContext(<><Publisher /><SideChatAgentEditStrip sessionId="side-chat-a" /></>);
+        await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+        // The editor has not adopted the Undo yet: Redo says nothing happened and can be pressed again.
+        await act(async () => { notices.readPresentationNotice()?.action?.run(); await Promise.resolve(); });
+        expect(notices.readPresentationNotice()).toMatchObject({ severity: 'warning',
+            message: t('artifacts.browser.proposal.actionFailed'), action: { label: t('sideChat.agentEdit.redo') } });
+        redo.mockResolvedValue('done');
+        await act(async () => { notices.readPresentationNotice()?.action?.run(); await Promise.resolve(); });
+        expect(redo).toHaveBeenCalledTimes(2);
+
+        undo.mockResolvedValue('approvalRequested');
+        await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.proposal.approvalPending'));
+        expect(screen.findHostByTestId('side-chat-agent-edit-undo')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('offers one-click Undo only in the Side Chat whose turn edited the draft, with Redo and a stale refusal', async () => {
+        await restoreEditorHome('https://artifact-editor-agent-edit.test');
+        navigation.pathname = '/artifacts/new';
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const { SideChatAgentEditStrip } = await import('@/components/sessions/sideChat/SideChatAgentEditStrip');
+        const notices = await import('@/components/sessions/presentation/presentationNotices');
+        const { t } = await import('@/text');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderMountedCurrentUiContext(<><ReadContext /><ArtifactEditor artifact={null} mode="new" />
+            <SideChatAgentEditStrip sessionId="side-chat-a" /></>);
+        const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        if (!current) throw new Error('Expected the mounted context reader');
+        const record = current.readCurrentRecordRef?.() ?? undefined;
+        const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
+        const editId = current.readCurrentUiContext(record)?.commands.find(item => item.title === 'common.edit')?.id;
+        if (!editId) throw new Error('Missing editor Edit command');
+        const edit = (sessionId: string, expectedText: string, replacement: string) => port.invokeCurrentUiCommand!({
+            commandId: editId, recordPin: record, input: { expectedText, replacement },
+            context: { surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+        });
+        const body = () => screen.findHostByTestId('artifact-editor:body:source')?.props.value;
+        editorBoundary.pendingValue = 'Intro\nOld line';
+        // Another Session's turn edits the same draft: this Side Chat offers nothing for it.
+        await act(async () => expect(await edit('side-chat-b', 'Intro\nOld line', 'Intro\nOther line')).toMatchObject({ ok: true }));
+        expect(screen.findHostByTestId('side-chat-agent-edit')).toBeNull();
+        await act(async () => expect(await edit('side-chat-a', 'Intro\nOther line', 'Intro\nNew line\nAnd more')).toMatchObject({ ok: true }));
+        expect(screen.getTextContent()).toContain(t('sideChat.agentEdit.linesChanged', { count: 2 }));
+        // The edit id the agent holds survives its own receipt: the next edit is still accepted.
+        expect(current.readCurrentUiContext(record)?.commands.find(item => item.title === 'common.edit')?.id).toBe(editId);
+
+        await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+        expect(body()).toBe('Intro\nOther line');
+        expect(screen.findHostByTestId('side-chat-agent-edit-undo')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('sideChat.agentEdit.undone'));
+        const redo = notices.readPresentationNotice()?.action;
+        expect(redo?.label).toBe(t('sideChat.agentEdit.redo'));
+        // Typing after Undo makes Redo unsafe: it keeps the person's text and says why.
+        editorBoundary.pendingValue = 'Intro\nOther line\nMine';
+        await act(async () => { redo?.run(); await Promise.resolve(); });
+        expect(body()).toBe('Intro\nOther line\nMine');
+        expect(notices.readPresentationNotice()).toMatchObject({ severity: 'warning', message: t('sideChat.agentEdit.changedSince') });
+        editorBoundary.pendingValue = 'Intro\nOther line';
+        await act(async () => { redo?.run(); await Promise.resolve(); });
+        expect(body()).toBe('Intro\nNew line\nAnd more');
+        expect(screen.findHostByTestId('side-chat-agent-edit-undo')).not.toBeNull();
+
+        // The person types after the agent: Undo would overwrite them, so it refuses visibly and keeps their text.
+        editorBoundary.pendingValue = 'Intro\nNew line\nAnd more\nMy own line';
+        await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+        expect(body()).toBe('Intro\nNew line\nAnd more\nMy own line');
+        expect(screen.getTextContent()).toContain(t('sideChat.agentEdit.changedSince'));
+        notices.retirePresentationNotice();
         await screen.unmount();
     });
 

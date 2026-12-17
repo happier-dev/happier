@@ -1,13 +1,10 @@
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
-import { openSideChatFromUi } from '@/components/sessions/sideChat/openSideChatFromUi';
+import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { openSideChatFromUi, presentSideChatOpenResult, resolveRowSideChatAddress } from '@/components/sessions/sideChat/openSideChatFromUi';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
-import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
-import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { isReadableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
 import * as React from 'react';
 import type { View } from 'react-native';
 
@@ -179,10 +176,9 @@ export function useSessionRowActionMenu(params: Readonly<{
 }>): SessionRowActionMenuState {
     const target = params.target;
     const sideChat = useSideChat();
-    const address = normalizeSessionAddress(target.serverId, target.sessionId);
-    const sideChatAvailable = address !== null && sideChat !== null
-        && areServerProfileIdentifiersEquivalent(sideChat.serverId, address.serverId)
-        && isReadableSessionSelectionCandidate(target.session);
+    const address = resolveRowSideChatAddress(sideChat?.serverId ?? null, target);
+    const sideChatShortcut = useKeyboardShortcutLabel(params.surface === 'botsRoster' ? undefined : 'sessions.triage.openInSideChat');
+    const sideChatAvailable = address !== null;
     const openedTarget = React.useRef<SessionActionTarget | null>(null);
     React.useLayoutEffect(() => {
         if (!params.menuOpen) openedTarget.current = null;
@@ -382,6 +378,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             target,
             archivePending,
             sideChatAvailable,
+            sideChatShortcut,
             iconColor: params.iconColor,
             leadingItems: [
                 ...settleItems,
@@ -418,6 +415,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         reminderPresets,
         params.reminder,
         sideChatAvailable,
+        sideChatShortcut,
         target,
     ]);
 
@@ -426,8 +424,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         if (itemId === SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID) {
             const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
             const opened = selectedAddress ? await openSideChatFromUi(executeRowAction, selectedAddress) : undefined;
-            if (opened && isSideChatOpenPresented(opened)) params.onOpenedInSideChat?.();
-            else Modal.alert(t('common.error'), resolveSideChatFailureMessage(opened?.status === 'unavailable' ? opened.reason : undefined));
+            if (presentSideChatOpenResult(opened)) params.onOpenedInSideChat?.();
             return;
         }
         const membershipChoice = spaceMembershipMenu?.choices.get(itemId);

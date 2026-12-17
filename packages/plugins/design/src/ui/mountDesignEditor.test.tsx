@@ -694,6 +694,25 @@ describe('hosted Design editor mounted observation', () => {
                 receive?.(event);
                 receive?.(event);
             });
+            // The Side Chat's Undo and Redo are this editor's own Action calls, run by the host as the person.
+            const offer = () => publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
+            const edited = persisted.frames[frameId]!.layerTree;
+            expect(offer()).toMatchObject({ title: '1 layer changed', detail: `Saved as revision ${currentRevision.bodyVersion}`,
+                state: 'applied', action: DESIGN_ACTION_IDS.edit });
+            const runOffer = async () => {
+                const { action, input } = offer();
+                const settled = await designActions[DESIGN_ACTION_IDS.edit].run(input, actionContext);
+                await act(async () => receive?.({ action, input, result: JSON.parse(JSON.stringify(settled)) }));
+            };
+            const canvasButton = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+            await runOffer();
+            expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+            expect(offer()).toMatchObject({ title: '1 layer changed', state: 'undone' });
+            // One history: the canvas now offers Redo for the change the Side Chat reversed.
+            expect([canvasButton('Undo').disabled, canvasButton('Redo').disabled]).toEqual([true, false]);
+            await runOffer();
+            expect(persisted.frames[frameId]!.layerTree).toEqual(edited);
+            expect(offer()).toMatchObject({ state: 'applied' });
             const duplicateId = persisted.frames[frameId]!.layerTree.roots.at(-1);
             expect(duplicateId).toBeTruthy();
             expect([...host.querySelectorAll('[data-dce-placement]')].some(placement =>
@@ -712,6 +731,16 @@ describe('hosted Design editor mounted observation', () => {
         expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
         expect(undo!.disabled).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toHaveLength(2);
+        if (!fixesAlt) {
+            // The canvas Undo turned the same offer into Redo. A newer edit to the frame makes that call stale, and the
+            // Action refuses it without touching the newer edit.
+            const stale = publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
+            expect(stale).toMatchObject({ state: 'undone' });
+            await designActions[DESIGN_ACTION_IDS.edit].run({ ...stale.input, mutationId: 'newer-edit', operations }, actionContext);
+            const newer = persisted;
+            await expect(designActions[DESIGN_ACTION_IDS.edit].run(stale.input, actionContext)).rejects.toMatchObject({ code: 'version_mismatch' });
+            expect(persisted).toBe(newer);
+        }
     });
     it('replays an observed repo replacement when reopening only brings back bound media', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

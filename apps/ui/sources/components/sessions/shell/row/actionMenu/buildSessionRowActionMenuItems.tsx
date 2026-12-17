@@ -121,6 +121,7 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
         id: SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID,
         title: t('sideChat.openInSideChat'),
         icon: <Icon name="chats-circle" size={16} color={params.iconColor} />,
+        ...(params.sideChatShortcut ? { shortcut: params.sideChatShortcut } : {}),
     }] : [];
     const reminderItems = (params.target.reminderAction.canSchedule
         || (params.reminder && params.target.reminderAction.canClear)) ? [buildSessionReminderMenuItem(

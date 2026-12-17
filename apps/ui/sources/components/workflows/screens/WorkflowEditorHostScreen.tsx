@@ -154,11 +154,10 @@ import { WorkflowImportReview } from '../editor/WorkflowImportReview';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
 import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
-import { openSideChatFromUi } from '@/components/sessions/sideChat/openSideChatFromUi';
+import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
-import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
@@ -2681,7 +2680,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             }, recordRef);
             if (isSideChatOpenPresented(result) || !isCurrent()) return;
             if (result.status === 'unavailable' && result.reason !== 'not_found') {
-                Modal.alert(t('common.error'), resolveSideChatFailureMessage(result.reason));
+                presentSideChatOpenResult(result);
                 return;
             }
         }

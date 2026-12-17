@@ -2763,6 +2763,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         />
     ) : null;
     // On a phone, an open Find seats its bar in this slot in place of the composer (Find lab F1p).
+    const composerStrip = input ? embedded?.composerStrip ?? null : null;
     const inputWithTranscriptSelection = transcriptSelectionToolbar || input || sessionNotices ? (
         // A session-group tab presented in this column stops at the composer's top (lab AR1 EFv).
         <PaneMainComposerAnchor style={{ gap: theme.space.s8 }}>
@@ -2771,6 +2772,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
             <SessionWorkspaceFileOriginReturn scopeId={pane.scopeId} />
             <SessionTranscriptCodeAskControls sessionId={sessionId} serverId={sessionRouteServerId.trim() || null}
                 scopeId={pane.scopeId} />
+            {composerStrip}
             {/* The notices and the composer share one stack, spaced as the composer's own banners are. */}
             {/* With a composer, the notices join its card stack and share the column's room with the input. */}
             <View testID="session-notice-seat">

@@ -46,6 +46,13 @@ export function isSessionAccessRecipient(
     return LEGACY_ACCESS_LEVELS.includes(legacyAccessLevel as typeof LEGACY_ACCESS_LEVELS[number]);
 }
 
+/** Whether this person's turns reach the Session's agent: the composer and the Side Chat composer wait read this. */
+export function hasSessionAgentInputAccess(
+    session: Readonly<{ access?: NormalizedSessionAccessProjection | null; historicalContentReadOnly?: boolean }>,
+): boolean {
+    return session.historicalContentReadOnly !== true && session.access?.capabilities.submitAgentInput === true;
+}
+
 export function isSessionAccessOwner(
     access: NormalizedSessionAccessProjection | null | undefined,
     legacyAccessLevel: unknown,

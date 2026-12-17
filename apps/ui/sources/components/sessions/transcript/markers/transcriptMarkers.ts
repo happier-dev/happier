@@ -1,10 +1,12 @@
-import type { Message } from '@happier-dev/session-core/messages';
+import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readTranscriptScreen, type TranscriptScreenRead } from './transcriptScreenReads';
 
 /**
  * A settled turn's end, placed by its recorded transcript anchors: how long it ran from its recorded start to its
@@ -163,6 +165,8 @@ function lastBlockStartingAtOrBefore(blocks: readonly SeqBlock[], seq: number): 
  *   turn's last row is the last one before the next prompt or the next turn's start: its error row and any
  *   tool rows recorded after its end anchor still belong to it. The end anchor must be represented
  *   by a row, a group member, or loaded coverage for an absorbed row.
+ * - "Screen changed" where the agent's reads of one person's screen name another screen than the read before:
+ *   above the prompt that asked from there, or above the read itself when the screen moved mid-turn.
  *
  * Rows carry their message `seq`; rows from a fork's ancestor context count from another Session's origin
  * and are skipped. Returns `items` itself when nothing is placed.
@@ -174,12 +178,29 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   isSeqRangeLoaded?: (fromInclusive: number, toInclusive: number) => boolean;
 }>): readonly TranscriptRowShellItem[] {
   const { items, sessionId, getMessageById, newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq, isSeqRangeLoaded, creationReady } = params;
-  if (items.length === 0 || (newDividerAfterSeq === null && !turnEnds.some(hasClosingLine) && !creationReady)) return items;
+  if (items.length === 0) return items;
 
   const blocks: SeqBlock[] = [];
   const changesRowByTurnId = new Map<string, { index: number; seq: number }>();
   let creationRow: { index: number; seq: number | null } | null = null;
   let openGroup: { groupId: string; first: number; minSeq: number; maxSeq: number; memberSeqs: number[] } | null = null;
+  const screenMoves: { index: number; seq: number; messageId: string; from: string; to: string }[] = [];
+  let prompt: { index: number; seq: number; actor: TranscriptAccountActor | null } | null = null;
+  let lastScreen: { index: number; screen: TranscriptScreenRead; actor: TranscriptAccountActor | null } | null = null;
+  const followScreen = (message: Message | null, index: number, seq: number) => {
+    const screen = message?.kind === 'tool-call' && message.tool ? readTranscriptScreen(message.tool) : null;
+    if (!message || screen === null) return;
+    const actor = prompt?.actor ?? null;
+    const samePerson = lastScreen !== null && (lastScreen.actor === actor || areServerAccountScopesEqual(lastScreen.actor, actor));
+    const last = lastScreen?.screen;
+    // One record under a new name is a rename, not a move.
+    const renamed = last?.reference !== undefined && screen.reference !== undefined && sameStrictJsonValue(last.reference, screen.reference);
+    if (lastScreen && last && samePerson && last.label !== screen.label && !renamed) {
+      const anchor = prompt && prompt.index > lastScreen.index ? prompt : { index, seq };
+      screenMoves.push({ index: anchor.index, seq: anchor.seq, messageId: message.id, from: last.label, to: screen.label });
+    }
+    lastScreen = { index, screen, actor };
+  };
   const isForeign = (item: { originSessionId?: string; isReadOnlyContext?: boolean }) =>
     item.isReadOnlyContext === true || (item.originSessionId !== undefined && item.originSessionId !== sessionId);
 
@@ -196,10 +217,12 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
         const changes = readTurnChangeToolMetadataFromToolCall(message.tool);
         if (changes) changesRowByTurnId.set(changes.turnId, { index, seq: item.seq });
       }
-      const prompt = message?.kind === 'user-text';
+      const isPrompt = message?.kind === 'user-text';
+      if (isPrompt) prompt = { index, seq: item.seq, actor: message.accountActor ?? null };
+      else followScreen(message, index, item.seq);
       blocks.push({
-        first: index, last: index, minSeq: item.seq, maxSeq: item.seq, prompt,
-        viewerPrompt: newDividerAfterSeq !== null && prompt && areServerAccountScopesEqual(message.accountActor, viewerScope),
+        first: index, last: index, minSeq: item.seq, maxSeq: item.seq, prompt: isPrompt,
+        viewerPrompt: newDividerAfterSeq !== null && isPrompt && areServerAccountScopesEqual(message.accountActor, viewerScope),
       });
       continue;
     }
@@ -210,8 +233,10 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       let maxSeq = Number.NEGATIVE_INFINITY;
       const memberSeqs: number[] = [];
       for (const toolMessageId of item.toolMessageIds) {
-        const seq = readSeq(getMessageById(toolMessageId)?.seq);
+        const member = getMessageById(toolMessageId);
+        const seq = readSeq(member?.seq);
         if (seq === null) continue;
+        followScreen(member, index, seq);
         memberSeqs.push(seq);
         if (seq < minSeq) minSeq = seq;
         if (seq > maxSeq) maxSeq = seq;
@@ -288,6 +313,11 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     place(after, blocks[blockIndex]!.last, markerItem(id, {
       type: 'turn-end', outcome: fact.outcome, durationMs: fact.durationMs, joinsChanges: false,
     }, closingSeq));
+  }
+  for (const move of screenMoves) {
+    place(before, move.index, markerItem(`transcript-marker:screen:${move.messageId}`, {
+      type: 'screen-changed', from: move.from, to: move.to,
+    }, move.seq));
   }
   if (creationReady && creationRow !== null) {
     place(before, creationRow.index, markerItem(`transcript-marker:machine-ready:${creationReady.operationId}`, {

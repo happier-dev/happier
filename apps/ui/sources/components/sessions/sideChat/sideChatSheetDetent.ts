@@ -1,5 +1,9 @@
 import { resolveSheetDragRelease } from '@/modal/components/card/sheetDragDismiss';
 
+/** The phone sheet's detents as screen fractions (Plan F OF-5): medium by default, large on expansion. */
+export const SIDE_CHAT_SHEET_MEDIUM = 0.56;
+export const SIDE_CHAT_SHEET_LARGE = 0.74;
+
 export type SideChatSheetDetentChange = 'large' | 'medium' | 'minimize';
 
 /**

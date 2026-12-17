@@ -9,6 +9,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginUiActionControlEventV1 } from '@happier-dev/protocol/plugins/ui';
+import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import {
     DaemonPluginActionSchemasReadResponseSchema,
     type PluginProjectedActionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1836,6 +1837,73 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(publication.clear).toHaveBeenCalledTimes(1);
         controller.dispose();
         expect(publication.dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers an agent edit to the Session that made it and reverses it through the surface\'s own Action', async () => {
+        const publication = { publish: vi.fn((_enrichment: CurrentUiContextMountedEnrichment | null) => true),
+            clear: vi.fn(), restore: vi.fn(), dispose: vi.fn() };
+        // Only a person who manages this Machine may run the surface's Actions.
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: true,
+            access: { role: 'manage', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } })] } });
+        let settlement: unknown = { ok: true, result: { frameRevision: 6 } };
+        let lostReply = false;
+        const executeContributedAction = vi.fn(async (_machineId: string, _request: unknown) => lostReply
+            ? { supported: false as const, reason: 'outcomeUnknown' as const } : { supported: true as const, result: settlement });
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: {
+            createMountedHostApiHandlers: () => ({ handlers: {}, currentUiContext: publication }),
+            executeContributedAction: executeContributedAction as never,
+        } });
+        const delivered = vi.fn();
+        await controller.hostApi.handleRequest(request('watchCurrentUiAction', { subscriptionId: 'edits' }), {
+            currentUiActionSubscription: { publish: delivered, retain: () => {} } });
+        const input = { frameId: 'slide-2', expectedFrameRevision: 5 };
+        const agentEdit = { title: '3 layers changed', detail: 'Saved as revision 5', state: 'applied', action: 'layers-edit', input };
+        const publish = async (edit: unknown, selection = 'none') => {
+            expect(await controller.hostApi.handleRequest(request('publishCurrentUiContext', { enrichment: {
+                recordRef: { kind: 'design-work', id: 'work' }, detail: { selection }, ...(edit ? { agentEdit: edit } : {}),
+            } }))).toBeNull();
+            return publication.publish.mock.lastCall![0]!;
+        };
+        const mounted = await publish(undefined);
+        const event = { action: 'layers-edit', input: { frameId: 'slide-2' }, result: { frameRevision: 5 } };
+        mounted.onActionResult!(event, 'chat-a');
+        expect(delivered).toHaveBeenLastCalledWith(event);
+        // Another Session runs a different Action before the surface publishes the edit: the edit stays with its own Session.
+        mounted.onActionResult!({ ...event, action: 'proposals-create' }, 'chat-b');
+        const offer = (await publish(agentEdit)).agentEdit!;
+        expect(offer).toMatchObject({ sessionId: 'chat-a', title: '3 layers changed', detail: 'Saved as revision 5', state: 'applied' });
+        // Another Session's later edit does not take over the offer while the surface still publishes this one.
+        mounted.onActionResult!(event, 'chat-b');
+        expect((await publish(agentEdit, 'headline')).agentEdit).toBe(offer);
+
+        await expect(offer.redo()).resolves.toBe('unavailable');
+        expect(executeContributedAction).not.toHaveBeenCalled();
+        await expect(offer.undo()).resolves.toBe('done');
+        expect(executeContributedAction).toHaveBeenCalledExactlyOnceWith('machine_1', expect.objectContaining({
+            qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui' }));
+        expect(delivered).toHaveBeenLastCalledWith({ action: 'layers-edit', input, result: { frameRevision: 6 } });
+        // The undone edit still belongs to the Session that made it.
+        expect((await publish({ ...agentEdit, state: 'undone' })).agentEdit).toMatchObject({ sessionId: 'chat-a', state: 'undone' });
+        await publish(agentEdit);
+
+        // The Action is the one judge of a newer change; its other refusals keep their own words.
+        settlement = { ok: false, code: 'version_mismatch', message: 'The Design work changed.' };
+        await expect(offer.undo()).resolves.toBe('stale');
+        settlement = { ok: false, code: 'design_layer_locked', message: 'Design layer "Logo" is locked.' };
+        await expect(offer.undo()).resolves.toEqual({ refused: 'Design layer "Logo" is locked.' });
+        // A lost reply may have saved the Undo, so it never reads as "nothing changed".
+        lostReply = true;
+        await expect(offer.undo()).resolves.toEqual({ refused: t('ui.pluginUi.actionNoAnswer') });
+        lostReply = false;
+        settlement = { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'layers-edit' } };
+        const deliveries = delivered.mock.calls.length;
+        await expect(offer.undo()).resolves.toBe('approvalRequested');
+        expect(delivered).toHaveBeenCalledTimes(deliveries);
+        // Voice and other callers without a Session own no Side Chat, so their edit is offered in none.
+        mounted.onActionResult!(event, null);
+        expect((await publish({ ...agentEdit, title: '1 layer changed' })).agentEdit).toBeUndefined();
+        controller.dispose();
+        await expect(offer.undo()).resolves.not.toBe('done');
     });
 
     it('does not admit a competing mounted publish handler without the controller-bound publication capability', async () => {

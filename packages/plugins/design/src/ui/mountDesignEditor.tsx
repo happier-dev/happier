@@ -13,7 +13,7 @@ import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from 
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
@@ -299,6 +299,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh;
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
+  /** The agent's last mounted edit as the history entry that reverses it, offered as Undo in its Side Chat. */
+  let agentEdit: Readonly<{ entry: DesignLayerHistoryEntry; mutationId: string;
+    published: NonNullable<PluginUiContextEnrichmentV1['agentEdit']> }> | undefined;
+  function offerAgentEdit(entry: DesignLayerHistoryEntry, frameRevision: number, title: string, state: 'applied' | 'undone') {
+    const mutationId = globalThis.crypto.randomUUID();
+    // The basis is the one this edit produced, so the Action refuses the call once anyone changed the frame again.
+    agentEdit = { entry, mutationId, published: {
+      title, detail: artifact ? `Saved as revision ${artifact.revision.bodyVersion}` : 'Saved to the checkout', state,
+      action: DESIGN_ACTION_IDS.edit, input: { ...mutationBasis(), frameId: entry.frameId, expectedFrameRevision: frameRevision,
+        mutationId, operations: projectNativeJsonValueForTransport(entry.inverse), ...(entry.allowLocked ? { allowLocked: true } : {}) },
+    } };
+  }
   const restoredCheckoutDraft = () => {
     const next = layerHistory.peek('redo');
     return repo && next && 'checkoutRefresh' in next ? next : undefined;
@@ -1945,7 +1957,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             chrome={input.appearanceSource?.current().phone ? 'touch' : input.chrome}
             {...(input.hostApi && !input.frozenPreview ? {
               currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
-                ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis() } : {}),
+                ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis(),
+                  ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
               },
               ...(editable() && canWrite() ? { onEditWithAgent: reportOperation(
                 async () => { await openAgent('Help me edit this Design work.'); }, 'Could not open Side Chat.',
@@ -2392,7 +2405,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft,
-    cutoutNodeId = draft?.replaying?.entry.cutoutNodeId) {
+    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle }: Readonly<{
+      replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string }> = {}) {
     if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The saved layer edit could not be read.');
     const { frameRevision } = result;
     if (repo) {
@@ -2429,10 +2443,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
     if (inverse.success && inverse.data.length) {
       // Replaying a lock change uses the same Action confirmation, including the inverse of an initial lock.
-      layerHistory.record({
+      const entry: DesignLayerHistoryEntry = {
         frameId, inverse: inverse.data, allowLocked: allowLocked || inverse.data.some(designLayerEditChangesBrandLock),
         ...(cutoutNodeId ? { cutoutNodeId } : {}),
-      }, draft?.replaying);
+      };
+      layerHistory.record(entry, replaying);
+      if (agentTitle !== undefined) offerAgentEdit(entry, frameRevision, agentTitle, 'applied');
+      else if (agentEdit && replaying?.entry === agentEdit.entry) {
+        offerAgentEdit(entry, frameRevision, agentEdit.published.title, replaying.direction === 'undo' ? 'undone' : 'applied');
+      }
     } else {
       layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
     }
@@ -2443,14 +2462,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function receiveMountedAction(event: Parameters<Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0]>[0]) {
     if (observationSignal.aborted || restoredCheckoutDraft() || event.action !== DESIGN_ACTION_IDS.edit || !isRecord(event.input)
         || !isRecord(event.result) || typeof event.result.frameRevision !== 'number') return;
-    const { ref, frameId, allowLocked } = event.input;
+    const { ref, frameId, allowLocked, mutationId, operations } = event.input;
     const result = event.result;
     const frameRevision = event.result.frameRevision;
     if (!pluginJsonValuesEqual(ref, workRef) || typeof frameId !== 'string') return;
     void enqueue(async snapshot => {
       const current = snapshot.frames[frameId]?.frameRevision;
       if (current === undefined || (!repo && current >= frameRevision)) return;
-      await adoptLayerWrite(frameId, result, allowLocked === true);
+      // The host ran the Undo or Redo this editor offered: settle it in the same history as the canvas buttons.
+      if (agentEdit && mutationId === agentEdit.mutationId) {
+        await adoptLayerWrite(frameId, result, allowLocked === true, undefined, { replaying: {
+          direction: agentEdit.published.state === 'applied' ? 'undo' : 'redo', entry: agentEdit.entry } });
+        return;
+      }
+      const layers = new Set(Array.isArray(operations) ? operations.map(edit => isRecord(edit) ? edit.nodeId ?? edit : edit) : []).size;
+      await adoptLayerWrite(frameId, result, allowLocked === true, undefined,
+        { agentTitle: layers === 1 ? '1 layer changed' : `${layers} layers changed` });
     });
   }
 
@@ -2635,7 +2662,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       // A settled write is published through the same Work and Undo owner as other layer edits.
       let entry: DesignLayerHistoryEntry | undefined;
       await enqueue(async () => {
-        if (await adoptLayerWrite(frameId, result, false, undefined, nodeId)) {
+        if (await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
           const recorded = layerHistory.peek('undo');
           if (recorded && 'frameId' in recorded) entry = recorded;
         }

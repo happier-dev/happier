@@ -14,16 +14,16 @@ import { Icon } from '@/components/ui/icons/Icon';
 import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
 import type { SideChatTarget } from './SideChatProvider';
-import { isSideChatOpenPresented, type SideChatOpenResult } from './sideChatPresentation';
+import { presentSideChatOpenResult } from './openSideChatFromUi';
+import type { SideChatOpenResult } from './sideChatPresentation';
+import { SIDE_CHAT_SHEET_LARGE } from './sideChatSheetDetent';
 import { useSideChatRecordHistory } from './useSideChatRecordHistory';
 
 export type SideChatSwitcherProps = Readonly<{
@@ -118,9 +118,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         };
     }, [active, isRecordingVisible, recents, recordRef, recordRows, serverId]);
     const choose = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
-        const result = await (record ? open(target, record) : open(target));
-        if (isSideChatOpenPresented(result)) onClose();
-        else if (result.status === 'unavailable') Modal.alert(t('common.error'), resolveSideChatFailureMessage(result.reason));
+        if (presentSideChatOpenResult(await (record ? open(target, record) : open(target)))) onClose();
     }, [onClose, open]);
     const actions = React.useMemo<readonly DropdownMenuItem[]>(() => [
         ...(onNew ? [{
@@ -141,6 +139,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         {
             id: 'existing-session',
             testID: 'side-chat-switcher-open-session',
+            keepWhileSearching: true,
             title: t('sideChat.openExistingSession'),
             icon: <Icon name="chat-circle" size={16} color={color} />,
             submenu: { items: [], sheetHeader: 'none', renderContent: ({ maxHeight, requestClose }) =>
@@ -149,6 +148,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         {
             id: 'bot',
             testID: 'side-chat-switcher-open-bot',
+            keepWhileSearching: true,
             title: t('sideChat.openBot'),
             icon: <Icon name={BOTS_GLYPH} size={16} color={color} />,
             submenu: { items: [], sheetHeader: 'none', renderContent: ({ maxHeight, requestClose }) =>
@@ -201,6 +201,9 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         popoverAnchorRef={anchorRef}
         popoverAccessibilityLabel={t('sideChat.title')}
         popoverPhonePresentation="sheet"
+        popoverSheetHeightFraction={SIDE_CHAT_SHEET_LARGE}
+        search
+        searchPlaceholder={t('sideChat.findSessionOrBot')}
         matchTriggerWidth={false}
         maxWidthCap={BOTS_ROSTER_WIDTH_PX}
         placement="bottom"

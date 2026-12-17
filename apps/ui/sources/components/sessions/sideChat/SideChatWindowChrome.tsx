@@ -3,9 +3,11 @@ import { PanResponder, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { readCurrentUiContextLabel } from '@/components/appShell/currentUiContext/currentUiContextLabel';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
+import { isSessionBot } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -28,9 +30,12 @@ import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presen
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
+import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
 import { getSessionName, getSessionWorkContextParts, useSessionStatus } from '@/utils/sessions/sessionUtils';
 
 import {
@@ -318,6 +323,8 @@ export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
     serverId?: string;
     draftIdentity?: SideChatDraftIdentity;
     compact?: boolean;
+    /** What the minimized bar says once the Session's turn is over; it gets the status line to fall back on. */
+    renderSettled?: (status: React.ReactNode) => React.ReactNode;
     title?: string;
     note?: string | null;
   }>,
@@ -355,12 +362,15 @@ export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
           </Text>
         ) : null}
       </View>
-      {props.compact && props.address ? <SideChatMinimizedStatus address={props.address} /> : null}
+      {props.compact && props.address ? <SideChatMinimizedStatus address={props.address} renderSettled={props.renderSettled} /> : null}
     </View>
   );
 });
 
-function SideChatMinimizedStatus({ address }: Readonly<{ address: SessionAddress }>) {
+function SideChatMinimizedStatus({ address, renderSettled }: Readonly<{
+  address: SessionAddress;
+  renderSettled?: (status: React.ReactNode) => React.ReactNode;
+}>) {
   const { serverId, sessionId } = address;
   const scope = React.useMemo(
     () => ({
@@ -374,45 +384,88 @@ function SideChatMinimizedStatus({ address }: Readonly<{ address: SessionAddress
   );
   const session = useStorage(selectRow, scope);
   const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false });
-  if (!status?.shouldShowStatus) return null;
-  return (
+  const line = status?.shouldShowStatus ? (
     <View style={styles.minimizedStatus} accessibilityLiveRegion="polite">
       {status.isPulsing ? <ActivitySpinner size={12} color={status.statusDotColor} accessible={false} /> : null}
       <Text variant="meta" style={[styles.detail, styles.minimizedStatusText]} numberOfLines={1}>
         {status.statusText}
       </Text>
     </View>
-  );
+  ) : null;
+  // A finished turn is when its edit matters most, and its reply counts as unread while the chat is minimized.
+  // Work, requests, mentions, failures and offline keep their own line.
+  const settled = !status?.shouldShowStatus || status.bucket === 'finished' || status.state === 'ready'
+    || (status.state === 'unread' && status.awareness.operational.primary === 'ready');
+  return settled && renderSettled ? renderSettled(line) : line;
 }
+
+/** Who may read this screen through the chat: Plan F SEC F1 lets only this person's own turns read it. */
+type SideChatScreenReach = 'own' | 'othersTurn' | 'notShared';
+
+function readSideChatScreenReach(session: Session | null): SideChatScreenReach {
+  if (!session) return 'own';
+  // A viewer sends no turns, so no turn reads this screen (lab across:viewer). Access not read yet is no such fact.
+  if (isSessionWriteKnownDenied(session)) return 'notShared';
+  // Others' turns reach a Bot or a Session shared with this person; they get the typed refusal (lab across:bot).
+  return isSessionBot(session) || isSessionAccessRecipient(session.access, session.accessLevel) ? 'othersTurn' : 'own';
+}
+
+/** The pinned record is not mounted on this screen: its edits wait for it, and the label says so (lab across:away). */
+const OFF_SCREEN = '\u0000off-screen';
+
+/** A pinned record's own title from when it was on screen; the pin itself carries only its address. */
+export type SideChatPinTitle = Readonly<{ pin: CurrentUiContextRecordRef; label: string }>;
 
 export const SideChatContextChip = React.memo(function SideChatContextChip(props: Readonly<{
   scope: ServerAccountScope;
   address?: SessionAddress;
   recordPin?: CurrentUiContextRecordRef;
+  /** Held by the window, which outlives this chip through Minimize, Dock and Float. */
+  pinTitle: React.RefObject<SideChatPinTitle | null>;
 }>) {
   const { theme } = useUnistyles();
   const reader = useOptionalCurrentUiContextReader();
   const isOnHome = useCurrentRoutePathnameSelector(isHomePath);
-  const { address, scope } = props;
+  const { address, scope, pinTitle } = props;
   const savedPin = useSessionSelector(address?.sessionId ?? '', address?.serverId ?? scope.serverId, session =>
     session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined,
   );
+  const reach = useSessionSelector(address?.sessionId ?? '', address?.serverId ?? scope.serverId, readSideChatScreenReach);
   const recordPin = address ? savedPin : props.recordPin;
   const readLabel = React.useCallback(() => {
     const snapshot = reader?.readCurrentUiContext(recordPin, scope);
-    return snapshot?.entity?.label ?? snapshot?.navigation.title ?? null;
+    if (!snapshot) return recordPin ? OFF_SCREEN : null;
+    return readCurrentUiContextLabel(snapshot);
   }, [reader, recordPin, scope]);
   const contextLabel = React.useSyncExternalStore(reader?.subscribe ?? noContextSubscription, readLabel, noContextLabel);
-  const label = contextLabel ?? (!recordPin && isOnHome ? t('common.home') : null);
+  const offScreen = contextLabel === OFF_SCREEN;
+  React.useEffect(() => {
+    if (recordPin && contextLabel && !offScreen) pinTitle.current = { pin: recordPin, label: contextLabel };
+  }, [contextLabel, offScreen, pinTitle, recordPin]);
+  const rememberedTitle = offScreen && pinTitle.current && recordPin
+    && pinTitle.current.pin.kind === recordPin.kind && pinTitle.current.pin.id === recordPin.id ? pinTitle.current.label : null;
+  const label = offScreen ? rememberedTitle : contextLabel ?? (!recordPin && isOnHome ? t('common.home') : null);
+  const detail = offScreen ? [rememberedTitle, t('sideChat.notOnScreen')].filter(Boolean).join(' · ') : label;
 
+  if (reach === 'notShared') return (
+    <View style={styles.contextRow}>
+      <View style={styles.contextChip} testID="side-chat-window-context" accessibilityRole="text">
+        <Icon name="eye-slash" color={theme.colors.text.secondary} size={13} />
+        <Text variant="meta" emphasis="medium" style={styles.title}>{t('sideChat.screenNotShared')}</Text>
+      </View>
+    </View>
+  );
   if (!recordPin && !label) return null;
   return (
     <View style={styles.contextRow}>
       <View style={[styles.contextChip, recordPin ? styles.pinnedChip : null]} testID="side-chat-window-context">
         <Icon name={recordPin ? 'push-pin' : 'eye'} color={recordPin ? theme.colors.text.link : theme.colors.text.secondary} size={13} />
         {recordPin ? <Text variant="meta" emphasis="medium" style={styles.title}>{t('projects.groups.pinned')}</Text> : null}
-        {label ? <Text variant="meta" numberOfLines={1} style={styles.contextDetail}>{label}</Text> : null}
+        {detail ? <Text variant="meta" numberOfLines={1} style={styles.contextDetail}>{detail}</Text> : null}
       </View>
+      {reach === 'othersTurn'
+        ? <Text variant="meta" numberOfLines={1} style={styles.contextNote} testID="side-chat-window-context-note">{t('sideChat.onlyYourTurns')}</Text>
+        : null}
     </View>
   );
 });
@@ -492,4 +545,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   pinnedChip: { backgroundColor: theme.colors.surface.selectedFocused },
   contextDetail: { color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
+  contextNote: { color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0, alignSelf: 'center', marginLeft: 'auto' },
 }));

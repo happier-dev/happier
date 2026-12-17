@@ -32,6 +32,9 @@ export const triageKeyboardCommands: readonly KeyboardCommand[] = [
         ['toggleRead', 'inbox.work.rows.toggleRead', 'u'],
         ['archive', 'sessionInfo.archiveSession', '#'],
         ['open', 'common.open', 'Enter'],
+        // Lab side-chats-anywhere switcher:rowmenu: ⌥↵ beside Open's ↵. The code editor's Alt+Enter quick fix is an
+        // editable target, which this list never is.
+        ['openInSideChat', 'sideChat.openInSideChat', 'Alt+Enter'],
     ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
         id: `sessions.triage.${verb}`, settingsTitleKey,
         defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, platforms: ['web'], conflictScope: 'sessionListSelection' })),
@@ -744,6 +747,16 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'sideChat.switcher.open',
         settingsTitleKey: 'sideChat.openSwitcher',
         defaultBinding: { binding: 'Mod+Shift+Y', allowInEditable: true, nativeConsumable: true },
+    },
+    // Dock ⇄ float the front Side Chat window (lab ⌥⌘J). A browser keeps ⌥⌘J for its developer console, so the
+    // browser host has no default and the header control and Keyboard settings remain its entries.
+    {
+        id: 'sideChat.window.togglePlacement',
+        settingsTitleKey: 'sideChat.togglePlacement',
+        defaultBindings: [
+            { binding: 'Mod+Alt+J', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+J', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+        ],
     },
     // Jump to a terminal (terminal lab B4): the command palette in its Terminals scope. Like the
     // palette itself, the web surface (which includes the desktop app) uses Alt because the host

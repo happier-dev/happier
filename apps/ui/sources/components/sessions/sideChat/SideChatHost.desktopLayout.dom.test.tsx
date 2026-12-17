@@ -76,6 +76,7 @@ import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { readSideChatDeviceState } from './sideChatDeviceState';
+import { KeyboardShortcutProvider, useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
 
 const scope = desktopHostScope;
 const deviceKey = serverAccountScopedStorageKey('side-chat-presentation-v1', scope);
@@ -297,6 +298,34 @@ describe('SideChatHost on a desktop window', () => {
       expect(dock.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
     } finally { await reopened.dispose(); }
   });
+});
+
+it('moves the front window between Float and Dock from the keyboard command, as its header control does', async () => {
+  let context: React.ContextType<typeof SideChatContext> = null;
+  let run: ((id: 'sideChat.window.togglePlacement') => boolean) | null = null;
+  function Capture() {
+    context = React.useContext(SideChatContext);
+    run = useKeyboardCommand();
+    return null;
+  }
+  getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {} }));
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}>
+      <SideChatHost enabled><Capture /></SideChatHost>
+    </KeyboardShortcutProvider>));
+    await act(async () => { context!.openDraft(scope, { params: { draftId: 'keyboard-draft' } }); });
+    await vi.waitFor(() => expect(namedButton(container, t('sideChat.dock'))).toBeDefined());
+    await act(async () => { expect(run!('sideChat.window.togglePlacement')).toBe(true); });
+    expect(namedButton(container, t('sideChat.float'))).toBeDefined();
+    await act(async () => { run!('sideChat.window.togglePlacement'); });
+    expect(namedButton(container, t('sideChat.dock'))).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 it('admits actual Host Switcher selections before expanding an existing frame', async () => {

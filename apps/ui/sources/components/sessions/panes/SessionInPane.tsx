@@ -33,6 +33,8 @@ export type SessionInPaneProps = Readonly<{
     keyboardLiftSuppressed?: boolean;
     /** One quiet line under the composer, saying where replies go. */
     repliesBanner?: React.ReactNode;
+    /** One strip directly above the composer (a Side Chat's Undo for its own agent edit). */
+    composerStrip?: React.ReactNode;
     /** What the empty composer asks in this host; default the Session's own placeholder. */
     composerPlaceholder?: string;
 }> & (
@@ -84,8 +86,9 @@ function ActiveSessionInPane(props: SessionInPaneProps) {
             ? { keyboardLiftSuppressed: props.keyboardLiftSuppressed, reportPageComposerChrome: false }
             : undefined,
         repliesBanner: props.repliesBanner,
+        ...(props.composerStrip === undefined ? {} : { composerStrip: props.composerStrip }),
         ...(props.composerPlaceholder === undefined ? {} : { composerPlaceholder: props.composerPlaceholder }),
-    }), [placement, props.composer, props.composerPlaceholder, props.keyboardLiftSuppressed, props.repliesBanner]);
+    }), [placement, props.composer, props.composerPlaceholder, props.keyboardLiftSuppressed, props.repliesBanner, props.composerStrip]);
     const body = (
         <View testID={`session-in-pane:${props.sessionId}`} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <SessionView

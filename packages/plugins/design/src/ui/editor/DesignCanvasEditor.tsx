@@ -27,7 +27,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useFloatingWindowPointerGesture, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
@@ -196,6 +196,8 @@ export type DesignCanvasEditorProps = Readonly<{
     workRef: JsonValue;
     projectKey?: string;
     editBasis?: Readonly<Record<string, JsonValue>>;
+    /** The agent's last edit here, for the Undo its Side Chat offers. */
+    agentEdit?: PluginUiContextEnrichmentV1['agentEdit'];
   }>;
   onEditWithAgent?: () => void;
   people?: readonly DesignEditorPerson[];
@@ -655,6 +657,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const contextWorkRef = currentUiContext?.workRef;
   const contextProjectKey = currentUiContext?.projectKey;
   const editBasis = currentUiContext?.editBasis;
+  const agentEdit = currentUiContext?.agentEdit;
   const frameRevision = navFrameId ? work.frames[navFrameId]?.frameRevision : undefined;
   const contextViewport = selectedViewport?.id ?? (navFrameId ? work.frames[navFrameId]?.viewportId : null) ?? null;
   const enrichment = useMemo(() => contextRecordId && contextWorkRef ? {
@@ -668,7 +671,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       command: { kind: 'executeAction' as const, action: DESIGN_ACTION_IDS.edit,
         input: { ...editBasis, frameId: navFrameId, expectedFrameRevision: frameRevision } },
     }] } : {}),
-  } : null, [contextRecordId, contextWorkRef, contextProjectKey, contextViewport, editBasis, frameRevision, modeId, navFrameId, pageId, props.title, selection, tool]);
+    ...(agentEdit ? { agentEdit } : {}),
+  } : null, [agentEdit, contextRecordId, contextWorkRef, contextProjectKey, contextViewport, editBasis, frameRevision, modeId, navFrameId, pageId, props.title, selection, tool]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const nav = useMemo(() => (props.showLevels && navFrameId ? designLevelNav(work, navFrameId) : null), [props.showLevels, navFrameId, work]);
   const showAll = Boolean(nav && nodeId !== null && nodeId !== nav.variantId && work.nodes[nodeId]?.kind !== 'variant' && nav.variants.length > 1);

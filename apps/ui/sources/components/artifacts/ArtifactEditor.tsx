@@ -7,7 +7,8 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
-import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -33,6 +34,7 @@ import { presentArtifactActionFailure } from './artifactActionFailure';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
 const mountedEditInput = z.strictObject({ expectedText: z.string(), replacement: z.string() });
+type AgentEditRecord = Readonly<{ before: string; after: string; state: 'applied' | 'undone'; sessionId: string | null }>;
 
 /**
  * Writing a document: its title edited in the page header, its body below, one Save. A save the
@@ -55,11 +57,15 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const [quota, setQuota] = React.useState<ArtifactQuota | null>(null);
     const [conflict, setConflict] = React.useState(false);
     const editorRef = React.useRef<TextEditorHandle | null>(null);
-    const lastAgentEdit = React.useRef<Readonly<{ before: string; after: string }> | null>(null);
+    // The last agent edit and whose turn made it; its Undo is the editor's acknowledged inverse.
+    const [agentEdit, setAgentEdit] = React.useState<AgentEditRecord | null>(null);
+    const agentEditRef = React.useRef(agentEdit);
+    agentEditRef.current = agentEdit;
     const draftId = React.useId();
     const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
     const contextLabel = title.trim() || t('artifacts.untitled');
-    const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
+    // The command objects stay the same across agent edits, so the ids an agent holds keep working.
+    const mountedBase = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
         if (!scope || !canEditText) return null;
         const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
         const refused = (code: 'version_mismatch' | 'unavailable') => code === 'unavailable'
@@ -67,36 +73,54 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
         return {
             recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
             recordScope: scope,
-            entity: { kind: 'artifact', label: contextLabel },
+            entity: { kind: 'artifact', label: contextLabel, reference: opening ? { artifactId: opening.id } : { draftId } },
             commands: [{
                 title: t('common.edit'),
                 description: 'Replace the draft text using expectedText and replacement. The expected text must match the current draft.',
-                command: { kind: 'hostLocal', invoke: async ({ input, signal }) => {
+                command: { kind: 'hostLocal', invoke: async ({ input, signal, context }) => {
                     const edit = mountedEditInput.safeParse(input);
                     if (!edit.success) return { ok: false, code: 'denied', errorCode: 'invalid_parameters' };
                     const editor = editorRef.current;
                     if (!editor?.replaceDocumentIfCurrent || signal.aborted) return unavailable();
                     const effect = await editor.replaceDocumentIfCurrent(edit.data);
                     if (!effect.ok) return refused(effect.code);
-                    if (effect.before !== effect.after) lastAgentEdit.current = { before: effect.before, after: effect.after };
+                    if (effect.before !== effect.after) {
+                        const caller = context.actionCaller;
+                        setAgentEdit({ before: effect.before, after: effect.after, state: 'applied',
+                            sessionId: caller?.kind === 'session' ? caller.sessionId : null });
+                    }
                     return { ok: true };
                 } },
             }, {
                 title: t('common.undo'),
                 command: { kind: 'hostLocal', invoke: async ({ signal }) => {
-                    const editor = editorRef.current;
-                    if (!editor?.replaceDocumentIfCurrent || signal.aborted) return unavailable();
-                    const edit = lastAgentEdit.current;
-                    if (!edit) return unavailable();
-                    const effect = await editor.replaceDocumentIfCurrent({ expectedText: edit.after, replacement: edit.before });
-                    if (!effect.ok) return refused(effect.code);
-                    lastAgentEdit.current = null;
-                    return { ok: true };
+                    if (signal.aborted) return unavailable();
+                    const outcome = await applyAgentEdit('undo');
+                    return outcome === 'done' ? { ok: true } : refused(outcome === 'stale' ? 'version_mismatch' : 'unavailable');
                 } },
             }],
         };
     }, [canEditText, contextLabel, draftId, opening, scope]);
-    usePublishCurrentUiContext(mountedContext);
+    // Undo puts the text from before the agent's edit back only while the draft still holds that edit;
+    // Redo is the same check the other way round. Either refuses rather than overwrite newer typing.
+    const applyAgentEdit = React.useCallback(async (direction: 'undo' | 'redo'): Promise<CurrentUiContextAgentEditOutcome> => {
+        const editor = editorRef.current;
+        const edit = agentEditRef.current;
+        if (!editor?.replaceDocumentIfCurrent || !edit || edit.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
+        const effect = await editor.replaceDocumentIfCurrent(direction === 'undo'
+            ? { expectedText: edit.after, replacement: edit.before }
+            : { expectedText: edit.before, replacement: edit.after });
+        if (!effect.ok) return effect.code === 'version_mismatch' ? 'stale' : 'unavailable';
+        setAgentEdit(latest => latest === edit ? { ...edit, state: direction === 'undo' ? 'undone' : 'applied' } : latest);
+        return 'done';
+    }, []);
+    const receiptSessionId = agentEdit?.sessionId ?? null;
+    const receiptState = agentEdit?.state ?? null;
+    const receiptLines = React.useMemo(() => {
+        if (!agentEdit) return 0;
+        const stats = getDiffStats(agentEdit.before, agentEdit.after);
+        return Math.max(stats.additions, stats.deletions);
+    }, [agentEdit]);
     const initialFocusRequested = React.useRef(false);
     // Engines boot after the page mounts. Ask once when the active surface can accept focus;
     // a mode switch must not take the cursor back from the title or another control.
@@ -111,6 +135,18 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const changed = draftChanged(title, body);
     const isDirtyRef = React.useRef(changed);
     isDirtyRef.current = changed;
+    const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
+        if (!mountedBase || receiptSessionId === null || receiptState === null) return mountedBase;
+        return { ...mountedBase, agentEdit: {
+            sessionId: receiptSessionId,
+            state: receiptState,
+            title: t('sideChat.agentEdit.linesChanged', { count: receiptLines }),
+            detail: t('sideChat.agentEdit.inYourDraft'),
+            undo: () => applyAgentEdit('undo'),
+            redo: () => applyAgentEdit('redo'),
+        } };
+    }, [applyAgentEdit, mountedBase, receiptLines, receiptSessionId, receiptState]);
+    usePublishCurrentUiContext(mountedContext);
     const ignoreRef = React.useRef(false);
     const prepareGuard = React.useCallback(async () => {
         await editorRef.current?.flushPendingChange();
