@@ -1523,8 +1523,10 @@ describe('client Action reverse delivery', () => {
       hasConnectedClientRpcHandler: method => method === expectedMethod,
       callConnectedClientRpc: async (method, payload, options) => {
         deliveredMethods.push(method);
+        // A Session caller is the Agent acting, never the present person (0990a83ed23).
         expect(UiActionDispatchRequestV1Schema.parse(payload)).toMatchObject({ actionId: 'session.open', input,
-          context: { authority: 'present_user', defaultSessionId: input.sessionId } });
+          context: sessionCaller ? { surface: 'agent', authority: 'account_automation', defaultSessionId: input.sessionId }
+            : { surface, authority: 'present_user', defaultSessionId: input.sessionId } });
         options.onIssued();
         return { ok: true, result: { v: 1, execution: { ok: true, result: {
           status: 'opened', sessionId: input.sessionId, serverId: input.serverId,
