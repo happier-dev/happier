@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { killProcessTree } from './killProcessTree';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { isPidAlive, spawnInlineNodeParentWithChild, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { logger } from '@/ui/logger';
 
@@ -67,16 +69,30 @@ describe('killProcessTree process-list failure', () => {
     },
   );
 
-  it('releases the known root and reports failure when process discovery does not settle', async () => {
-    const root = spawnInlineNodeTestProcess('setInterval(() => {}, 1000)');
-    spawnedPids.add(root.pid!);
-    const enumerate = () => new Promise<never>(() => {});
-    await expect(killProcessTree(root, { graceMs: 250 }, enumerate)).rejects.toMatchObject({
-      code: 'process_tree_termination_incomplete',
-      discoveryFailed: true,
-      discoveryErrorCode: 'ETIMEDOUT',
+  it.skipIf(process.platform === 'win32')('waits for a slow ancestry read before releasing the root', async () => {
+    await withTempDir('process-tree-slow-census-', async directory => {
+      const readyPath = join(directory, 'ready');
+      const stoppedPath = join(directory, 'stopped');
+      const { parent, childPid } = await spawnInlineNodeParentWithChild(`
+        const fs = require('node:fs');
+        process.on('SIGTERM', () => {
+          fs.writeFileSync(${JSON.stringify(stoppedPath)}, '');
+          process.exit(0);
+        });
+        fs.writeFileSync(${JSON.stringify(readyPath)}, '');
+        setInterval(() => {}, 1000);
+      `);
+      spawnedPids.add(parent.pid!);
+      spawnedPids.add(childPid);
+      await vi.waitFor(() => expect(existsSync(readyPath)).toBe(true));
+      const enumerate = async () => {
+        // The former discovery deadline was one second, even with a short signal grace.
+        await new Promise(resolve => setTimeout(resolve, 1_100));
+        return [{ pid: childPid, ppid: parent.pid! }];
+      };
+      await expect(killProcessTree(parent, { graceMs: 250 }, enumerate)).resolves.toEqual({ rootObservedAlive: true });
+      expect(existsSync(stoppedPath)).toBe(true);
     });
-    await expect(waitForProcessExit(root.pid!, { timeoutMs: 3_000 })).resolves.toBe(true);
   });
 
   it.each([

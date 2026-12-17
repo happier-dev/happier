@@ -11,9 +11,10 @@ export async function killProcessTree(
   proc: ProcessTreeRoot,
   opts?: ProcessTreeOptions,
   enumerate?: Parameters<typeof terminateProcessTree>[2],
+  readFingerprint?: Parameters<typeof terminateProcessTree>[3],
 ): Promise<ProcessTreeTerminationResult> {
   try {
-    return await terminateProcessTree(proc, opts, enumerate);
+    return await terminateProcessTree(proc, opts, enumerate, readFingerprint);
   } catch (error) {
     // Existing best-effort callers may catch cleanup rejection. Keep this outcome
     // observable at its canonical owner without exposing OS errors or terminal noise.

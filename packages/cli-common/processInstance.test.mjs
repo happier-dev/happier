@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import {
   processInstanceFingerprintMatches,
+  readProcessInstanceFingerprint,
   readProcessInstanceFingerprintSync,
 } from './processInstance.mjs';
 
@@ -120,4 +121,14 @@ test('processInstanceFingerprintMatches fails closed when either observation is 
   assert.equal(processInstanceFingerprintMatches('linux-proc:1', 'linux-proc:1'), true);
   assert.equal(processInstanceFingerprintMatches('linux-proc:1', null), false);
   assert.equal(processInstanceFingerprintMatches(null, 'linux-proc:1'), false);
+});
+
+test('asynchronous process identity matches the existing fingerprint and detects an exited child', async () => {
+  const fingerprint = await readProcessInstanceFingerprint(process.pid);
+  assert.ok(fingerprint);
+  assert.equal(fingerprint, readProcessInstanceFingerprintSync(process.pid));
+
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  assert.equal(await readProcessInstanceFingerprint(exited.pid), null);
 });

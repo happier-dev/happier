@@ -8,3 +8,5 @@ export function readProcessInstanceFingerprintSync(
 ): string | null;
 
 export function processInstanceFingerprintMatches(expected: unknown, observed: unknown): boolean;
+
+export function readProcessInstanceFingerprint(pid: number): Promise<string | null>;

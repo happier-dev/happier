@@ -6,7 +6,6 @@ import * as fs from 'node:fs';
 import { ChildProcess, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { Readable } from 'node:stream';
-import psList from 'ps-list';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
@@ -41,12 +40,6 @@ const mockClaudeRemote = vi.hoisted(() => vi.fn());
 const mockClaudeRemoteAgentSdk = vi.hoisted(() => vi.fn());
 const mockRunClaudeUnifiedTerminalSession = vi.hoisted(() => vi.fn());
 const notifyDaemonSessionStarted = vi.hoisted(() => vi.fn(async () => ({})));
-
-// Process enumeration is an OS boundary. All tests retain the real implementation unless explicitly denied.
-vi.mock('ps-list', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('ps-list')>();
-  return { default: vi.fn(actual.default) };
-});
 
 // Replace only the OS filesystem operation; keep Session identity and launcher recovery real.
 vi.mock('node:fs', async importOriginal => {
@@ -998,20 +991,26 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     ));
     const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
     session.queue.push('complete before cleanup', mode, { userMessageLocalId: 'cleanup-health-input' });
-    let restoreEnumeration = () => {};
+    let restoreProbe = () => {};
     const launcher = claudeRemoteLauncher(session);
     try {
       await queryIdle.promise;
       await Promise.all(markerWrites);
       expect(lifecycle.hasActiveTurn()).toBe(false);
-      const originalEnumeration = vi.mocked(psList).getMockImplementation();
-      if (!originalEnumeration) throw new Error('Expected real process enumeration default');
-      vi.mocked(psList).mockRejectedValue(new Error('Private process-list failure'));
-      restoreEnumeration = () => { vi.mocked(psList).mockImplementation(originalEnumeration); };
+      // Deny the liveness probe at the OS boundary for the owned child only.
+      // Let actual termination proceed so the fixture leaves no child behind.
+      const kill = process.kill.bind(process);
+      const denied = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid === children[0]?.pid && signal === 0) {
+          throw Object.assign(new Error('Private process probe failure'), { code: 'EPERM' });
+        }
+        return kill(pid, signal);
+      });
+      restoreProbe = () => denied.mockRestore();
       finishQuery.resolve(undefined);
       await expect(launcher).resolves.toBe('exit');
       expect(infoFile).toHaveBeenCalledWith('[process-tree] Owned process cleanup could not be verified', {
-        code: 'process_tree_termination_incomplete', discoveryFailed: true, probeFailed: false, signallingFailed: false,
+        code: 'process_tree_termination_incomplete', discoveryFailed: false, probeFailed: true, signallingFailed: false,
       });
       expect(mutations.find(mutation => mutation.action === 'fail')).toMatchObject({
         provider: 'claude', issue: { scope: 'primary_session', status: 'failed', source: 'provider_session_error' },
@@ -1024,7 +1023,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         expect(infoFile).toHaveBeenCalledWith('[remote]: failed to record unverified provider termination runtime issue', expect.any(Object));
       }
     } finally {
-      restoreEnumeration();
+      restoreProbe();
       finishQuery.resolve(undefined);
       for (const owned of children) {
         owned.kill('SIGKILL');

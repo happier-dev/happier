@@ -14,8 +14,11 @@ describe('killProcessTree', () => {
   it.runIf(process.platform !== 'win32').each(['lost', 'captured'] as const)('does not signal an exited root while cleaning %s descendants discovered across its exit', async discovery => {
     await withTempDir('process-tree-discovery-exit-', async directory => {
       const ackPath = join(directory, 'provider-alive');
+      const readyPath = join(directory, 'provider-ready');
       const { parent, childPid } = await spawnInlineNodeParentWithChild(`
-        process.on('SIGUSR2', () => require('node:fs').writeFileSync(${JSON.stringify(ackPath)}, 'alive'));
+        const fs = require('node:fs');
+        process.on('SIGUSR2', () => fs.writeFileSync(${JSON.stringify(ackPath)}, 'alive'));
+        fs.writeFileSync(${JSON.stringify(readyPath)}, 'ready');
         setInterval(() => {}, 1000);
       `);
       const enumerate = async () => {
@@ -36,6 +39,7 @@ describe('killProcessTree', () => {
         return signal(pid, requestedSignal);
       });
       try {
+        await vi.waitFor(async () => expect(await readFile(readyPath, 'utf8')).toBe('ready'));
         const result = await killProcessTree(parent, { graceMs: 25 }, enumerate);
         if (discovery === 'lost') {
           process.kill(childPid, 'SIGUSR2');
@@ -51,6 +55,29 @@ describe('killProcessTree', () => {
         await killProcessTree({ pid: childPid }, { graceMs: 25 });
       }
     });
+  });
+
+  it('does not escalate against a descendant replaced during the grace period', async () => {
+    const { parent, childPid } = await spawnInlineNodeParentWithChild();
+    const signal = process.kill.bind(process);
+    let fingerprint = 'original';
+    const signals: unknown[] = [];
+    // The OS remains able to signal the same PID after TERM, while its birth identity changes.
+    const recycled = vi.spyOn(process, 'kill').mockImplementation((pid, requestedSignal) => {
+      if (pid !== childPid) return signal(pid, requestedSignal);
+      if (requestedSignal !== 0) signals.push(requestedSignal);
+      if (requestedSignal === 'SIGTERM') fingerprint = 'replacement';
+      return true;
+    });
+    try {
+      await killProcessTree(parent, { graceMs: 25 }, async () => [{ pid: childPid, ppid: parent.pid! }],
+        async () => fingerprint);
+      expect(signals).toEqual(['SIGTERM']);
+    } finally {
+      recycled.mockRestore();
+      try { signal(childPid, 'SIGKILL'); } catch { /* already gone */ }
+      parent.kill('SIGKILL');
+    }
   });
 
   it('does not mistake a closed owned child for an executing process when its PID remains signalable', async () => {
