@@ -9032,6 +9032,11 @@ offline, reconnect it and retry from the installed app using the Machine
 owner's Account. A host administrator can also use the reviewed removal in
 the Machine's Setup tab before retrying verification.
 
+After withdrawing the binding, delete the operator pin input file and any
+other operator-held copies of the Repair SSH private key. The pin command
+reads the file and keeps the public enrollment in the Broker database. The
+operator owns disposal of the input file.
+
 #### Re-arm a scheduled Data View
 
 Open the View in the installed Account client and renew Cloud Schedule consent
