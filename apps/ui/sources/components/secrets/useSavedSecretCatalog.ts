@@ -356,16 +356,18 @@ export function useSavedSecretCatalog(
     personalSecrets?: readonly SavedSecret[];
     /** Reference-only consumers never request or receive decrypted catalog material. */
     includeMaterial?: boolean;
+    /** Mutation-only callers can use the current Account scope without observing catalog rows. */
+    demanded?: boolean;
   }>,
 ): SavedSecretCatalogProjection {
-  const { scope, scopeIsActive, catalogEnabled } =
+  const { scope, scopeIsActive, catalogEnabled, demanded } =
     useSavedSecretCatalogSource(options);
   const sharedEnabled = Boolean(scope) && options?.sharedEnabled !== false;
   const includeMaterial = options?.includeMaterial === true;
   const snapshot = React.useSyncExternalStore(
-    catalogEnabled ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
-    () => (catalogEnabled ? getSavedSecretCatalogSnapshot(scope) : null),
-    () => (catalogEnabled ? getSavedSecretCatalogSnapshot(scope) : null),
+    catalogEnabled && demanded ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
+    () => (catalogEnabled && demanded ? getSavedSecretCatalogSnapshot(scope) : null),
+    () => (catalogEnabled && demanded ? getSavedSecretCatalogSnapshot(scope) : null),
   );
 
   const sharedEntries = snapshot?.data ?? EMPTY_SHARED_ENTRIES;

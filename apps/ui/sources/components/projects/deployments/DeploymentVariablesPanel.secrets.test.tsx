@@ -60,7 +60,8 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
   rotation?: Readonly<{ secretRevisions: readonly unknown[]; onDeploy?: () => void; bindingRevision?: number;
     additionalBindings?: readonly EnvironmentSecretBindingV1[] }>, referenceEnvironments?: VariableReferenceEnvironments,
   reference?: Readonly<{ readEnvironment: DeploymentReadTransportV1['readEnvironment']; setBindings: EnvironmentBindingsCommit }>,
-  admission?: Readonly<{ scope: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['secretScope']>; teamMember?: boolean }>) {
+  admission?: Readonly<{ scope?: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['secretScope']>;
+    teamMember?: boolean; emptyVariables?: boolean }>) {
   home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }),
     ...(admission?.teamMember ? { accountId: 'team-member', mode: 'e2ee' } : {}),
     handleRequest: async (path, init) => {
@@ -78,7 +79,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
       capabilities: { ...base.environment.capabilities, role: 'deployer' as const, manage: false, manageBindings: false,
         manageTargets: false, delete: false } } } : {}),
     secretScope: admission?.scope,
-    content: { ...base.content, bindings: [binding, ...(rotation?.additionalBindings ?? [])] } };
+    content: { ...base.content, bindings: admission?.emptyVariables ? [] : [binding, ...(rotation?.additionalBindings ?? [])] } };
   const scope = home.scope;
   const controller = reference ? createDeploymentReadControllerV1({ scope, transport: {
     readEnvironment: reference.readEnvironment,
@@ -110,7 +111,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
       : ({ offsetTop: 0, offsetHeight: 44, scrollTo() {}, getBoundingClientRect: () => new DOMRect(0, 0, 320, 44) }),
   });
   const screen = await render();
-  await act(async () => refreshSavedSecretCatalog(scope, { includeMaterial: false }));
+  if (!admission?.emptyVariables) await act(async () => refreshSavedSecretCatalog(scope, { includeMaterial: false }));
   await measureMountedCollections(screen);
   // A width change that recomposes the page remounts the panel; `remount` stands for it.
   let current = screen;
@@ -118,6 +119,15 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
   return { screen, entry, scope, readBindings: () => readBindings(), controller, environmentId: detail.environment.id, remount };
 }
 const prefix = 'project-deployments.environment.variable.API_KEY';
+
+it('opens an empty Variables editor without loading the Saved Secret catalog', async () => {
+  const { screen } = await mount(true, undefined, undefined, undefined, undefined, { emptyVariables: true });
+  expect(screen.findByTestId('project-deployments.environment.variables.empty')).not.toBeNull();
+  const catalogReads = home!.request.mock.calls.filter(([url, init]) =>
+    new URL(String(url)).pathname === '/v1/account/saved-secrets/resources' && (init?.method ?? 'GET') === 'GET');
+  expect(catalogReads).toHaveLength(0);
+  expect(materialReads()).toBe(0);
+});
 
 it('authors a deployment fact in the shared Variables draft without reading secret material', async () => {
   const { screen, readBindings } = await mount();

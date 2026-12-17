@@ -184,8 +184,18 @@ export const DeploymentVariablesPanel = React.memo(
     const [providerSaveState, setProviderSave] = React.useState<Readonly<{ lifetime: typeof props.lifetime; environmentId: string; result: ProviderSaveResult }> | null>(null);
     const providerSave = providerSaveState?.lifetime === props.lifetime && providerSaveState.environmentId === props.environmentId
       ? providerSaveState.result : null;
-    // A Saved Secret row names its secret from the Account's one catalog (no material is read).
-    const catalog = useSavedSecretCatalogEntries({ scope: props.scope });
+    const rows = React.useMemo(() => variableRows(editor.rows, providerByKey), [editor.rows, providerByKey]);
+    // Keep the open Add form through width changes that recompose the page.
+    const draftKey = inlineAddDraftKey(props.scope ?? null, props.environmentId, 'variables');
+    const [adding, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
+    const [picked, setPicked] = React.useState<SecretSource | null>(null);
+    const pickedRef = adding === 'saved' ? picked?.ref : undefined;
+    // Row labels and the open saved-secret form consume metadata for their own references.
+    const secretRefs = React.useMemo(() => [...new Set([
+      ...rows.flatMap(({ binding: { source } }) => source.kind === 'secret' ? [source.ref] : []),
+      ...(pickedRef ? [pickedRef] : []),
+    ])], [rows, pickedRef]);
+    const catalog = useSavedSecretCatalogEntries({ scope: secretRefs.length > 0 ? props.scope : null, refs: secretRefs });
     const catalogByRef = React.useMemo(
       () => new Map(catalog.map((entry) => [entry.ref, entry])),
       [catalog],
@@ -194,7 +204,6 @@ export const DeploymentVariablesPanel = React.memo(
       (ref: string) => catalogByRef.get(ref)?.name ?? null,
       [catalogByRef],
     );
-    const rows = React.useMemo(() => variableRows(editor.rows, providerByKey), [editor.rows, providerByKey]);
     const providerOnly = React.useMemo(() => {
       const authored = new Set(rows.map(row => row.name));
       return providerVariables?.filter(fact => !authored.has(fact.key)) ?? [];
@@ -240,14 +249,10 @@ export const DeploymentVariablesPanel = React.memo(
     const rebindRotated = stale.length > 0 && editable ? useNewSecretRevision : undefined;
     const revisionRefused = props.secretScope?.status === 'actionNeeded'
       && props.secretScope.reason === 'secret_scope_resource_revision_changed';
-    // The open Add form and what was typed in it survive a width change that recomposes the page (PAGE-ACCEPT-176 R8-D3).
-    const draftKey = inlineAddDraftKey(props.scope ?? null, props.environmentId, 'variables');
-    const [adding, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
     const [fact, setFact] = React.useState<DeploymentVariableFactV1>('primaryUrl');
     const [factOpen, setFactOpen] = React.useState(false);
     const [factDomainId, setFactDomainId] = React.useState<string | null>(null);
     // "Use a saved secret…" (lab d2 `pick`): the shared reference-only picker, then a name for it here.
-    const [picked, setPicked] = React.useState<SecretSource | null>(null);
     const pickSaved = React.useCallback(async () => {
       const lifetime = props.lifetime;
       if (!lifetime) return;

@@ -21,7 +21,7 @@ type CreationStatus = 'idle' | 'creating' | 'waitingApproval' | 'binding';
 /** Mount only in the demanded Variables editor. Saved Secrets own creation;
  * K1's editor owns the local draft, whose parent alone invokes bindings.set. */
 export function useEnvironmentSavedSecretBindings(options: EnvironmentSavedSecretBindingOptions) {
-    const catalog = useSavedSecretCatalog({ scope: options.readOnly ? null : options.scope, includeMaterial: false });
+    const catalog = useSavedSecretCatalog({ scope: options.readOnly ? null : options.scope, demanded: false });
     const scope = React.useMemo(() => ({}), [options.scopeKey, options.scope?.serverId, options.scope?.accountId]);
     const current = React.useRef({ options, catalog, scope });
     current.current = { options, catalog, scope };
