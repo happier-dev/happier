@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
+import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 import { CommunityIndexEngagementV1Schema, isWave2CommunityArtifactKindV1, type CommunityIndexEngagementV1,
     type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -42,6 +43,7 @@ import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts
 import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
+import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
 import { StoreListingByline, StoreListingLikeButton, type StoreListingToggle } from './community/StoreListingByline';
@@ -231,6 +233,9 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
     const engagement = useStoreListingEngagement(reportScope, read.item?.summary);
     // The Like button beside Use carries the public count only when the footer shows it; otherwise the byline does.
     const likeInFooter = Boolean(recipient) && engagement.like !== null;
+    const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
+    const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
+        kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -243,15 +248,16 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 {...(reportTarget ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
                     icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
                         target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />
-            {recipient && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
-            {recipient && item.payload.kind === 'asset' ? <StoreAssetPackInstalled sourceId={item.summary.sourceId}
-                itemId={item.summary.itemId} title={item.summary.title} /> : null}
+            {recipient && !packAdded && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
+            {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
+                {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}
+                    likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
             {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
                     exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}
             <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
         </>,
-        ...(recipient ? { detailFooter: (item: RegistryItemV1) => ({
+        ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => ({
             provenance: <Text variant="meta" style={styles.consequence}>{t(item.payload.kind === 'asset'
                 ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
                     ? 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
@@ -275,10 +281,11 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                                 : null;
                 if (!itemId) return null;
                 adoption.recordStoreUse(reportScope, source);
-                return { itemId, then: 'stay' as const };
+                // An installed pack says Added from its own copy, so Uninstall brings Use back.
+                return payload.kind === 'asset' ? null : { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [engagement, kind, likeInFooter, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [engagement, kind, likeInFooter, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

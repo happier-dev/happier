@@ -195,8 +195,8 @@ function presentInventoryRowInternal(
         case 'asset':
             title = row.title;
             // Where it came from, read from its header so a cold Installed says it before any body loads: a Store
-            // copy's version, or Your library for a pack this Account made. Its item type joins once the body is held.
-            context = [row.pack ? assetPackKindWord(row.pack.itemType) : null,
+            // copy's version, or Your library for a pack this Account made. A header without the item type gains it from the body.
+            context = [row.itemType ? assetPackKindWord(row.itemType) : null,
                 row.madeHere ? t('agentInput.expressions.yourLibrary') : row.publication?.version ?? null]
                 .filter(part => part !== null).join(' · ') || null;
             href = artifactViewRoute(row.packId);

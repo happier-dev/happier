@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { hashRegistryCopyContentV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import { hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -14,6 +14,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 await initializeArtifactInventoryDemandHarness();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { StoreAssetPackInstalled } = await import('./StoreAssetPackInstalled');
+const { useInstalledAssetCopy } = await import('./catalog/storeAssetsInstalled');
 const { createArtifactActionsClient } = await import('@/components/artifacts/artifactActionsClient');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 
@@ -24,6 +25,12 @@ const copyB = '11111111-1111-4111-8111-000000020002';
 const otherPack = '11111111-1111-4111-8111-000000020003';
 const received = '11111111-1111-4111-8111-000000020004';
 const receivedAdmin = '11111111-1111-4111-8111-000000020005';
+
+/** A pack listing's installed line, bound to the installed copy exactly as the listing binds it. */
+function InstalledLine({ itemId, title }: Readonly<{ itemId: string; title: string }>) {
+    const { copy } = useInstalledAssetCopy(makeRegistryPublishedAssetPackIdV1({ sourceId: 'community', itemId }), '3');
+    return copy ? <StoreAssetPackInstalled copy={copy} title={title} /> : null;
+}
 
 async function installedHome(options?: Parameters<typeof createArtifactInventoryDemandHarness>[0]) {
     const fixture = await createArtifactInventoryDemandHarness(options);
@@ -53,8 +60,8 @@ it('says a listing is installed from its header alone, cancels, then uninstalls 
     install(otherPack, 2, 'other-pack');
 
     const screen = await renderScreen(<>
-        <StoreAssetPackInstalled sourceId="community" itemId="agent-reactions" title="Agent reactions" />
-        <StoreAssetPackInstalled sourceId="community" itemId="another-pack" title="Another pack" />
+        <InstalledLine itemId="agent-reactions" title="Agent reactions" />
+        <InstalledLine itemId="another-pack" title="Another pack" />
     </>);
     await vi.waitFor(() => expect(screen.findByTestId('store.asset.uninstall')).not.toBeNull());
     // Only the listing the Account installed says so, and opening it reads no pack's body (they carry its media).
@@ -87,7 +94,7 @@ it('never lets an open prompt pass to another copy, and retries a refused uninst
     // Use in the Store adds a fresh copy each time, so one listing can have two (adoptStoreItem.ts).
     install(copyA, 1, 'agent-reactions');
     install(copyB, 2, 'agent-reactions');
-    const screen = await renderScreen(<StoreAssetPackInstalled sourceId="community" itemId="agent-reactions" title="Agent reactions" />);
+    const screen = await renderScreen(<InstalledLine itemId="agent-reactions" title="Agent reactions" />);
     await vi.waitFor(() => expect(screen.findByTestId('store.asset.uninstall')).not.toBeNull());
 
     // The Home lists newest first, so the prompt opens for copy B; then another surface deletes copy B.
@@ -121,7 +128,7 @@ it('says Installed only for a copy the Account owns, even when shared copies of 
     // Newer, so the Home lists them ahead of the Account's own copy. Admin access can manage a copy but not delete it.
     receive(received, 2, 'agent-reactions', 'view');
     receive(receivedAdmin, 3, 'agent-reactions', 'admin');
-    const screen = await renderScreen(<StoreAssetPackInstalled sourceId="community" itemId="agent-reactions" title="Agent reactions" />);
+    const screen = await renderScreen(<InstalledLine itemId="agent-reactions" title="Agent reactions" />);
     await vi.waitFor(() => expect(screen.findByTestId('store.asset.uninstall')).not.toBeNull());
 
     await screen.pressByTestIdAsync('store.asset.uninstall');

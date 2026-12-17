@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DiscussionDocEditProposalContentV1Schema, DiscussionMessageContentV1Schema, DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import { makeRegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
 import {
@@ -92,6 +93,17 @@ describe('readDiscussionMessagePreview', () => {
         } });
         const title = t('artifacts.browser.proposal.title');
         expect(readDiscussionMessagePreview(content)).toBe(reason.trim() ? `${title} · ${reason}` : title);
+    });
+
+    it('names a posted sticker by its kind, and keeps a custom emoji inside text as its typed label', () => {
+        const locator = { packId: 'community/crew', assetId: 'ship', version: '1', label: 'Ship it' };
+        expect(readDiscussionMessagePreview(DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'expression', attachment: {
+            v: 1, instanceId: 'ship', attachment: { pluginId: 'happier.core', localId: 'expression' }, key: 'ship',
+            value: { kind: 'pack_asset', ...locator }, presentation: { label: 'Ship it', typeLabel: 'Sticker' },
+        } }] }))).toBe(`${t('agentInput.expressions.typeSticker')} · Ship it`);
+        expect(readDiscussionMessagePreview(DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+            { t: 'text', text: 'Ready ' }, { t: 'reference', reference: makeRegistryAssetMessageReferenceV1(locator) },
+        ] }))).toBe('Ready :Ship it:');
     });
 
     it('preserves ordinary text and resolved mentions, and keeps unavailable content explicit', () => {

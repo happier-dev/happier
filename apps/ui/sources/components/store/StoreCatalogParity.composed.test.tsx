@@ -4,7 +4,7 @@ import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/test
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
@@ -1287,6 +1287,94 @@ it.each(['page', 'pane'] as const)('keeps the unreadable listed Agent and its re
     await waitForHomeGovernance(() => expect(screen.findByTestId('agents.add.detail.header')).toBeTruthy());
     expect(screen.findAllByType(RegistrySourcesUnavailable)).toHaveLength(0);
     expect(screen.findByTestId('store.listing.removed')).toBeFalsy();
+});
+
+it('says Added for the held version on its listing, Store row and posted sticker', async () => {
+    const { answer, serve, sourceId, fixture } = await setup('asset-added', 'asset');
+    const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { hashRegistryCopyContentV1, projectRegistryAssetPackListingV1 } = await import('@happier-dev/protocol/registries');
+    const payload = (version: string) => ({ kind: 'asset' as const, itemType: 'sticker' as const, version,
+        items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png' as const,
+            contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] });
+    const held = payload('2');
+    const id = '11111111-1111-4111-8111-000000020006';
+    const title = 'Crew faces';
+    const source = { sourceId, itemId: 'crew', version: held.version };
+    fixture.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title, isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', ownerAccountId: 'alice',
+        rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title, assetPackMetadata: projectRegistryAssetPackListingV1(held),
+            storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(held) } } },
+        body: JSON.stringify(held),
+    }, 'alice'));
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    try {
+        // This fixture has a signed Home but no connected Sync. Publish the exact copy after its real HTTP read.
+        const copy = await account.fetchArtifact(id);
+        if (!copy) throw new Error('Expected the held Store asset copy from its Home');
+        const before = storage.getState();
+        before.applyArtifacts([copy], before.artifacts, [ASSET_PACK_ARTIFACT_KIND_V1]);
+    } finally { account.dispose(); }
+    serve(async path => path === '/v1/community-index/listings/crew/engagement'
+        ? Response.json({ liked: false, following: false }) : null);
+    for (const version of ['2', '3']) {
+        const pack = payload(version);
+        answer(`/v1/community-index/listings/crew/versions/${version}`, { body: { fetchedAt: 1,
+            summary: { sourceId, kind: 'asset', itemId: 'crew', title, version, assetPackMetadata: projectRegistryAssetPackListingV1(pack) },
+            payload: pack } });
+    }
+    const { View } = await import('react-native');
+    const { t: copy } = await import('@/text');
+    const { StoreDirectory } = await import('./discover/StoreDirectorySection');
+    const { PackListingCallout } = await import('@/components/expressions/PackListingCallout');
+    const { buildPluginsHomeRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { promptRegistriesRouterPushSpy } = await import('@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers');
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'crew', version: '2' } as const;
+    const row = (version?: string) => {
+        const key = `crew-${version ?? 'unversioned'}`;
+        return { id: key, key, sourceId, kind: 'asset' as const, title: 'Crew faces', description: null,
+            reference: { type: 'registryItem' as const, kind: 'asset' as const, sourceId, itemId: 'crew',
+                ...(version ? { version } : {}) } };
+    };
+    const sections = [{ key: 'packs', title: 'Packs', items: [row('2'), row('3'), row()] }];
+    const ignore = () => {};
+    const onClose = vi.fn();
+    function PostedSticker() {
+        const anchor = React.useRef<React.ElementRef<typeof View>>(null);
+        return <View ref={anchor}><PackListingCallout testID="sticker:pack" listing={reference} anchorRef={anchor} onClose={onClose} /></View>;
+    }
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<>
+            <StoreListingBody reference={reference} presentation="pane" onClose={ignore} />
+            <StoreDirectory testID="packs" accessibilityLabel="Packs" sections={sections} showKind={false} onOpen={ignore} onAdd={ignore} />
+            <PostedSticker />
+        </>);
+        const added = (version: string) => screen.findAllByTestId(`packs.crew-${version}.add.added`).length > 0;
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.installed')).not.toBeNull());
+        expect([added('2'), added('3'), added('unversioned')]).toEqual([true, false, false]);
+        // Use and its sentence are gone; Like keeps its place and Uninstall is the one way on.
+        expect(screen.findByTestId('store.asset:primary')).toBeNull();
+        expect(screen.findByTestId('store.asset.uninstall')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(copy('capabilities.store.community.listing.useAddsPack'));
+        expect(screen.getTextContent()).toContain(`${copy('capabilities.store.added')} · 2`);
+        expect(screen.findByTestId('store.listing.like')).not.toBeNull();
+        const newer = await renderScreen(<StoreListingBody reference={{ ...reference, version: '3' }}
+            presentation="pane" onClose={ignore} />);
+        await waitForHomeGovernance(() => expect(newer.findByTestId('store.asset:primary')).not.toBeNull());
+        expect(newer.findByTestId('store.asset:primary')!.props.disabled).not.toBe(true);
+        expect(newer.findByTestId('store.asset.installed')).not.toBeNull();
+        expect(newer.getTextContent()).toContain(`${copy('capabilities.store.added')} · 2`);
+        expect(screen.findByTestId('sticker:pack:get')).toBeNull();
+        expect(screen.findByTestId('sticker:pack:detail')!.props.children)
+            .toBe(`${copy('agentInput.expressions.packSticker')} · ${copy('capabilities.store.added')}`);
+        await screen.pressByTestIdAsync('sticker:pack:manage');
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(promptRegistriesRouterPushSpy).toHaveBeenLastCalledWith(buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' }));
+
+    } finally { restorePopover(); }
 });
 
 it('names a posted sticker’s pack from its exact listing, never the sticker, and Get pack opens that listing', async () => {

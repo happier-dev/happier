@@ -50,6 +50,7 @@ export type InstalledAssetRow = Readonly<{
     artifact: DecryptedArtifact;
     pack: RegistryAssetPackPayloadV1 | null;
     publishedPackId?: string;
+    itemType: RegistryAssetPackPayloadV1['itemType'] | null;
     /** Header facts, present on a cold open before any body is read: the Store copy's lineage, or a pack made here. */
     publication: ReturnType<typeof projectInstalledAssetPackHeader>['publication'];
     madeHere: boolean;
@@ -86,6 +87,7 @@ export function projectInstalledAssetRows(
             title: header.title,
             artifact,
             pack: parsed?.pack ?? null,
+            itemType: parsed?.pack.itemType ?? header.itemType,
             ...(parsed?.publishedPackId ? { publishedPackId: parsed.publishedPackId } : {}),
             publication: header.publication,
             madeHere: header.madeHere,
@@ -237,15 +239,36 @@ function useInstalledAssetHeaderRows(enabled: boolean) {
 }
 
 /**
- * The Account's own installed copy of one published pack, read from headers: a Store listing never asks for pack
- * bodies. A copy someone shared with the Account, even with Admin access, stays in its inventory but is not one it
- * installed or can remove: only an Artifact's owner can delete it.
+ * The published packs the Account itself installed, read from headers: a Store listing never asks for pack bodies.
+ * A copy someone shared with the Account, even with Admin access, stays in its inventory but is not one it installed
+ * or can remove: only an Artifact's owner can delete it.
  */
-export function useInstalledAssetCopy(publishedPackId: string | null): InstalledAssetRow | null {
-    const { installed } = useInstalledAssetHeaderRows(publishedPackId !== null);
-    return React.useMemo(() => publishedPackId === null ? null
-        : installed.rows.find(row => row.publication?.packId === publishedPackId
-            && readArtifactAccessCapabilities(row.artifact.access).isOwner) ?? null, [installed.rows, publishedPackId]);
+export function useInstalledAssetCopies(presented: boolean): readonly InstalledAssetRow[] {
+    const { installed } = useInstalledAssetHeaderRows(presented);
+    return React.useMemo(() => installed.rows.filter(row => row.publication !== null
+        && readArtifactAccessCapabilities(row.artifact.access).isOwner), [installed.rows]);
+}
+
+type InstalledAssetCopyMatch = Readonly<{ copy: InstalledAssetRow | null; exact: boolean }>;
+
+/** An exact install requires a known version. Keep another held copy for the installed line and sticker callout. */
+export function matchInstalledAssetCopy(
+    copies: readonly InstalledAssetRow[],
+    publishedPackId: string | null,
+    version?: string,
+): InstalledAssetCopyMatch {
+    let copy: InstalledAssetRow | null = null;
+    for (const row of copies) {
+        if (row.publication?.packId !== publishedPackId) continue;
+        if (version !== undefined && row.publication.version === version) return { copy: row, exact: true };
+        copy ??= row;
+    }
+    return { copy, exact: false };
+}
+
+export function useInstalledAssetCopy(publishedPackId: string | null, version?: string): InstalledAssetCopyMatch {
+    const copies = useInstalledAssetCopies(publishedPackId !== null);
+    return React.useMemo(() => matchInstalledAssetCopy(copies, publishedPackId, version), [copies, publishedPackId, version]);
 }
 
 /**

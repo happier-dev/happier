@@ -4,6 +4,7 @@ import {
   type PackAssetExpressionRefV1,
 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import {
+  RegistryAssetPackListingV1Schema,
   RegistryAssetPackPayloadV1Schema,
   RegistryCopyLineageV1Schema,
   makeRegistryPublishedAssetPackIdV1,
@@ -46,9 +47,11 @@ export function projectInstalledAssetPackHeader(artifact: Omit<InstalledAssetPac
     typeof storeCopy === 'object' && storeCopy !== null && 'lineage' in storeCopy ? storeCopy.lineage : undefined,
   );
   const publishedPackId = lineage.success ? makeRegistryPublishedAssetPackIdV1(lineage.data.source) : null;
+  const listing = RegistryAssetPackListingV1Schema.safeParse(artifact.rawHeader?.assetPackMetadata);
   return {
     packId: artifact.id,
     title: installedAssetPackTitle(artifact),
+    itemType: listing.success ? listing.data.itemType : null,
     publication: publishedPackId && lineage.success ? { packId: publishedPackId, version: lineage.data.source.version } : null,
     // A pack the Account made itself (Design's Save as pack) carries no Store copy header; a shared one is not ours.
     madeHere: storeCopy === undefined && readArtifactAccessCapabilities(artifact.access).isOwner,

@@ -14,7 +14,7 @@ import { storeKindWord } from '../catalog/storeKindCopy';
 import { directoryKeyOf } from '../StoreKindPage';
 import { useStoreListingSelection } from '../StoreListing';
 import { StoreItemMark, storeMarkFactsOfReference } from '../catalog/StoreItemMark';
-import { useMcpAdded, useSkillAdded, useAgentAdded, useProviderAdded } from '../catalog/storeAdded';
+import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useProviderAdded } from '../catalog/storeAdded';
 import type { StoreDiscoverItem, StoreDiscoverKind } from './storeDiscoverModel';
 
 /** The catalog row's mark box draws a bare logo at this size inside it (S10 catalogRow; the kind pages' size). */
@@ -49,7 +49,7 @@ const groupOfRow = (row: Row) => row.group;
 
 /**
  * The directory's rows. A row keeps its identity until its own item, group or added state changes, so an Added
- * inventory arriving (mcp, skill, agent, provider each load on their own) re-renders only the rows it changed.
+ * inventory arriving (mcp, skill, agent, asset pack, provider each load on their own) re-renders only the rows it changed.
  */
 export function useDirectoryRows(
     sections: readonly StoreDirectorySectionInput[],
@@ -88,6 +88,7 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
         reference.type === 'registryItem' && reference.kind === 'skill' ? [reference] : [])), [sections]);
     const skillAdded = useSkillAdded(presented, skillReferences);
     const agentAdded = useAgentAdded(presented && sections.some(section => section.items.some(item => item.reference.type === 'registryItem' && item.kind === 'agent')));
+    const assetAdded = useAssetPackAdded(presented && held('asset'));
     const providerAdded = useProviderAdded(presented && held('provider'));
     const isAdded = React.useCallback((item: StoreDiscoverItem) => {
         const ref = item.reference;
@@ -98,9 +99,10 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
             case 'mcpServer': return mcpAdded(summary);
             case 'skill': return skillAdded(summary);
             case 'agent': return agentAdded(summary);
+            case 'asset': return assetAdded(summary);
             default: return false;
         }
-    }, [mcpAdded, skillAdded, agentAdded, providerAdded]);
+    }, [mcpAdded, skillAdded, agentAdded, assetAdded, providerAdded]);
     const rows = useDirectoryRows(sections, isAdded);
     const titled = sections.some(section => section.title !== null);
     // The page rebuilds its section inputs (and their callbacks) on every render: what the Collection reads is retained.

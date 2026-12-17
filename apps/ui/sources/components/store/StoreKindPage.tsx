@@ -37,7 +37,7 @@ import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark'
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { registrySourceFailureLine, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
-import { useMcpAdded, useSkillAdded, useAgentAdded, useProviderAdded } from './catalog/storeAdded';
+import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useProviderAdded } from './catalog/storeAdded';
 import { useStoreOpenReference, useOpenStoreCategory } from './catalog/useStoreOpenReference';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { hydrateStoreRegistryIdentity, StoreRegistryIdentityProvider } from './catalog/StoreRegistryIdentity';
@@ -232,12 +232,15 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
           showEmptyState={readWebStoreExtensionId(state.query) === null} />}</>);
     case 'designTemplate':
     case 'designSystem':
-    case 'workflow':
-    case 'asset': {
-      const list = { designTemplate, designSystem, workflow, asset }[props.kind];
+    case 'workflow': {
+      const list = { designTemplate, designSystem, workflow }[props.kind];
       if (list) return frame(<RegistryDirectory kind={props.kind} list={list} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     }
+    case 'asset':
+      if (asset) return frame(<AssetPackDirectory list={asset} catalog={state.catalog} query={state.query}
+        presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      break;
     case 'starter':
       if (starter) return frame(<RegistryDirectory kind="starter" addLabel={t('capabilities.store.startProject')} list={starter} catalog={state.catalog}
         query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
@@ -963,6 +966,11 @@ function useSourceSectionPreview<List extends Readonly<{ pages: readonly Readonl
 function McpDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
   const isAdded = useMcpAdded(props.presented);
   return <RegistryDirectory kind="mcpServer" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
+}
+
+function AssetPackDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
+  const isAdded = useAssetPackAdded(props.presented);
+  return <RegistryDirectory kind="asset" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
 }
 
 function SkillDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {

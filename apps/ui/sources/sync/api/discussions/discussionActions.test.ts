@@ -38,6 +38,7 @@ import { prepareAttachmentPayloads } from '@/sync/domains/attachments/prepareAtt
 import { buildDiscussionContent } from '@/components/discussions/discussionComposerDocument';
 import { makeRegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { readDiscussionMessagePreview } from '@/components/discussions/discussionTimelineProjection';
+import { t } from '@/text';
 
 // Browser HTTP is this suite's platform boundary; native URI custody has its own real-sink tests.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -250,7 +251,8 @@ describe('Discussion key-opening demand', () => {
         const { DiscussionReadResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
         const opened = DiscussionReadResultV1Schema.parse(await guest({ actionId: 'discussion.read', input: { discussionId: row.id }, context }));
         expect(opened.messages[0]?.content).toEqual(sticker);
-        expect(readDiscussionMessagePreview(opened.messages[0]?.content ?? null)).toBe(':wave:');
+        expect(readDiscussionMessagePreview(opened.messages[0]?.content ?? null)).toBe(format === 'inline'
+            ? ':wave:' : `${t('agentInput.expressions.typeSticker')} · wave`);
 
         const network = await installSessionOpsNetworkBoundary();
         try {

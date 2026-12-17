@@ -2,6 +2,7 @@ import * as React from 'react';
 import { registrySkillReferenceKeyV1, type RegistrySkillReferenceV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
@@ -10,6 +11,8 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useAcpCatalogData } from '@/sync/store/useAcpCatalog';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+
+import { matchInstalledAssetCopy, useInstalledAssetCopies } from './storeAssetsInstalled';
 
 const EMPTY_SERVERS = Object.freeze([]);
 const EMPTY_DEFINITIONS = Object.freeze([]);
@@ -57,6 +60,13 @@ export function useAgentAdded(presented: boolean): (item: RegistryCatalogItemSum
         return indexed;
     }, [definitions]);
     return React.useCallback(item => keys.size > 0 && keys.has(registryItemKey(item.sourceId, item.itemId)), [keys]);
+}
+
+/** A listed pack is Added when the Account installed that version; an older copy keeps the listing's own action. */
+export function useAssetPackAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
+    const copies = useInstalledAssetCopies(presented);
+    return React.useCallback(item => copies.length > 0
+        && matchInstalledAssetCopy(copies, makeRegistryPublishedAssetPackIdV1(item), item.version).exact, [copies]);
 }
 
 export function useProviderAdded(presented: boolean): (contributionKey: string) => boolean {

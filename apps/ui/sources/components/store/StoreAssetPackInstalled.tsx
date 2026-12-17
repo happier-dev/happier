@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -10,24 +10,30 @@ import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 
-import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
+import type { InstalledAssetRow } from './catalog/storeAssetsInstalled';
 
 const noop = () => {};
 
 /**
- * A pack listing the Account already installed says so (Installed · its version) and offers a quiet Uninstall that
- * asks once, inline (Plan E). Uninstalling deletes the Account's installed copy through the Artifact operations owner;
+ * A pack listing the Account already installed says Added and its version, and offers a quiet Uninstall that asks
+ * once, inline (Plan E). Uninstalling deletes the Account's installed copy through the Artifact operations owner;
  * messages keep their exact published references, so they keep showing the stickers.
  */
-export function StoreAssetPackInstalled(props: Readonly<{ sourceId: string; itemId: string; title: string }>) {
-    const copy = useInstalledAssetCopy(makeRegistryPublishedAssetPackIdV1(props));
-    if (!copy?.publication) return null;
+export function StoreAssetPackInstalled(props: Readonly<{
+    /** The installed copy (`useInstalledAssetCopy`). */
+    copy: InstalledAssetRow;
+    title: string;
+    /** What stood beside Use and still applies once it is gone (Like). */
+    accessory?: React.ReactNode;
+}>) {
+    const { artifact, publication } = props.copy;
+    if (!publication) return null;
     // Keyed by the copy: an open prompt belongs to the Artifact it would delete and closes when that copy changes.
-    return <InstalledPackLine key={copy.artifact.id} artifact={copy.artifact} version={copy.publication.version}
-        title={props.title} />;
+    return <InstalledPackLine key={artifact.id} artifact={artifact} version={publication.version}
+        title={props.title} accessory={props.accessory} />;
 }
 
-function InstalledPackLine(props: Readonly<{ artifact: DecryptedArtifact; version: string; title: string }>) {
+function InstalledPackLine(props: Readonly<{ artifact: DecryptedArtifact; version: string; title: string; accessory?: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const operations = useArtifactOperations(props.artifact, noop);
     const [confirming, setConfirming] = React.useState(false);
@@ -40,9 +46,10 @@ function InstalledPackLine(props: Readonly<{ artifact: DecryptedArtifact; versio
             <View style={styles.line}>
                 <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                 <Text variant="meta" style={styles.installed}>
-                    {t('agentInput.expressions.packInstalled', { version: props.version })}
+                    {`${t('capabilities.store.added')} · ${props.version}`}
                 </Text>
                 <View style={styles.spacer} />
+                {props.accessory}
                 {confirming || !operations.canManage ? null : (
                     <RoundButton testID="store.asset.uninstall" size="small" display="quietDestructive"
                         title={t('agentInput.expressions.uninstallPack')} onPress={() => setConfirming(true)} />
@@ -51,7 +58,7 @@ function InstalledPackLine(props: Readonly<{ artifact: DecryptedArtifact; versio
             {confirming ? (
                 <View testID="store.asset.uninstall.confirm" style={styles.confirm} accessibilityLiveRegion="polite">
                     <View style={styles.confirmText}>
-                        <Text variant="label">{t('agentInput.expressions.uninstallPackTitle', { name: props.title })}</Text>
+                        <Text variant="label" style={styles.title}>{t('agentInput.expressions.uninstallPackTitle', { name: props.title })}</Text>
                         <Text variant="meta" style={styles.installed}>{t('agentInput.expressions.uninstallPackReason')}</Text>
                     </View>
                     <View style={styles.confirmActions}>
@@ -76,9 +83,14 @@ const styles = StyleSheet.create(theme => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
+        // Uninstall leaves the line while it asks; the line keeps its height.
+        minHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx,
     },
     installed: {
         color: theme.colors.text.secondary,
+    },
+    title: {
+        color: theme.colors.text.primary,
     },
     spacer: {
         flex: 1,

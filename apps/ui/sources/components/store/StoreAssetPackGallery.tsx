@@ -49,7 +49,8 @@ export function StorePackPicture({ asset, size, accessibilityLabel, testID }: Re
 const styles = StyleSheet.create(theme => ({
     gallery: { gap: theme.space.s16, padding: theme.space.s16, borderRadius: theme.borderRadius.lg,
         backgroundColor: theme.colors.surface.inset },
-    grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
-    item: { width: 96, alignItems: 'center', gap: theme.space.s6 },
+    grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s12, rowGap: theme.space.s16 },
+    // Three across on a phone, down to a 360 px screen; as many as fit on a page.
+    item: { width: '30%', maxWidth: 96, alignItems: 'center', gap: theme.space.s6 },
     label: { alignSelf: 'stretch', textAlign: 'center', color: theme.colors.text.secondary },
 }));

@@ -232,9 +232,9 @@ it('says where an installed pack came from: a Store copy shows its version, a pa
   const present = (artifacts: readonly object[]) => projectInstalledAssetRows(artifacts as never, scope)
     .map(row => presentInventoryRow(row, { scope, machine: null, projectKey: null }).facts.context);
 
-  // A cold Installed holds headers only: where each pack came from is already known.
+  // A cold Installed holds headers only: a Store copy already says what it is and its version.
   expect(present([{ ...store, body: undefined }, { ...madeHere, body: undefined }]))
-    .toEqual(['3', t('agentInput.expressions.yourLibrary')]);
+    .toEqual([`${t('agentInput.expressions.packSticker')} · 3`, t('agentInput.expressions.yourLibrary')]);
   // Once the bodies are held (a reopen), the item type joins.
   expect(present([store, madeHere])).toEqual([
     `${t('agentInput.expressions.packSticker')} · 3`,

@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { buildPluginsHomeRoute, buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import type { PublicPackListing } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
+import { useInstalledAssetCopy } from '@/components/store/catalog/storeAssetsInstalled';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
@@ -19,8 +21,8 @@ const CALLOUT_MAX_WIDTH_PX = 320;
 const PORTAL_OPTIONS = { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true } as const;
 
 /**
- * A posted sticker from a public pack names its pack and offers Get pack (Plan E): pressing the sticker opens this,
- * never the Store directly. The pack's title is the Store listing's own read, made only while the callout is open.
+ * A posted sticker from a public pack names its pack and offers Get pack, or says Added and offers Manage in Store
+ * once the Account installed it (Plan E): pressing the sticker opens this, never the Store directly. The pack's title is the Store listing's own read, made only while the callout is open.
  */
 export function PackListingCallout(props: Readonly<{
     testID: string;
@@ -33,12 +35,19 @@ export function PackListingCallout(props: Readonly<{
     const { listing, onClose } = props;
     const read = useRegistryItem({ kind: 'asset', sourceId: listing.sourceId, itemId: listing.itemId,
         ...(listing.version ? { version: listing.version } : {}) });
-    const title = read.item?.summary.title ?? null;
-    const kind = read.item?.payload.kind === 'asset' ? assetPackKindWord(read.item.payload.itemType) : null;
+    const { copy } = useInstalledAssetCopy(makeRegistryPublishedAssetPackIdV1(listing), listing.version);
+    const title = read.item?.summary.title ?? copy?.title ?? null;
+    const itemType = read.item?.payload.kind === 'asset' ? read.item.payload.itemType : copy?.itemType;
+    const detail = [itemType ? assetPackKindWord(itemType) : null, copy ? t('capabilities.store.added') : null]
+        .filter(part => part !== null).join(' · ');
     const getPack = React.useCallback(() => {
         onClose();
         router.push(buildStoreListingRoute(listing) as Href);
     }, [listing, onClose, router]);
+    const managePacks = React.useCallback(() => {
+        onClose();
+        router.push(buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' }) as Href);
+    }, [onClose, router]);
     return (
         <Popover open anchorRef={props.anchorRef as React.RefObject<View>} placement="bottom"
             gap={theme.space.s4} onRequestClose={onClose} portal={PORTAL_OPTIONS}>
@@ -46,13 +55,15 @@ export function PackListingCallout(props: Readonly<{
                 <FloatingOverlay surfaceChrome="theme" scrollEnabled={false}>
                     <View testID={props.testID} style={styles.body}>
                         <View style={styles.text}>
-                            {title ? <Text testID={`${props.testID}:title`} variant="label" numberOfLines={2}>{title}</Text>
+                            {title ? <Text testID={`${props.testID}:title`} variant="label" style={styles.title} numberOfLines={2}>{title}</Text>
                                 // An unreadable listing still offers Get pack; its page says why it cannot open.
                                 : read.error ? null : <Text variant="meta" style={styles.meta}>{t('common.loading')}</Text>}
-                            {title && kind ? <Text variant="meta" style={styles.meta}>{kind}</Text> : null}
+                            {title && detail ? <Text testID={`${props.testID}:detail`} variant="meta" style={styles.meta}>{detail}</Text> : null}
                         </View>
-                        <RoundButton testID={`${props.testID}:get`} size="small" title={t('agentInput.expressions.getPack')}
-                            onPress={getPack} />
+                        {copy ? <RoundButton testID={`${props.testID}:manage`} size="small" display="secondary"
+                            title={t('agentInput.expressions.manageInStore')} onPress={managePacks} />
+                            : <RoundButton testID={`${props.testID}:get`} size="small" title={t('agentInput.expressions.getPack')}
+                                onPress={getPack} />}
                     </View>
                 </FloatingOverlay>
             )}
@@ -69,9 +80,13 @@ const styles = StyleSheet.create(theme => ({
         maxWidth: CALLOUT_MAX_WIDTH_PX,
     },
     text: {
+        flexGrow: 1,
         flexShrink: 1,
         minWidth: 0,
         gap: theme.space.s2,
+    },
+    title: {
+        color: theme.colors.text.primary,
     },
     meta: {
         color: theme.colors.text.secondary,

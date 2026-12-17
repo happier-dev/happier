@@ -4,7 +4,7 @@ import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/act
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1,
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, projectRegistryAssetPackListingV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { materializeWorkBoardArtifactV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -125,6 +125,8 @@ export async function adoptStoreAssetPack(
   return await createAdoptedArtifact(recipient, randomUUID(), {
     kind: ASSET_PACK_ARTIFACT_KIND_V1,
     title: item.summary.title,
+    // What the pack holds, so an Installed row names its kind before the body (the media) is read.
+    assetPackMetadata: projectRegistryAssetPackListingV1(pack),
     storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(pack) } },
   }, JSON.stringify(pack));
 }

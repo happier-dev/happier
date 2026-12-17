@@ -55,7 +55,7 @@ import {
   type DirectoryList,
   type DirectoryRow,
 } from './StoreKindPage';
-import { useMcpAdded, useSkillAdded, useAgentAdded } from './catalog/storeAdded';
+import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded } from './catalog/storeAdded';
 import { StoreDirectory, type StoreSearchState } from './StoreSearch';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { StoreListingPaneHost, useOpenStoreListing } from './StoreListing';
@@ -230,6 +230,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const mcpAdded = useMcpAdded(props.presented && mcpItems.length > 0);
   const skillAdded = useSkillAdded(props.presented, skillItems);
   const agentAdded = useAgentAdded(props.presented && registryAgents.length > 0);
+  const assetAdded = useAssetPackAdded(props.presented && assetItems.length > 0);
   const mcp = useRegistryRows(
     { items: mcpItems, curation: NO_CURATION },
     openRegistry,
@@ -249,7 +250,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const designTemplates = useRegistryRows({ items: designTemplateItems, curation: NO_CURATION }, openRegistry, sourceTitle);
   const designSystems = useRegistryRows({ items: designSystemItems, curation: NO_CURATION }, openRegistry, sourceTitle);
   const workflows = useRegistryRows({ items: workflowItems, curation: NO_CURATION }, openRegistry, sourceTitle);
-  const assets = useRegistryRows({ items: assetItems, curation: NO_CURATION }, openRegistry, sourceTitle);
+  const assets = useRegistryRows({ items: assetItems, curation: NO_CURATION }, openRegistry, sourceTitle, assetAdded);
   const starterRows = useRegistryRows({ items: starterItems, curation: NO_CURATION, sources }, openRegistry, sourceTitle, undefined, addRegistry);
   // A starter's + starts a project from it, as on its kind page.
   const starter = React.useMemo(() => starterRows.rows.map((row): DirectoryRow => ({ ...row, addLabel: t('capabilities.store.startProject') })), [starterRows.rows]);

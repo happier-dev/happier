@@ -215,8 +215,7 @@ const styles = StyleSheet.create((theme) => ({
     selectAffordance: { alignSelf: 'center' },
     // The phone ⋯ closes the speaker line, on its baseline row, without widening it.
     attributionMenu: { marginLeft: 'auto', marginVertical: -6 },
-    continuationMenu: { position: 'absolute', top: -4, right: 0 },
-    continuationMenuIdle: { opacity: 0 },
+    continuationMenu: { position: 'absolute', top: -4, right: 0, opacity: 0 },
     rowActions: { flexDirection: 'row', alignItems: 'center' },
     savedDecision: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
     stateLine: { width: '100%', alignSelf: 'center', paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
@@ -2108,8 +2107,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 </View>}
         </RowActionRevealSlot> : null}
     >
-            {phoneActions && !props.startsGroup ? <View pointerEvents={menuOpen ? 'auto' : 'none'}
-                style={[styles.continuationMenu, menuOpen ? null : styles.continuationMenuIdle]}>{messageMenu}</View> : null}
+            {/* A continuation has no speaker line to end, so its ⋯ is never drawn over the text: a long press opens the
+                menu and this only places it. */}
+            {phoneActions && !props.startsGroup ? <View pointerEvents="none" style={styles.continuationMenu}>{messageMenu}</View> : null}
             {/* Passed, failed or stopped with nothing kept: one quiet line under the speaker's byline (lab T2-A),
                 nothing anyone has to read past. A stopped reply that kept a partial answer reads as the answer it is. */}
             {notice ? <View style={styles.outcomeLine} testID={`session-discussion-outcome-${notice}-${message.id}`}>
