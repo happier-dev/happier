@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
+import { logger } from '@/ui/logger';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -10,7 +12,10 @@ import { prepareRunnerDaemonPluginServices, readRunnerDaemonMemberTranscriptFile
 import { createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { createRunnerDaemonPluginServicesHost } from './runnerDaemonPluginServicesHost';
 
-it('reads a Run journal index through the captured member channel and retires it with the invocation', async () => {
+it.each([
+  { name: 'reads a Run journal index through the captured member channel and retires it with the invocation', lateOpen: false },
+  { name: 'reports failed journal cleanup while preserving the disposed invocation refusal', lateOpen: true },
+])('$name', async ({ lateOpen }) => {
   await withTempDir('run-member-journal-', async directory => {
     const home = join(directory, 'requester');
     const nativeHome = join(home, 'run', 'native-home');
@@ -19,6 +24,8 @@ it('reads a Run journal index through the captured member channel and retires it
     await writeFile(path, '{"session_id":"native-run","path":"journal.jsonl"}\n');
     const services = createUnavailablePluginServices();
     let closed = 0;
+    const opening = createDeferred();
+    const completeOpen = createDeferred();
     const host = createRunnerDaemonPluginServicesHost({ createInvocation: async () => ({
       services, resourceDescriptors: {},
       subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
@@ -33,7 +40,14 @@ it('reads a Run journal index through the captured member channel and retires it
         expect(configuration.accessPolicy).toEqual({ kind: 'restrictedRoots', roots: [nativeHome] });
         expect(target.home).toBe(nativeHome);
         const effect = createMemberTranscriptFilesystemEffect(target, signal);
-        return { request: effect.execute, async dispose() { closed++; } };
+        if (lateOpen) {
+          opening.resolve();
+          await completeOpen.promise;
+        }
+        return { request: effect.execute, async dispose() {
+          closed++;
+          if (lateOpen) throw new Error('member channel cleanup failed');
+        } };
       } }),
       dispose() {},
     }) });
@@ -52,6 +66,25 @@ it('reads a Run journal index through the captured member channel and retires it
       const runnerServices = await prepareRunnerDaemonPluginServices({ invocationId: 'run', local: services, signal: controller.signal,
         dispatch: async operation => await dispatch(operation) });
       expect(await dispatch({ kind: 'host_member_transcript.describe_v1' })).toEqual({ home, nativeHome });
+      if (lateOpen) {
+        const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+        try {
+          const openRequestId = `journal-${requestId + 1}`;
+          const pending = dispatch({ kind: 'host_member_transcript.open_v1', path }).catch(error => error);
+          await opening.promise;
+          await dispatch({ kind: 'plugin_services.close_v1' });
+          completeOpen.resolve();
+          expect(await pending).toMatchObject({ code: 'plugin_services_invocation_unavailable' });
+          expect(closed).toBe(1);
+          expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            code: 'requester_material_cleanup_failed', requestId: openRequestId,
+          }));
+        } finally {
+          completeOpen.resolve();
+          warning.mockRestore();
+        }
+        return;
+      }
       const opened = await dispatch({ kind: 'host_member_transcript.open_v1', path }) as { channelId: string };
       await dispatch({ kind: 'host_member_transcript.request_v1', channelId: opened.channelId,
         request: encodeRunnerDaemonPluginServiceWireValueV1({ kind: 'transcript.baseline' }) });

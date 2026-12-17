@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from '../connectedServices/purposeBindings/bindingDiagnostics';
 import { readAccountConnectionProviderBrokerFailureDiagnostic } from '@/providers/broker/accountConnectionClient';
 import { logger } from '@/ui/logger';
+import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
@@ -1326,7 +1327,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     accessPolicy: { kind: 'restrictedRoots', roots: [member.nativeHome] },
                     memberTranscript: { home: member.nativeHome, path: operation.path } }, invocation.controller.signal);
                 if (invocation.disposed) {
-                    await channel.dispose();
+                    await closeFilesystemEffectAfterResult(() => channel.dispose(), operation.requestId);
                     return fail('plugin_services_invocation_unavailable', 'Runner PluginServices invocation is unavailable');
                 }
                 const channelId = randomUUID();
