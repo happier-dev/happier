@@ -818,6 +818,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"providers.models.experimental.confirm","path":["providers","models","experimental","confirm"],"visibility":"canonical","pattern":["providers","models","experimental","confirm"]},
   {"actionId":"providers.models.load","path":["providers","models","load"],"visibility":"canonical","pattern":["providers","models","load"]},
   {"actionId":"providers.models.cancel_load","path":["providers","models","cancel_load"],"visibility":"canonical","pattern":["providers","models","cancel_load"]},
+  {"actionId":"providers.models.unload","path":["providers","models","unload"],"visibility":"canonical","pattern":["providers","models","unload"]},
   {"actionId":"providers.probe","path":["providers","probe"],"visibility":"canonical","pattern":["providers","probe"]},
   {"actionId":"providers.usage.refresh","path":["providers","usage","refresh"],"visibility":"canonical","pattern":["providers","usage","refresh"]},
   {"actionId":"providers.binding.status","path":["providers","binding","status"],"visibility":"canonical","pattern":["providers","binding","status"]},

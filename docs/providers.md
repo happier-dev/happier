@@ -894,6 +894,8 @@ window when reported. Each Agent determines which effort values its transport ca
 apply. [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list) ·
 [Custom instance identifiers](https://lmstudio.ai/docs/cli/local-models/load)
 
+The Machine-scoped `providers.models.unload` Action admits an exact instance ID. It uses the existing local-model management grant and transport, sends `instance_id` to the LM Studio contribution’s unload endpoint, and refreshes the catalog after an acknowledgement names that instance. A catalog-refresh error accompanies the acknowledged unload. [LM Studio unload](https://lmstudio.ai/docs/developer/rest/unload)
+
 Ollama Cloud is a separate connection in the Ollama plugin. It uses `https://ollama.com/api/tags` for hosted model identifiers and the connection's saved API key for inference. Its native, OpenAI and Anthropic endpoints constrain credential delivery to `ollama.com`. The vendor serves the catalog publicly, so catalog success does not establish inference access. [Ollama Cloud models](https://docs.ollama.com/cloud/models) · [Ollama API authentication](https://docs.ollama.com/api/authentication)
 
 The CLI mirrors the same ownership:

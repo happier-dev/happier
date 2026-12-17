@@ -3,7 +3,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderModelLoadRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { DaemonProviderModelLoadRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
-import type { ProviderModelLoadRequest, ProviderModelLoadResult } from './load';
+import type { ProviderModelLoadRequest, ProviderModelLoadResult, ProviderModelUnloadRequest } from './load';
 
 export const ProviderModelLoadRpcRequestSchema: typeof DaemonProviderModelLoadRequestV1Schema = DaemonProviderModelLoadRequestV1Schema;
 export type ProviderModelLoadRpcRequest = DaemonProviderModelLoadRequestV1;
@@ -12,6 +12,7 @@ type ProviderModelLoadRpcDependencies = Readonly<{
   machineId: string;
   loadNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
+  unloadNow(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
 }>;
 
 async function executeProviderModelLoad(
@@ -29,6 +30,12 @@ async function executeProviderModelLoad(
       }),
     };
   }
+  if (input.action === 'unload') return dependencies.unloadNow({
+    connectionId: input.connectionId,
+    machineId: input.machineId,
+    instanceId: input.instanceId,
+    ...(context.signal ? { signal: context.signal } : {}),
+  });
   const request = {
     connectionId: input.connectionId,
     machineId: input.machineId,

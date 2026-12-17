@@ -66,6 +66,7 @@ function createMachineServices(): RuntimeProviderOperationsProducer['machineServ
       models: [],
     })),
     loadModel: vi.fn(async () => ({ status: 'loaded' as const, source: 'requested' as const })),
+    unloadModel: vi.fn(async () => ({ status: 'unloaded' as const, instanceId: 'instance-a' })),
     cancelModelLoad: vi.fn(async () => ({
       status: 'cancelled' as const,
       providerMayContinue: true as const,

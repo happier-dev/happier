@@ -8,7 +8,8 @@ describe('provider model-management RPC boundary', () => {
   it('exposes a focused machine-RPC handler with no continuation or extension fields', async () => {
     const loadNow = vi.fn(async () => ({ status: 'loaded' as const, source: 'requested' as const }));
     const cancelNow = vi.fn(async () => ({ status: 'cancelled' as const, providerMayContinue: true as const }));
-    const handler = createProviderModelLoadRpcHandler({ machineId: 'machine-a', loadNow, cancelNow });
+    const unloadNow = vi.fn(async () => ({ status: 'unloaded' as const, instanceId: 'instance-a' }));
+    const handler = createProviderModelLoadRpcHandler({ machineId: 'machine-a', loadNow, cancelNow, unloadNow });
     const request = { action: 'load', connectionId: 'connection-a', machineId: 'machine-a', modelId: 'model-a' };
     await expect(handler(request)).resolves.toEqual({ status: 'loaded', source: 'requested' });
     await expect(handler({ ...request, pendingSessionId: 'session-a' })).rejects.toThrow();
@@ -30,7 +31,8 @@ describe('provider model-management RPC boundary', () => {
   it('accepts only explicit fixed-shape actions and rejects descriptor/body/credential injection', async () => {
     const loadNow = vi.fn(async () => ({ status: 'loaded' as const, source: 'requested' as const }));
     const cancelNow = vi.fn(async () => ({ status: 'cancelled' as const, providerMayContinue: true as const }));
-    const handler = createProviderModelLoadRpcHandler({ machineId: 'machine-a', loadNow, cancelNow });
+    const unloadNow = vi.fn(async () => ({ status: 'unloaded' as const, instanceId: 'instance-a' }));
+    const handler = createProviderModelLoadRpcHandler({ machineId: 'machine-a', loadNow, cancelNow, unloadNow });
     const request = { action: 'load', connectionId: 'connection-a', machineId: 'machine-a', modelId: 'model-a' };
     await expect(handler({ ...request, body: { gpu: 'all' }, credential: 'secret' })).rejects.toThrow();
     await expect(handler({ ...request, action: 'unload' })).rejects.toThrow();

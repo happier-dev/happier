@@ -78,7 +78,7 @@ describe('Provider Settings present-user approval policy', () => {
   it.each(['providers.connections.create_contribution', 'providers.connections.create_custom',
     'providers.connections.enable_detected', 'providers.connections.start_local', 'providers.connections.update',
     'providers.connections.endpoint.set', 'providers.connections.duplicate', 'providers.connections.enabled.set',
-    'providers.connections.secrets.bind', 'providers.models.load', 'providers.models.cancel_load',
+    'providers.connections.secrets.bind', 'providers.models.load', 'providers.models.cancel_load', 'providers.models.unload',
     'providers.probe', 'providers.legacy.prepare', 'providers.connections.delete',
     'providers.models.experimental.confirm', 'connectedServices.configuration.replace',
     'connectedServices.accounts.revoke', 'secrets.delete'] as const)(
@@ -217,6 +217,26 @@ describe('Provider Settings present-user approval policy', () => {
       context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: false });
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
     expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings }).required).toBe(false);
+  }, 60_000);
+
+  it('shows the exact unload target privately and preserves a catalog warning after the effect', async () => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { projectApprovalReviewInput } = await import('./actionApprovalPresentation.js');
+    const { createProviderErrorV1 } = await import('../providers/errors.js');
+    const spec = getActionSpec('providers.models.unload');
+    const target = { action: 'unload', connectionId: 'connection-a', machineId: 'machine-a', instanceId: 'instance-a' };
+    const input = spec.inputSchema.parse(target);
+
+    expect(projectApprovalReviewInput(spec, input)).toEqual(target);
+    expect(spec.projectObservationInput?.(input)).toEqual({
+      action: 'unload', connectionId: 'connection-a', machineId: 'machine-a',
+    });
+
+    const catalogRefreshError = createProviderErrorV1('provider_endpoint_unavailable', {
+      connectionId: 'connection-a', machineId: 'machine-a',
+    });
+    const output = spec.outputSchema.parse({ status: 'unloaded', instanceId: 'instance-a', catalogRefreshError });
+    expect(spec.projectObservationOutput?.(output)).toEqual({ status: 'unloaded', catalogRefreshError });
   }, 60_000);
 
   it('retains declared local confirmation for irreversible and explicit Provider operations', async () => {

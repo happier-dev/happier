@@ -548,6 +548,8 @@ export type ProviderCatalogParsedModel = ProviderCatalogProbeModelV1;
 export type ProviderCatalogParsedModelLoadState = Readonly<{
     modelId: string;
     loadState: ProviderModelLoadStateV1;
+    /** The vendor reported this exact ID as a loaded instance. */
+    loadedInstance?: true;
 }>;
 
 export type ProviderCatalogParseResult = Readonly<{

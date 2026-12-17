@@ -1520,7 +1520,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           dnsEvidenceByConnectionId: new Map([[identity.connectionId, context.value.dnsEvidenceByEndpointUrl]]),
         });
         if (!resolved.ok) return { status: 'error', error: resolved.error };
-        return await runResolvedCatalogProbe({ ...resolved.value.request, operationScope: {
+        const result = await runResolvedCatalogProbe({ ...resolved.value.request, operationScope: {
           ...scope,
           registry: resolved.value.registry,
           resolveSavedSecretMaterializer: resolved.value.resolveSavedSecretMaterializer,
@@ -1530,6 +1530,9 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           // of one waiter's cancellation interest.
           lifetime: { wallDeadlineAtMs: scope.lifetime.wallDeadlineAtMs, diagnostics },
         } }, trigger, waiterLifetime, scope.lifetime);
+        if (result.status !== 'success') return result;
+        const { loadedInstanceIds: _loadedInstanceIds, ...response } = result;
+        return response;
       });
     } finally { diagnostics.finish(); }
   }

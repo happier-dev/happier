@@ -1,6 +1,7 @@
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderModelLoadDescriptorV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { DaemonProviderModelLoadResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AssessedProviderEndpoint, ProviderErrorV1, ProviderModelLoadDescriptorV1, ProviderModelLoadStateV1 } from '@happier-dev/protocol';
 
 import {
@@ -33,6 +34,13 @@ export type ProviderModelLoadRequest = Readonly<{
   connectionId: string;
   machineId: string;
   modelId: string;
+  signal?: AbortSignal;
+}>;
+
+export type ProviderModelUnloadRequest = Readonly<{
+  connectionId: string;
+  machineId: string;
+  instanceId: string;
   signal?: AbortSignal;
 }>;
 
@@ -129,7 +137,7 @@ export type ProviderModelLoadHttpPort = Readonly<{
     endpointUrl: string;
     path: string;
     publicHeaders: Readonly<Record<string, string>>;
-    body: Readonly<{ model: string }>;
+    body: Readonly<{ model: string; instance_id?: never } | { instance_id: string; model?: never }>;
     resolveCredential?: () => Promise<ProviderProbeHttpCredentialLease>;
     authorizeDestination(destination: AssessedProviderEndpoint): Promise<void>;
     redirectPolicy: 'reject';
@@ -164,7 +172,8 @@ export function createProviderModelLoadHttpPort(
             : {}),
           path: input.path,
           publicHeaders: input.publicHeaders,
-          modelId: input.body.model,
+          ...(input.body.instance_id === undefined
+            ? { modelId: input.body.model } : { instanceId: input.body.instance_id }),
           ...(input.resolveCredential ? { resolveCredential: input.resolveCredential } : {}),
           authorizeDestination: input.authorizeDestination,
           signal: input.signal,
@@ -203,11 +212,7 @@ export type ProviderModelLoadServiceDependencies<TTicket, TCredentialRef> = Read
   http: ProviderModelLoadHttpPort;
 }>;
 
-export type ProviderModelLoadResult =
-  | Readonly<{ status: 'loaded'; source: 'already_loaded' | 'requested' }>
-  | Readonly<{ status: 'not_supported'; reason: 'feature_disabled' | 'descriptor_absent' }>
-  | Readonly<{ status: 'cancelled'; providerMayContinue: true }>
-  | Readonly<{ status: 'error'; error: ProviderErrorV1 }>;
+export type ProviderModelLoadResult = DaemonProviderModelLoadResponseV1;
 
 export type ProviderModelLoadPreflightResult =
   | Readonly<{ status: 'allowed'; loadActionAvailable: boolean }>
@@ -401,6 +406,61 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
     };
   }
 
+  async function postModelManagement(input: Readonly<{
+    request: Omit<ProviderModelLoadRequest, 'signal'>;
+    authorization: ProviderModelLoadAuthorization<TTicket, TCredentialRef>;
+    signal: AbortSignal;
+    scope: ProviderModelLoadOperationScope;
+    path: string;
+    body: Parameters<ProviderModelLoadHttpPort['postJsonModelId']>[0]['body'];
+  }>) {
+    const { request, authorization, signal, scope, path, body } = input;
+    const credentialRef = authorization.credentialRef;
+    return await dependencies.http.postJsonModelId({
+      connectionId: request.connectionId,
+      machineId: request.machineId,
+      endpointUrl: authorization.endpoint.endpointUrl,
+      path,
+      publicHeaders: authorization.endpoint.publicHeaders,
+      body,
+      ...(credentialRef === null ? {} : {
+        resolveCredential: async () => {
+          const resolved = await dependencies.authorization.resolveCredential(credentialRef);
+          if (!resolved.ok) throw new ProviderProbeCredentialResolutionError(resolved.error);
+          return resolved.lease;
+        },
+      }),
+      authorizeDestination: async (destination) => {
+        const result = await dependencies.authorization.authorizeDestination(
+          authorization.ticket,
+          request,
+          destination,
+          scope,
+        );
+        if (!result.ok) throw new ProviderProbeDestinationAuthorizationError(result.error);
+      },
+      redirectPolicy: 'reject',
+      wallDeadlineAtMs: scope.lifetime.wallDeadlineAtMs,
+      signal,
+    });
+  }
+
+  function modelOperationFailure(error: unknown, signal: AbortSignal, request: Omit<ProviderModelLoadRequest, 'signal'>): ProviderModelLoadResult {
+    if (signal.aborted || error instanceof ProviderModelLoadCancelledError) return cancelledResult();
+    if (error instanceof ProviderProbeDestinationAuthorizationError
+      || error instanceof ProviderProbeCredentialResolutionError
+      || error instanceof ProviderProbeRpcResolutionError) {
+      return { status: 'error', error: error.error };
+    }
+    return {
+      status: 'error',
+      error: createProviderErrorV1('provider_endpoint_unavailable', {
+        connectionId: request.connectionId,
+        machineId: request.machineId,
+      }),
+    };
+  }
+
   async function runLoad(input: Readonly<{
     request: Omit<ProviderModelLoadRequest, 'signal'>;
     authorization: ProviderModelLoadAuthorization<TTicket, TCredentialRef>;
@@ -416,41 +476,15 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       if (before.status === 'not_found') return modelNotFound(request);
       if (before.loadState === 'loaded') return { status: 'loaded', source: 'already_loaded' };
 
-      const credentialRef = authorization.credentialRef;
-      const requestHadCredential = credentialRef !== null;
-      const response = await dependencies.http.postJsonModelId({
-        connectionId: request.connectionId,
-        machineId: request.machineId,
-        endpointUrl: authorization.endpoint.endpointUrl,
-        path: authorization.descriptor!.path,
-        publicHeaders: authorization.endpoint.publicHeaders,
-        body: { model: request.modelId },
-        ...(credentialRef === null ? {} : {
-          resolveCredential: async () => {
-            const resolved = await dependencies.authorization.resolveCredential(credentialRef);
-            if (!resolved.ok) throw new ProviderProbeCredentialResolutionError(resolved.error);
-            return resolved.lease;
-          },
-        }),
-        authorizeDestination: async (destination) => {
-          const result = await dependencies.authorization.authorizeDestination(
-            authorization.ticket,
-            request,
-            destination,
-            scope,
-          );
-          if (!result.ok) throw new ProviderProbeDestinationAuthorizationError(result.error);
-        },
-        redirectPolicy: 'reject',
-        wallDeadlineAtMs: scope.lifetime.wallDeadlineAtMs,
-        signal,
+      const response = await postModelManagement({
+        request, authorization, signal, scope, path: authorization.descriptor.path, body: { model: request.modelId },
       });
       if (signal.aborted) return cancelledResult();
       if (!response.ok) return { status: 'error', error: response.error };
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return {
           status: 'error',
-          error: providerErrorForStatus(response.statusCode, request, requestHadCredential),
+          error: providerErrorForStatus(response.statusCode, request, authorization.credentialRef !== null),
         };
       }
 
@@ -475,19 +509,7 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
       }
       return { status: 'loaded', source: 'requested' };
     } catch (error) {
-      if (signal.aborted || error instanceof ProviderModelLoadCancelledError) return cancelledResult();
-      if (error instanceof ProviderProbeDestinationAuthorizationError
-        || error instanceof ProviderProbeCredentialResolutionError
-        || error instanceof ProviderProbeRpcResolutionError) {
-        return { status: 'error', error: error.error };
-      }
-      return {
-        status: 'error',
-        error: createProviderErrorV1('provider_endpoint_unavailable', {
-          connectionId: request.connectionId,
-          machineId: request.machineId,
-        }),
-      };
+      return modelOperationFailure(error, signal, request);
     }
   }
 
@@ -583,6 +605,53 @@ export function createProviderModelLoadService<TTicket, TCredentialRef>(
         entry = createdEntry;
       }
       return subscribe(entry, input.signal);
+    },
+    async unloadNow(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult> {
+      if (!dependencies.isFeatureEnabled()) return { status: 'not_supported', reason: 'feature_disabled' };
+      const signal = input.signal ?? new AbortController().signal;
+      // The authorization ticket binds the connection and destination; its opaque
+      // selector is the exact instance ID for this command.
+      const request = normalizeRequest({ ...input, modelId: input.instanceId });
+      const accountScopeKey = dependencies.readAccountScopeKey();
+      if (!accountScopeKey) return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {
+        connectionId: request.connectionId, machineId: request.machineId,
+      }) };
+      const operationScope = {
+        isAccountCurrent: () => dependencies.readAccountScopeKey() === accountScopeKey,
+        lifetime: createProviderOperationLifetime({ signal }),
+      };
+      try {
+        const admitted = await authorizeLoad({ request, signal, scope: operationScope });
+        if (!admitted.ok) return admitted.result;
+        const { authorization, scope } = admitted;
+        const path = authorization.descriptor.unloadPath;
+        if (!path) return { status: 'not_supported', reason: 'descriptor_absent' };
+        const instanceId = request.modelId;
+        const catalogRequest = {
+          connectionId: request.connectionId, machineId: request.machineId, ticket: authorization.ticket, signal, scope,
+        };
+        const before = await dependencies.catalog.refresh(catalogRequest);
+        if (signal.aborted) return cancelledResult();
+        if (before.status === 'error') return { status: 'error', error: before.error };
+        if (before.status === 'not_supported') return { status: 'not_supported', reason: 'descriptor_absent' };
+        if (!before.loadedInstanceIds?.includes(instanceId)) return modelNotFound(request);
+        const response = await postModelManagement({
+          request, authorization, signal, scope, path, body: { instance_id: instanceId },
+        });
+        if (!response.ok) return { status: 'error', error: response.error };
+        const confirmed = { status: 'unloaded', instanceId } as const;
+        try {
+          const refreshed = await dependencies.catalog.refresh(catalogRequest);
+          return refreshed.status === 'error'
+            ? { ...confirmed, catalogRefreshError: refreshed.error } : confirmed;
+        } catch (error) {
+          const refreshFailure = modelOperationFailure(error, signal, request);
+          return refreshFailure.status === 'error'
+            ? { ...confirmed, catalogRefreshError: refreshFailure.error } : confirmed;
+        }
+      } catch (error) {
+        return modelOperationFailure(error, signal, request);
+      }
     },
     async cancelNow(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult> {
       // Cancellation names the user's logical intent, so it reaches both the

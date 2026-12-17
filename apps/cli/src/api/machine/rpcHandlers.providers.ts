@@ -14,6 +14,7 @@ import type { RuntimeProviderModelManagementServices } from '@/providers/modelMa
 import type {
   ProviderModelLoadRequest,
   ProviderModelLoadResult,
+  ProviderModelUnloadRequest,
 } from '@/providers/modelManagement/load';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
@@ -44,6 +45,7 @@ export type MachineProviderRpcServices = Readonly<{
   models: RuntimeProviderServices['models'];
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
+  unloadModel(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
   describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal): Promise<DaemonProviderConnectionsDescribeResponseV1>;
   mutateConnection(input: DaemonProviderConnectionMutationRequestV1): Promise<DaemonProviderConnectionMutationResponseV1>;
   projectModels(input: DaemonProviderModelProjectionRequestV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<DaemonProviderModelProjectionResponseV1>;
@@ -250,6 +252,9 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
           ? input.services.loadModel(request)
           : featureDisabled(request),
         cancelNow: input.services.cancelModelLoad,
+        unloadNow: async (request) => input.featureGate.isEnabled('providers')
+          ? input.services.unloadModel(request)
+          : featureDisabled(request),
       })(raw, context),
     ),
   );

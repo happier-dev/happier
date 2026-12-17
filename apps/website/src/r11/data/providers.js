@@ -288,7 +288,7 @@ export default {
           icon: 'machines',
           href: '#local-models',
           title: 'Local models, found for you',
-          text: 'Ollama and LM Studio on any of your machines show up on their own. See what is loaded, and load or unload models from your phone.',
+          text: 'Ollama and LM Studio on any of your machines show up on their own. Check and load LM Studio models from your phone, or unload a specific instance with an Action.',
         },
         {
           icon: 'gauge',
@@ -343,7 +343,7 @@ export default {
           flip: true,
           eyebrow: 'Local models',
           title: 'Ollama and LM Studio show up on their own. Load models from your phone.',
-          text: 'Happier finds Ollama and LM Studio running on any of your machines, leaves out embedding-only models, and tells you which models can call tools or think. With LM Studio you see what is loaded and can load or stop a model from your phone.',
+          text: 'Happier finds Ollama and LM Studio running on any of your machines, leaves out embedding-only models, and tells you which models can call tools or think. With LM Studio you can load models from your phone and unload individual instances with an Action.',
           points: [
             'Start Ollama on a remote dev box from the app',
             'A local server is confirmed once per machine, and never reached from another',
@@ -545,7 +545,7 @@ export default {
         {
           title: 'From the CLI and as Actions',
           claim: 'Every provider task can be scripted.',
-          body: 'Adding a provider, linking a key, adding a model, testing a connection and loading an LM Studio model all run from the CLI, and as Actions your agents can call.',
+          body: 'Adding a provider, linking a key, adding a model, testing a connection and managing LM Studio model instances all run as Actions your agents can call.',
           specs: [
             ['Add &amp; bind', '<code>happier providers add --custom</code> · <code>happier providers bind-secret</code>'],
             ['Probe &amp; load', '<code>happier providers probe</code> · <code>happier providers load-model</code>'],
@@ -592,7 +592,7 @@ export default {
         ],
         [
           'Can I run completely local models with Ollama or LM Studio?',
-          'Yes. Happier auto-discovers running Ollama and LM Studio servers on your connected Machines, detects tool-calling and thinking support, shows loaded versus unloaded weights on LM Studio, and lets you load or cancel models remotely from your phone.',
+          'Yes. Happier auto-discovers running Ollama and LM Studio servers on your connected Machines, detects tool-calling and thinking support, shows loaded versus unloaded weights on LM Studio, and lets you load models or cancel a pending load from your phone. The unload Action removes an individual LM Studio instance.',
         ],
         [
           'Are my API keys and prompts end-to-end encrypted?',

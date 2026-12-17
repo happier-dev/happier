@@ -158,11 +158,13 @@ export type ProviderModelLoadPostRequest = Readonly<{
   wallDeadlineAtMs?: number;
   path: string;
   publicHeaders: Readonly<Record<string, string>>;
-  modelId: string;
   resolveCredential?: () => Promise<ProviderProbeHttpCredentialLease>;
   authorizeDestination(destination: AssessedProviderEndpoint): Promise<void>;
   signal?: AbortSignal;
-}>;
+}> & (
+  | Readonly<{ modelId: string; instanceId?: never }>
+  | Readonly<{ instanceId: string; modelId?: never }>
+);
 
 export type ProviderModelLoadPostResult = Readonly<{ statusCode: number }>;
 
@@ -761,9 +763,11 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         throwIfCancelled(input.signal);
         const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
         const path = ProviderOriginRelativePathSchema.parse(input.path);
-        const modelId = ProviderModelIdSchema.parse(input.modelId);
         const currentUrl = new URL(path, input.endpointUrl).toString();
-        const body = Buffer.from(JSON.stringify({ model: modelId }), 'utf8');
+        const payload = input.instanceId === undefined
+          ? { model: ProviderModelIdSchema.parse(input.modelId) }
+          : { instance_id: ProviderModelIdSchema.parse(input.instanceId) };
+        const body = Buffer.from(JSON.stringify(payload), 'utf8');
         const headers: Record<string, string> = {
           ...publicHeaders,
           accept: 'application/json',
@@ -804,7 +808,18 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
           throw new ProviderProbeClientError('provider_probe_response_invalid');
         }
         const encoding = headerValue(response.headers, 'content-encoding')?.trim().toLowerCase() || 'identity';
-        decodeResponseBody(response.body, encoding);
+        const decoded = decodeResponseBody(response.body, encoding);
+        if ('instance_id' in payload) {
+          let reply: unknown;
+          try {
+            reply = JSON.parse(decoded.toString('utf8'));
+          } catch {
+            throw new ProviderProbeClientError('provider_probe_response_invalid');
+          }
+          if (!reply || typeof reply !== 'object' || !('instance_id' in reply) || reply.instance_id !== payload.instance_id) {
+            throw new ProviderProbeClientError('provider_probe_response_invalid');
+          }
+        }
         return { statusCode: response.status };
       });
     },

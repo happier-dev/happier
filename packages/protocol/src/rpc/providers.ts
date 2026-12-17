@@ -199,6 +199,11 @@ const DaemonProviderModelLoadIdentityV1Schema = lazyZodSchema(() => (<T extends 
 export const DaemonProviderModelLoadRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('action', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderModelLoadIdentityV1Schema, { action: z.literal('load') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderModelLoadIdentityV1Schema, { action: z.literal('cancel') })),
+  z.strictObject({
+    ...ProviderRpcIdentityV1Schema.shape,
+    action: z.literal('unload'),
+    instanceId: ProviderModelIdSchema,
+  }),
 ]));
 export type DaemonProviderModelLoadRequestV1 = z.infer<typeof DaemonProviderModelLoadRequestV1Schema>;
 
@@ -280,6 +285,8 @@ export type DaemonProviderUsageRefreshResponseV1 = z.infer<typeof DaemonProvider
 
 export const DaemonProviderModelLoadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('loaded'), source: z.enum(['already_loaded', 'requested']) }),
+  z.strictObject({ status: z.literal('unloaded'), instanceId: ProviderModelIdSchema,
+    catalogRefreshError: z.optional(ProviderErrorV1Schema) }),
   z.strictObject({ status: z.literal('not_supported'), reason: z.enum(['feature_disabled', 'descriptor_absent']) }),
   z.strictObject({ status: z.literal('cancelled'), providerMayContinue: z.literal(true) }),
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),

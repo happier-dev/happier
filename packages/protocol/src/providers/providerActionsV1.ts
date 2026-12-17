@@ -10,7 +10,7 @@ import {
   DaemonProviderModelRefreshRequestV1Schema, DaemonProviderModelRefreshResponseV1Schema,
   DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema,
   DaemonProviderModelSettingsMutationRequestV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema,
-  DaemonProviderModelLoadRequestV1Schema, DaemonProviderModelLoadResponseV1Schema,
+  DaemonProviderModelLoadRequestV1Schema, DaemonProviderModelLoadResponseV1Schema, type DaemonProviderModelLoadRequestV1,
   DaemonProviderProbeRequestV1Schema, DaemonProviderProbeResponseV1Schema,
   DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema,
   DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderBindingStatusChangedResponseV1Schema,
@@ -59,10 +59,11 @@ function modelSettingsInput<A extends ModelSettingsAction>(action: A): ModelSett
     return option;
   });
 }
-type ModelLoadOption<A extends 'load' | 'cancel'> = Extract<
+type ModelLoadAction = DaemonProviderModelLoadRequestV1['action'];
+type ModelLoadOption<A extends ModelLoadAction> = Extract<
   (typeof DaemonProviderModelLoadRequestV1Schema)['_zod']['def']['options'][number], { shape: { action: z.ZodMiniLiteral<A> } }
 > & z.ZodMiniType;
-function modelLoadInput<A extends 'load' | 'cancel'>(action: A): ModelLoadOption<A> {
+function modelLoadInput<A extends ModelLoadAction>(action: A): ModelLoadOption<A> {
   return lazyZodSchema<ModelLoadOption<A>>(() => {
     const option = DaemonProviderModelLoadRequestV1Schema._zod.def.options.find((value): value is ModelLoadOption<A> => value.shape.action._zod.def.values[0] === action);
     if (!option) throw new Error(`Missing Provider process operation: ${action}`);
@@ -125,6 +126,7 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.experimental.confirm': lazyZodSchema(() => accountInput(modelSettingsInput('confirmExperimental'))),
   'providers.models.load': modelLoadInput('load'),
   'providers.models.cancel_load': modelLoadInput('cancel'),
+  'providers.models.unload': modelLoadInput('unload'),
   'providers.probe': DaemonProviderProbeRequestV1Schema,
   'providers.usage.refresh': DaemonProviderUsageRefreshRequestV1Schema,
   'providers.binding.status': lazyZodSchema(() => z.union([
@@ -164,6 +166,7 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.models.experimental.confirm': DaemonProviderModelSettingsMutationResponseV1Schema,
   'providers.models.load': DaemonProviderModelLoadResponseV1Schema,
   'providers.models.cancel_load': DaemonProviderModelLoadResponseV1Schema,
+  'providers.models.unload': DaemonProviderModelLoadResponseV1Schema,
   'providers.probe': DaemonProviderProbeResponseV1Schema,
   'providers.usage.refresh': DaemonProviderUsageRefreshResponseV1Schema,
   'providers.binding.status': lazyZodSchema(() => z.union([
@@ -211,6 +214,7 @@ function resolveProviderActionOwnershipV1(
     case 'providers.models.refresh':
     case 'providers.models.load':
     case 'providers.models.cancel_load':
+    case 'providers.models.unload':
     case 'providers.probe':
     case 'providers.usage.refresh':
     case 'providers.binding.status':
@@ -279,6 +283,7 @@ export function parseProviderActionRequestV1(actionId: ProviderActionIdV1, input
     case 'providers.models.experimental.confirm': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.load': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.cancel_load': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'providers.models.unload': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.probe': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.usage.refresh': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.binding.status': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };

@@ -78,6 +78,7 @@ export const LMSTUDIO_PROVIDER_CONTRIBUTION = {
   modelLoad: {
     endpointTemplateId: 'lmstudio-openai-responses',
     path: '/api/v1/models/load',
+    unloadPath: '/api/v1/models/unload',
     request: 'json-model-id-v1',
     confirmation: 'refresh-catalog-load-state',
     preflightPolicy: 'advisory',
@@ -108,7 +109,7 @@ export const LMSTUDIO_PROVIDER_CONTRIBUTION = {
 
 export const parseLmStudioModels: ProviderCatalogParser = (input) => {
   const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'models'), 'LM Studio model list');
-  const loadStates: Array<{ modelId: string; loadState: ProviderCatalogParsedModelLoadState['loadState'] }> = [];
+  const loadStates: ProviderCatalogParsedModelLoadState[] = [];
   const models = rows.flatMap((row) => {
     const type = providerCatalogFields.optionalString(row, 'type');
     // The native list also inventories embedding and decision models, which
@@ -136,10 +137,6 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
         throw new TypeError('LM Studio loaded_instances must be an array');
       }
       instances = loadedInstancesDescriptor.value;
-      loadStates.push({
-        modelId: id,
-        loadState: instances.length > 0 ? 'loaded' : 'unloaded',
-      });
     }
     const instanceRoutes = instances.flatMap((instance) => {
       const instanceId = providerCatalogFields.optionalString(instance, 'id');
@@ -147,7 +144,15 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
       const config = providerCatalogFields.optionalData(instance, 'config');
       return [{ id: instanceId, contextWindowTokens: providerCatalogFields.contextWindowTokens(config, 'context_length') }];
     });
-    const contextWindow = instanceRoutes.find((route) => route.id === id)?.contextWindowTokens
+    const defaultInstance = instanceRoutes.find((route) => route.id === id);
+    if (loadedInstancesDescriptor) {
+      loadStates.push({
+        modelId: id,
+        loadState: instances.length > 0 ? 'loaded' : 'unloaded',
+        ...(defaultInstance ? { loadedInstance: true } : {}),
+      });
+    }
+    const contextWindow = defaultInstance?.contextWindowTokens
       ?? providerCatalogFields.contextWindowTokens(row, 'max_context_length');
     const modelMetadata = {
       ...(trainedForToolUse || modelOptions.length > 0 ? { capabilities: {
@@ -157,7 +162,7 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
       ...(modelOptions.length ? { modelOptions } : {}),
     };
     const customRoutes = instanceRoutes.filter((route) => route.id !== id).map((route) => {
-      loadStates.push({ modelId: route.id, loadState: 'loaded' });
+      loadStates.push({ modelId: route.id, loadState: 'loaded', loadedInstance: true });
       return {
         ...modelMetadata,
         id: route.id,

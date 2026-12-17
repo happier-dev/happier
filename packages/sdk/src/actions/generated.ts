@@ -682,6 +682,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "providers.models.manual.remove",
   "providers.models.refresh",
   "providers.models.source_visibility.set",
+  "providers.models.unload",
   "providers.models.visibility.bulk",
   "providers.models.visibility.reset",
   "providers.models.visibility.set",
@@ -3271,6 +3272,7 @@ export type GeneratedActions = Readonly<{
       readonly sourceVisibility: Readonly<{
         readonly set: (input: PublicActionInputById["providers.models.source_visibility.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.source_visibility.set">>;
       }> ;
+      readonly unload: (input: PublicActionInputById["providers.models.unload"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.unload">>;
       readonly visibility: Readonly<{
         readonly bulk: (input: PublicActionInputById["providers.models.visibility.bulk"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.visibility.bulk">>;
         readonly reset: (input: PublicActionInputById["providers.models.visibility.reset"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.visibility.reset">>;
@@ -6944,6 +6946,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           sourceVisibility: {
             set: (input: PublicActionInputById["providers.models.source_visibility.set"], options?: ActionExecutionOptions) => execute("providers.models.source_visibility.set", input, options),
           },
+          unload: (input: PublicActionInputById["providers.models.unload"], options?: ActionExecutionOptions) => execute("providers.models.unload", input, options),
           visibility: {
             bulk: (input: PublicActionInputById["providers.models.visibility.bulk"], options?: ActionExecutionOptions) => execute("providers.models.visibility.bulk", input, options),
             reset: (input: PublicActionInputById["providers.models.visibility.reset"], options?: ActionExecutionOptions) => execute("providers.models.visibility.reset", input, options),

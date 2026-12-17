@@ -196,9 +196,9 @@ describe('parseProviderCatalogResponse', () => {
       ],
       loadStates: [
         { modelId: 'publisher/model-a', loadState: 'unloaded' },
-        { modelId: 'publisher/model-b', loadState: 'loaded' },
-        { modelId: 'instance-1', loadState: 'loaded' },
-        { modelId: 'instance-2', loadState: 'loaded' },
+        { modelId: 'publisher/model-b', loadState: 'loaded', loadedInstance: true },
+        { modelId: 'instance-1', loadState: 'loaded', loadedInstance: true },
+        { modelId: 'instance-2', loadState: 'loaded', loadedInstance: true },
       ],
     });
   });

@@ -27,7 +27,7 @@ import {
   createProviderProbeHttpClient,
   type ProviderProbeTransport,
 } from '../probe/client';
-import { parseLmStudioModels } from '../../../../../packages/plugins/lmstudio/src/provider/contribution';
+import { LMSTUDIO_PROVIDER_CONTRIBUTION, parseLmStudioModels } from '../../../../../packages/plugins/lmstudio/src/provider/contribution';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -48,9 +48,10 @@ const descriptor = {
 } as const;
 
 it.each([
-  { scenario: 'through a connection rename', cancelFromAnotherAccount: false },
-  { scenario: 'when a different Account cancels the same selection', cancelFromAnotherAccount: true },
-])('coalesces admitted model loads $scenario', async ({ cancelFromAnotherAccount }) => {
+  { scenario: 'coalesces loads through a connection rename', cancelFromAnotherAccount: false, unloadInstance: false },
+  { scenario: 'coalesces loads when a different Account cancels the same selection', cancelFromAnotherAccount: true, unloadInstance: false },
+  { scenario: 'unloads the exact LM Studio instance through the CLI and leaves its sibling loaded', cancelFromAnotherAccount: false, unloadInstance: true },
+])('$scenario', async ({ cancelFromAnotherAccount, unloadInstance }) => {
   const homeDir = await mkdtemp(join(tmpdir(), 'happier-admitted-load-'));
   const definition = ProviderContributionV1Schema.parse({
     v: 1, id: 'loader', name: 'Loader', kind: 'local',
@@ -58,7 +59,9 @@ it.each([
       capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
     catalog: { source: 'probe', manualModelPolicy: 'allowed',
       probes: [{ endpointTemplateId: 'management', path: '/api/v1/models', reportsModelLoadState: true, parser: 'lmstudio-native-models' }] },
-    modelLoad: descriptor,
+    modelLoad: unloadInstance
+      ? { ...descriptor, unloadPath: LMSTUDIO_PROVIDER_CONTRIBUTION.modelLoad.unloadPath }
+      : descriptor,
   });
   const registry = { providersByContributionKey: new Map([['acme.loader/loader', {
     provenance: 'external' as const, source: { kind: 'path' as const }, pluginId: 'acme.loader',
@@ -99,6 +102,7 @@ it.each([
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a',
   };
   let loaded = false;
+  const loadedInstances = unloadInstance ? [{ id: 'instance-a' }, { id: 'instance-b' }, { id: 'instance-retired' }] : [];
   let enterPost!: () => void;
   let releasePost!: () => void;
   const postEntered = new Promise<void>(resolve => { enterPost = resolve; });
@@ -111,12 +115,23 @@ it.each([
     transport: async input => {
       if (input.method === 'POST') {
         postCount++;
+        if (unloadInstance) {
+          expect(new URL(input.url).pathname).toBe('/api/v1/models/unload');
+          const request: unknown = JSON.parse(Buffer.from(input.body ?? []).toString('utf8'));
+          if (JSON.stringify(request) !== JSON.stringify({ instance_id: 'instance-a' })) {
+            // Deliberately unclassified: the owner should refuse from catalog evidence before a POST.
+            return { status: 400, headers: {}, body: Buffer.alloc(0) };
+          }
+          loadedInstances.splice(0, 1);
+          return { status: 200, headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ instance_id: 'instance-a' })) };
+        }
         enterPost();
         await postReleased;
         loaded = true;
       }
       return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({
-        models: [{ key: 'model-a', type: 'llm', loaded_instances: loaded ? [{ id: 'instance-a' }] : [] }],
+        models: [{ key: 'model-a', type: 'llm', loaded_instances: unloadInstance ? loadedInstances : loaded ? [{ id: 'instance-a' }] : [] }],
       })) };
     },
   });
@@ -131,6 +146,76 @@ it.each([
   try {
     await expect(services.probe({ machineId: 'machine-a', connectionId: 'connection-a' })).resolves.toMatchObject({ status: 'success' });
     const request = { machineId: 'machine-a', connectionId: 'connection-a', modelId: 'model-a' };
+    if (unloadInstance) {
+      const identity = { machineId: request.machineId, connectionId: request.connectionId };
+      // A separate LM Studio client unloaded this instance since our last probe.
+      loadedInstances.pop();
+      for (const instanceId of ['instance-retired', request.modelId]) {
+        await expect(services.rpcHandler({ ...identity, action: 'unload', instanceId }))
+          .resolves.toMatchObject({ status: 'error', error: { code: 'provider_model_not_found' } });
+      }
+      expect(postCount).toBe(0);
+      const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
+      const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
+      const { ActionsSettingsV1Schema, RPC_METHODS } = await import('@happier-dev/protocol');
+      const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+      const { createUnavailableActionTransportDeps } = await import('@/testkit/actionTransportDeps');
+      const { createProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/executeProviderActionV1');
+      const { captureConsoleJsonOutput } = await import('@/testkit/logger/captureOutput');
+      const argv = ['providers', 'models', 'unload', '--action', 'unload', '--machine-id', identity.machineId,
+        '--connection-id', identity.connectionId, '--instance-id', 'instance-a', '--json'];
+      const command = await resolveAdmittedActionCliCommand(argv);
+      expect(command, 'The bundled CLI command registry must admit providers models unload').not.toBeNull();
+      if (!command) return;
+      const executor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+          approvalWaivedSurfaces: { 'providers.models.unload': ['cli'] },
+        }),
+        providerActionExecute: createProviderActionExecuteV1({
+          assertCurrent() {},
+          setDefault: async () => { throw new Error('Unexpected default model change'); },
+          async rpc({ machineId, method, request }) {
+            expect(machineId).toBe(identity.machineId);
+            expect(method).toBe(RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD);
+            return await services.rpcHandler(request.input);
+          },
+        }),
+      });
+      const output = captureConsoleJsonOutput();
+      const exitCode = process.exitCode;
+      try {
+        await runCompiledActionCliCommand({ command, argv, deps: {
+          readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
+          getServerProfileFn: async () => { throw new Error('No external Home profile in this test'); },
+          createExecutorFn: () => ({
+            execute: (actionId, input, context) => executor.execute(actionId, input, {
+              ...context, authority: 'present_user', actionCaller: { kind: 'host' },
+            }),
+            resolveSessionTarget: async () => { throw new Error('Unexpected Session resolution'); },
+          }),
+        } });
+        expect(output.json()).toMatchObject({ ok: true, data: { status: 'unloaded', instanceId: 'instance-a' } });
+      } finally {
+        process.exitCode = exitCode;
+        output.restore();
+      }
+      expect(postCount).toBe(1);
+      // Read the observation published by Unload without starting a picker refresh.
+      await expect(services.resolveCatalogContext(identity)).resolves.toMatchObject({
+        status: 'success',
+        catalogRuntimeRecord: {
+          state: { snapshot: { models: [{ id: 'model-a' }, { id: 'instance-b' }], stale: false } },
+        },
+        runtimeState: {
+          modelLoadStates: [
+            { key: { modelId: 'model-a' }, loadState: 'loaded' },
+            { key: { modelId: 'instance-b' }, loadState: 'loaded' },
+          ],
+        },
+      });
+      return;
+    }
     pending = Promise.all([services.loadModel(request), services.loadModel(request)]);
     await postEntered;
     if (cancelFromAnotherAccount) {

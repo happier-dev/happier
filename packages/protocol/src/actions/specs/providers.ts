@@ -24,6 +24,10 @@ function projectProviderObservation(input: unknown): unknown {
     .filter(key => typeof value[key] === 'string').map(key => [key, value[key]]));
   const error = ProviderErrorV1Schema.safeParse(value.error);
   if (value.status === 'error' && error.success) projected.error = error.data;
+  if (value.status === 'unloaded') {
+    const refreshError = ProviderErrorV1Schema.safeParse(value.catalogRefreshError);
+    if (refreshError.success) projected.catalogRefreshError = refreshError.data;
+  }
   return projected;
 }
 
@@ -96,7 +100,7 @@ function projectProviderApprovalInput(id: ProviderActionIdV1, input: unknown): u
   }
   // These schema-admitted model choices and exact visibility operands are
   // reviewed privately; shared observations keep their existing projection.
-  for (const key of ['ref', 'hidden', 'scope', 'models', 'changes', 'selection', 'manualModels', 'connectedAccountTarget']) {
+  for (const key of ['ref', 'hidden', 'scope', 'models', 'changes', 'selection', 'manualModels', 'connectedAccountTarget', 'instanceId']) {
     if (value[key] !== undefined) projected[key] = value[key];
   }
   return projected;
@@ -214,6 +218,7 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     ],
     'providers.connections.enabled.set': [{ path: 'enabled', title: 'Enabled', widget: 'boolean' }, { path: 'scope', title: 'Scope', widget: 'text' }],
     'providers.connections.secrets.bind': [{ path: 'credentialSlotId', title: 'Credential slot', widget: 'text' }, { path: 'scope', title: 'Scope', widget: 'text' }],
+    'providers.models.unload': [{ path: 'instanceId', title: 'Loaded instance ID', widget: 'text', required: true }],
     'providers.probe': [{ path: 'draftConnectionId', title: 'Draft connection', widget: 'text' }, ...templateFields('template')],
   };
   return [...target, ...(fields[id] ?? [])];
@@ -320,6 +325,8 @@ function createProviderActionSpecsV1() {
     'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true }),
   providerSpec('providers.models.cancel_load', 'Cancel Provider model loading',
     'Stop loading a model on a local Provider.', { danger: true, external: true }),
+  providerSpec('providers.models.unload', 'Unload Provider model instance',
+    'Remove a loaded instance from a local Provider by its exact instance ID.', { danger: true, external: true }),
   providerSpec('providers.probe', 'Test Provider connection',
     'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true }),
   providerSpec('providers.usage.refresh', 'Refresh Provider usage',

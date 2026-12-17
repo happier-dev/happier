@@ -327,6 +327,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["providers.models.experimental.confirm",{"rpcMethod":"providers.models.experimental.confirm","mcpToolName":"providers_models_experimental_confirm"}],
     ["providers.models.load",{"rpcMethod":"providers.models.load","mcpToolName":"providers_models_load"}],
     ["providers.models.cancel_load",{"rpcMethod":"providers.models.cancel_load","mcpToolName":"providers_models_cancel_load"}],
+    ["providers.models.unload",{"rpcMethod":"providers.models.unload","mcpToolName":"providers_models_unload"}],
     ["providers.probe",{"rpcMethod":"providers.probe","mcpToolName":"providers_probe"}],
     ["providers.usage.refresh",{"rpcMethod":"providers.usage.refresh","mcpToolName":"providers_usage_refresh"}],
     ["providers.binding.status",{"rpcMethod":"providers.binding.status","mcpToolName":"providers_binding_status"}],

@@ -46,6 +46,7 @@ import {
   createProviderModelLoadHttpPort,
   createProviderModelLoadService,
   type ProviderModelLoadRequest,
+  type ProviderModelUnloadRequest,
   type ProviderModelLoadResult,
 } from './load';
 import { createProviderModelLoadRpcHandler } from './rpc';
@@ -299,6 +300,7 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
+  unloadModel(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
   rpcHandler: ReturnType<typeof createProviderModelLoadRpcHandler>;
 }>;
 
@@ -474,6 +476,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     machineId: input.machineId,
     loadNow: service.loadNow,
     cancelNow: service.cancelNow,
+    unloadNow: service.unloadNow,
   });
   const readAdmittedSourceModelCatalogs: RuntimeProviderModelManagementServices['readSourceModelCatalogs'] = async (request, signal) => {
     signal?.throwIfAborted();
@@ -2005,6 +2008,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     observeConnectedAccountSourceModels: input.observeConnectedAccountSourceModels,
     loadModel: service.loadNow,
     cancelModelLoad: service.cancelNow,
+    unloadModel: service.unloadNow,
     rpcHandler,
   });
 }

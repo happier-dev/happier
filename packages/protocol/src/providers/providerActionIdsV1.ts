@@ -25,7 +25,7 @@ export const PROVIDER_ACTION_IDS_V1 = [
   'providers.models.manual.add', 'providers.models.manual.remove',
   'providers.models.visibility.set', 'providers.models.visibility.reset', 'providers.models.visibility.bulk',
   'providers.models.source_visibility.set',
-  'providers.models.experimental.confirm', 'providers.models.load', 'providers.models.cancel_load',
+  'providers.models.experimental.confirm', 'providers.models.load', 'providers.models.cancel_load', 'providers.models.unload',
   'providers.probe', 'providers.usage.refresh', 'providers.binding.status', 'providers.legacy.prepare', 'providers.defaults.set',
 ] as const;
 export type ProviderActionIdV1 = typeof PROVIDER_ACTION_IDS_V1[number];
@@ -73,6 +73,7 @@ export function resolveProviderActionRpcRouteV1(actionId: ProviderActionIdV1): P
     case 'providers.binding.status': return { method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, mutation: false };
     case 'providers.legacy.prepare': return { method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE, mutation: true };
     case 'providers.models.load':
+    case 'providers.models.unload':
     case 'providers.models.cancel_load': return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD, mutation: true };
     case 'providers.models.manual.add':
     case 'providers.models.manual.remove':

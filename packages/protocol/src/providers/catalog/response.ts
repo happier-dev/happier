@@ -21,6 +21,7 @@ export type ParsedProviderCatalogResponse = Readonly<{
   loadStates: readonly Readonly<{
     modelId: string;
     loadState: ProviderModelLoadStateV1;
+    loadedInstance?: true;
   }>[];
   pagination?: ProviderCatalogPage;
 }>;
@@ -79,6 +80,7 @@ export type ProviderCatalogFormatParser = (input: unknown) => Readonly<{
   loadStates?: readonly Readonly<{
     modelId: string;
     loadState: ProviderModelLoadStateV1;
+    loadedInstance?: true;
   }>[];
   /** Numeric paging on the same admitted catalog URL. Offset mode counts raw rows. */
   pagination?: ProviderCatalogPage;
@@ -142,12 +144,14 @@ function normalizeLoadStates(
     }
     if (seen.has(modelId)) throw new TypeError('Duplicate provider model load state');
     seen.add(modelId);
-    return {
-      modelId,
-      loadState: ProviderModelLoadStateV1Schema.parse(
-        (row as Readonly<Record<string, unknown>>).loadState,
-      ),
-    };
+    const loadState = ProviderModelLoadStateV1Schema.parse(
+      providerCatalogFields.requiredData(row, 'loadState'),
+    );
+    const loadedInstance = providerCatalogFields.optionalData(row, 'loadedInstance');
+    if (loadedInstance !== undefined && (loadedInstance !== true || loadState !== 'loaded')) {
+      throw new TypeError('An exact Provider instance must be loaded');
+    }
+    return { modelId, loadState, ...(loadedInstance === true ? { loadedInstance: true as const } : {}) };
   });
   return Object.freeze(normalized);
 }

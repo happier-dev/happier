@@ -108,10 +108,16 @@ export type ProviderCatalogRefreshResult =
   | Readonly<{
       status: 'success';
       models: ProviderCatalogGetResult['catalog']['models'];
+      loadedInstanceIds?: readonly string[];
       requestFingerprint: ProviderCatalogGetResult['requestFingerprint'];
     }>
   | Readonly<{ status: 'error'; error: ProviderErrorV1 }>
   | Readonly<{ status: 'not_supported' }>;
+
+function projectLoadedInstanceIds(loadStates: ProviderCatalogGetResult['catalog']['loadStates']) {
+  const loadedInstanceIds = loadStates.filter((state) => state.loadedInstance).map((state) => state.modelId);
+  return loadedInstanceIds.length ? { loadedInstanceIds } : {};
+}
 
 type ResolvedProviderProbeRequest = Readonly<{
   probe: ProviderCatalogProbeV1;
@@ -590,6 +596,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             return {
               status: 'success',
               models,
+              ...projectLoadedInstanceIds(loadStates),
               requestFingerprint: authorization.probeRequestFingerprint,
             };
           };
@@ -915,7 +922,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             await clearCheckingActivity();
             return { status: 'error', error: commitError };
           }
-          return { status: 'success', models: result.catalog.models, requestFingerprint: result.requestFingerprint };
+          return { status: 'success', models: result.catalog.models,
+            ...projectLoadedInstanceIds(result.catalog.loadStates), requestFingerprint: result.requestFingerprint };
         } catch (error) {
           if (error instanceof ProviderProbeCredentialResolutionError) {
             await clearCheckingActivity();

@@ -129,6 +129,7 @@ export type ProviderInlineCompletionOperationV1 = z.infer<typeof ProviderInlineC
 export const ProviderModelLoadDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   endpointTemplateId: ProviderLocalIdSchema,
   path: ProviderOriginRelativePathSchema,
+  unloadPath: z.optional(ProviderOriginRelativePathSchema),
   request: z.literal('json-model-id-v1'),
   confirmation: z.literal('refresh-catalog-load-state'),
   preflightPolicy: z.enum(['advisory', 'required']),
