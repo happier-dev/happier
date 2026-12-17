@@ -1,4 +1,5 @@
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import {
   buildProviderAccountUsageRecordId,
@@ -216,9 +217,12 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
         nowMs: 1_001,
       });
 
+    const storedResolutionSource = createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema);
+    const redundantResolutionParses = vi.spyOn(storedResolutionSource, 'parse');
     try {
       const control = await hydrate(createProviderAccountUsageStore());
       expect(control.hydration.dispositions.map(item => item.status)).toEqual(['hydrated_fresh', 'hydrated_fresh']);
+      expect(redundantResolutionParses).toHaveBeenCalledTimes(0);
 
       ownershipRefused = true;
       const store = createProviderAccountUsageStore();
@@ -254,6 +258,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
         expect.any(ConnectedServiceCurrentSourceHydrationConflictError),
       ]);
     } finally {
+      redundantResolutionParses.mockRestore();
       get.mockRestore();
     }
   });

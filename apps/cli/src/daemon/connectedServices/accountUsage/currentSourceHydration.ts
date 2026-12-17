@@ -3,7 +3,6 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { createProtocolStoredReadSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageRecordId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
@@ -68,7 +67,6 @@ export type ConnectedServiceCurrentSourceHydrationResult = Readonly<{
 const storedAccountServiceRefSchema = createProtocolStoredReadSchema(QualifiedConnectedAccountServiceRefSchema);
 const storedAccountProfileSchema = createStoredReadSchema(QualifiedConnectedAccountProfileV4Schema);
 const storedAccountGroupSchema = createStoredReadSchema(QualifiedConnectedAccountGroupV4Schema);
-const storedUsageSourceSchema = createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema);
 
 function sameQualifiedService(
   left: QualifiedConnectedAccountServiceRef,
@@ -261,8 +259,7 @@ function resolutionMatches(
   second: SourceResolution,
 ): boolean {
   return second !== null
-    && buildQualifiedUsageSourceKey(storedUsageSourceSchema.parse(first.source))
-      === buildQualifiedUsageSourceKey(storedUsageSourceSchema.parse(second.source))
+    && buildQualifiedUsageSourceKey(first.source) === buildQualifiedUsageSourceKey(second.source)
     && first.recordId === second.recordId
     && first.providerAccountId.trim() === second.providerAccountId.trim();
 }
