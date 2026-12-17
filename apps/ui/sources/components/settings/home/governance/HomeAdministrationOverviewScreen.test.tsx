@@ -96,6 +96,8 @@ const TEAMS_LIST_PATH = '/v1/teams/list';
 const TEAM_GET_PATH = '/v1/teams/get';
 const INVITATION_LIST_PATH = '/v1/teams/invitations/list';
 const ELIGIBILITY_PATH = '/v1/home/governance/eligibility/get';
+const ECONOMICS_PATH = '/v1/home/economics/overview';
+const ECONOMICS_ANALYSIS_PATH = '/v1/home/economics/analysis';
 
 const ids = (screen: RenderScreenResult) => collectRenderedTestIds(screen.tree.toJSON());
 const inOrder = (screen: RenderScreenResult, prefix: string) => ids(screen)
@@ -104,8 +106,8 @@ const inOrder = (screen: RenderScreenResult, prefix: string) => ids(screen)
     .filter((id, index, all) => all.indexOf(id) === index);
 
 /** A Home whose owners answered everything; a case replaces what it is about. */
-async function addHome(): Promise<string> {
-    const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true });
+async function addHome(features: Readonly<{ plansEnabled?: boolean; paidPlansEnabled?: boolean }> = {}): Promise<string> {
+    const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true, ...features });
     await harness.selectHomes([home]);
     harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
     harness.answer(home, ACCOUNTS_PATH, {
@@ -256,6 +258,23 @@ describe('Home console Overview (A)', () => {
             expect(harness.requestsFor(path), path).toHaveLength(1);
         }
         expect(harness.requestsFor(ACCOUNTS_PATH)).toHaveLength(0);
+    });
+
+    it.each([
+        { home: 'a current Home', counted: { accountsWithPositiveRevenue: 4_812 }, shown: '4,812' },
+        { home: 'a Home that does not count them yet', counted: {}, shown: '\u2014' },
+    ])('shows the month and its paying accounts from one Economics read on $home', async ({ counted, shown }) => {
+        // Only a Home that sells plans shows its money on Overview.
+        const home = await addHome({ plansEnabled: true, paidPlansEnabled: true });
+        const period = { revenue: [], costs: null, fixedCosts: [] };
+        harness.answer(home, ECONOMICS_PATH, { body: { ...period, ...counted } });
+        harness.answer(home, ECONOMICS_ANALYSIS_PATH, { body: { view: 'overview', accountsWithPositiveRevenue: 7 } });
+        const screen = await renderOverview(home);
+        const payingValue = () => screen.getTextContent()
+            .split('homeGovernance.economics.colPaying')[1]?.split('homeGovernance.economics.')[0] ?? '';
+        await waitForHomeGovernance(() => expect(payingValue()).toContain(shown));
+        expect(harness.requestsFor(ECONOMICS_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(ECONOMICS_ANALYSIS_PATH)).toHaveLength(0);
     });
 
     it('uses the legacy governance response and People roster after an older Home refuses the projection', async () => {

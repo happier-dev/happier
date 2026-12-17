@@ -84,6 +84,7 @@ describe('owner Economics period read on SQLite', () => {
                 { currency: 'chf', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false },
                 { currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false },
             ]);
+            expect(cold.accountsWithPositiveRevenue).toBe(2);
             await refreshPriorDayVoiceCosts(env, day);
             expect(await read('overview')).toEqual({
                 ...cold, costs: { ...cold.costs, measuredMask: storageMask | measuredVoice },

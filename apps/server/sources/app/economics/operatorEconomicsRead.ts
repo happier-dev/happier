@@ -21,7 +21,10 @@ type RevenueGroupRow = {
     grossCents: SqlNumericValue;
     feeCents: SqlNumericValue;
     netCents: SqlNumericValue;
+    accountsWithPositiveRevenue?: SqlNumericValue;
 };
+/** Currency totals hide who paid, so the Home-wide read carries the count beside them. */
+type OperatorEconomicsPeriodRead = OperatorEconomicsPeriod & Readonly<{ accountsWithPositiveRevenue?: number }>;
 
 const costAmounts = { voiceCents: true, analyticsCents: true, growthCents: true,
     alwaysOnCents: true, sandboxCents: true, storageCents: true,
@@ -45,26 +48,27 @@ export async function readOperatorEconomicsPeriod(
 /** Aggregate at the source without transporting per-Account rows to Overview. */
 export async function readOperatorEconomicsOverview(
     fromDay: string, toDay: string,
-): Promise<HomeEconomicsOverviewV1> {
+): Promise<HomeEconomicsOverviewV1 & { accountsWithPositiveRevenue: number }> {
     const period = await readPeriod(fromDay, toDay, null);
     const [{ accountId: _accountId, ...cost } = { accountId: null }] = period.costs;
     return {
         revenue: period.revenue.map(({ accountId: _accountId, ...totals }) => totals),
         costs: 'totalCents' in cost ? cost : null,
         fixedCosts: [...period.fixedCosts],
+        accountsWithPositiveRevenue: period.accountsWithPositiveRevenue ?? 0,
     };
 }
 
 async function readPeriod(
     fromDay: string, toDay: string, accountId: string | null | undefined,
-): Promise<OperatorEconomicsPeriod> {
+): Promise<OperatorEconomicsPeriodRead> {
     // Match Voice corrections to the same rollups used for the period base sums.
     return await inReadSnapshot(tx => readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, accountId));
 }
 
 export async function readOperatorEconomicsPeriodInTx(
     tx: Tx, fromDay: string, toDay: string, accountId: string | null | undefined,
-): Promise<OperatorEconomicsPeriod> {
+): Promise<OperatorEconomicsPeriodRead> {
     const start = dayBounds(fromDay).start;
     const end = dayBounds(toDay).start;
     if (end <= start) throw new Error('invalid_operator_cost_period');
@@ -149,7 +153,8 @@ export async function readOperatorEconomicsPeriodInTx(
     if (overview) {
         const cost = costs.get('');
         if (cost?.measuredMask && await hasMissingSnapshotDay(tx, fromDay, toDay, periodDays)) cost.measuredMask = 0;
-        return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts };
+        return { revenue: [...revenue.values()], costs: [...costs.values()], fixedCosts,
+            accountsWithPositiveRevenue: sqlNumber(revenueGroups[0]?.accountsWithPositiveRevenue ?? 0) };
     }
     for (const [rawId, days] of snapshotDaysByAccount) {
         if (days < periodDays) {
@@ -183,8 +188,8 @@ async function readRevenueGroupsInTx(
     const startYm = start.getUTCFullYear() * 12 + (start.getUTCMonth() + 1);
     const endYm = end.getUTCFullYear() * 12 + (end.getUTCMonth() + 1);
     const accountFilter = accountId ? sql.sql`AND ${id('accountId')} = ${accountId}` : sql.empty;
-    const accountCol = overview ? sql.empty : sql.sql`${id('accountId')},`;
-    const groupBy = overview ? sql.sql`${id('currency')}` : sql.sql`${id('accountId')}, ${id('currency')}`;
+    const accountCol = sql.sql`${id('accountId')},`;
+    const groupBy = sql.sql`${id('accountId')}, ${id('currency')}`;
 
     const startVal = dialect === 'sqlite'
         ? sql.sql`${start.getTime()}`
@@ -470,16 +475,29 @@ async function readRevenueGroupsInTx(
                 SUM(${roundAccumulated(id('netCents'), sql.raw('to_frac'))} - ${roundAccumulated(id('netCents'), sql.raw('from_frac'))}) AS ${id('netCents')}
             FROM progress
             GROUP BY ${groupBy}
+        ),
+        revenue_accounts AS ${materialized}(
+            SELECT
+                ${accountCol}
+                ${id('currency')},
+                MAX(${id('feeEstimated')}) AS ${id('feeEstimated')},
+                SUM(${id('grossCents')}) AS ${id('grossCents')},
+                SUM(${id('feeCents')}) AS ${id('feeCents')},
+                SUM(${id('netCents')}) AS ${id('netCents')}
+            FROM revenue_arms
+            GROUP BY ${groupBy}
         )
+        ${overview ? sql.sql`
         SELECT
-            ${accountCol}
             ${id('currency')},
             MAX(${id('feeEstimated')}) AS ${id('feeEstimated')},
             SUM(${id('grossCents')}) AS ${id('grossCents')},
             SUM(${id('feeCents')}) AS ${id('feeCents')},
-            SUM(${id('netCents')}) AS ${id('netCents')}
-        FROM revenue_arms
-        GROUP BY ${groupBy}`);
+            SUM(${id('netCents')}) AS ${id('netCents')},
+            (SELECT COUNT(DISTINCT ${id('accountId')}) FROM revenue_accounts WHERE ${id('grossCents')} > 0)
+                AS ${id('accountsWithPositiveRevenue')}
+        FROM revenue_accounts
+        GROUP BY ${id('currency')}` : sql.sql`SELECT * FROM revenue_accounts`}`);
 }
 
 /** The database answers whether any Account's daily snapshots are incomplete. */

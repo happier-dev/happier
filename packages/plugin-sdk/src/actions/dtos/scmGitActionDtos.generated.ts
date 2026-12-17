@@ -26,6 +26,10 @@ export type ScmGitActionInputById = {
         backendPreference?: ActionDtoShape_35743730220635d7;
         outcomeVersion?: 1 | undefined;
         includeWorktreeStatus?: boolean | undefined;
+        worktreeComparison?: undefined | {
+            v: 1;
+            id: string;
+        };
         operationStateVersion?: 1 | undefined;
         detail?: 'facts' | 'summary' | undefined;
         entriesPage?: undefined | {
@@ -390,6 +394,7 @@ export type ScmGitActionResultById = {
     readonly "scm.status.snapshot": {
         success: boolean;
         unchanged?: true | undefined;
+        worktreeComparisonMatches?: boolean | undefined;
         snapshot?: ActionDtoShape_c6e594210ac4ff28;
         freshness?: ActionDtoShape_ad6acb768f10d308;
         refreshPolicy?: 'cache-first' | 'force-refresh' | 'local-only' | 'stale-while-revalidate' | undefined;

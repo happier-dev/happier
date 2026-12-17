@@ -8,7 +8,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-import { readOperatorEconomicsPeriodInTx, type OperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { readOperatorEconomicsOverview, readOperatorEconomicsPeriodInTx, type OperatorEconomicsPeriod } from './operatorEconomicsRead';
 
 type Revenue = Omit<OperatorEconomicsPeriod['revenue'][number], 'accountId'>;
 type Cost = OperatorEconomicsPeriod['costs'][number];
@@ -112,12 +112,14 @@ async function groupByAccountFact(
  */
 export async function readOperatorEconomicsAnalysis(input: HomeEconomicsAnalysisInputV1): Promise<HomeEconomicsAnalysisV1> {
     const { fromDay, toDay, view } = input;
+    if (view === 'overview') {
+        const { accountsWithPositiveRevenue } = await readOperatorEconomicsOverview(fromDay, toDay);
+        return { view, accountsWithPositiveRevenue };
+    }
     return await inReadSnapshot(async tx => {
         const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined);
         const subjects = periodSubjects(period);
         switch (view) {
-            case 'overview':
-                return { view, accountsWithPositiveRevenue: [...subjects.values()].filter(hasPositiveRevenue).length };
             case 'byPlan':
             case 'cohorts':
                 return { view, groups: await groupByAccountFact(tx, subjects, view) };

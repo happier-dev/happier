@@ -378,8 +378,8 @@ export type ExecutionRunControlActionResultById = {
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
                 v: 1;
                 resetAtMs: null | number;
-                maxAttempts: number;
                 attemptCount: number;
+                maxAttempts: number;
                 issueFingerprint: string;
                 armedAtMs: number;
                 nextCheckAtMs: null | number;

@@ -461,8 +461,13 @@ describe.each(['sqlite', 'pglite'] as const)('operatorEconomicsRead annual SQL a
             expect(sortRevenueRows(overview.revenue), `[${provider}] overview ${fromDay}..${toDay}`).toEqual(expectedOverview);
 
             const fullPeriod = await readOperatorEconomicsPeriod(fromDay, toDay);
+            const expectedPeriod = await computeReferenceRevenue(fromDay, toDay, undefined);
             expect(sortRevenueRows(fullPeriod.revenue), `[${provider}] period ${fromDay}..${toDay}`)
-                .toEqual(await computeReferenceRevenue(fromDay, toDay, undefined));
+                .toEqual(expectedPeriod);
+            // One Account paying in two currencies counts once; erased Accounts and refunds never count.
+            expect(overview.accountsWithPositiveRevenue, `[${provider}] paying Accounts ${fromDay}..${toDay}`)
+                .toBe(new Set(expectedPeriod.filter(row => row.accountId !== null && row.grossCents > 0)
+                    .map(row => row.accountId)).size);
         }
 
         // Verify exact 12-month telescoping sum across 2026-01-01..2027-04-01 equals full-period receipt sum.

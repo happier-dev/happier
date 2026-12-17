@@ -92,9 +92,9 @@ export type LocalDaemonServicesActionInputById = {
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;
+            buildMachineId?: string | undefined;
             newProject?: ActionDtoShape_bfdfac64cb816d2e;
             deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-            buildMachineId?: string | undefined;
             managedRetention?: 'keep' | 'until-delete' | undefined;
             controllerMachineId?: string | undefined;
             retainPreviousDeployments?: number | undefined;

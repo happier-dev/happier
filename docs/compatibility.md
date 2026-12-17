@@ -158,6 +158,14 @@ Earlier strict development readers require a matching 0.3 Home and reader for
 the enriched result. The request, stored data and released 0.2 contracts are
 unchanged.
 
+## Home Economics paying Account count (unreleased 0.3)
+
+The signed Economics overview read counts the Accounts with positive revenue in
+the period beside its currency totals, so the Home console needs one request.
+The current reader accepts older responses without the count and shows a dash.
+Earlier strict development readers require a matching 0.3 Home and reader. The
+request, stored data and released 0.2 contracts are unchanged.
+
 ## Hosted Product Analytics (unreleased 0.3)
 
 The Environment header projects the active telemetry placement from existing Home state.

@@ -381,6 +381,7 @@ export type HomeGovernanceActionResultById = {
             measuredMask: number;
         };
         fixedCosts: ActionDtoShape_9f5997fce354ce61[];
+        accountsWithPositiveRevenue?: number | undefined;
     };
     readonly "home.economics.csv.export": {
         fileName: string;

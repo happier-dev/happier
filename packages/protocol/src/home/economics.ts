@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 
 const cents = z.number().check(z.int());
+const count = z.number().check(z.int(), z.minimum(0));
 
 export const measuredVoice = 1;
 export const measuredArtifactBytes = 2;
@@ -52,6 +53,7 @@ export const HomeEconomicsOverviewV1Schema = z.strictObject({
     revenue: z.array(z.strictObject(revenueTotals)),
     costs: z.nullable(z.strictObject(costTotals)),
     fixedCosts: z.array(fixedCost),
+    accountsWithPositiveRevenue: z.optional(count),
 });
 
 export const HomeEconomicsAnalysisInputV1Schema = z.strictObject({
@@ -59,7 +61,6 @@ export const HomeEconomicsAnalysisInputV1Schema = z.strictObject({
     view: z.enum(['overview', 'byPlan', 'cohorts', 'accounts', 'alerts']),
 });
 
-const count = z.number().check(z.int(), z.minimum(0));
 const economicsGroup = z.strictObject({
     key: z.nullable(z.string()),
     observedAccounts: count,
