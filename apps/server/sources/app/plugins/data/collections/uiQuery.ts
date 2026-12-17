@@ -28,7 +28,11 @@ const COLLECTION_CURSOR_VERSION = 1;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 const COLLECTION_CURSOR_FINGERPRINT_BYTES = 32;
-const COLLECTION_CURSOR_HEADER_BYTES = 1 + COLLECTION_CURSOR_FINGERPRINT_BYTES + 2;
+const COLLECTION_CURSOR_KEY_LENGTH_OFFSET = 1 + COLLECTION_CURSOR_FINGERPRINT_BYTES;
+const COLLECTION_CURSOR_HEADER_BYTES = COLLECTION_CURSOR_KEY_LENGTH_OFFSET + 2;
+const COLLECTION_CURSOR_HEADER_BASE64_CHARS = Math.ceil(COLLECTION_CURSOR_HEADER_BYTES / 3) * 4;
+// Native base64url row IDs and older cuid row IDs share this alphabet.
+const COLLECTION_ROW_ID = /^[A-Za-z0-9_-]+$/u;
 
 type QueryBounds = Readonly<{
     lower?: Uint8Array;
@@ -315,7 +319,7 @@ function encodeCursor(input: Readonly<{
     cursor[0] = COLLECTION_CURSOR_VERSION;
     cursor.set(fingerprint, 1);
     new DataView(cursor.buffer).setUint16(
-        1 + COLLECTION_CURSOR_FINGERPRINT_BYTES,
+        COLLECTION_CURSOR_KEY_LENGTH_OFFSET,
         input.lastSortKey.byteLength,
         false,
     );
@@ -336,7 +340,7 @@ function decodeCursor(input: Readonly<{
             throw new Error("Cursor envelope is invalid.");
         }
         const sortKeyLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(
-            1 + COLLECTION_CURSOR_FINGERPRINT_BYTES,
+            COLLECTION_CURSOR_KEY_LENGTH_OFFSET,
             false,
         );
         if (
@@ -357,6 +361,25 @@ function decodeCursor(input: Readonly<{
     } catch {
         throw new PluginCollectionUiQueryOperationError("collection_cursor_invalid");
     }
+}
+
+function decodeSharedIndexCursor(cursor: string, queryFingerprint: string): { encodedSortKey: Uint8Array; id: string } {
+    let separator: number;
+    try {
+        // Both the envelope and the row ID can contain underscores. The existing
+        // envelope length locates the separator without changing the wire format.
+        const header = decodeBase64(cursor.slice(0, COLLECTION_CURSOR_HEADER_BASE64_CHARS), "base64url");
+        const sortKeyLength = new DataView(header.buffer, header.byteOffset, header.byteLength)
+            .getUint16(COLLECTION_CURSOR_KEY_LENGTH_OFFSET, false);
+        separator = Math.ceil((COLLECTION_CURSOR_HEADER_BYTES + sortKeyLength) * 4 / 3);
+    } catch {
+        throw new PluginCollectionReadOperationError("collection_cursor_invalid");
+    }
+    const id = cursor.slice(separator + 1);
+    if (cursor[separator] !== "_" || !COLLECTION_ROW_ID.test(id)) {
+        throw new PluginCollectionReadOperationError("collection_cursor_invalid");
+    }
+    return { encodedSortKey: decodeCursor({ cursor: cursor.slice(0, separator), queryFingerprint }), id };
 }
 
 type RecencyQuery = Pick<PluginCollectionQueryRequestV1, 'prefix' | 'prefixes' | 'range' | 'cursor' | 'limit' | 'order'>;
@@ -389,7 +412,7 @@ async function readCollectionRecencyPageInTx<Row extends CollectionRecencyPositi
             const position: unknown = JSON.parse(UTF8_DECODER.decode(key));
             if (!Array.isArray(position) || position.length !== 2) throw new Error('Invalid row recency position');
             const [time, id]: readonly unknown[] = position;
-            if (typeof time !== 'number' || !Number.isSafeInteger(time) || typeof id !== 'string' || !/^[a-z0-9]+$/u.test(id)) {
+            if (typeof time !== 'number' || !Number.isSafeInteger(time) || typeof id !== 'string' || !COLLECTION_ROW_ID.test(id)) {
                 throw new Error('Invalid row recency position');
             }
             const updatedAt = new Date(time);
@@ -1157,13 +1180,7 @@ export async function readSharedCollectionIndexPageInTx(input: Readonly<{
     });
     const queryFingerprint = computeCanonicalDomainSeparatedDigest("happier.plugin.collection-shared-query.cursor.v1",
         [bounds.queryFingerprint, sharedWithTeamId ?? "", request.projection ?? ""]);
-    let after: { encodedSortKey: Uint8Array; id: string } | undefined;
-    if (query.cursor) {
-        const separator = query.cursor.lastIndexOf("_");
-        const id = query.cursor.slice(separator + 1);
-        if (separator < 0 || !/^[a-z0-9]+$/.test(id)) throw new PluginCollectionReadOperationError("collection_cursor_invalid");
-        after = { encodedSortKey: decodeCursor({ cursor: query.cursor.slice(0, separator), queryFingerprint }), id };
-    }
+    const after = query.cursor ? decodeSharedIndexCursor(query.cursor, queryFingerprint) : undefined;
     const entries = bounds.empty ? [] : await readSharedPluginCollectionIndexEntriesByRawOrdinalKey({
         tx, actorAccountId, sharedWithTeamId, pluginId, collectionId, indexId: query.index,
         bounds, intervals: bounds.intervals, after, order: query.order, take: query.limit + 1,

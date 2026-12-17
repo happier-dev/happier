@@ -90,6 +90,8 @@ describe('Collection sharing database contract', () => {
                 } });
                 expect(result.status).toBe('updated');
             }
+            await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId: 'issue-0' },
+                data: { id: 'Aa-_0123456789abcdefgg' } });
             const rows = await db.pluginCollectionRow.findMany({ where: { accountId: owner.id, ...identity },
                 select: { id: true, rowId: true } });
             await db.pluginCollectionGrant.createMany({ data: rows.filter(row => row.rowId !== 'issue-2').map(row => ({
@@ -191,12 +193,17 @@ describe('Collection sharing database contract', () => {
                 expect(plan).not.toMatch(/Seq Scan on "PluginCollection(?:Row|IndexEntry|IndexState|Grant)"/);
             }
 
+            await expect(listSharedCollectionResources(member.id, {
+                ...identity, readerContext: ref,
+                query: { index, prefix: ['preview'], order: 'asc', limit: 1, cursor: page.nextCursor! },
+            })).resolves.toMatchObject({ resources: [{ rowId: 'issue-1' }], nextCursor: null });
+
             // Write-time ties use the physical row identity across Accounts. Give the
             // ungranted row the newest timestamp to make disclosure detectable.
             const newest = new Date('2100-01-03T00:00:00Z');
             const tied = new Date('2100-01-02T00:00:00Z');
             await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId: 'issue-2' },
-                data: { updatedAt: newest } });
+                data: { updatedAt: newest, id: 'Aa-_0123456789abcdefgw' } });
             await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId: { in: ['issue-0', 'issue-1'] } },
                 data: { updatedAt: tied } });
             const tiedOrder = rows.filter(row => ['issue-0', 'issue-1'].includes(row.rowId))
@@ -204,17 +211,22 @@ describe('Collection sharing database contract', () => {
             const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc' as const, limit: 1 };
             const sharedRequest = { ...identity, readerContext: ref, query };
             const ownRequest = { ...identity, readerContext: ref, ...query, indexId: query.index };
-            bodyReads.length = 0;
             const own = await queryPluginCollection({ accountId: owner.id, request: ownRequest });
-            const first = await listSharedCollectionResources(member.id, sharedRequest);
             expect(own.rows.map(row => row.rowId)).toEqual(['issue-2']);
+            expect(own.nextCursor).toEqual(expect.any(String));
+            const ownNext = await queryPluginCollection({ accountId: owner.id, request: { ...ownRequest, cursor: own.nextCursor! } });
+            expect(ownNext.rows.map(row => row.rowId)).toEqual([tiedOrder[0]]);
+
+            // Measure shared body materialization separately from the owner look-ahead.
+            bodyReads.length = 0;
+            const first = await listSharedCollectionResources(member.id, sharedRequest);
             expect(first.resources.map(row => row.rowId)).toEqual([tiedOrder[0]]);
             expect(first.nextCursor).toEqual(expect.any(String));
             const second = await listSharedCollectionResources(member.id, {
                 ...sharedRequest, query: { ...query, cursor: first.nextCursor! },
             });
             expect(second.resources.map(row => row.rowId)).toEqual([tiedOrder[1]]);
-            expect(bodyReads).toEqual([1, 1, 1]);
+            expect(bodyReads).toEqual([1, 1]);
             await expect(listSharedCollectionResources(member.id, { ...sharedRequest, query: { ...query, cursor: own.nextCursor! } }))
                 .rejects.toMatchObject({ code: 'collection_cursor_invalid' });
 
