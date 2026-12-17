@@ -233,29 +233,21 @@ or effect. Create the token from the trusted signed-in app; its live invocation
 shows the bearer once, and storage retains only its digest. Approval history and
 observers retain only the non-secret summary.
 
-The generic CLI also accepts `hdev actions invoke account.apiTokens.create`
-and `account.apiTokens.update` with `--input-json`. Creation needs a fresh UUID
-in `tokenId` and a `label`; add the exact `grant` and `expiresAt` you want reviewed.
-For interactive creation that prepares encryption access, use
-`hdev auth api-tokens create --label <label> --encryption`.
-In 0.3 development, create API tokens from the app or an interactive CLI sign-in.
-A credential bound to a Machine cannot create an API token.
+In 0.3 development, create and edit API tokens from the signed-in app. Home
+accepts `account.apiTokens.create` and `account.apiTokens.update` only from an
+app sign-in that isn't bound to a Machine. An interactive CLI login, an API token
+or a Machine credential gets `present_user_required`, so
+`hdev auth api-tokens create` and `hdev actions invoke account.apiTokens.create`
+or `account.apiTokens.update` are refused there. From the CLI you can still run
+`hdev auth api-tokens list`, `revoke <tokenId>` and `revoke-all`.
 
-For an end-to-end encrypted Account, the CLI needs a current Account recipient
-to protect the token label. If it reports `recipient_key_unavailable` with
-`encryption_setup_required`, finish encryption setup on a signed-in device or
-sign in with `happier auth recovery-key login` before retrying.
-
-To renew unattended Team access in this development flow, a signed-in person
-can invoke `account.apiTokens.update` with `tokenId` and
-`authorizeUnattendedTeamAccess: true`. Happier verifies that person's current
+To renew unattended Team access in this development flow, a person invokes `account.apiTokens.update` with `tokenId` and `authorizeUnattendedTeamAccess: true` from an app sign-in that isn't bound to a Machine; an interactive CLI login gets `present_user_required`. Happier verifies that person's current
 sign-in evidence and renews only the selected credential, preserving its bearer
 and grant. Existing children need their own renewal; renewing a parent does not
 authorize them. A child's renewal cannot change its label, grant or appearance.
 Unavailable or no-longer-valid sign-in evidence refuses the renewal.
 
-A stored interactive CLI login is your own tool: commands you run can approve
-requests and change account settings, like the signed-in app. Requests that
+A stored interactive CLI login is your own tool: commands you run can approve requests and change most account settings. Creating and editing API tokens, changing your password or sign-in email, and revoking other sign-ins stay in the signed-in app. Requests that
 agents, MCP clients or plugins make through the CLI or daemon are marked as
 theirs and follow your per-Action approval settings in **Settings → Actions**.
 
