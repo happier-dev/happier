@@ -2,13 +2,19 @@ export type Json = Record<string, unknown> | unknown[] | string | number | boole
 
 export async function fetchJson<T = any>(
   url: string,
-  init?: RequestInit & { timeoutMs?: number },
+  init?: RequestInit & { timeoutMs?: number | null },
 ): Promise<{ status: number; headers: Headers; data: T }> {
-  const timeoutMs = init?.timeoutMs ?? 15_000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { timeoutMs = 15_000, ...request } = init ?? {};
+  let signal = request.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs !== null) {
+    const deadline = new AbortController();
+    timer = setTimeout(() => deadline.abort(), timeoutMs);
+    signal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  }
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    signal?.throwIfAborted();
+    const res = await fetch(url, { ...request, signal });
     const text = await res.text();
     const data = text ? (JSON.parse(text) as T) : (null as any);
     return { status: res.status, headers: res.headers, data };

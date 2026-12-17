@@ -65,16 +65,13 @@ describe('spawnSessionFromDaemon', () => {
     expect(parsedBody.spawnNonce).toEqual(expect.any(String));
   });
 
-  it('settles accepted asynchronous spawn responses before returning the session id', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  it('settles a pending 202 with the nonce actually sent by the browser fixture', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/spawn-session')) {
-        return new Response(JSON.stringify({
-          success: true,
-          status: 'pending',
-          sessionIdStatus: 'pending',
-          spawnNonce: 'spawn-nonce-1',
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return Response.json({
+          success: false, status: 'pending', errorCode: 'SESSION_WEBHOOK_TIMEOUT',
+        }, { status: 202 });
       }
       if (url.endsWith('/spawn-session/resolve')) {
         return new Response(JSON.stringify({
@@ -100,5 +97,20 @@ describe('spawnSessionFromDaemon', () => {
       agent: 'codex',
     })).resolves.toBe('session-123');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [request, probe] = fetchMock.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+    expect(request.spawnNonce).toEqual(expect.any(String));
+    expect(probe.spawnNonce).toBe(request.spawnNonce);
+  });
+
+  it('does not start a Session after the caller cancelled', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ success: true, sessionId: 'unexpected' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const reason = new Error('journey ended');
+    await expect(spawnSessionFromDaemon({
+      daemon: { state: { httpPort: 4231, controlToken: 'daemon-token' } } as StartedDaemon,
+      directory: '/tmp/workspace',
+      signal: AbortSignal.abort(reason),
+    })).rejects.toBe(reason);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

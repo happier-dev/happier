@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import type { StartedDaemon } from '../daemon/daemon';
 import { daemonControlPostJson } from '../daemon/controlServerClient';
-import { normalizeSpawnSessionRequestBody } from '../daemon/normalizeSpawnSessionRequestBody';
 import { assertBrowserCanAccessSession, type BrowserSessionAccessPage } from './assertBrowserCanAccessSession';
 
 export async function spawnSessionFromDaemon(params: Readonly<{
   daemon: StartedDaemon;
   directory: string;
+  signal?: AbortSignal;
   agent?: string;
   request?: Readonly<Record<string, unknown>>;
   browserAccess?: Readonly<{
@@ -17,7 +17,7 @@ export async function spawnSessionFromDaemon(params: Readonly<{
 }>): Promise<string> {
   const token = params.daemon.state.controlToken;
   if (!token) throw new Error('daemon control token missing');
-  const body = normalizeSpawnSessionRequestBody({
+  const body = {
     ...(params.request ?? {}),
     directory: params.directory,
     agent: params.agent ?? 'claude',
@@ -25,13 +25,14 @@ export async function spawnSessionFromDaemon(params: Readonly<{
       typeof params.request?.spawnNonce === 'string' && params.request.spawnNonce.trim().length > 0
         ? params.request.spawnNonce
         : randomUUID(),
-  });
+  };
 
   const response = await daemonControlPostJson<unknown>({
     port: params.daemon.state.httpPort,
     path: '/spawn-session',
     controlToken: token,
     body,
+    signal: params.signal,
   });
   const json = response.data;
   if (
