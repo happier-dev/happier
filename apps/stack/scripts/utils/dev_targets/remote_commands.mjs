@@ -841,7 +841,8 @@ export function isDirectVitestCommand(args, cwd) {
 }
 
 // Only a direct run rooted in the prepared package has an unambiguous config.
-export function resolveDirectVitestConfig(args, component) {
+export function resolveDirectVitestConfig(args, component, cwd = component) {
+  if (cwd !== component) return;
   const facts = directVitestFacts(args, component);
   if (!facts || facts.resolverOverride !== '0' || facts.component !== component
     || facts.managerCwd || facts.workspace || facts.binaryContext?.workspace) return;
@@ -2151,7 +2152,7 @@ export function buildRemoteExecCommand(
       const setupArgs = [...preparationArgs, `--default-build-mode=${defaultBuildMode}`];
       if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass)) {
         setupArgs.push('--focused-test');
-        const config = cwd === preparation.componentRelativeDir && resolveDirectVitestConfig(args, cwd);
+        const config = resolveDirectVitestConfig(args, preparation.componentRelativeDir, cwd);
         if (config) setupArgs.push(`--vitest-config=${config}`);
       }
       body.push(`${cacheEnv}${preparesEnv} node ./apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs ${setupArgs.map(posixQuote).join(' ')}`);
@@ -3460,6 +3461,12 @@ export async function runRemoteCommandPolicyCli(argv = process.argv.slice(2)) {
     }
     if (vitestPolicy || packagePolicy) {
       const policy = await resolvePackageCommandPolicy(commandArgs, { repoRoot, cwd });
+      // Only the original argv can select a config. A script alias may have
+      // inherited its runner's preparation policy but still change its root.
+      if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass)) {
+        const directory = normalizeCommandPath(isAbsolute(cwd) ? relative(repoRoot, cwd) : cwd);
+        policy.vitestConfig = resolveDirectVitestConfig(commandArgs, policy.component, directory) ?? '';
+      }
       output(Object.entries(policy).map(([key, value]) => `policy_${key}=${posixQuote(value)}`).join('\n') + '\n');
       return 0;
     }

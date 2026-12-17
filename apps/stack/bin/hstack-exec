@@ -177,6 +177,7 @@ score_load_sample() {
 
 
 resolve_command_policy() {
+  policy_vitestConfig=
   policy_admissionScript=
   policy_placementHeavyClass=
   if [ "${native_policy_loaded-0}" != 1 ]; then
@@ -547,7 +548,8 @@ run_local_command() {
     set -- node "$local_preparation_script" \
       "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
       "--required-tools=$policy_requiredTools" "--preparation-scope=$policy_preparationScope" \
-      "--repo-dir=$local_preparation_repo" ${local_focused_preparation:+"$local_focused_preparation"} "$@"
+      "--repo-dir=$local_preparation_repo" ${local_focused_preparation:+"$local_focused_preparation"} \
+      ${local_vitest_config:+"--vitest-config=$local_vitest_config"} "$@"
   fi
   if [ -n "$local_test_lender" ]; then
     set -- node "$script_dir/../scripts/utils/dev_targets/remote_validation_dependency_view.mjs" \
@@ -662,11 +664,13 @@ run_local() {
   # queue. Placed workers and admitted descendants keep their admission.
   local_focused_test=0
   local_focused_preparation=
+  local_vitest_config=
   if [ -n "$heavyweight_local_class" ] && heavyweight_focused_test_class "$heavyweight_local_class" \
     && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ] \
     && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}" ]; then
     local_focused_test=1
     local_focused_preparation=--focused-test
+    local_vitest_config=$policy_vitestConfig
   fi
   # A composite local command consumes the same prepared workspace as a remote
   # payload. Its prerequisite producers must finish before this payload owns
@@ -2973,7 +2977,13 @@ if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
   fi
   remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
   # A focused test run's preparation does not queue either (owner ruling 2026-11-16).
-  if heavyweight_focused_test_class "$policy_heavyClass"; then remote_setup_script="${remote_setup_script%;} --focused-test;"; fi
+  if heavyweight_focused_test_class "$policy_heavyClass"; then
+    remote_setup_script="${remote_setup_script%;} --focused-test"
+    if [ -n "$policy_vitestConfig" ]; then
+      remote_setup_script="$remote_setup_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
+    fi
+    remote_setup_script="$remote_setup_script;"
+  fi
 fi
 remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_cwd");"
 remote_command_environment=

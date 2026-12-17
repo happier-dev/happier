@@ -4440,6 +4440,47 @@ test('native dispatch consumes the shared source-test, generator, compiler and a
   assert.doesNotMatch(await readFile(invocation.env.FIXTURE_TRACE, 'utf8'), /remote_dependency_bootstrap\.mjs|remote_validation_preparation\.mjs/);
 });
 
+test('native focused Vitest preparation receives only the direct package config on local and remote runs', async t => {
+  const fixture = await memoryRoutingFixture(t);
+  const native = await installNativeAdmissionFixture({ root: fixture.root, prepareDependencies: true });
+  const checkout = resolve(native.launcher, '../../../..');
+  const cli = join(checkout, 'apps/cli');
+  const config = 'vitest.source.integration.config.ts';
+  await writeFile(join(cli, config), `
+    import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
+    export default { plugins: [createWorkspacePackageSourcesPlugin()] };
+  `);
+  await writeFile(join(cli, 'fixture.test.ts'), '');
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot: checkout }));
+  // Record the local preparation process arguments while executing its real CLI.
+  writeFakeBin({ root: fixture.root, name: 'node', content: `#!/bin/sh
+case "$1" in */remote_validation_preparation.mjs) printf '%s\\n' "$*" >> "$FIXTURE_TRACE" ;; esac
+exec ${JSON.stringify(process.execPath)} "$@"
+` });
+  await executable(join(fixture.binDir, 'vitest'), '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+  const invoke = async (remote, args) => {
+    const placement = remote ? ['--allow-target', '--target=roomy'] : ['--local'];
+    await writeFile(fixture.invocation.env.FIXTURE_TRACE, '');
+    const result = spawnSync('/bin/sh', [native.launcher, ...placement, '--', ...args], {
+      ...fixture.invocation, cwd: cli, env: { ...fixture.invocation.env, CI: remote ? '' : '1' },
+    });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    if (remote) assert.equal(result.stdout, 'remote:roomy\n', result.stderr);
+    else assert.deepEqual(result.stdout.trim().split('\n'), args.slice(1));
+    return await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  };
+  const args = ['vitest', 'run', '--config', './' + config, 'fixture.test.ts'];
+  for (const remote of [false, true]) {
+    const trace = await invoke(remote, args);
+    assert.match(trace, /remote_validation_preparation\.mjs[^\n]*--focused-test/);
+    assert.match(trace, /--focused-test[^;\n]*--vitest-config=vitest\.source\.integration\.config\.ts/);
+    assert.doesNotMatch(trace, /--heavyweight-admission[^;\n]*--vitest-config=/);
+  }
+  const redirected = await invoke(true, [...args, '--root=elsewhere']);
+  assert.doesNotMatch(redirected, /--vitest-config=/);
+});
+
 test('native local fallback prepares dependencies through the local policy owner', async t => {
   const fixture = await memoryRoutingFixture(t, { fallback: 'local' });
   const native = await installNativeAdmissionFixture({ root: fixture.root, prepareDependencies: true });
