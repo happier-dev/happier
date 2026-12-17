@@ -300,7 +300,7 @@ const { PluginSurfaceHost, PluginSurfacePlacementHost } = await import('@/compon
 const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
 const { PluginAppPageScreen } = await import('@/components/appShell/plugins/PluginAppPageScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection, failPluginAccountAvailabilityProjection,
+const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection,
     readPluginAccountAvailability } = await import('./projection');
 const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS, BUNDLED_PLUGIN_UI_APP_DECLARATIONS } = await import('./generatedBundledPluginUiArtifacts');
 const { PluginMachineMaterializationV1Schema } = await import('@happier-dev/protocol/plugins/availability');
@@ -1310,7 +1310,6 @@ it('uses the current Machine action map on a pointless physical surface while re
     } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
     const { encodeBase64 } = await import('@/encryption/base64');
-    const { readReusableDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
     const { readPluginAccountAvailability } = await import('./projection');
     const sourceCustody = { kind: 'development' as const, registeredRootId: 'pointless-source-root' };
@@ -1377,11 +1376,11 @@ it('uses the current Machine action map on a pointless physical surface while re
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.root.findAllByProps({ testID: 'account-page-nested-invoke' })).toHaveLength(1);
-            const cached = readReusableDaemonMergedProjectionCacheEntry({ machineId, serverId: lifetime.scope.serverId,
-                accountLifetime: lifetime });
-            expect(cached?.kind).toBe('ready');
-            if (cached?.kind === 'ready') expect(cached.inputs.pluginUiProjection.actionsById[`${providerId}/list`]?.occurrenceId)
-                .toBe('provider-current');
+            expect(packaged.machineRpc).toHaveBeenCalledWith(expect.objectContaining({
+                method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+                payload: expect.objectContaining({ selection: 'mountedActions',
+                    callers: [expect.objectContaining({ pluginId, occurrenceId: 'page-current', sourceCustody })] }),
+            }));
             const action = readCurrentAppShellPluginUiProjection()?.actionsById[`${pluginId}/nested`];
             expect(action && resolvePluginUiClientActionRegistration({ action, platform: 'web' })).not.toBeNull();
         });
@@ -1422,17 +1421,32 @@ it('mounts the admitted Account source detail from the real Account page without
 
 it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_response'] as const)(
 'retries failed Account availability from an open page through the shared unavailable action (%s)', async (code) => {
-    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    let refusing = true;
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page',
+        httpAnswers: {
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
+                select: () => !refusing
+                    ? { body: { availabilityCursor: 1, snapshots: [], releases: [], inventoryComplete: true } }
+                    : code === 'plugin_availability_unavailable'
+                        ? { status: 503, body: {} }
+                        : { body: { availabilityCursor: 'invalid' } },
+            },
+        },
+    });
     clearPluginAccountAvailabilityProjection();
-    failPluginAccountAvailabilityProjection({ scope: storage.getState().profileScope!, code });
     const screen = await renderWithAppProviders(<AppPaneProvider><AppShellPluginUiProjectionProvider>
         <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
     </AppShellPluginUiProjectionProvider></AppPaneProvider>);
     try {
+        await waitForHomeGovernance(() => {
+            expect(screen.tree.root.findAllByProps({ reasonCode: code }).length).toBeGreaterThan(0);
+            expect(screen.tree.root.findAllByProps({ testID: 'plugin-app-page-unavailable-action' })
+                .some(node => typeof node.props.onPress === 'function')).toBe(true);
+        });
         const action = screen.tree.root.findAllByProps({ testID: 'plugin-app-page-unavailable-action' })
-            .find(node => typeof node.props.onPress === 'function');
-        expect(action).toBeDefined();
-        await act(async () => { action!.props.onPress(); });
+            .find(node => typeof node.props.onPress === 'function')!;
+        refusing = false;
+        await act(async () => { action.props.onPress(); });
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.root.findAllByProps({ testID: 'host-bundled-account-page' }), JSON.stringify(screen.tree.toJSON())).toHaveLength(1);
@@ -1442,17 +1456,25 @@ it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_respons
 
 it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_response'] as const)(
 'preserves the acquisition refusal for a retained Machine page instead of reporting missing host methods (%s)', async (code) => {
-    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page',
+        httpAnswers: {
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
+                select: () => code === 'plugin_availability_unavailable'
+                        ? { status: 503, body: {} }
+                        : { body: { availabilityCursor: 'invalid' } },
+            },
+        },
+    });
     const projection = normalizePluginInstalledUiDeclarations(BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!.entriesById);
     const placement = projection.surfacePlacementsById['surfacePlacement:happier.fixture:account-page']!;
     clearPluginAccountAvailabilityProjection();
-    failPluginAccountAvailabilityProjection({ scope: storage.getState().profileScope!, code });
     const screen = await renderWithAppProviders(<PluginSurfacePlacementHost placement={{ ...placement,
         hostSupplies: [], renderer: { ...placement.renderer, requiredHostMethods: ['executeAction', 'publishCurrentUiContext'] },
     }} pluginUiProjection={projection} machineId={null} serverId={null} platform="web" projectionInteractionEnabled={false} />);
     try {
-        await flushHookEffects();
-        expect(screen.tree.root.findAllByProps({ reasonCode: code }).length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
+        await waitForHomeGovernance(() => {
+            expect(screen.tree.root.findAllByProps({ reasonCode: code }).length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
+        });
         expect(screen.tree.root.findAllByProps({ reasonCode: 'required_host_methods_unavailable' })).toHaveLength(0);
         expect(screen.tree.root.findAllByProps({ testID: 'plugin-surface-unavailable-action' })
             .some(node => typeof node.props.onPress === 'function')).toBe(true);
