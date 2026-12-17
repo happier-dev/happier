@@ -4,7 +4,7 @@ import { createCounterRateReader } from '@/daemon/vitals/readers/counterRates';
 export function createProcessCpuSampler() {
   const readers = new Map<number, { start: ProcessStartIdentity; capacity: number; rate: ReturnType<typeof createCounterRateReader> }>();
   return { sample(snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>, intervalMs: number,
-    effectiveCores?: number): ReadonlyMap<number, number> {
+    effectiveCores?: number, retired?: readonly number[]): ReadonlyMap<number, number> {
     // Vitals owns quota-aware capacity. Before its first host read, use the census host capacity.
     const hostCapacity = snapshot.logicalCpus;
     const capacity = hostCapacity !== undefined && effectiveCores !== undefined && effectiveCores > 0
@@ -24,7 +24,11 @@ export function createProcessCpuSampler() {
       if (rate && rate.elapsedMs > 0 && capacity > 0)
         rates.set(row.pid, Math.min(100, rate.deltas.cpu / (rate.elapsedMs * 1000 * capacity) * 100));
     }
-    for (const pid of readers.keys()) if (!observed.has(pid)) readers.delete(pid);
+    if (retired) {
+      for (const pid of retired) readers.delete(pid);
+    } else {
+      for (const pid of readers.keys()) if (!observed.has(pid)) readers.delete(pid);
+    }
     return rates;
   }, reset() { readers.clear(); } };
 }

@@ -8,7 +8,7 @@ import { subsetNarrowing, type ApprovalNarrowing } from '../../approvals/approva
 import {
   MachineProcessesListInputV1Schema, MachineProcessesGetInputV1Schema, MachineProcessesCheckInputV1Schema,
   MachineProcessesStopInputV1Schema, MachineProcessesKillInputV1Schema, MachineProcessesCleanUpInputV1Schema,
-  MachineProcessesStartAgainInputV1Schema, MachineProcessesAnswerV1Schema, MachineProcessesGetResultV1Schema,
+  MachineProcessesStartAgainInputV1Schema, MachineProcessesListResultV1Schema, MachineProcessesGetResultV1Schema,
   MachineProcessesCheckResultV1Schema, MachineProcessesActionResultV1Schema, MachineProcessesCleanUpResultV1Schema,
   MachineProcessesStartAgainResultV1Schema,
 } from '../../machines/processes/machineProcessesV1.js';
@@ -28,7 +28,7 @@ export const MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS = {
 } as const;
 export type MachineProcessesActionInput = z.infer<(typeof MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS)[MachineProcessesActionId]>;
 export const MACHINE_PROCESSES_ACTION_OUTPUT_SCHEMAS = {
-  'machines.processes.list': MachineProcessesAnswerV1Schema,
+  'machines.processes.list': MachineProcessesListResultV1Schema,
   'machines.processes.get': MachineProcessesGetResultV1Schema,
   'machines.processes.check': MachineProcessesCheckResultV1Schema,
   'machines.processes.stop': MachineProcessesActionResultV1Schema,
@@ -69,7 +69,7 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
   ...(id === 'machines.processes.kill' ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
   toolExposure: { agent: 'discoverable_only' },
   prompting: { agentGuidance: `In a session, machineId defaults to the session's Machine; explicit input wins. ${sideEffectClass === 'read'
-    ? 'Read the requester-scoped census before explaining process use. Read machines.guard.get for canonical stop candidates and why other work is kept; do not invent a competing stop heuristic.'
+    ? `${id === 'machines.processes.list' ? 'For a Session’s owned CPU and memory total and measurement coverage, choose view session-summary with its sessionId. The grouped views include linked work. ' : ''}Read the requester-scoped census before explaining process use. Read machines.guard.get for canonical stop candidates and why other work is kept; do not invent a competing stop heuristic.`
     : id === 'machines.processes.startAgain'
       ? 'Read the process and its way back first. An agent can start a service again when the launch owner finds the same reviewed effect and a person did not stop it. Use the launcher review when the effect changed or a person stopped it. Use the normal Browser open Action so it can ask. Sessions resume on their next message.'
       : 'Read machines.processes.list and machines.guard.get first, then check the complete selected set. Propose once through the set Action with every requested target and its expectation, never repeat single-item effects in a loop. The person may choose a subset in the approval UI. Explain what stopping or killing ends, including working or waiting sessions; approval follows this Action’s own user setting.'}` },

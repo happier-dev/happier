@@ -126,6 +126,7 @@
   ["machines.processes.get","use"],
   ["machines.processes.check","use"],
   ["daemon.processes.watch","use"],
+  ["daemon.processes.watchScoped.v1","use"],
   ["machines.processes.stop","use"],
   ["machines.processes.startAgain","use"],
   ["machines.processes.kill","use"],

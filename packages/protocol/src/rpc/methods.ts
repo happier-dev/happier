@@ -218,6 +218,7 @@ export const RPC_METHODS = {
   MACHINES_PROCESSES_KILL: 'machines.processes.kill',
   MACHINES_PROCESSES_LEFT_BEHIND_CLEAN_UP: 'machines.processes.leftBehind.cleanUp',
   DAEMON_PROCESSES_WATCH: 'daemon.processes.watch',
+  DAEMON_PROCESSES_WATCH_SCOPED_V1: 'daemon.processes.watchScoped.v1',
   DAEMON_STORAGE_PATH_CAPACITY_GET: 'daemon.storage.path.capacity.get',
   DAEMON_STORAGE_SUMMARY_GET: 'daemon.storage.summary.get',
   DAEMON_STORAGE_CATEGORY_LIST: 'daemon.storage.category.list',

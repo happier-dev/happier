@@ -8,6 +8,7 @@ import { createMachineProcessesView } from './createMachineProcessesView';
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { createLocalServiceEndpointEnricher } from '@/daemon/local/services/inventory/endpoint';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 afterEach(() => vi.useRealTimers());
@@ -87,4 +88,89 @@ it('returns private custody rows on a 10,000-process host before unrelated HTTP 
         await refresh; await list;
         view.dispose(); leftBehind.dispose(); await services.stop();
     }
+});
+
+it('visits zero unrelated retained rows on equal and changed detail ticks on a 10,000-process host', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(100_000);
+    const intervalMs = 2000;
+    const scope = '123456789abc';
+    const pids = Array.from({ length: 10_000 }, (_, offset) => offset + 100);
+    const auxv = Buffer.alloc(32);
+    auxv.writeBigUInt64LE(6n); auxv.writeBigUInt64LE(4096n, 8);
+    let enumerations = 0;
+    let visits = 0;
+    let countVisits = false;
+    let rss = 3;
+    const targetedReads: number[] = [];
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'linux', daemonScopeKey: scope,
+        censusDependencies: { platform: 'linux', selfPid: 100, logicalCpus: 4, linuxBoundary: {
+            readdir: async () => { enumerations++; return pids.map(String); },
+            readlink: async () => '/work',
+            readFile: async path => {
+                if (path.endsWith('/auxv')) return auxv;
+                const pid = Number(path.split('/')[2]);
+                if (path.endsWith('/status')) return 'Uid:\t1000\n';
+                if (path.endsWith('/stat')) {
+                    if (countVisits) targetedReads.push(pid);
+                    const fields = ['S', String(pid === 101 ? 100 : pid === 102 ? 101 : 1), String(pid), String(pid),
+                        '0', '-1', ...Array<string>(5).fill('0'), '12', '8', ...Array<string>(6).fill('0'), String(pid), '4096', String(rss)];
+                    return `${pid} (node) ${fields.join(' ')}`;
+                }
+                if (path.endsWith('/cgroup')) return '0::/user.slice\n';
+                if (path.endsWith('/cmdline')) return 'node\0worker.js\0';
+                if (path.endsWith('/environ')) return pid === 101 || pid === 102 ? `HAPPIER_PROCESS_OWNER=v1.${scope}.session.s\0` : '';
+                throw new Error(`Unexpected procfs path ${path}`);
+            },
+        } },
+        listRoots: snapshot => {
+            // Measure visits to rows produced by the real discovery reader,
+            // starting after ownership resolution and the initial snapshot.
+            if (snapshot.status === 'ok') for (const row of snapshot.rows) {
+                const pid = row.pid;
+                if (pid > 102) Object.defineProperty(row, 'pid', { get() { if (countVisits) visits++; return pid; } });
+            }
+            return listHappierProcessRoots({ snapshot, selfPid: 100, platform: 'linux', bootTimeMs: 0,
+                daemonScopeKey: scope, trackedSessions: [{ pid: 101, happySessionId: 's', processStartTimeMs: 1010 }] });
+        },
+    });
+    const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
+        monitoring: { mode: 'while_viewing', intervalMs } }), monotonicMs: Date.now, readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 4, memoryTotalBytes: 200_000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: true, busyPct: 0 },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+            network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind, machineVitals: sampler,
+        platform: 'linux', selfPid: 100, bootTimeMs: 0, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
+    const controller = new AbortController();
+    const request = { kind: 'detail' as const, machineId: 'm', sessionId: 's' };
+    const requester = { accountId: 'a', custodianAccountId: 'a' };
+    try {
+        await sampler.start();
+        const initial = await view.watchScoped(request, requester, controller.signal);
+        if (!initial.changed) throw new Error('Expected initial detail');
+        expect(initial.answer).toMatchObject({ total: { processCount: 2, cpuPercent: { reason: 'warming' } } });
+        const discoveryCount = enumerations;
+        countVisits = true;
+        const warming = view.watchScoped({ ...request, cursor: initial.cursor }, requester, controller.signal);
+        let measured: Awaited<typeof warming> | undefined;
+        void warming.then(result => { measured = result; });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(measured).toBeUndefined();
+        expect(targetedReads).toContain(101);
+        expect(visits).toBe(0);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        const known = await warming;
+        expect(known).toMatchObject({ answer: { total: { cpuPercent: { state: 'known', value: 0 } } } });
+        if (!known.changed) throw new Error('Expected known CPU on the second observation');
+        const changed = view.watchScoped({ ...request, cursor: known.cursor }, requester, controller.signal);
+        rss = 4;
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect(await changed).toMatchObject({ answer: { total: { memoryBytes: { state: 'known', value: 32768 } } } });
+        expect(visits).toBe(0);
+        expect(enumerations).toBe(discoveryCount);
+        expect([...new Set(targetedReads)].sort((a, b) => a - b)).toEqual([100, 101, 102]);
+    } finally { controller.abort(); view.dispose(); leftBehind.dispose(); await sampler.stop(); }
 });

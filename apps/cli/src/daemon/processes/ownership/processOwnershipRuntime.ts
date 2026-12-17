@@ -181,8 +181,8 @@ export function createProcessOwnershipRuntime(input: Readonly<{
             inFlight.set(key, pending);
             return pending;
         },
-        async readProcessMetrics(pids: readonly number[]) {
-            return census({ freshness: 'shared', scope: 'all', pids, fields: ['memory', 'cpuTimeUs'] });
+        async readProcessMetrics(pids: readonly number[], allowInventoryFallback = false) {
+            return census({ freshness: 'shared', scope: 'all', pids, fields: ['memory', 'cpuTimeUs'], allowInventoryFallback });
         },
     };
 }

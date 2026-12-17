@@ -178,10 +178,24 @@ func TestDarwinMetricCensusUsesOnlyRequestedPIDsAndWitnesses(t *testing.T) {
 		}
 	})
 
-	t.Run("foreign permission preserves inventory identity once for all scope", func(t *testing.T) {
+	t.Run("foreign permission stays targeted and preserves partial PID evidence", func(t *testing.T) {
 		fullReads = 0
 		clear(pidReads)
-		snapshot := read(t, "--scope=all", "--pids=42,44")
+		snapshot := read(t, "--scope=all", "--pids=42,43,44")
+		if fullReads != 0 {
+			t.Fatalf("targeted foreign UID refusal called kern.proc.all %d times", fullReads)
+		}
+		wantReads := map[int]int{livePID: 1, exitedPID: 1, foreignPID: 1, callerPID: 1, helperPID: 1}
+		wantPartial := []censusPartial{{Pid: foreignPID, Missing: []string{"start", "principal", "memory", "cpuTimeUs"}}}
+		if !reflect.DeepEqual(pidReads, wantReads) || len(snapshot.Rows) != 3 || !reflect.DeepEqual(snapshot.Partial, wantPartial) {
+			t.Fatalf("refusal must keep the readable PIDs and witnesses, and distinguish denial from exit: reads=%v snapshot=%+v", pidReads, snapshot)
+		}
+	})
+
+	t.Run("foreign permission preserves inventory identity once with opt-in fallback", func(t *testing.T) {
+		fullReads = 0
+		clear(pidReads)
+		snapshot := read(t, "--scope=all", "--pids=42,44", "--allow-inventory-fallback=true")
 		if fullReads != 1 || pidReads[foreignPID] != 1 || len(snapshot.Rows) != 4 {
 			t.Fatalf("expected one inventory answer after targeted EPERM: reads=%d pids=%v snapshot=%+v", fullReads, pidReads, snapshot)
 		}

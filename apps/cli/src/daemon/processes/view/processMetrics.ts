@@ -1,12 +1,15 @@
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { createProcessCpuSampler } from '@/processes/census/processCpu';
-import { MACHINE_PROCESS_HISTORY_WINDOW_MS } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MACHINE_PROCESS_HISTORY_WINDOW_MS, type ScopedProcessCpuReadingV1, type ScopedProcessMemoryReadingV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { processRef } from './processRef';
 
 export type ProcessMetricSample = Readonly<{ capturedAtMs: number; memoryBytes: number | null; cpuPercent?: number | null }>;
 export type ProcessMetrics = Readonly<{ ref: string; memoryBytes: number | null; cpuPercent?: number;
     /** A targeted native observation could not validate retained ownership for this generation. */
-    identityUnavailable?: true }>;
+    identityUnavailable?: true;
+    cpuReading: ScopedProcessCpuReadingV1;
+    memoryReading: ScopedProcessMemoryReadingV1;
+}>;
 
 export function createProcessMetrics() {
     const cpu = createProcessCpuSampler();
@@ -32,25 +35,35 @@ export function createProcessMetrics() {
     return {
         observe(snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>, intervalMs: number,
             owners: ReadonlyMap<string, ReadonlyMap<number, string>> = new Map(),
-            identityUnavailable: ReadonlyMap<number, string> = new Map(), effectiveCores?: number): ReadonlyMap<number, ProcessMetrics> {
-            const alive = new Set<string>();
+            identityUnavailable: ReadonlyMap<number, string> = new Map(), effectiveCores?: number,
+            narrowed?: Readonly<{ retired: ReadonlyMap<number, string>; historyPids: ReadonlySet<number> }>): ReadonlyMap<number, ProcessMetrics> {
+            const retired = narrowed?.retired;
+            const alive = narrowed ? undefined : new Set<string>();
             const result = new Map<number, ProcessMetrics>();
             const rates = cpu.sample(identityUnavailable.size
                 ? { ...snapshot, rows: snapshot.rows.filter(row => !identityUnavailable.has(row.pid)) } : snapshot,
-                intervalMs, effectiveCores);
+                intervalMs, effectiveCores, retired ? [...retired.keys(), ...identityUnavailable.keys()] : undefined);
             for (const row of snapshot.rows) {
                 if (result.has(row.pid) || identityUnavailable.has(row.pid)) continue;
                 const ref = processRef(row.pid, row.start);
-                alive.add(ref);
                 const cpuPercent = rates.get(row.pid);
-                const metric = { ref, memoryBytes: row.memory?.bytes ?? null, ...(cpuPercent === undefined ? {} : { cpuPercent }) };
+                const memoryBytes = row.memory?.bytes ?? null;
+                const metric: ProcessMetrics = { ref, memoryBytes, ...(cpuPercent === undefined ? {} : { cpuPercent }),
+                    cpuReading: cpuPercent !== undefined ? { state: 'known', value: cpuPercent }
+                        : { state: row.cpuTimeUs === null ? 'missing' : 'warming' },
+                    memoryReading: memoryBytes !== null ? { state: 'known', value: memoryBytes } : { state: 'missing' } };
                 result.set(row.pid, metric);
-                append(ref, { capturedAtMs: snapshot.capturedAtMs, memoryBytes: metric.memoryBytes, ...(cpuPercent === undefined ? {} : { cpuPercent }) }, intervalMs);
+                if (!narrowed || narrowed.historyPids.has(row.pid)) {
+                    alive?.add(ref);
+                    append(ref, { capturedAtMs: snapshot.capturedAtMs, memoryBytes: metric.memoryBytes, ...(cpuPercent === undefined ? {} : { cpuPercent }) }, intervalMs);
+                }
             }
             for (const [pid, ref] of identityUnavailable) {
-                alive.add(ref);
-                result.set(pid, { ref, memoryBytes: null, identityUnavailable: true });
-                append(ref, { capturedAtMs: snapshot.capturedAtMs, memoryBytes: null, cpuPercent: null }, intervalMs);
+                result.set(pid, { ref, memoryBytes: null, identityUnavailable: true, cpuReading: { state: 'missing' }, memoryReading: { state: 'missing' } });
+                if (!narrowed || narrowed.historyPids.has(pid)) {
+                    alive?.add(ref);
+                    append(ref, { capturedAtMs: snapshot.capturedAtMs, memoryBytes: null, cpuPercent: null }, intervalMs);
+                }
             }
             for (const [key, refs] of owners) {
                 const members = [...refs].map(([pid, ref]) => {
@@ -63,11 +76,16 @@ export function createProcessMetrics() {
                 const cpuPercent = members.some(member => member?.cpuPercent === undefined) ? undefined
                     : Math.min(100, members.reduce((sum, member) => sum + member!.cpuPercent!, 0));
                 append(key, { capturedAtMs: snapshot.capturedAtMs, memoryBytes, ...(cpuPercent === undefined ? {} : { cpuPercent }) }, intervalMs);
-                alive.add(key);
+                alive?.add(key);
             }
-            for (const key of histories.keys()) if (!alive.has(key)) histories.delete(key);
+            if (retired) {
+                for (const ref of retired.values()) histories.delete(ref);
+            } else if (alive) {
+                for (const key of histories.keys()) if (!alive.has(key)) histories.delete(key);
+            }
             return result;
         },
+        lastSampledAt(ref: string) { return histories.get(ref)?.samples.at(-1)?.capturedAtMs; },
         /** Every retained series; with `after`, only samples newer than it (a series may be empty), found from the tail. */
         history(after?: number, refs: Iterable<string> = histories.keys()): Readonly<Record<string, readonly ProcessMetricSample[]>> {
             return Object.fromEntries([...refs].flatMap(key => {

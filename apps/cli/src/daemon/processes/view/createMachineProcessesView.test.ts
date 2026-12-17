@@ -1,6 +1,7 @@
 import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ProcessCensusInput, ProcessCensusSnapshot } from '@/processes/census/processCensus';
+import { resolveProcessOwnerRequester } from '../ownership/resolveProcessOwnerRequester';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import { createLeftBehindPass } from '../leftBehind/leftBehindPass';
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
@@ -12,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
-import { MachineProcessesCheckResultV1Schema, MachineProcessesGetResultV1Schema, MachineProcessesWatchResultV1Schema, type MachineProcessesWatchResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesCheckResultV1Schema, MachineProcessesGetResultV1Schema, MachineProcessesWatchResultV1Schema, type MachineProcessesWatchResultV1, MachineProcessesScopedWatchResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { spawn } from 'node:child_process';
@@ -24,10 +25,13 @@ import { configuration } from '@/configuration';
 import { createTerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import { listHappierProcessRoots } from '../roots/listHappierProcessRoots';
 import { formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
-import { PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationResultSchema } from '@/processes/launchNotification';
+import { invalidateProcessLaunchDiscovery, PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationResultSchema } from '@/processes/launchNotification';
 import { createProcessCustodySamplingInvoker } from '@/subprocess/supervision/processCustody';
 import { decodeHelperCensus } from '@/processes/census/decodeHelperCensus';
 import { createGuardLeftBehindFixture, guardLeftBehindOwner } from '../../guard/actuators/leftBehind.testkit';
+import type { RpcHandlerMap } from '@/api/rpc/types';
+import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
+import { createSessionProcessSummaryAgentFixture } from './sessionProcessSummaryAgent.testkit';
 
 // Native census and vitals I/O are system boundaries; the sampler and every domain owner are real.
 const boundary = vi.hoisted(() => ({ read: vi.fn<(input: ProcessCensusInput) => Promise<ProcessCensusSnapshot>>() }));
@@ -35,6 +39,81 @@ vi.mock('@/processes/census/processCensus', async importOriginal => ({
     ...await importOriginal<typeof import('@/processes/census/processCensus')>(), readProcessCensus: boundary.read,
 }));
 afterEach(() => { vi.useRealTimers(); boundary.read.mockReset(); });
+
+it('preserves the sole Processes viewer sampling cadence across reply re-arms', async () => {
+    vi.useFakeTimers();
+    const openedAt = 1_000;
+    vi.setSystemTime(openedAt);
+    const intervalMs = 2_000;
+    const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs } });
+    const starts: number[] = [];
+    boundary.read.mockImplementation(async ({ pids }) => ({
+        status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [{ pid: 100, ppid: 1, start: { startTimeMs: 100 }, principal: { kind: 'uid', value: '1000' },
+            name: 'daemon', memory: { bytes: pids ? 20 + starts.length : 20, kind: 'rss' }, cpuTimeUs: null }],
+    }));
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { owner: { kind: 'happier' }, pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true },
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => policy, historyStore, monotonicMs: () => Date.now(), readers: {
+        async read(input) {
+            starts.push(input.sampledAt);
+            return { state: 'reporting', host: { logicalCores: 2, memoryTotalBytes: 2_000, bootedAt: 0 },
+                sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs,
+                    cpu: { reported: false, reason: 'unavailable' }, memory: { reported: false, reason: 'unavailable' },
+                    disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+                minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null } };
+        },
+    } });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'owner' }) });
+    const requester = { accountId: 'owner', custodianAccountId: 'owner' };
+    const request = { machineId: 'machine', scope: 'happier' as const, view: 'tree' as const };
+    const cancellation = new AbortController();
+    let pending: Promise<void> | undefined;
+    const readings: (number | undefined)[] = [];
+    try {
+        await sampler.start();
+        const initial = await view.watch(request, requester);
+        if (!initial.changed) throw new Error('Expected the discovery snapshot before parking');
+        // The discovery reply must precede the first parked observation in wall time.
+        await vi.advanceTimersByTimeAsync(1);
+        const firstParkAt = Date.now();
+        let since = initial.answer.capturedAtMs;
+        let settled = true;
+        const arm = () => {
+            settled = false;
+            pending = view.watch({ ...request, since }, requester, cancellation.signal).then(reply => {
+                if (!reply.changed) return;
+                since = reply.answer.capturedAtMs;
+                readings.push(reply.answer.owners[0]?.members[0]?.memoryBytes);
+                settled = true;
+            });
+        };
+        for (let attempt = 0; attempt < 5; attempt++) {
+            if (settled) arm();
+            await vi.advanceTimersByTimeAsync(20);
+        }
+        expect(starts).toEqual([firstParkAt]);
+        expect(readings).toEqual([21]);
+        if (settled) arm();
+        await vi.advanceTimersByTimeAsync(intervalMs - 100);
+        expect(starts).toEqual([firstParkAt, firstParkAt + intervalMs]);
+        expect(readings).toEqual([21, 22]);
+        arm();
+        cancellation.abort();
+        await pending;
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(starts).toHaveLength(2);
+    } finally {
+        cancellation.abort();
+        await pending;
+        view.dispose();
+        pass.dispose();
+        await sampler.stop();
+    }
+});
 
 it('keeps the previous process answer parked through repeated unavailable metric reads', async () => {
     vi.useFakeTimers(); vi.setSystemTime(1000);
@@ -218,6 +297,246 @@ it('shares one demanded Overview process stream across viewers without enumerati
         controller.abort(); releaseOverview?.(); view.dispose(); pass.dispose(); await sampler.stop();
     }
 });
+it.each(['session', 'happier', 'all'] as const)('handles a macOS foreign UID refusal in the %s metric watch', async mode => {
+    vi.useFakeTimers(); vi.setSystemTime(2000);
+    const principal = { kind: 'uid' as const, value: '501' };
+    const descendant = { pid: 42, ppid: 20, start: { startTimeMs: 1000, native: 'darwin-proc:42:1:400' },
+        principal, name: 'tool', memory: { bytes: 100, kind: 'rss' as const }, cpuTimeUs: null };
+    const metricReads: { pids: number[]; fullInventory: boolean }[] = [];
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc',
+        censusDependencies: { platform: 'darwin', selfPid: 100, helperExecutablePath: '/fixture/helper',
+            execFile: async (_file, args) => {
+                const pids = args.find(arg => arg.startsWith('--pids='))?.slice('--pids='.length).split(',').map(Number);
+                // Discovery sees the same-user child. It changes UID before libproc reads its metrics.
+                const fullInventory = args.includes('--allow-inventory-fallback=true');
+                if (pids) metricReads.push({ pids: [...pids].sort((a, b) => a - b), fullInventory });
+                const rows = [
+                    { ...descendant, pid: 100, ppid: 1, start: { startTimeMs: 100 }, name: 'daemon' },
+                    { ...descendant, pid: 20, ppid: 100, start: { startTimeMs: 200 }, name: 'agent',
+                        memory: { bytes: pids ? 11 : 10, kind: 'rss' } },
+                    ...(!pids ? [descendant] : fullInventory ? [
+                        { ...descendant, principal: { kind: 'uid', value: '0' }, memory: null },
+                    ] : []),
+                ];
+                const partial = pids && args.includes('--scope=all') ? [{ pid: 42, missing: fullInventory
+                    ? ['memory', 'cpuTimeUs'] : ['start', 'principal', 'memory', 'cpuTimeUs'] }] : [];
+                return { stdout: JSON.stringify({ v: 1, capturedAtMs: Date.now(), logicalCpus: 2, rows, partial }) };
+            } },
+        listRoots: () => [
+            { owner: { kind: 'happier' }, pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true },
+            { owner: { kind: 'session', sessionId: 's' }, pid: 20, start: { startTimeMs: 200 }, ownerCreatedAtMs: 200, live: true },
+        ],
+    });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 2, memoryTotalBytes: 2000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: false, reason: 'unavailable' },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+            network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore, monotonicMs: Date.now });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => true, requesterForOwner: () => ({ accountId: 'a' }) });
+    const requester = { accountId: 'a', custodianAccountId: 'a' };
+    const detail = { kind: 'detail' as const, machineId: 'm', serverId: 'home', sessionId: 's' };
+    const machine = { machineId: 'm', scope: mode === 'all' ? 'all' as const : 'happier' as const, view: 'tree' as const };
+    const controller = new AbortController();
+    try {
+        await sampler.start();
+        const opening = mode === 'session' ? await view.watchScoped(detail, requester) : await view.watch(machine, requester);
+        if (!opening.changed) throw new Error('Expected initial custody');
+        const listed = 'kind' in opening.answer
+            ? opening.answer.kind === 'detail' && opening.answer.state === 'live' && opening.answer.sessionOwner?.members
+            : opening.answer.owners.flatMap(owner => owner.members);
+        const initialMember = listed && listed.find(row => row.pid === 42);
+        expect(initialMember).toMatchObject({ name: 'tool', level: 'proven' });
+        const parked = 'cursor' in opening
+            ? view.watchScoped({ ...detail, cursor: opening.cursor }, requester, controller.signal)
+            : view.watch({ ...machine, since: opening.answer.capturedAtMs }, requester, controller.signal);
+        let updated: Awaited<typeof parked> | undefined;
+        void parked.then(answer => { updated = answer; });
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(metricReads).toEqual([{ pids: [20, 42, 100], fullInventory: mode === 'all' }]);
+        if (!updated?.changed) throw new Error('Expected the partial metric observation');
+        const members = 'kind' in updated.answer
+            ? updated.answer.kind === 'detail' && updated.answer.state === 'live' && updated.answer.sessionOwner?.members
+            : updated.answer.owners.flatMap(owner => owner.members);
+        expect(members && members.find(row => row.pid === 42)).toMatchObject({
+            ref: initialMember && initialMember.ref, name: 'tool', level: 'unknown',
+            memoryBytes: mode === 'session' ? { state: 'missing' } : null,
+        });
+    } finally { controller.abort(); view.dispose(); pass.dispose(); await sampler.stop(); }
+});
+
+it('reads Machine grants once per discovery across 20 member Sessions and a viewport replacement', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const members = Array.from({ length: 30 }, (_, index) => {
+        const pid = 101 + index;
+        return { pid, owner: { kind: 'session' as const, sessionId: `s${index}` },
+            requesterWorkAttributionV1: { ...authority, accountId: `member${index}` },
+            start: { startTimeMs: pid }, ownerCreatedAtMs: pid, live: true };
+    });
+    const principal = { kind: 'uid' as const, value: '1000' };
+    boundary.read.mockImplementation(async () => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [{ pid: 100, ppid: 1, start: { startTimeMs: 100 }, principal, name: 'daemon', memory: null, cpuTimeUs: null },
+            ...members.map(({ pid, start }) => ({ pid, ppid: 100, start, principal, name: 'agent',
+                memory: { bytes: pid, kind: 'rss' as const }, cpuTimeUs: null }))],
+    }));
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true, owner: { kind: 'happier' } }, ...members,
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
+        monitoring: { mode: 'off', intervalMs: 2000 },
+    }), historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } } });
+    let displayName = 'Initial member';
+    // The existing Home boundary returns the complete grant list on every read.
+    const readRequesterIdentities = vi.fn(async () => new Map(members.map(({ requesterWorkAttributionV1: { accountId } }) =>
+        [accountId, { accountId, displayName }])));
+    const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities,
+        requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
+    });
+    const viewport = async (start: number) => {
+        const sessionIds = members.slice(start, start + 20).map(member => member.owner.sessionId);
+        const watched = await view.watchScoped({ ...authority, kind: 'summary', sessionIds }, custodian);
+        expect(watched).toMatchObject({ changed: true, answer: { kind: 'summary',
+            sessions: sessionIds.map(sessionId => ({ sessionId, result: { state: 'unavailable', reason: 'monitoring_off' } })),
+        } });
+    };
+    try {
+        await sampler.start();
+        await viewport(0);
+        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        await viewport(10);
+        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        displayName = 'Updated member';
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        await viewport(10);
+        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(2);
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
+it('reads Machine grants once per discovery for a custodian broad watch across changed ticks', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const member = { pid: 101, owner: { kind: 'session' as const, sessionId: 'member-session' },
+        requesterWorkAttributionV1: { ...authority, accountId: 'member' },
+        start: { startTimeMs: 101 }, ownerCreatedAtMs: 101, live: true };
+    const principal = { kind: 'uid' as const, value: '1000' };
+    let memberBytes = 100;
+    boundary.read.mockImplementation(async ({ pids }) => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [{ pid: 100, ppid: 1, start: { startTimeMs: 100 }, principal, name: 'daemon', memory: null, cpuTimeUs: null },
+            { pid: member.pid, ppid: 100, start: member.start, principal, name: 'agent',
+                memory: { bytes: memberBytes, kind: 'rss' as const }, cpuTimeUs: null }].filter(row => !pids || pids.includes(row.pid)),
+    }));
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true, owner: { kind: 'happier' } }, member,
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 2, memoryTotalBytes: 2000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: false, reason: 'unavailable' },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+            network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore });
+    // The existing Home boundary returns the complete grant list on every read.
+    const readRequesterIdentities = vi.fn(async () => new Map([['member', { accountId: 'member', displayName: 'Member name' }]]));
+    const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities,
+        requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
+    });
+    const request = { machineId: 'm', scope: 'happier' as const, view: 'tree' as const };
+    try {
+        await sampler.start();
+        const initial = await view.watch(request, custodian);
+        expect(initial.changed).toBe(true);
+        expect(JSON.stringify(initial)).toContain('Member name');
+        expect(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        for (const bytes of [200, 300]) {
+            memberBytes = bytes;
+            const pending = view.watch({ ...request, since: Date.now() }, custodian);
+            await vi.advanceTimersByTimeAsync(2000);
+            const answer = await pending;
+            expect(answer.changed).toBe(true);
+            expect(JSON.stringify(answer)).toContain('Member name');
+        }
+        expect(readRequesterIdentities).toHaveBeenCalledTimes(1);
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
+it('names a member granted between two finite reads when no watch is open', async () => {
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const member = { pid: 101, owner: { kind: 'session' as const, sessionId: 'member-session' },
+        requesterWorkAttributionV1: { ...authority, accountId: 'member' },
+        start: { startTimeMs: 101 }, ownerCreatedAtMs: 101, live: true };
+    const principal = { kind: 'uid' as const, value: '1000' };
+    boundary.read.mockImplementation(async () => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [{ pid: 100, ppid: 1, start: { startTimeMs: 100 }, principal, name: 'daemon', memory: null, cpuTimeUs: null },
+            { pid: member.pid, ppid: 100, start: member.start, principal, name: 'agent', memory: { bytes: 100, kind: 'rss' as const }, cpuTimeUs: null }],
+    }));
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true, owner: { kind: 'happier' } }, member,
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ historyStore, readers: { read: async () => { throw new Error('A finite read must not sample'); } } });
+    // Home's grant list before and after the custodian shares the Machine; the member's process already runs.
+    const granted = new Map<string, { accountId: string; displayName: string }>();
+    const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities: async () => new Map(granted),
+        requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
+    });
+    try {
+        expect(JSON.stringify(await view.list({ machineId: 'm' }, custodian))).not.toContain('member-session');
+        granted.set('member', { accountId: 'member', displayName: 'Member name' });
+        expect(await view.list({ machineId: 'm' }, custodian)).toMatchObject({ owners: expect.arrayContaining([
+            expect.objectContaining({ owner: { kind: 'session', sessionId: 'member-session' }, members: [expect.objectContaining({ pid: 101 })] }),
+        ]) });
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
+it('answers a finite Session summary with no watch from its own census, grants and monitoring mode', async () => {
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const members = [['member', 101], ['later', 102]] as const;
+    const roots = members.map(([accountId, pid]) => ({ pid, owner: { kind: 'session' as const, sessionId: `${accountId}-session` },
+        requesterWorkAttributionV1: { ...authority, accountId }, start: { startTimeMs: pid }, ownerCreatedAtMs: pid, live: true }));
+    const principal = { kind: 'uid' as const, value: '1000' };
+    boundary.read.mockImplementation(async () => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [{ pid: 100, ppid: 1, start: { startTimeMs: 100 }, principal, name: 'daemon', memory: null, cpuTimeUs: null },
+            ...roots.map(root => ({ pid: root.pid, ppid: 100, start: root.start, principal, name: 'agent',
+                memory: { bytes: root.pid, kind: 'rss' as const }, cpuTimeUs: null }))],
+    }));
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true, owner: { kind: 'happier' } }, ...roots,
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    let monitoring: 'off' | 'while_viewing' = 'off';
+    const sampler = createMachineVitalsSampler({ historyStore, readers: { read: async () => { throw new Error('A finite read must not sample'); } },
+        readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: monitoring } }) });
+    // Home's grant list: the first member is shared already; the custodian shares the Machine with the second later.
+    const granted = new Map([['member', { accountId: 'member', displayName: 'Member name' }]]);
+    const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities: async () => new Map(granted),
+        requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
+    });
+    const summary = async (sessionId: string) => (await view.listSessionSummary({ machineId: 'm', serverId: 'home', sessionId }, custodian)).result;
+    try {
+        expect(await summary('member-session')).toMatchObject({ state: 'unavailable', reason: 'monitoring_off' });
+        // Turning monitoring back on shows at the next read; nothing holds the earlier Off.
+        monitoring = 'while_viewing';
+        expect.soft(await summary('member-session')).toMatchObject({ state: 'live', total: { processCount: 1, memoryBytes: { state: 'known', value: 101 } } });
+        // A grant added between two reads shows at the next one.
+        expect(await summary('later-session')).toEqual({ state: 'empty' });
+        granted.set('later', { accountId: 'later', displayName: 'Later name' });
+        expect.soft(await summary('later-session')).toMatchObject({ state: 'live', total: { processCount: 1, memoryBytes: { state: 'known', value: 102 } } });
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
+
 it('projects no process rows while an unchanged watch parks and projects each changed row once', async () => {
     vi.useFakeTimers(); vi.setSystemTime(1000);
     const processCount = 1501;
@@ -244,7 +563,7 @@ it('projects no process rows while an unchanged watch parks and projects each ch
     // This fixture has one owner. A projected answer resolves that owner once
     // and a parked watch has no attribution work until it has an answer.
     let requesterReads = 0;
-    const readRequesterIdentities = vi.fn(async (_subjects: ReadonlySet<string>) =>
+    const readRequesterIdentities = vi.fn(async () =>
         new Map<string, { accountId: string; displayName: string }>());
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false,
@@ -280,6 +599,309 @@ it('projects no process rows while an unchanged watch parks and projects each ch
         view.dispose(); pass.dispose(); await sampler.stop();
     }
 });
+it('keeps scoped admissions and known CPU across ticks, drill-in and Back, and publishes typed read failures', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime(1000);
+    const intervalMs = 2000;
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const member = { ...authority, accountId: 'member' };
+    const foreign = { ...authority, accountId: 'other' };
+    let discoveryUnavailable = true;
+    let failing = false;
+    let monitoring: 'off' | 'while_viewing' = 'while_viewing';
+    let monitoringChanged: (() => void) | undefined;
+    let newProcess = false;
+    let sessionMemory = 120;
+    let sessionCpuTimeUs = 0;
+    let summaryOnlyMemory = 220;
+    let foreignMemory = 300;
+    const selectedPids: number[][] = [];
+    const uid = { kind: 'uid' as const, value: '1000' };
+    boundary.read.mockImplementation(async ({ pids }) => {
+        if (pids) {
+            selectedPids.push([...pids].sort((a, b) => a - b));
+            if (failing) return { status: 'unavailable', reason: 'helper_missing' };
+        } else if (discoveryUnavailable) return { status: 'unavailable', reason: 'helper_missing' };
+        const native = [[100, 1, 25], [20, 100, sessionMemory], [22, 100, summaryOnlyMemory], [31, 100, 30], [32, 100, foreignMemory],
+            [33, 100, foreignMemory], [34, 100, 40], [35, 100, 50], [36, 100, 60], ...(newProcess ? [[21, 20, 10]] : [])];
+        const rows = native.filter(([pid]) => !pids || pids.includes(pid)).map(([pid, ppid, bytes]) => ({
+            pid, ppid, start: { startTimeMs: pid }, name: `fixture-${pid}`, principal: uid,
+            memory: pid === 21 ? null : { bytes, kind: 'rss' }, cpuTimeUs: pids ? (pid === 20 ? sessionCpuTimeUs : 0) : null,
+        }));
+        return decodeHelperCensus(JSON.stringify({ v: 1, capturedAtMs: Date.now(), logicalCpus: 2, rows }), 100);
+    });
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true, owner: { kind: 'happier' } },
+        { pid: 20, start: { startTimeMs: 20 }, ownerCreatedAtMs: 20, live: true,
+            owner: { kind: 'session', sessionId: 's' }, requesterWorkAttributionV1: member },
+        { pid: 22, start: { startTimeMs: 22 }, ownerCreatedAtMs: 22, live: true,
+            owner: { kind: 'session', sessionId: 'summary-only' }, requesterWorkAttributionV1: member },
+        { pid: 31, start: { startTimeMs: 31 }, ownerCreatedAtMs: 31, live: true,
+            owner: { kind: 'terminal', terminalId: 'linked', sessionId: 's' }, requesterWorkAttributionV1: member },
+        { pid: 32, start: { startTimeMs: 32 }, ownerCreatedAtMs: 32, live: true,
+            owner: { kind: 'terminal', terminalId: 'foreign-terminal', sessionId: 's' }, requesterWorkAttributionV1: foreign },
+        { pid: 33, start: { startTimeMs: 33 }, ownerCreatedAtMs: 33, live: true,
+            owner: { kind: 'run', runId: 'foreign-run', sessionId: 's' }, requesterWorkAttributionV1: foreign },
+        { pid: 34, start: { startTimeMs: 34 }, ownerCreatedAtMs: 34, live: true,
+            owner: { kind: 'container', serverId: 'home', machineId: 'm', environmentId: 'env', serviceId: 'service', containerId: 'container' },
+            requesterWorkAttributionV1: member },
+        { pid: 35, start: { startTimeMs: 35 }, ownerCreatedAtMs: 35, live: true,
+            owner: { kind: 'run', runId: 'linked-run', sessionId: 's' }, requesterWorkAttributionV1: member },
+        { pid: 36, start: { startTimeMs: 36 }, ownerCreatedAtMs: 36, live: true,
+            owner: { kind: 'service', serviceId: 'linked-service', sessionId: 's' }, requesterWorkAttributionV1: member },
+    ] });
+    const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
+        monitoring: { mode: monitoring, intervalMs } }), subscribeMonitoring(listener) {
+        monitoringChanged = listener;
+        return () => { monitoringChanged = undefined; };
+    }, monotonicMs: Date.now, readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 2, memoryTotalBytes: 2000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: true, busyPct: 0 },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+            network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore });
+    const grants = vi.fn(async () => new Map([['member', { accountId: 'member', displayName: 'Display member' }]]));
+    const environments = vi.fn(async () => true);
+    const readCeiling = vi.fn(() => undefined);
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities: grants, readCeiling,
+        requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: 'custodian' }),
+    });
+    const request = { kind: 'detail' as const, machineId: 'm', serverId: 'home', sessionId: 's' };
+    const custodian = { accountId: 'custodian', custodianAccountId: 'custodian', canReadEnvironment: environments };
+    const requester = { ...custodian, accountId: 'member' };
+    const cancellation = new AbortController();
+    const watch = async (viewer: typeof requester, cursor?: string, selection?: { ref: string; historySince?: number }) => {
+        const result = await view.watchScoped({ ...request, cursor, process: selection }, viewer, cancellation.signal);
+        if (!result.changed || result.answer.kind !== 'detail') throw new Error('Expected a new detail answer');
+        expect(MachineProcessesScopedWatchResultV1Schema.safeParse(result).success).toBe(true);
+        return { cursor: result.cursor, answer: result.answer };
+    };
+    const censuses = () => boundary.read.mock.calls.filter(([input]) => !input.pids).length;
+    try {
+        await sampler.start();
+        const bystander = { ...custodian, accountId: 'bystander' };
+        expect((await watch(bystander)).answer).toMatchObject({ state: 'unavailable', reason: 'helper_missing' });
+        discoveryUnavailable = false;
+        const empty = await watch(bystander);
+        expect(empty.answer).toMatchObject({ state: 'empty' });
+        const emptyController = new AbortController();
+        const emptyPark = view.watchScoped({ ...request, cursor: empty.cursor }, bystander, emptyController.signal);
+        try {
+            await vi.advanceTimersByTimeAsync(intervalMs * 2);
+            expect(sampler.observation()).toBeNull();
+            expect(selectedPids).toEqual([]);
+        } finally { emptyController.abort(); await emptyPark; }
+
+        readCeiling.mockClear();
+        let current = await watch(custodian);
+        expect.soft(readCeiling, 'the first detail answer reads its ceiling once, after admission').toHaveBeenCalledTimes(1);
+        expect(grants).toHaveBeenCalledTimes(1);
+        expect(current.answer).toMatchObject({ sessionOwner: { requester: { displayName: 'Display member' },
+            members: [{ pid: 20, cpuPercent: { state: 'warming' } }] } });
+        const openedCensuses = censuses();
+        for (const memory of [121, 122, 123]) {
+            sessionMemory = memory;
+            const pending = watch(custodian, current.cursor);
+            await vi.advanceTimersByTimeAsync(intervalMs);
+            current = await pending;
+            expect(current.answer).toMatchObject({ total: { memoryBytes: { value: memory } } });
+        }
+        expect(grants).toHaveBeenCalledTimes(1);
+        expect(environments).not.toHaveBeenCalled();
+        expect(current.answer).toMatchObject({ total: { cpuPercent: { state: 'known', value: 0 } } });
+        if (current.answer.state !== 'live' || !current.answer.sessionOwner) throw new Error('Expected scoped owner');
+        const ref = current.answer.sessionOwner.members[0].ref;
+        const drill = await watch(custodian, undefined, { ref });
+        expect(drill.answer).toMatchObject({ process: { row: { ref, cpuPercent: { state: 'known', value: 0 } } } });
+        const back = await watch(custodian);
+        expect(back.cursor).toBe(current.cursor);
+        expect(back.answer).toMatchObject({ total: { cpuPercent: { state: 'known', value: 0 } } });
+        expect(censuses()).toBe(openedCensuses);
+
+        const summaryRequest = { kind: 'summary' as const, serverId: request.serverId, machineId: request.machineId, sessionIds: ['s'] };
+        const summary = await view.watchScoped(summaryRequest, custodian, cancellation.signal);
+        if (!summary.changed) throw new Error('Expected the initial summary');
+        const readsBeforeSummary = selectedPids.length;
+        readCeiling.mockClear();
+        sessionMemory = 124;
+        sessionCpuTimeUs = 1_000_000;
+        const summaryPark = view.watchScoped({ ...summaryRequest, cursor: summary.cursor }, custodian, cancellation.signal);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        const summaryAnswer = await summaryPark;
+        expect(summaryAnswer).toMatchObject({ changed: true, answer: { kind: 'summary', sessions: [{ sessionId: 's', result: {
+            state: 'live', total: { processCount: 1, memoryBytes: { value: 124 } },
+        } }] } });
+        expect.soft(selectedPids.slice(readsBeforeSummary)).toEqual([[20, 100]]);
+        expect.soft(readCeiling).toHaveBeenCalledTimes(0);
+        // A broad read behind the latest sample returns immediately without starting demand.
+        const historyAt = async (sampledAt: number, detailToken?: string) => {
+            const reply = await view.watch({ machineId: request.machineId, scope: 'happier', view: 'tree',
+                since: sampledAt - 1, historySince: sampledAt - 1, detailToken }, custodian, cancellation.signal);
+            if (!reply.changed) throw new Error('Expected the held sample');
+            return reply.answer;
+        };
+        const summaryReading = summaryAnswer.changed && summaryAnswer.answer.kind === 'summary' && summaryAnswer.answer.sessions[0].result;
+        if (!summaryReading || summaryReading.state !== 'live') throw new Error('Expected the held Session summary');
+        expect(summaryReading.total.cpuPercent.state).toBe('known');
+        if (summaryReading.total.cpuPercent.state === 'known') expect(summaryReading.total.cpuPercent.value).toBeGreaterThan(0);
+        const heldAfterSummary = await historyAt(summaryReading.observedAtMs, ref);
+        expect.soft(heldAfterSummary.history?.[ref], 'summary-only process appends').toEqual([]);
+        expect.soft(heldAfterSummary.history?.['session:s'], 'summary-only aggregate appends').toEqual([]);
+
+        const overlappingSummary = { ...summaryRequest, sessionIds: ['s', 'summary-only'] };
+        const summaryBeforeOverlap = await view.watchScoped(overlappingSummary, custodian, cancellation.signal);
+        if (!summaryBeforeOverlap.changed) throw new Error('Expected both Session summaries');
+        const detailBeforeOverlap = await watch(custodian, undefined, { ref });
+        const beforeOverlap = summaryReading.observedAtMs;
+        const readsBeforeOverlap = selectedPids.length;
+        sessionMemory = 125;
+        summaryOnlyMemory = 221;
+        const summaryOverlap = view.watchScoped({ ...overlappingSummary, cursor: summaryBeforeOverlap.cursor }, custodian, cancellation.signal);
+        const detailOverlap = watch(custodian, detailBeforeOverlap.cursor, { ref, historySince: beforeOverlap });
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect.soft(selectedPids.slice(readsBeforeOverlap)).toEqual([[20, 22, 31, 35, 36, 100]]);
+        expect(await summaryOverlap).toMatchObject({ answer: { sessions: expect.arrayContaining([
+            { sessionId: 's', result: expect.objectContaining({ total: expect.objectContaining({
+                cpuPercent: expect.objectContaining({ state: 'known', value: 0 }), memoryBytes: expect.objectContaining({ value: 125 }),
+            }) }) },
+            { sessionId: 'summary-only', result: expect.objectContaining({ total: expect.objectContaining({
+                memoryBytes: expect.objectContaining({ value: 221 }),
+            }) }) },
+        ]) } });
+        const detailReading = (await detailOverlap).answer;
+        if (detailReading.state !== 'live') throw new Error('Expected the overlapping detail');
+        const overlapAt = detailReading.observedAtMs;
+        const overlapPoint = { capturedAtMs: overlapAt, memoryBytes: 125, cpuPercent: 0 };
+        expect(detailReading).toMatchObject({ process: { history: [overlapPoint] } });
+        const heldAfterOverlap = await historyAt(overlapAt);
+        expect(heldAfterOverlap.history?.['session:s']).toEqual([overlapPoint]);
+        expect.soft(heldAfterOverlap.history?.['session:summary-only'], 'aggregate appends outside overlapping detail').toBeUndefined();
+        const summaryOnlyOwner = heldAfterOverlap.owners.find(owner => owner.rowId === 'session:summary-only');
+        if (!summaryOnlyOwner?.root) throw new Error('Expected the summary-only Session root');
+        expect.soft((await historyAt(overlapAt, summaryOnlyOwner.root.ref)).history?.[summaryOnlyOwner.root.ref],
+            'process appends outside overlapping detail').toBeUndefined();
+        const detailArm = await watch(custodian);
+        readCeiling.mockClear();
+        const samplesBeforeArm = selectedPids.length;
+        const armController = new AbortController();
+        const armed = view.watchScoped({ ...request, cursor: detailArm.cursor }, custodian, armController.signal);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            // The held answer is projected once, with up to one more per new metrics publication.
+            expect.soft(readCeiling.mock.calls.length).toBeGreaterThanOrEqual(1);
+            expect.soft(readCeiling.mock.calls.length).toBeLessThanOrEqual(1 + selectedPids.length - samplesBeforeArm);
+        } finally { armController.abort(); }
+        expect(await armed).toEqual({ changed: false });
+
+        const beforeFailure = await watch(custodian);
+        failing = true;
+        const failure = watch(custodian, beforeFailure.cursor);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        const unavailable = await failure;
+        expect(unavailable.answer).toEqual({ kind: 'detail', sessionId: 's', platform: 'darwin', evidenceModel: 'tree_and_marker',
+            state: 'unavailable', reason: 'helper_missing' });
+        failing = false; sessionMemory = 333;
+        const recovery = watch(custodian, unavailable.cursor);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect((await recovery).answer).toMatchObject({ total: { memoryBytes: { value: 333 } } });
+
+        current = await watch(requester);
+        expect(current.answer).toMatchObject({ total: { processCount: 1, memoryBytes: { value: 333 } },
+            sessionOwner: { members: [{ pid: 20 }] }, associatedOwners: expect.arrayContaining([
+                expect.objectContaining({ owner: { kind: 'terminal', terminalId: 'linked', sessionId: 's' }, members: [expect.objectContaining({ pid: 31 })] }),
+                expect.objectContaining({ owner: { kind: 'run', runId: 'linked-run', sessionId: 's' }, members: [expect.objectContaining({ pid: 35 })] }),
+                expect.objectContaining({ owner: { kind: 'service', serviceId: 'linked-service', sessionId: 's' }, members: [expect.objectContaining({ pid: 36 })] }),
+            ]) });
+        if (current.answer.state !== 'live') throw new Error('Expected the member’s scoped answer');
+        expect(current.answer.associatedOwners).toHaveLength(3);
+        expect(JSON.stringify(current.answer)).not.toContain('foreign');
+        // Opening linked work answers with that process, while the Session keeps its own total.
+        const linked = current.answer.associatedOwners.find(({ owner }) => owner.kind === 'terminal');
+        if (!linked?.root) throw new Error('Expected the linked Terminal to name its root process');
+        const openedLinked = await watch(requester, undefined, { ref: linked.root.ref });
+        expect(openedLinked.answer).toMatchObject({ state: 'live', total: { processCount: 1 }, process: { row: { pid: 31, ref: linked.root.ref } } });
+        const firstMemberRead = selectedPids.length;
+        const baseline = watch(requester, current.cursor);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        current = await baseline;
+        expect(selectedPids.slice(firstMemberRead)).toEqual([[20, 31, 35, 36, 100]]);
+        const privatePark = view.watchScoped({ ...request, cursor: current.cursor }, requester, cancellation.signal);
+        let published = false;
+        void privatePark.then(value => { published = value.changed; });
+        // Let the re-arm settle first, then compare full steady intervals.
+        await vi.advanceTimersByTimeAsync(0);
+        const readsBeforeChange = selectedPids.length;
+        foreignMemory = 900;
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(selectedPids.slice(readsBeforeChange)).toEqual([[20, 31, 35, 36, 100], [20, 31, 35, 36, 100]]);
+        expect(published).toBe(false);
+        newProcess = true;
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        expect(censuses()).toBe(openedCensuses + 1);
+        expect(published).toBe(true);
+        const discovered = await privatePark;
+        expect(discovered).toMatchObject({ answer: { total: { processCount: 2 }, sessionOwner: { members: [
+            { pid: 20, cpuPercent: { state: 'known', value: 0 } }, { pid: 21, cpuPercent: { state: 'warming' } },
+        ] } } });
+        if (!discovered.changed || discovered.answer.kind !== 'detail' || discovered.answer.state !== 'live') {
+            throw new Error('Expected the refreshed Session detail');
+        }
+        // Keep the native observation unchanged while the Action and the pane read it.
+        expect(discovered.answer.total).toEqual({ state: 'measured', processCount: 2,
+            cpuPercent: { state: 'known', value: 0, warmingCount: 1, missingCount: 0 },
+            memoryBytes: { state: 'known', value: 333, missingCount: 1 } });
+        expect(discovered.answer.associatedOwners).toHaveLength(3);
+        const handlers: RpcHandlerMap = new Map();
+        registerDaemonProcessesRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+            view, target: () => ({ ...authority, custodianAccountId: 'custodian' }),
+        });
+        const list = handlers.get('machines.processes.list');
+        if (!list) throw new Error('Missing Processes list receiver');
+        const input = { machineId: 'm', serverId: 'home', sessionId: 's', view: 'session-summary' };
+        const machineAdmission = { machineId: 'm', installationId: 'installation', custodianAccountId: 'custodian',
+            actorAccountId: 'member', role: 'use' as const, encryptionMode: 'plain' as const };
+        const expectedSummary = { kind: 'session-summary', sessionId: 's', result: { state: 'live',
+            observedAtMs: discovered.answer.observedAtMs, total: discovered.answer.total } };
+        const agent = createSessionProcessSummaryAgentFixture({ view, target: { ...authority, custodianAccountId: 'custodian' } });
+        try {
+            expect(await agent.execute('member', 's', { ...input, view: 'owners' })).toMatchObject({ ok: true, result: {
+                owners: expect.arrayContaining([expect.objectContaining({ owner: { kind: 'terminal', terminalId: 'linked', sessionId: 's' } })]),
+            } });
+            expect(await agent.execute('member', 's', input)).toMatchObject({ ok: true, result: expectedSummary });
+            expect(await agent.execute('outsider', 'outsider-session', input)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+            expect(agent.receivedAccounts).toEqual(['member', 'member']);
+        } finally { await agent.close(); }
+        expect(await list(input, { signal: cancellation.signal,
+            machineAdmission: { ...machineAdmission, actorAccountId: 'custodian', role: 'manage' } })).toEqual(expectedSummary);
+        // The next due tick can complete the new process's CPU baseline when
+        // the cursor is re-armed. Settle that reading before testing Off.
+        const warmed = watch(requester, discovered.cursor);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        const beforeOff = await warmed;
+        expect(beforeOff.answer).toMatchObject({ total: { cpuPercent: { state: 'known', warmingCount: 0 } } });
+        const off = watch(requester, beforeOff.cursor);
+        let repliedBeforeOff = false;
+        void off.then(() => { repliedBeforeOff = true; });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(repliedBeforeOff).toBe(false);
+        monitoring = 'off';
+        monitoringChanged?.();
+        const unavailableWhileOff = await off;
+        expect(unavailableWhileOff.answer).toMatchObject({ state: 'unavailable', reason: 'monitoring_off', canChangeMonitoring: false });
+        const waitWhileOff = watch(requester, unavailableWhileOff.cursor);
+        const readsWhileOff = selectedPids.length;
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(selectedPids).toHaveLength(readsWhileOff);
+        monitoring = 'while_viewing';
+        monitoringChanged?.();
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect((await waitWhileOff).answer).toMatchObject({ state: 'live', total: { processCount: 2 } });
+        expect(selectedPids.length).toBeGreaterThan(readsWhileOff);
+    } finally { cancellation.abort(); view.dispose(); leftBehind.dispose(); await sampler.stop(); }
+});
+
 it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_unreadable', 'principal_null', 'principal_changed', 'external_principal_changed', 'external_self_principal_null'] as const)('reconciles a %s PID through the recipient watch projection', async observation => {
     vi.useFakeTimers(); vi.setSystemTime(1000);
     let reused = false;
@@ -299,8 +921,8 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
         ] : []),
     ], ...(reused && (observation === 'unreadable' || observation === 'resources_unreadable' || observation === 'principal_unreadable')
         ? { partial: [{ pid: 42, missing: observation === 'unreadable' ? ['start'] : observation === 'principal_unreadable' ? ['principal'] : ['memory', 'cpuTimeUs'] }] } : {}) };
-        return observation === 'principal_null' ? decodeHelperCensus(JSON.stringify({ v: 1, capturedAtMs: snapshot.capturedAtMs,
-            logicalCpus: snapshot.logicalCpus, rows: snapshot.rows }), 100) : snapshot;
+        return decodeHelperCensus(JSON.stringify({ v: 1, capturedAtMs: snapshot.capturedAtMs,
+            logicalCpus: snapshot.logicalCpus, rows: snapshot.rows, partial: snapshot.partial }), 100);
     });
     const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
         { owner: { kind: 'happier' }, pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true },
@@ -324,6 +946,15 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
         await sampler.start();
         const initial = await view.watch(request, requester);
         expect(initial.changed && initial.answer.totals.happier.memoryBytes).toBe(external ? 30 : 110);
+        const discoveredMember = initial.changed ? initial.answer.owners[0].members.find(row => row.pid === 42) : undefined;
+        if (!external) expect(discoveredMember).toMatchObject({ level: 'proven', memoryBytes: 100 });
+        const detail = { machineId: 'm', kind: 'detail' as const, sessionId: 'old-owner' };
+        if (!external) {
+            const opening = await view.watchScoped(detail, requester);
+            expect(opening).toMatchObject({ answer: { sessionOwner: { members: [
+                { pid: 20, cpuPercent: { state: 'warming' } }, { pid: 42, cpuPercent: { state: 'warming' } },
+            ] } } });
+        }
         const firstPending = view.watch({ ...request, since: Date.now() }, requester, cancellation.signal);
         await vi.advanceTimersByTimeAsync(2000);
         const first = await firstPending;
@@ -349,7 +980,8 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
         expect(second.answer.owners[0].members.map(row => row.pid)).toEqual(retained ? [20, 42] : [20]);
         expect(second.answer.totals.happier).toMatchObject({ processCount: retained ? 2 : 1, memoryBytes: retained ? null : 10 });
         if (retained) expect(second.answer.owners[0].members.find(row => row.pid === 42))
-            .toMatchObject({ level: observation === 'resources_unreadable' ? 'proven' : 'unknown', memoryBytes: null });
+            .toMatchObject({ ref: discoveredMember?.ref,
+                level: observation === 'resources_unreadable' ? 'proven' : 'unknown', memoryBytes: null });
         expect(second.answer.history?.['session:old-owner']?.at(-1)?.memoryBytes).toBe(retained ? null : 10);
         expect(second.answer.history?.['session:old-owner']?.[0].memoryBytes).toBe(110);
         expect(Object.keys(second.answer.history ?? {})).toEqual(['session:old-owner']);
@@ -359,6 +991,28 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
             const ref = second.answer.owners[0].members.find(row => row.pid === 42)!.ref;
             expect((await view.check({ machineId: 'm', refs: [ref] }, requester)).checks)
                 .toEqual([{ ref, present: false, identityEqual: false }]);
+        }
+        if (observation === 'unreadable' || observation === 'exited' || observation === 'reused') {
+            // Ask the scoped route about the same retained custody after a targeted change.
+            const handlers: RpcHandlerMap = new Map();
+            registerDaemonProcessesRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+                view, target: () => ({ serverId: 'home', machineId: 'm', installationId: 'installed', custodianAccountId: 'custodian' }),
+            });
+            const scopedWatch = handlers.get('daemon.processes.watchScoped.v1');
+            if (!scopedWatch) throw new Error('The receiving Processes route does not provide scoped detail');
+            const answer = await scopedWatch({ kind: 'detail', machineId: 'm', serverId: 'home', sessionId: 'old-owner' }, {
+                signal: cancellation.signal,
+                machineAdmission: { machineId: 'm', installationId: 'installed', custodianAccountId: 'custodian',
+                    actorAccountId: 'guest', role: 'use', encryptionMode: 'plain' },
+            });
+            expect(MachineProcessesScopedWatchResultV1Schema.safeParse(answer).success).toBe(true);
+            expect(answer).toMatchObject({ changed: true, answer: { kind: 'detail', state: 'live',
+                total: { processCount: observation === 'unreadable' ? 2 : 1,
+                    memoryBytes: { state: 'known', value: 10, missingCount: observation === 'unreadable' ? 1 : 0 } },
+                sessionOwner: { members: observation === 'unreadable'
+                    ? [{ pid: 20 }, { ref: discoveredMember?.ref, level: 'unknown' }]
+                    : [{ pid: 20 }] },
+            } });
         }
         if (retained) {
             reused = false;

@@ -155,12 +155,12 @@ function metricOwners(read: ReturnType<typeof setup>) {
     return owners;
 }
 describe('process wire projection privacy', () => {
-    it('reads only the unresolved foreign display subjects of the outgoing audience', async () => {
+    it('loads grant names only when the custodian can disclose a member without a name', async () => {
         const read = setup();
         const owner = { accountId: 'owner', custodianAccountId: 'owner' };
         const withoutNames = { ...options, requesterForOwner: (ref: Parameters<ProcessesProjectionOptions['requesterForOwner']>[0]) =>
             ({ accountId: ref.kind === 'session' && ref.sessionId === 'guest-session' ? 'guest' : 'owner' }) };
-        const loadNames = vi.fn(async (_subjects: ReadonlySet<string>) =>
+        const loadNames = vi.fn(async () =>
             new Map([['guest', { accountId: 'guest', displayName: 'Guest' }]]));
 
         const local = await projectMachineProcesses(read, { ...request, sessionId: 'owner-session' }, owner, withoutNames, loadNames);
@@ -170,7 +170,7 @@ describe('process wire projection privacy', () => {
         expect(loadNames).toHaveBeenCalledTimes(0);
 
         const full = await projectMachineProcesses(read, request, owner, withoutNames, loadNames);
-        expect(loadNames.mock.calls).toEqual([[new Set(['guest'])]]);
+        expect(loadNames).toHaveBeenCalledTimes(1);
         expect(full.owners.find(group => group.requester?.accountId === 'guest')).toMatchObject({
             requester: { accountId: 'guest', displayName: 'Guest' },
             members: [{ pid: 30 }, { pid: 31 }],
@@ -236,7 +236,8 @@ describe('process wire projection privacy', () => {
     });
     it('does not lend watched CPU to a recycled PID during a fresh read', () => {
         const answer = projectMachineProcesses(setup(), request, { accountId: 'owner', custodianAccountId: 'owner' }, { ...options,
-            metrics: new Map([[21, { ref: 'previous-generation', memoryBytes: 21, cpuPercent: 80 }]]) });
+            metrics: new Map([[21, { ref: 'previous-generation', memoryBytes: 21, cpuPercent: 80,
+                cpuReading: { state: 'known', value: 80 }, memoryReading: { state: 'known', value: 21 } }]]) });
         expect(answer.owners.flatMap(owner => owner.members).find(row => row.pid === 21)).not.toHaveProperty('cpuPercent');
         expect(answer.totals.happier).not.toHaveProperty('cpuPercent');
     });

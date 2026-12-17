@@ -150,13 +150,11 @@ func readDarwinMetricCensus(opts censusOptions, calls darwinCensusOS) (censusSna
 		switch {
 		case errors.Is(err, syscall.ESRCH):
 			continue
-		case errors.Is(err, syscall.EPERM):
-			if opts.Scope == "all" {
-				// XNU denies the combined read for other UIDs. Inventory still
-				// provides their birth and principal, so use it for this call.
-				return censusSnapshot{}, false
-			}
+		case errors.Is(err, syscall.EPERM) && opts.Scope == "own_principal":
 			continue
+		case errors.Is(err, syscall.EPERM) && opts.AllowInventoryFallback:
+			// The opted-in All view can use inventory for foreign birth and principal.
+			return censusSnapshot{}, false
 		case err != nil || n != len(buffer):
 			snapshot.Partial = append(snapshot.Partial, censusPartial{Pid: pid, Missing: opts.missingMetricIdentity()})
 			continue

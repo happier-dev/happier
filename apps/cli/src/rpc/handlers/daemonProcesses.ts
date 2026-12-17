@@ -1,7 +1,7 @@
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { MachineProcessesView } from '@/daemon/processes/view/createMachineProcessesView';
 import { MachineProcessesListInputV1Schema, MachineProcessesGetInputV1Schema,
-    MachineProcessesCheckInputV1Schema, MachineProcessesWatchInputV1Schema,
+    MachineProcessesCheckInputV1Schema, MachineProcessesWatchInputV1Schema, MachineProcessesScopedWatchInputV1Schema,
     MachineProcessesKillInputV1Schema, MachineProcessesStopInputV1Schema, MachineProcessesCleanUpInputV1Schema,
     MachineProcessesStartAgainInputV1Schema, type MachineProcessesKillInputV1, type MachineProcessesStopInputV1,
     type MachineProcessesCleanUpInputV1, type MachineProcessesStartAgainInputV1, type MachineProcessesActionResultV1,
@@ -33,6 +33,7 @@ export function registerDaemonProcessesRpcHandlers(rpc: RpcHandlerRegistrar, opt
         const admitted = bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
         return {
             accountId: admitted.accountId,
+            serverId: admitted.target.serverId,
             custodianAccountId: admitted.custodianAccountId,
             isCustodian: admitted.isCustodian,
             assertCurrent: admitted.assertCurrent,
@@ -49,7 +50,9 @@ export function registerDaemonProcessesRpcHandlers(rpc: RpcHandlerRegistrar, opt
     // their exact identity/ownership checks and local cancellation below.
     rpc.registerHandler(RPC_METHODS.MACHINES_PROCESSES_LIST, async (raw: unknown, context) => {
         const input = MachineProcessesListInputV1Schema.parse(readMachineTargetedActionRpcInputV1(raw)); const requester = bindAdmission(input, context);
-        const result = await options.view.list(input, requester);
+        const result = input.view === 'session-summary'
+            ? await options.view.listSessionSummary({ ...input, serverId: requester.serverId }, requester, context?.signal)
+            : await options.view.list(input, requester);
         await requester.assertCurrent();
         return result;
     });
@@ -68,6 +71,13 @@ export function registerDaemonProcessesRpcHandlers(rpc: RpcHandlerRegistrar, opt
     rpc.registerHandler(RPC_METHODS.DAEMON_PROCESSES_WATCH, async (raw: unknown, context) => {
         const input = MachineProcessesWatchInputV1Schema.parse(readMachineTargetedActionRpcInputV1(raw)); const requester = bindAdmission(input, context);
         const result = await options.view.watch(input, requester, context?.signal);
+        await requester.assertCurrent();
+        return result;
+    });
+    rpc.registerHandler(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1, async (raw: unknown, context) => {
+        const input = MachineProcessesScopedWatchInputV1Schema.parse(readMachineTargetedActionRpcInputV1(raw));
+        const requester = bindAdmission(input, context);
+        const result = await options.view.watchScoped(input, requester, context?.signal);
         await requester.assertCurrent();
         return result;
     });

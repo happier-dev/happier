@@ -97,9 +97,18 @@ export const MachineProcessesAnswerV1Schema = lazyZodSchema(() => z.strictObject
   history: z.optional(z.record(id(), z.array(ProcessSampleV1Schema))),
 }));
 export type MachineProcessesAnswerV1 = z.infer<typeof MachineProcessesAnswerV1Schema>;
-export const MachineProcessesListInputV1Schema = lazyZodSchema(() => z.strictObject({
+const MachineProcessesAssociatedListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), scope: z.optional(z.enum(['happier', 'all'])), view: z.optional(z.enum(['tree', 'owners'])), sessionId: z.optional(id()), query: z.optional(z.string()),
 }));
+export type MachineProcessesAssociatedListInputV1 = z.infer<typeof MachineProcessesAssociatedListInputV1Schema>;
+const MachineProcessesSessionSummaryInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...target(), view: z.literal('session-summary'), sessionId: id(),
+}));
+export type MachineProcessesSessionSummaryInputV1 = z.infer<typeof MachineProcessesSessionSummaryInputV1Schema>;
+export const MachineProcessesListInputV1Schema = lazyZodSchema(() => z.union([
+  MachineProcessesAssociatedListInputV1Schema,
+  MachineProcessesSessionSummaryInputV1Schema,
+]));
 export type MachineProcessesListInputV1 = z.infer<typeof MachineProcessesListInputV1Schema>;
 export const MachineProcessesWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), scope: z.enum(['happier', 'all']), view: z.enum(['tree', 'owners']), since: z.optional(bytes()), detailToken: z.optional(id()),
@@ -111,6 +120,94 @@ export const MachineProcessesWatchResultV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ changed: z.literal(false) }), z.strictObject({ changed: z.literal(true), answer: MachineProcessesAnswerV1Schema }),
 ]));
 export type MachineProcessesWatchResultV1 = z.infer<typeof MachineProcessesWatchResultV1Schema>;
+
+const count = () => z.number().check(z.int(), z.nonnegative());
+const scopedCpu = () => bytes().check(z.maximum(100));
+const missingCoverage = () => z.strictObject({ state: z.literal('unknown'), reason: z.literal('missing_coverage') });
+export const SessionCpuReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('known'), value: scopedCpu(), warmingCount: count(), missingCount: count() }),
+  z.strictObject({ state: z.literal('unknown'), reason: z.enum(['warming', 'missing_coverage']) }),
+]));
+export const SessionMemoryReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('known'), value: bytes(), missingCount: count() }), missingCoverage(),
+]));
+const measuredTotal = () => z.strictObject({ state: z.literal('measured'), processCount: count().check(z.positive()),
+  cpuPercent: SessionCpuReadingV1Schema, memoryBytes: SessionMemoryReadingV1Schema });
+export const SessionProcessTotalV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('empty') }), measuredTotal(),
+]));
+export type SessionProcessTotalV1 = z.infer<typeof SessionProcessTotalV1Schema>;
+
+export const ScopedProcessCpuReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('known'), value: scopedCpu() }),
+  z.strictObject({ state: z.literal('warming') }), z.strictObject({ state: z.literal('missing') }),
+]));
+export const ScopedProcessMemoryReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('known'), value: bytes() }), z.strictObject({ state: z.literal('missing') }),
+]));
+export type ScopedProcessCpuReadingV1 = z.infer<typeof ScopedProcessCpuReadingV1Schema>;
+export type ScopedProcessMemoryReadingV1 = z.infer<typeof ScopedProcessMemoryReadingV1Schema>;
+export const ScopedProcessRowV1Schema = lazyZodSchema(() => z.extend(z.omit(ProcessRowV1Schema, {
+  cpuPercent: true, memoryBytes: true, browserGroup: true, cwd: true, evidence: true, chain: true, principalName: true,
+}), {
+  cpuPercent: ScopedProcessCpuReadingV1Schema, memoryBytes: ScopedProcessMemoryReadingV1Schema,
+  browserGroup: z.optional(z.strictObject({ memberRefs: z.array(id()), total: SessionProcessTotalV1Schema })),
+}));
+export type ScopedProcessRowV1 = z.infer<typeof ScopedProcessRowV1Schema>;
+const scopedOwner = () => z.extend(z.omit(OwnerRowV1Schema, { totals: true, members: true }), { members: z.array(ScopedProcessRowV1Schema) });
+export const ScopedProcessOwnerV1Schema = lazyZodSchema(scopedOwner);
+export type ScopedProcessOwnerV1 = z.infer<typeof ScopedProcessOwnerV1Schema>;
+export const ScopedLinkedProcessOwnerV1Schema = lazyZodSchema(() => z.extend(scopedOwner(), { total: SessionProcessTotalV1Schema }));
+export type ScopedLinkedProcessOwnerV1 = z.infer<typeof ScopedLinkedProcessOwnerV1Schema>;
+export const MachineProcessesScopedUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
+  'helper_missing', 'read_failed', 'self_absent', 'unsupported_platform', 'reader_failed', 'helper_failing', 'monitoring_off',
+]));
+export type MachineProcessesScopedUnavailableReasonV1 = z.infer<typeof MachineProcessesScopedUnavailableReasonV1Schema>;
+const scopedUnavailable = () => ({ state: z.literal('unavailable'), reason: MachineProcessesScopedUnavailableReasonV1Schema,
+  canChangeMonitoring: z.optional(z.boolean()) });
+export const SessionProcessSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('empty') }), z.strictObject(scopedUnavailable()),
+  z.strictObject({ state: z.literal('live'), observedAtMs: bytes(), total: measuredTotal() }),
+]));
+export type SessionProcessSummaryV1 = z.infer<typeof SessionProcessSummaryV1Schema>;
+const MachineProcessesSessionSummaryResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('session-summary'), sessionId: id(), result: SessionProcessSummaryV1Schema,
+}));
+export type MachineProcessesSessionSummaryResultV1 = z.infer<typeof MachineProcessesSessionSummaryResultV1Schema>;
+export const MachineProcessesListResultV1Schema = lazyZodSchema(() => z.union([
+  MachineProcessesAnswerV1Schema,
+  MachineProcessesSessionSummaryResultV1Schema,
+]));
+export const MachineProcessesScopedDetailV1Schema = lazyZodSchema(() => {
+  const facts = { kind: z.literal('detail'), sessionId: id(),
+    ...z.pick(MachineProcessesAnswerV1Schema, { platform: true, evidenceModel: true }).shape };
+  return z.discriminatedUnion('state', [
+    z.strictObject({ ...facts, state: z.literal('empty') }), z.strictObject({ ...facts, ...scopedUnavailable() }),
+    z.strictObject({ ...facts, state: z.literal('live'), observedAtMs: bytes(), total: SessionProcessTotalV1Schema,
+      sessionOwner: z.optional(ScopedProcessOwnerV1Schema), associatedOwners: z.array(ScopedLinkedProcessOwnerV1Schema),
+      process: z.optional(z.strictObject({ row: z.extend(ScopedProcessRowV1Schema,
+        z.pick(ProcessRowV1Schema, { cwd: true, evidence: true, chain: true, principalName: true }).shape),
+        history: z.optional(z.array(ProcessSampleV1Schema)) })) }),
+  ]);
+});
+export type MachineProcessesScopedDetailV1 = z.infer<typeof MachineProcessesScopedDetailV1Schema>;
+export const MachineProcessesScopedWatchInputV1Schema = lazyZodSchema(() => {
+  const base = { ...target(), cursor: z.optional(id()) };
+  return z.discriminatedUnion('kind', [
+    z.strictObject({ ...base, kind: z.literal('detail'), sessionId: id(),
+      process: z.optional(z.strictObject({ ref: id(), historySince: z.optional(bytes()) })) }),
+    z.strictObject({ ...base, kind: z.literal('summary'), sessionIds: z.array(id()).check(z.minLength(1),
+      z.refine(ids => new Set(ids).size === ids.length, 'Session IDs must be distinct')) }),
+  ]);
+});
+export type MachineProcessesScopedWatchInputV1 = z.infer<typeof MachineProcessesScopedWatchInputV1Schema>;
+export const MachineProcessesScopedWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+  z.strictObject({ changed: z.literal(false) }), z.strictObject({ changed: z.literal(true), cursor: id(),
+    answer: z.union([MachineProcessesScopedDetailV1Schema, z.strictObject({ kind: z.literal('summary'),
+      sessions: z.array(z.strictObject({ sessionId: id(), result: SessionProcessSummaryV1Schema })) })]) }),
+]));
+export type MachineProcessesScopedWatchResultV1 = z.infer<typeof MachineProcessesScopedWatchResultV1Schema>;
+
 export const MachineProcessesGetInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), ref: id() }));
 export type MachineProcessesGetInputV1 = z.infer<typeof MachineProcessesGetInputV1Schema>;
 export const MachineProcessesGetResultV1Schema = lazyZodSchema(() => z.strictObject({

@@ -39,6 +39,8 @@ export type ProcessCensusJobObservation =
     | Readonly<{ name: string; state: 'unavailable' }>;
 export type ProcessCensusInput = Readonly<{
     freshness: ProcessCensusFreshness; pids?: readonly number[]; scope?: 'own_principal' | 'all';
+    /** Darwin targeted metrics: the admitted All Processes watch permits one inventory read after a foreign UID refusal. */
+    allowInventoryFallback?: boolean;
     /** Existing custody authority supplies names; observation alone never grants ownership. */
     verifiedJobNames?: readonly string[];
     /** Observations needed by this consumer. Empty selects identity-only reads; omitted preserves the full census. */
@@ -129,6 +131,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
                 const result = await invokeNative({ command: 'process-census', sampledAt: capturedAtMs, args: [
                     `--caller-pid=${selfPid}`, `--scope=${input.scope ?? 'own_principal'}`,
                     ...(requested && !input.includeDescendants ? [`--pids=${[...new Set([...requested, selfPid])].join(',')}`] : []),
+                    ...(platform === 'darwin' && input.allowInventoryFallback ? ['--allow-inventory-fallback=true'] : []),
                     ...(input.includeAncestors ? ['--include-ancestors=true'] : []),
                     ...(helperFields?.length === 0 ? ['--identity-only=true'] : []),
                     ...(helperFields?.length ? [`--fields=${[...new Set(helperFields)].join(',')}`] : []),
@@ -167,7 +170,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
     }
     return (input: ProcessCensusInput): Promise<ProcessCensusSnapshot> => {
         if (input.freshness === 'fresh') return capture(input);
-        const key = JSON.stringify([input.scope ?? 'own_principal',
+        const key = JSON.stringify([input.scope ?? 'own_principal', platform === 'darwin' && input.allowInventoryFallback === true,
             input.pids ? [...new Set(input.pids)].sort((a, b) => a - b) : null,
             [...new Set(input.verifiedJobNames ?? [])].sort(),
             input.fields ? [...new Set(input.fields)].sort() : null,

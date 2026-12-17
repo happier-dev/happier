@@ -120,6 +120,34 @@ describe('createMachineVitalsSampler', () => {
         await sampler.stop();
     });
 
+    it('notifies settled subscribers of failed reads and recovery without emitting a fake sample', async () => {
+        await writeCounters({ failure: 'reader_failed' });
+        const sampler = await setup({ readPolicy: policyAtInterval(5_000) });
+        const settled: ReturnType<typeof sampler.state>[] = [];
+        const samples: number[] = [];
+        const unsubscribe = sampler.subscribe(() => settled.push(sampler.state()), 'settled');
+        const unsubscribeSamples = sampler.subscribe(({ sample }) => samples.push(sample.sampledAt));
+        try {
+            await sampler.start();
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+            await writeCounters();
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+
+            expect(settled).toEqual([
+                { state: 'unavailable', reason: 'reader_failed' },
+                { state: 'unavailable', reason: 'reader_failed' },
+                { state: 'reporting' },
+            ]);
+            expect(samples).toEqual([initialTime + 120_000]);
+        } finally {
+            unsubscribe();
+            unsubscribeSamples();
+            await sampler.stop();
+        }
+    });
+
     it.each([
         { view: 'summary' as const, intervalMs: 5_000, samples: 12 },
         { view: 'summary' as const, intervalMs: 60_000, samples: 1 },
@@ -535,6 +563,65 @@ describe('createMachineVitalsSampler', () => {
         expect(sampler.latest()?.sampledAt).toBe(initialTime + 62_000);
         release();
         await sampler.stop();
+    });
+
+    it('preserves helper backoff when a watch renews before its first successful sample', async () => {
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs: 2_000 } });
+        const starts: number[] = [];
+        let counters: CounterFixture = { busy: 0, total: 0, rx: 0, tx: 0, mem: 100, cpuPct: null, failure: 'helper_failing' };
+        const sampler = await setup({ readPolicy: () => policy }, async () => JSON.stringify(counters), input => starts.push(input.sampledAt));
+        await sampler.start();
+        let release = sampler.demandWatch('summary');
+        try {
+            await vi.advanceTimersByTimeAsync(20);
+            expect(sampler.state()).toEqual({ state: 'unavailable', reason: 'helper_failing' });
+            expect(sampler.latest()).toBeNull();
+            expect(starts).toEqual([initialTime]);
+
+            release(true);
+            // The failed observation is the delivered position, even though no sample exists yet.
+            release = sampler.demandWatch('summary', starts[0]);
+            counters = { busy: 60, total: 100, rx: 300, tx: 600, mem: 100, cpuPct: null };
+            await vi.advanceTimersByTimeAsync(59_979);
+            expect(starts).toEqual([initialTime]);
+            expect(sampler.state()).toEqual({ state: 'unavailable', reason: 'helper_failing' });
+            await vi.advanceTimersByTimeAsync(1);
+            expect(starts).toEqual([initialTime, initialTime + 60_000]);
+            expect(sampler.state()).toEqual({ state: 'reporting' });
+            expect(sampler.latest()?.sampledAt).toBe(initialTime + 60_000);
+        } finally {
+            release();
+            await sampler.stop();
+        }
+    });
+
+    it.each(['live-control', 'summary-watch'] as const)('preserves reader intervals and minute accounting on Always after %s leaves', async mode => {
+        const intervalMs = 2_000;
+        const reads: { elapsedMs: number; intervalMs: number }[] = [];
+        const sampler = await setup({ readPolicy: policyAtInterval(intervalMs) }, async () => {
+            const elapsed = reads.at(-1)?.elapsedMs ?? 0;
+            return JSON.stringify({ busy: elapsed, total: elapsed * 2, rx: elapsed, tx: elapsed,
+                mem: 100, cpuPct: null } satisfies CounterFixture);
+        }, input => { reads.push({ elapsedMs: input.sampledAt - initialTime, intervalMs: input.intervalMs }); });
+        const demand = () => mode === 'live-control' ? sampler.demand('live')
+            : sampler.demandWatch('summary', sampler.observation()?.sampledAt ?? -1);
+        let release = demand();
+        try {
+            await sampler.start();
+            await vi.advanceTimersByTimeAsync(20);
+            release(true);
+            release = demand();
+            await vi.advanceTimersByTimeAsync(intervalMs);
+            await sampler.start();
+            release();
+            await vi.advanceTimersByTimeAsync(60_000 - (Date.now() - initialTime));
+            await sampler.start();
+            expect(reads).toEqual([
+                { elapsedMs: 0, intervalMs }, { elapsedMs: 2_000, intervalMs }, { elapsedMs: 4_000, intervalMs },
+                { elapsedMs: 6_000, intervalMs: 60_000 }, { elapsedMs: 60_000, intervalMs: 60_000 },
+            ]);
+            expect(sampler.minutes(initialTime)).toMatchObject([{ t: initialTime + 60_000, cpu: 50, rx: 60_000, tx: 60_000 }]);
+        } finally { release(); await sampler.stop(); }
     });
 
     it('records unavailable minute rates after counter reset or an interface change, then recovers', async () => {

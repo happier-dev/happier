@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
+import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import { createProcessMetrics } from './processMetrics';
 import { processRef } from './processRef';
 
@@ -9,6 +10,47 @@ function census(at: number, cpuTimeUs: number | null, native = 'linux-proc:12'):
         memory: { bytes: 200, kind: 'rss' }, cpuTimeUs }] };
 }
 describe('watched process metrics', () => {
+    it('distinguishes real zero, a first readable counter, and unreadable fields from one census', async () => {
+        const selfPid = 100;
+        const rows = [20, 21, 22, 23];
+        let capturedAtMs = 1000;
+        const runtime = createProcessOwnershipRuntime({ platform: 'darwin', selfPid, daemonScopeKey: '123456789abc',
+            listRoots: () => [], censusDependencies: {
+                platform: 'darwin', selfPid, helperExecutablePath: '/fixture/native-process-helper', now: () => capturedAtMs,
+                async execFile() {
+                    const unreadable = capturedAtMs === 3000;
+                    const pids = capturedAtMs === 1000 ? [selfPid, 20, 21, 23] : [selfPid, ...rows];
+                    return { stdout: JSON.stringify({ v: 1, capturedAtMs, logicalCpus: 4,
+                        rows: pids.map(pid => ({ pid, ppid: pid === selfPid ? 1 : selfPid,
+                            start: { startTimeMs: pid }, principal: { kind: 'uid', value: '501' }, name: `worker-${pid}`,
+                            cpuTimeUs: pid === 23 && unreadable ? null : 0,
+                            memory: pid === 23 && unreadable ? null : { bytes: pid === 22 ? 420 : 0, kind: 'rss' },
+                        })), ...(unreadable ? { partial: [{ pid: 23, missing: ['memory', 'cpuTimeUs'] }] } : {}),
+                    }) };
+                },
+            },
+        });
+        const metrics = createProcessMetrics();
+        async function sample(at: number) {
+            capturedAtMs = at;
+            const census = await runtime.readProcessMetrics(rows);
+            if (census.status !== 'ok') throw new Error(`Targeted fixture census failed (${census.reason})`);
+            return metrics.observe(census, 2000);
+        }
+        await sample(1000);
+        const mixed = await sample(3000);
+        const recovered = await sample(5000);
+        const zero = { state: 'known', value: 0 };
+        expect(rows.map(pid => mixed.get(pid))).toMatchObject([
+            { cpuReading: zero, memoryReading: zero },
+            { cpuReading: zero, memoryReading: zero },
+            { cpuReading: { state: 'warming' }, memoryReading: { state: 'known', value: 420 } },
+            { cpuReading: { state: 'missing' }, memoryReading: { state: 'missing' } },
+        ]);
+        expect(recovered.get(22)).toMatchObject({ cpuReading: zero });
+        expect(recovered.get(23)).toMatchObject({ cpuReading: { state: 'warming' }, memoryReading: zero });
+    });
+
     it('uses the shared effective-capacity CPU rates and resets when capacity changes', () => {
         const metrics = createProcessMetrics();
         metrics.observe(census(1000, 0), 2000, undefined, undefined, 0.5);

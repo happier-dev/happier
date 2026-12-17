@@ -75,7 +75,7 @@ export function createMachineResourceSummary(input: Readonly<{
             for (const publish of publications) publish();
         }
     };
-    const unsubscribe = input.sampler.subscribe(refresh);
+    const unsubscribe = input.sampler.subscribe(refresh, 'settled');
     const unsubscribeSampling = input.sampler.subscribeSampling(refresh);
     refresh();
     return {

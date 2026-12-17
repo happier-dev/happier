@@ -9,7 +9,7 @@ import type { DaemonMachineVitalsRoutes } from '@/rpc/handlers/daemonMachineVita
 import { join } from 'node:path';
 import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesAnswerV1Schema, MachineProcessesScopedWatchResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { createProcessOwnershipRuntime } from './processes/ownership/processOwnershipRuntime';
 import { createLeftBehindPass } from './processes/leftBehind/leftBehindPass';
 import { DaemonComputerActionExecuteResponseV1Schema } from '@happier-dev/protocol/computer/v1';
@@ -18,6 +18,7 @@ import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observe
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createComputerRoutes } from './computer/routes';
 import { createMachineLiveStreamCaptureRegistry } from './peer/mediation/stream/captureRegistry';
+import { watcherCount } from './lifecycle/parkWatch';
 
 describe('daemon machine RPC route attachments', () => {
   it('keeps installed Setup receivers through prepare, attachment and transport replacement', async () => {
@@ -136,8 +137,14 @@ describe('daemon machine RPC route attachments', () => {
       cache.attachApiMachineForSessions(first.transport as never);
       const read = async (handlers: RpcHandlerMap) => MachineProcessesAnswerV1Schema.parse(
         await handlers.get(RPC_METHODS.MACHINES_PROCESSES_LIST)!({ serverId: 'home', machineId }, context()));
+      const readScoped = async (handlers: RpcHandlerMap) => MachineProcessesScopedWatchResultV1Schema.parse(
+        await handlers.get(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1)!(
+          { kind: 'detail', serverId: 'home', machineId, sessionId: 'session' }, context()));
       const before = await read(first.handlers);
       expect(before.owners.find(owner => owner.owner.kind === 'session')?.totals).toMatchObject({ processCount: 2, memoryBytes: 41 });
+      const scopedBefore = await readScoped(first.handlers);
+      expect(scopedBefore).toMatchObject({ changed: true, answer: { sessionId: 'session', total: { processCount: 2,
+        memoryBytes: { state: 'known', value: 41 } } } });
       machineId = 'replacement-machine';
       const replacement = await makeTransport();
       active = replacement.transport;
@@ -145,6 +152,17 @@ describe('daemon machine RPC route attachments', () => {
       const after = await read(replacement.handlers);
       expect(after.machineId).toBe('replacement-machine');
       expect(after.owners).toEqual(before.owners);
+      const scopedAfter = await readScoped(replacement.handlers);
+      expect(scopedAfter).toMatchObject({ changed: true, answer: { sessionId: 'session', total: { processCount: 2 } } });
+      if (!scopedBefore.changed || !scopedAfter.changed) throw new Error('Expected both connections to return scoped detail');
+      expect(scopedAfter.cursor).not.toBe(scopedBefore.cursor);
+      const beforeParking = watcherCount();
+      const parked = replacement.handlers.get(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1)!(
+        { kind: 'detail', serverId: 'home', machineId, sessionId: 'session', cursor: scopedAfter.cursor }, context());
+      await vi.waitFor(() => expect(watcherCount()).toBe(beforeParking + 1));
+      view.dispose();
+      await expect(parked).resolves.toEqual({ changed: false });
+      expect(watcherCount()).toBe(beforeParking);
       await expect(replacement.handlers.get(RPC_METHODS.MACHINES_PROCESSES_LIST)!({ machineId: 'first-machine' }, context()))
         .rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
     } finally {

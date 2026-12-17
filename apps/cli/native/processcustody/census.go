@@ -63,13 +63,14 @@ type censusSnapshot struct {
 	JobObservations []censusJobObservation `json:"jobObservations,omitempty"`
 }
 type censusOptions struct {
-	Pids             map[int]bool
-	CallerPid        int
-	Scope            string
-	JobNames         []string
-	IdentityOnly     bool
-	IncludeAncestors bool
-	Fields           map[string]bool
+	Pids                   map[int]bool
+	CallerPid              int
+	Scope                  string
+	JobNames               []string
+	IdentityOnly           bool
+	IncludeAncestors       bool
+	AllowInventoryFallback bool
+	Fields                 map[string]bool
 }
 
 func (opts censusOptions) wants(field string) bool {
@@ -119,14 +120,17 @@ func parseCensusOptions(args []string, selfPid int) (censusOptions, error) {
 					return opts, fmt.Errorf("invalid census field %q", field)
 				}
 			}
-		case "--identity-only", "--include-ancestors":
+		case "--identity-only", "--include-ancestors", "--allow-inventory-fallback":
 			if value != "true" && value != "false" {
 				return opts, fmt.Errorf("invalid census projection")
 			}
-			if key == "--identity-only" {
+			switch key {
+			case "--identity-only":
 				opts.IdentityOnly = value == "true"
-			} else {
+			case "--include-ancestors":
 				opts.IncludeAncestors = value == "true"
+			case "--allow-inventory-fallback":
+				opts.AllowInventoryFallback = value == "true"
 			}
 		case "--job":
 			if value == "" || strings.ContainsRune(value, '\x00') {

@@ -3224,7 +3224,7 @@ export async function startDaemon(
       allProcessesVisible, requesterForOwner: requesterForProcessOwner, roleCatalog: readProcessRoleCatalog(),
       readCeiling: root => sessionCeiling?.readObservation(root),
       ...(localServiceInventoryRoutes ? { localServiceRoutes: localServiceInventoryRoutes } : {}),
-      readRequesterIdentities: async subjects => {
+      readRequesterIdentities: async () => {
         const target = machineResourceTarget();
         const readAccess = externalActionAccountId ? createDaemonAccountServerActions().machineAccessAction : undefined;
         if (!target || !readAccess || homeTransportCancellation.signal.aborted) return new Map();
@@ -3239,7 +3239,6 @@ export async function startDaemon(
           || access.data.machineId !== target.machineId || access.data.custodian.accountId !== target.custodianAccountId
           || !access.data.canManage || access.data.access.accessState !== 'ready') return new Map();
         return new Map((access.data.currentRequesterDisplayIdentities ?? [])
-          .filter(identity => subjects.has(identity.accountId))
           .map(identity => [identity.accountId, identity]));
       },
     });

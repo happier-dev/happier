@@ -368,6 +368,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.MACHINES_PROCESSES_GET, 'Machine-local requester-admitted process detail.', 'use'),
   directEphemeral(RPC_METHODS.MACHINES_PROCESSES_CHECK, 'Fresh requester-admitted process identity and ownership check.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_PROCESSES_WATCH, 'Machine-local parked process read with requester filtering and no persisted relay state.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1, 'Machine-local parked Session process read with requester filtering and no persisted relay state.', 'use'),
   actionSpecServerRequired(RPC_METHODS.MACHINES_PROCESSES_STOP, 'destructive_or_recovery_mutation', 'Stop admitted owners through their canonical lifecycle controls.', 'machines.processes.stop', 'use'),
   actionSpecServerRequired(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN, 'destructive_or_recovery_mutation', 'Restart admitted work through its canonical lifecycle owner.', 'machines.processes.startAgain', 'use', undefined, true),
   actionSpecServerRequired(RPC_METHODS.MACHINES_PROCESSES_KILL, 'destructive_or_recovery_mutation', 'End reviewed requester-admitted process identities through their canonical owner.', 'machines.processes.kill', 'use'),

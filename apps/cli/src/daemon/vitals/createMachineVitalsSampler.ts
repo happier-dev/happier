@@ -17,6 +17,10 @@ const HOUR_MS = 60 * MINUTE_MS;
 
 type TimerHandle = Readonly<{ unref?: () => void }>;
 type SampleEvent = Readonly<{ sample: MachineVitalsSampleV1; minute?: MachineVitalsMinuteRecordV1 }>;
+type SamplerSubscription = Readonly<
+    { phase: 'sample'; notify: (event: SampleEvent) => void }
+    | { phase: 'settled'; notify: () => void }
+>;
 
 export type MachineVitalsSamplerState = { state: 'reporting' } | Extract<MachineVitalsReaderResult, { state: 'unavailable' }>;
 export interface MachineVitalsSamplerOptions {
@@ -39,6 +43,7 @@ export interface MachineVitalsSampler {
     start(): Promise<void>;
     stop(): Promise<void>;
     latest(): MachineVitalsSampleV1 | null;
+    observation(): Readonly<{ sampledAt: number; intervalMs: number }> | null;
     host(): MachineVitalsHostFactsV1 | null;
     state(): MachineVitalsSamplerState;
     isSampling(): boolean;
@@ -48,6 +53,8 @@ export interface MachineVitalsSampler {
     subscribeLive(listener: (sample: MachineVitalsSampleV1) => void): () => void;
     /** Observe a sample after minute accounting, with a minute when accepted into history. */
     subscribe(listener: (event: SampleEvent) => void): () => void;
+    /** Observe each settled tick, including repeated reader failures. */
+    subscribe(listener: () => void, phase: 'settled'): () => void;
     demand(view: 'summary' | 'live'): () => void;
     demandOverview(): () => void;
     /** A successful parked reply can resume its accounting from the delivered cursor. */
@@ -68,7 +75,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     });
     const clearTimeoutFn = input.clearTimeoutFn ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
     const liveListeners = new Set<(sample: MachineVitalsSampleV1) => void>();
-    const listeners = new Set<(event: SampleEvent) => void>();
+    const listeners = new Set<SamplerSubscription>();
     const samplingListeners = new Set<() => void>();
     const defaultPolicy = input.readPolicy ? null : MachineResourcesPolicyV1Schema.parse({ v: 1 });
     const readPolicy = input.readPolicy ?? (() => defaultPolicy);
@@ -267,11 +274,21 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 }
             }
             lastBucketMinute = currentMinute;
-            for (const listener of listeners) listener({ sample: point, ...(minute ? { minute } : {}) });
+            const event = { sample: point, ...(minute ? { minute } : {}) };
+            for (const listener of listeners) {
+                if (listener.phase === 'sample') listener.notify(event);
+            }
         };
         reading = run().catch(onError).finally(() => {
             reading = null;
-            try { if (samplingAllowed()) input.onTick?.(); } catch (error) { onError(error); }
+            try {
+                if (samplingAllowed()) {
+                    for (const listener of listeners) {
+                        if (listener.phase === 'settled') listener.notify();
+                    }
+                    input.onTick?.();
+                }
+            } catch (error) { onError(error); }
             schedule();
         });
         return reading;
@@ -281,12 +298,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         const wasSampling = samplingAllowed();
         // Preserve the parked watch's observations through transport settlement,
         // but restart accounting if the cursor is unrelated or a minute was missed.
-        if (!wasSampling && (cursor === undefined || cursor !== latest?.sampledAt
+        if (!wasSampling && (cursor === undefined || cursor !== latest?.sampledAt && cursor !== lastReadSampledAt
             || lastReadStartedAt !== null && monotonicMs() - lastReadStartedAt > MINUTE_MS)) resetAccounting();
         if (overview) overviews++;
         else if (view === 'live') lives++;
         else summaries++;
-        if (lives + overviews > 0) viewerDepartedAt = null;
+        if (hasViewers()) viewerDepartedAt = null;
         if (samplingAllowed() !== wasSampling) monitoringChanged();
         else schedule();
         let released = false;
@@ -294,11 +311,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (released) return;
             released = true;
             const wasSampling = samplingAllowed();
-            const hadLiveViewer = lives + overviews > 0;
+            const hadViewer = hasViewers();
             if (overview) overviews--;
             else if (view === 'live') lives--;
             else summaries--;
-            if (hadLiveViewer && lives + overviews === 0) viewerDepartedAt = monotonicMs();
+            if (hadViewer && !hasViewers()) viewerDepartedAt = monotonicMs();
             if (wasSampling && !samplingAllowed() && !rearming) resetAccounting();
             publishSampling();
             schedule();
@@ -338,6 +355,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             await reading;
         },
         latest: (): MachineVitalsSampleV1 | null => latest,
+        observation: () => lastReadStartedAt === null ? null : { sampledAt: lastReadSampledAt, intervalMs: lastReadIntervalMs },
         host: (): MachineVitalsHostFactsV1 | null => host,
         state: (): MachineVitalsSamplerState => currentState,
         isSampling,
@@ -350,7 +368,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             liveListeners.add(listener);
             return () => { liveListeners.delete(listener); };
         },
-        subscribe: (listener: (event: SampleEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        subscribe(...[notify, phase]: [notify: (event: SampleEvent) => void] | [notify: () => void, phase: 'settled']) {
+            const subscription: SamplerSubscription = phase === 'settled' ? { phase, notify } : { phase: 'sample', notify };
+            listeners.add(subscription);
+            return () => { listeners.delete(subscription); };
+        },
         demand,
         demandOverview: () => demand('live', true),
         demandWatch: (view, cursor) => demand('summary', view === 'overview', cursor),

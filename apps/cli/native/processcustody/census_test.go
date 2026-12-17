@@ -133,6 +133,22 @@ func TestNativeCensusMetricsProjection(t *testing.T) {
 			}
 		}
 		args := []string{fmt.Sprintf("--pids=%d", foreignPID), "--scope=all", "--fields=memory,cpuTimeUs"}
+		if runtime.GOOS == "darwin" {
+			opts, err := parseCensusOptions(args, os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			targeted, err := readNativeProcessCensus(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(targeted.Rows) != 1 || targeted.Rows[0].Pid != os.Getpid() || !reflect.DeepEqual(targeted.Partial, []censusPartial{
+				{Pid: foreignPID, Missing: []string{"start", "principal", "memory", "cpuTimeUs"}},
+			}) {
+				t.Fatalf("targeted foreign PID should retain a partial observation and the reader witness: %+v", targeted)
+			}
+			args = append(args, "--allow-inventory-fallback=true")
+		}
 		var inventoryRow, metricRow *censusRow
 		var inventoryPartial, metricPartial []string
 		for _, inventory := range []bool{true, false} {

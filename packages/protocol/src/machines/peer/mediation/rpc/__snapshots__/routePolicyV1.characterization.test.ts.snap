@@ -1817,6 +1817,21 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
+    "method": "daemon.processes.watchScoped.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "Machine-local parked Session process read with requester filtering and no persisted relay state.",
+    "readOnly": true,
+    "routeClass": "direct_ephemeral",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": false,
+    },
+    "sharedMachineAccess": "use",
+  },
+  {
     "actionSpecId": "machines.processes.stop",
     "method": "machines.processes.stop",
     "ownerPacket": "PMS-5",

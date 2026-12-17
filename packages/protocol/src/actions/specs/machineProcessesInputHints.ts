@@ -9,8 +9,8 @@ const targets = { path: 'targets', title: 'Reviewed processes', description: 'Th
 export const MACHINE_PROCESS_INPUT_FIELDS = {
   'machines.processes.list': [
     { path: 'scope', title: 'Process scope', widget: 'select', options: [{ value: 'happier', label: 'Happier processes' }, { value: 'all', label: 'All processes' }] },
-    { path: 'view', title: 'Group by', widget: 'select', options: [{ value: 'tree', label: 'Process tree' }, { value: 'owners', label: 'Work owner' }] },
-    { path: 'sessionId', title: 'Session id', widget: 'text' },
+    { path: 'view', title: 'Result', widget: 'select', options: [{ value: 'tree', label: 'Process tree' }, { value: 'owners', label: 'Work owner' }, { value: 'session-summary', label: 'Session resource total' }] },
+    { path: 'sessionId', title: 'Session id', widget: 'text', description: 'Required for the Session resource total.' },
     { path: 'query', title: 'Search', widget: 'text' },
   ],
   'machines.processes.get': [ref],

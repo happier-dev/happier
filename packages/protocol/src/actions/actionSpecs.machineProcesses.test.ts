@@ -23,6 +23,28 @@ describe('Machine Processes Action contract', () => {
     }
   });
 
+  it('admits a finite Session total explicitly and preserves the associated work list', () => {
+    const spec = listActionSpecs().find(spec => spec.id === 'machines.processes.list');
+    if (!spec?.inputSchema || !spec.outputSchema) throw new Error('Missing Processes list contract');
+    const operands = { machineId: 'm', sessionId: 's' };
+    const summary = { ...operands, view: 'session-summary' };
+    expect(spec.inputSchema.parse({ ...operands, view: 'tree', scope: 'happier' }))
+      .toEqual({ ...operands, view: 'tree', scope: 'happier' });
+    expect(spec.inputSchema.parse(summary)).toEqual(summary);
+    expect(spec.inputSchema.safeParse({ machineId: 'm', view: 'session-summary' }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...summary, query: 'worker' }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...summary, scope: 'all' }).success).toBe(false);
+    const result = {
+      kind: 'session-summary', sessionId: 's', result: { state: 'live', observedAtMs: 1000, total: {
+        state: 'measured', processCount: 2,
+        cpuPercent: { state: 'known', value: 0, warmingCount: 1, missingCount: 0 },
+        memoryBytes: { state: 'known', value: 120, missingCount: 1 },
+      } },
+    };
+    expect(spec.outputSchema.parse(result)).toEqual(result);
+    expect(spec.outputSchema.safeParse({ ...result, owners: [] }).success).toBe(false);
+  });
+
   it('defaults stop, kill and cleanup to Ask first and respects each Action’s own waiver', () => {
     for (const actionId of ['machines.processes.stop', 'machines.processes.kill', 'machines.processes.leftBehind.cleanUp'] as const) {
       const spec = listActionSpecs().find(spec => spec.id === actionId);

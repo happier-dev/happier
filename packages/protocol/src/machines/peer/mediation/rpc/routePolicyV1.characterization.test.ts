@@ -1,6 +1,16 @@
 import { expect, it } from 'vitest';
+import { RPC_METHODS } from '../../../../rpc/methods.js';
 
 import { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } from './routePolicyV1.js';
+
+it('scoped Processes watch uses internal direct ephemeral Machine Use', () => {
+  expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1)).toMatchObject({
+    routeClass: 'direct_ephemeral',
+    rpcClassification: 'internal_only',
+    sharedMachineAccess: 'use',
+    scope: { accountRequired: true, machineRequired: true, serverRequired: false },
+  });
+});
 
 it('preserves every declared method and complete effective policy through declaration consolidation', () => {
   // Captured before removing the access overlays; includes duplicate rows and
