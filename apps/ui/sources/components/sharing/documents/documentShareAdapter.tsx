@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { artifactKindIsTextDocumentV1, artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
@@ -97,6 +98,11 @@ function documentViewLabel(artifactId: string, kind: DocumentShareKind): string 
         : t('shareSheet.documents.levels.canUse');
 }
 
+/** Deployment Link guests can only read; the Environment owner decides writes. */
+export function documentShareOffersOnlyView(kind: DocumentShareKind | undefined): boolean {
+    return kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
+}
+
 /** One recipient-level vocabulary for the sheet and compact document summaries. */
 export function documentShareAccessLabel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): string {
     return access === 'view' ? documentViewLabel(artifactId, kind)
@@ -160,18 +166,21 @@ export function createDocumentShareAdapter(input: Readonly<{
                 : grant.acceptedVersions.map(report => t('botTemplates.acceptedVersionReport', report))]))
         : null;
     const readiness = new Map(input.grants.map(grant => [sharePrincipalKey(grant.principal), grant.readiness]));
+    const view = documentLevel(input.artifactId, input.kind, 'view');
+    const viewOnly = documentShareOffersOnlyView(input.kind);
     const hasGrantDetails = versionReports !== null || input.grantRows?.some(row =>
         row.operation.kind === 'error' && 'actionFailure' in row.operation.error && row.operation.error.actionFailure !== undefined);
     return {
         namespace: 'document-share',
         title: t('shareSheet.documents.title'),
         description: input.description,
-        levels: {
-            view: documentLevel(input.artifactId, input.kind, 'view'),
+        levels: viewOnly ? { view, edit: { label: view.label }, admin: { label: view.label } } : {
+            view,
             edit: documentLevel(input.artifactId, input.kind, 'edit'),
             admin: documentLevel(input.artifactId, input.kind, 'admin'),
         },
         notes: documentShareNotes(input.kind, input.grants),
+        ...(viewOnly ? { showsLevelLock: () => true } : {}),
         principalTags: (principal, row) => row ? [
             ...(versionReports?.get(principal.key) ?? []),
             ...shareRecipientReadinessLabels(readiness.get(principal.key), principal.ref.kind !== 'account'),

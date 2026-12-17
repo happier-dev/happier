@@ -27,6 +27,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationUpdateV1Schema,
     StoredContentPublicShareCreateRequestV1Schema, type CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -1887,6 +1888,39 @@ describe('DocumentShareSheet', () => {
             await settle();
             expect(screen.findByTestId('document-share-grant-team:studio')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('shareSheet.tasks.readiness.setupRequired'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('offers view access for deployment links and removes saved edit and admin grants', async () => {
+        const kind = DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
+        host.document = { header: { kind, title: 'Billing database' }, body: '{}' };
+        host.grants = [{ ...ana, accessLevel: 'edit' }, { ...studio, accessLevel: 'admin' }];
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        try {
+            await settle();
+            expect(screen.findByTestId('document-share-grant-account:ana')).not.toBeNull();
+            expect(screen.findByTestId('document-share-grant-team:studio')).not.toBeNull();
+            for (const key of ['account:ana', 'team:studio']) {
+                expect(screen.findByTestId(`document-share-level:${key}`)).toBeNull();
+                expect(screen.findByTestId(`document-share-remove:${key}`)).not.toBeNull();
+            }
+            expect(screen.getTextContent()).not.toContain(t('shareSheet.documents.levels.canEdit'));
+            expect(screen.getTextContent()).not.toContain(t('shareSheet.documents.levels.admin'));
+
+            for (const [key, principal] of [['account:ana', ana.principal], ['team:studio', studio.principal]] as const) {
+                await screen.pressByTestIdAsync(`document-share-remove:${key}`);
+                await screen.pressByTestIdAsync(`document-share-remove-confirm:${key}`);
+                await settle();
+                expect(host.requests.at(-1)).toEqual({ method: 'DELETE', body: { artifactId: 'wf-1', principal } });
+                expect(screen.findByTestId(`document-share-grant-${key}`)).toBeNull();
+            }
+            await startAdding(screen);
+            await screen.pressByTestIdAsync('document-share-candidate-team:payments');
+            await settle();
+            expect(host.requests.at(-1)).toEqual({ method: 'PUT',
+                body: { artifactId: 'wf-1', principal: { kind: 'team', teamId: 'payments' }, accessLevel: 'view' } });
         } finally {
             await screen.unmount();
         }

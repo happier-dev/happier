@@ -26,7 +26,7 @@ import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
 import { acquireAccountChangePublicationLocksInTx, afterAccountChangePublication, markAccountChanged, markAccountsChanged, markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
@@ -74,6 +74,7 @@ import {
     resolveArtifactAudienceInTx,
     acquireArtifactPublicationLocksInTx,
     admitArtifactMutationInTx,
+    mayManageDeploymentTargetLinkGrantsAsActorInTx,
     applyArtifactPublicationGrantsInTx,
     resolveArtifactPublicationAdmissionIntent,
     applyArtifactRecipientKeyEnvelopesInTx,
@@ -1699,6 +1700,10 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     ]);
     const current = batch ? batch.revisions.get(params.artifactId) : stored;
     if (!current) return { ok: false, error: 'not-found' };
+    if (isEditor && current.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && !await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, {
+        actorAccountId: params.actorUserId, artifactId: params.artifactId, authentication: params.authentication })) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
 
     let admittedHeader: Uint8Array | undefined;
     let admittedBody: Uint8Array | undefined;

@@ -23,7 +23,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import type { createDocumentShareAdapter, DocumentPrivateChoice, DocumentShareKind } from './documentShareAdapter';
+import { documentShareAccessLabel, documentShareOffersOnlyView, type createDocumentShareAdapter, type DocumentPrivateChoice,
+    type DocumentShareKind } from './documentShareAdapter';
 import type {
     ShareGrantRowModel,
     ShareOperationModel,
@@ -158,6 +159,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     const scope = input?.scope ?? null;
     const viewerProfile = useShareViewerProfile(scope);
     const dashboard = input?.kind === 'widget-area-layout.v1';
+    const viewOnly = input && documentShareOffersOnlyView(input.kind) ? documentShareAccessLabel(input.artifactId, input.kind ?? null, 'view') : null;
     const audienceRef = React.useRef(input?.requestedAudience);
     if (!sameStrictJsonValue(audienceRef.current ?? null, input?.requestedAudience ?? null)) audienceRef.current = input?.requestedAudience;
     const requestedAudience = audienceRef.current;
@@ -397,15 +399,16 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         return {
             grant: row.principal,
             principal,
-            level: { kind: 'editable', value: row.accessLevel, options: row.requiredByTeamPolicy
-                ? options.filter(level => level !== 'view') : options },
+            level: viewOnly ? { kind: 'locked', value: 'view', reason: { code: 'view_only', message: viewOnly } }
+                : { kind: 'editable', value: row.accessLevel, options: row.requiredByTeamPolicy
+                    ? options.filter(level => level !== 'view') : options },
             removal: row.requiredByTeamPolicy
                 ? { kind: 'blocked', reason: { code: 'artifact_access_forbidden', message: t('session.access.teamPolicyRequired') } }
                 : state.confirmingRemoval === principal.key
                 ? { kind: 'confirming', consequences: removalConsequences(row.principal, principal.displayName, grants, dashboard) } : { kind: 'allowed' },
             operation,
         };
-    }), [grants, groupDisplayNames, isOwner, state.operations, state.confirmingRemoval, scope?.accountId, viewerProfile, dashboard]);
+    }), [grants, groupDisplayNames, isOwner, viewOnly, state.operations, state.confirmingRemoval, scope?.accountId, viewerProfile, dashboard]);
     const owner = response && response.ownerAccountId === scope?.accountId ? { principal: presentSharePrincipal({
         ref: { kind: 'account', accountId: response.ownerAccountId },
         profile: viewerProfile, viewerAccountId: scope?.accountId,

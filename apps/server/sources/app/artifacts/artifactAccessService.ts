@@ -1542,8 +1542,11 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
     return { ok: true, value: { ...snapshot, changed } };
 }
 
-/** A deployment Link's grants are decided by its Environment owner (loaded lazily: deployments import this module). */
-async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Readonly<{
+/**
+ * A deployment Link's grants and editor writes are decided by its Environment owner, so a Link guest only reads it
+ * whatever level a grant names (loaded lazily: deployments import this module).
+ */
+export async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication;
 }>) {
     const { mayManageDeploymentTargetLinkGrantsInTx } = await import('@/app/deployments/deploymentEnvironmentService');

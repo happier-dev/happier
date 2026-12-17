@@ -355,7 +355,8 @@ describe('ShareSheet full presentation', () => {
     });
     it('never tells a deployment guest’s manager that the guest could change the deployment or its sharing', async () => {
         const link = await openGrant(documentShare(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1), ['view', 'edit', 'admin']);
-        expect(link.findByTestId('kind-share:document-share-level:team:qa:admin')).not.toBeNull();
+        expect(link.findByTestId('kind-share:document-share-level:team:qa:edit')).toBeNull();
+        expect(link.findByTestId('kind-share:document-share-level:team:qa:admin')).toBeNull();
         const shown = link.getTextContent();
         expect(shown).not.toContain(t('shareSheet.documents.help.editForEveryone'));
         expect(shown).not.toContain(t('shareSheet.documents.help.adminOwnerShares'));

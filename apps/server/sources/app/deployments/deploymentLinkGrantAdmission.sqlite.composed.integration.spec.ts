@@ -1734,6 +1734,38 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect((await readArtifact(linkAContent.id, guest.id)).statusCode).toBe(200);
             expect((await readArtifact(receiptAContent.id, guest.id)).statusCode).toBe(200);
 
+            await withAuthenticatedTestApp(artifactsRoutes, async authenticated => {
+                const token = await auth.createToken(guest.id, undefined, {
+                    signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                });
+                const headers = { ...protocolHeaders, authorization: `Bearer ${token}` };
+                const path = `/v1/artifacts/${linkAContent.id}`;
+                const principal = { kind: 'account', accountId: guest.id } as const;
+                const revision = () => db.artifact.findUniqueOrThrow({ where: { id: linkAContent.id },
+                    select: { header: true, headerVersion: true, body: true, bodyVersion: true } });
+                const where = { artifactId_accountId: { artifactId: linkAContent.id, accountId: guest.id } };
+                for (const accessLevel of ['edit', 'admin'] as const) {
+                    const current = await revision();
+                    await db.artifactGrant.update({ where, data: { accessLevel } });
+                    const update = await authenticated.inject({ method: 'POST', url: path, headers, payload: {
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Updated fixture label' }),
+                        expectedHeaderVersion: current.headerVersion,
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, label: 'Updated fixture label' }) }),
+                        expectedBodyVersion: current.bodyVersion,
+                    } });
+                    const set = await authenticated.inject({ method: 'PUT', url: `${path}/access/grants`, headers,
+                        payload: { artifactId: linkAContent.id, principal, accessLevel: 'view' } });
+                    const remove = await authenticated.inject({ method: 'DELETE', url: `${path}/access/grants`, headers,
+                        payload: { artifactId: linkAContent.id, principal } });
+                    expect.soft(update.statusCode, `${accessLevel} content update`).toBe(403);
+                    expect.soft(set.statusCode, `${accessLevel} grant update`).toBe(403);
+                    expect.soft(remove.statusCode, `${accessLevel} grant removal`).toBe(403);
+                    expect.soft((await revision()).headerVersion).toBe(current.headerVersion);
+                    expect.soft((await revision()).bodyVersion).toBe(current.bodyVersion);
+                }
+                await db.artifactGrant.update({ where, data: { accessLevel: 'view' } });
+            }, { authentication: 'real' });
+
             // Environment read and inventory list still succeed for Plain-mode Link-only Guest.
             const envRead = await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }));
             assert(envRead.ok);
@@ -1806,6 +1838,30 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 content: { contentArtifactId: receiptAContent.id },
                 requesterAccountId: guest.id,
             });
+
+            // Last, because a raw content write moves the Link Artifact past the version the Link row pins:
+            // a non-owner who manages the Environment (owner-Team admin) still writes the Link through its Team custody grant.
+            await withAuthenticatedTestApp(artifactsRoutes, async authenticated => {
+                const path = `/v1/artifacts/${linkAContent.id}`;
+                const revision = () => db.artifact.findUniqueOrThrow({ where: { id: linkAContent.id },
+                    select: { headerVersion: true, bodyVersion: true } });
+                const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: manager.id, role: 'admin' } });
+                const managerToken = await auth.createToken(manager.id, undefined, {
+                    signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                });
+                const before = await revision();
+                const managed = await authenticated.inject({ method: 'POST', url: path,
+                    headers: { ...protocolHeaders, authorization: `Bearer ${managerToken}` }, payload: {
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Manager label' }),
+                        expectedHeaderVersion: before.headerVersion,
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, label: 'Manager label' }) }),
+                        expectedBodyVersion: before.bodyVersion,
+                    } });
+                expect(managed.statusCode, managed.body).toBe(200);
+                expect(managed.json()).toMatchObject({ success: true });
+                expect((await revision()).bodyVersion).toBe(before.bodyVersion + 1);
+            }, { authentication: 'real' });
         });
     });
 
