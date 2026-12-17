@@ -58,7 +58,14 @@ export function createMockChrome() {
     },
   };
 
+  // The toolbar button's badge, as Chrome would draw it: an empty text draws nothing.
+  const badge = { text: '', color: '' };
+
   const chrome = {
+    action: {
+      setBadgeText: vi.fn(async ({ text }: { text: string }) => { badge.text = text; }),
+      setBadgeBackgroundColor: vi.fn(async ({ color }: { color: string }) => { badge.color = color; }),
+    },
     runtime: {
       getManifest: () => ({ version: '0.1.0' }),
       connectNative: vi.fn((_name: string) => nativePort),
@@ -178,6 +185,8 @@ export function createMockChrome() {
 
   return {
     chrome,
+    /** What the toolbar button shows now: no dot, or the dot's colour. */
+    toolbarDot: () => (badge.text ? badge.color : null),
     nativePort,
     tabs,
     groups,
@@ -208,6 +217,12 @@ export function createMockChrome() {
       connectListeners.forEach((fn) => fn(port));
       return () => close();
     },
+    /** Chrome stops the idle extension worker: its listeners go, while tabs, session storage and the badge stay. */
+    stopWorker: () => {
+      for (const listeners of [groupUpdatedListeners, connectListeners, debuggerDetachListeners, debuggerEventListeners,
+        tabUpdatedListeners, tabRemovedListeners, nativePortMessageListeners, nativePortDisconnectListeners]) listeners.length = 0;
+    },
+    emitTabRemoved: (tabId: number) => { tabs.delete(tabId); tabRemovedListeners.forEach((fn) => fn(tabId)); },
     emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {
       const tab = tabs.get(tabId) ?? { id: tabId, url: 'https://example.com', groupId: -1 };
       tabUpdatedListeners.forEach((fn) => fn(tabId, changeInfo, tab));

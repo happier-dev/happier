@@ -254,6 +254,7 @@ export function createExtensionController(chromeApi) {
   }
 
   function publishPopupStatus() {
+    publishToolbarDot();
     if (popupPorts.size === 0) return;
     const status = readPopupStatus();
     for (const port of popupPorts) {
@@ -263,6 +264,24 @@ export function createExtensionController(chromeApi) {
         // The popup closed before the browser delivered onDisconnect.
       }
     }
+  }
+
+  // The governing lab's toolbar dot colours. Chrome draws a badge with a blank text as a small dot.
+  const TOOLBAR_DOT_COLORS = { live: '#34C759', offline: '#747775', paused: '#E37400', skipped: '#D93025' };
+  // Unknown until the first write: Chrome keeps the badge when it stops the worker, so an earlier dot may still show.
+  let toolbarDot;
+
+  function publishToolbarDot() {
+    const groups = describeTabGroups();
+    // None without a group: the worker drops its idle connection, so being disconnected says nothing on its own.
+    const next = groups.length === 0 ? null
+      : !connected ? 'offline'
+        : groups.some((group) => group.pausedTabCount) ? 'paused'
+          : groups.some((group) => group.skippedTabs) ? 'skipped' : 'live';
+    if (next === toolbarDot || !chromeApi.action?.setBadgeText) return;
+    toolbarDot = next;
+    if (next) void Promise.resolve(chromeApi.action.setBadgeBackgroundColor?.({ color: TOOLBAR_DOT_COLORS[next] })).catch(() => {});
+    void Promise.resolve(chromeApi.action.setBadgeText({ text: next ? ' ' : '' })).catch(() => {});
   }
 
   function skipTab(group, tab, reason) {
@@ -1321,7 +1340,9 @@ export function createExtensionController(chromeApi) {
     }
 
     await restoring;
+    // With tabs to serve, connecting settles the dot. With none, clear what an earlier worker left.
     if (attachedTabs.size > 0) ensureNativeConnection();
+    else publishToolbarDot();
   }
 
   function readPopupStatus() {

@@ -128,6 +128,8 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   width: 360px;
+  /* Chrome caps a popup at 600 px. The groups section gives way, so the header and quick capture stay in view (lab Scene 1). */
+  max-height: 600px;
   background: var(--base);
   color: var(--text);
 }
@@ -301,9 +303,26 @@ select:focus-visible {
 }
 
 /* ── Sections ── */
+.popup > * {
+  flex-shrink: 0;
+}
+
 .xp-sec {
   padding: 4px 8px 8px;
   border-top: 1px solid var(--p-divider);
+}
+
+.popup > #groupsSection {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-height: 0;
+  /* The list scrolls first; a long notice scrolls the section instead of pushing quick capture away. */
+  overflow-y: auto;
+}
+
+#groupsSection > * {
+  flex-shrink: 0;
 }
 
 .xp-st {
@@ -401,8 +420,14 @@ select:focus-visible {
 .xp-glist {
   display: flex;
   flex-direction: column;
-  max-height: 260px;
+  min-height: 0;
   overflow-y: auto;
+}
+
+#groupsSection > .xp-glist {
+  flex-shrink: 1;
+  /* Keep one group row in view while the section scrolls. */
+  min-height: 52px;
 }
 
 .xp-g {

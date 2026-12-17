@@ -39,10 +39,12 @@ async function connectExtension() {
       sessionBrowserPolicy: { sessionId }, requester,
     }),
     dragIn: async (tabId: number, groupId: number) => {
+      const countTabs = async () => (await mock.sendPopupMessage({ kind: 'popup_status' }) as { groups: readonly Group[] })
+        .groups[0]?.tabCount ?? 0;
+      const before = await countTabs();
       mock.tabs.get(tabId)!.groupId = groupId;
       mock.emitTabUpdated(tabId, { groupId });
-      await vi.waitFor(async () => expect((await mock.sendPopupMessage({ kind: 'popup_status' }) as { groups: readonly Group[] })
-        .groups[0]?.tabCount).toBe(2));
+      await vi.waitFor(async () => expect(await countTabs()).toBe(before + 1));
     },
     dispose: () => { controller.disconnect(); detachWriter(); actions.dispose?.(); bridge.dispose(); },
   };
@@ -177,6 +179,45 @@ describe('browser extension tab groups', () => {
       await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'surface-sess-auth' })).resolves.toEqual({ ok: true });
       expect([...ext.controller.getAttachedTabs().keys()]).toEqual(tabs);
       expect((await ext.popup()).notices).toEqual([]);
+    } finally { ext.dispose(); }
+  });
+
+  // Lab Scene 1: the toolbar button carries an at-a-glance dot. None while nothing is shared, green while a group is
+  // in use, amber while a group waits for the person, rose for a tab the agent skipped, grey while its groups are
+  // disconnected. The badge is written only when that state changes.
+  it('shows the toolbar dot for the state the popup would show, without the popup open', async () => {
+    const ext = await connectExtension();
+    try {
+      expect(ext.mock.toolbarDot()).toBeNull();
+      await ext.open();
+      expect(ext.mock.toolbarDot()).toBe('#34C759');
+      const writes = ext.mock.chrome.action.setBadgeText.mock.calls.length;
+      await ext.open('https://example.test/next');
+      expect(ext.mock.chrome.action.setBadgeText.mock.calls.length).toBe(writes);
+      const groupId = [...ext.mock.tabs.values()][0]!.groupId;
+      ext.mock.tabs.set(77, { id: 77, url: 'chrome://settings/', title: 'Settings', groupId: -1, windowId: 1 });
+      await ext.dragIn(77, groupId);
+      expect(ext.mock.toolbarDot()).toBe('#D93025');
+      for (const tabId of [...ext.controller.getAttachedTabs().keys()]) ext.mock.emitDebuggerDetach(tabId, 'canceled_by_user');
+      await vi.waitFor(async () => expect((await ext.popup()).groups[0]).toMatchObject({ status: 'paused' }));
+      expect(ext.mock.toolbarDot()).toBe('#E37400');
+      ext.mock.emitNativeDisconnect();
+      await vi.waitFor(() => expect(ext.mock.toolbarDot()).toBe('#747775'));
+    } finally { ext.dispose(); }
+  });
+
+  it('clears the toolbar dot an earlier worker left once its last tab is closed', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      expect(ext.mock.toolbarDot()).toBe('#34C759');
+      ext.mock.stopWorker();
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      const restarted = createExtensionController(ext.mock.chrome);
+      await restarted.init();
+      for (const tabId of [...ext.mock.tabs.keys()]) ext.mock.emitTabRemoved(tabId);
+      await vi.waitFor(() => expect(ext.mock.toolbarDot()).toBeNull());
+      restarted.disconnect();
     } finally { ext.dispose(); }
   });
 
