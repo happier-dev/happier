@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
 import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
+import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readHostedProviderPendingPage, readHostedRecoveryCandidates, readNextHostedProviderObservationAt,
@@ -643,6 +644,286 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     .resolves.toMatchObject({ state: 'succeeded' });
             } finally {
                 releaseObserveA.resolve();
+                await worker.stop();
+            }
+        });
+    });
+
+    async function withBrokerlessHostedEnvironments(
+        verify: (ctx: Readonly<{
+            createBrokerlessEnv: (name: string) => Promise<Readonly<{
+                environmentId: string;
+                deploy: () => Promise<string>;
+            }>>;
+        }>) => Promise<void>,
+    ) {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+            serverId,
+            requestKey: randomUUID(),
+            name: 'Brokerless settlement fixture',
+            audience: [],
+            repository: {
+                provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'example/backend', defaultBranch: 'main' },
+                protocol: 'https',
+            },
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const createdSource = source.source;
+        const bearer = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+
+        await withAuthenticatedTestApp(app => {
+            accountRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const post = (url: string, payload: object) => app.inject({
+                method: 'POST',
+                url,
+                headers: { authorization: `Bearer ${bearer}` },
+                payload,
+            });
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(),
+                displayName: 'Vercel Home token',
+                kind: 'token',
+                encryptionMode: 'plain',
+                storedContent: {
+                    t: 'plain',
+                    v: {
+                        v: 1,
+                        name: 'Vercel Home token',
+                        kind: 'token',
+                        value: 'vercel-home-fixture-token',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+                    },
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            const homeCredential = { resourceId, resourceRevision };
+
+            async function createBrokerlessEnv(name: string) {
+                const envRes = await post('/v1/deployments/environments', {
+                    serverId,
+                    projectSourceId: createdSource.id,
+                    requestKey: randomUUID(),
+                    controllerMachineId: null,
+                    name,
+                    purpose: 'standard',
+                    protection: 'nonProduction',
+                    deployerMode: 'managers',
+                    definition: { from: 'repository', ref: 'main' },
+                });
+                expect(envRes.statusCode, envRes.body).toBe(200);
+                const env = DeploymentEnvironmentCreateResultV1Schema.parse(envRes.json());
+                if (!env.ok) throw new Error(env.error);
+                const path = `/v1/deployments/environments/${env.environmentId}`;
+                const linked = await post(`${path}/targets`, {
+                    serverId,
+                    environmentId: env.environmentId,
+                    expectedRevision: env.revision,
+                    requestKey: randomUUID(),
+                    role: 'runtime',
+                    targetId: 'runtime',
+                    targetKind: 'vercel',
+                    machines: [],
+                    source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                    hostedProvider: {
+                        t: 'plain',
+                        v: {
+                            credentialPrincipal: {
+                                kind: 'account',
+                                accountId: account.id,
+                                purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                                target: { kind: 'hosted', hostedCredential: homeCredential },
+                            },
+                            providerIdentity: { providerAccountId: 'team_exact', providerResourceId: `prj_${name}`, providerEnvironment: 'production' },
+                            providerEnvironment,
+                            repositoryAccess: { status: 'ready', repository: gitRepository },
+                            preparedNative: { projectName: name, gitSource: { type: 'github', repoId: '123' } },
+                            sourceMethod: 'gitIntegration',
+                        },
+                    },
+                });
+                expect(linked.statusCode, linked.body).toBe(200);
+                const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+                const deploy = async () => {
+                    const submitted = await post(`${path}/deploy`, {
+                        serverId,
+                        environmentId: env.environmentId,
+                        targetLinkId,
+                        hostedCredential: homeCredential,
+                        commitSha: sha,
+                        requestKey: randomUUID(),
+                    });
+                    expect(submitted.statusCode, submitted.body).toBe(200);
+                    return submitted.json<{ deploymentId: string }>().deploymentId;
+                };
+                return { environmentId: env.environmentId, deploy };
+            }
+
+            await verify({ createBrokerlessEnv });
+        }, { authentication: 'real' });
+    }
+
+    it('settles non-Broker thrown typed pre-submit refusals as failed with exact typed code preserved', async () => {
+        await withBrokerlessHostedEnvironments(async ({ createBrokerlessEnv }) => {
+            const envForbidden = await createBrokerlessEnv('env-refusal-403');
+            const envNeedsGit = await createBrokerlessEnv('env-refusal-git');
+
+            const providerFetch = vi.fn<typeof fetch>()
+                .mockResolvedValueOnce(Response.json(
+                    { error: { code: 'forbidden', message: 'Insufficient permissions' } },
+                    { status: 403 },
+                ))
+                .mockResolvedValueOnce(Response.json(
+                    { error: { code: 'repo_not_found', action: 'Install GitHub App', message: 'Missing repo grant' } },
+                    { status: 400 },
+                ));
+            vi.stubGlobal('fetch', providerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depForbidden = await envForbidden.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depForbidden } })).resolves.toMatchObject({
+                    state: 'failed',
+                    acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } },
+                });
+
+                const depNeedsGit = await envNeedsGit.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depNeedsGit } })).resolves.toMatchObject({
+                    state: 'failed',
+                    acceptedHostedOperation: { outcome: { error: 'needsGitAccess' } },
+                });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('keeps non-Broker lost reply, possibly-submitted 5xx, deadline timeout, and cancellation as outcome_unknown', async () => {
+        await withBrokerlessHostedEnvironments(async ({ createBrokerlessEnv }) => {
+            const envLostReply = await createBrokerlessEnv('env-lost-reply');
+            const envServer500 = await createBrokerlessEnv('env-server-500');
+            const envTimeout = await createBrokerlessEnv('env-timeout');
+            const envCancel = await createBrokerlessEnv('env-cancel');
+
+            const providerFetch = vi.fn<typeof fetch>()
+                .mockRejectedValueOnce(new TypeError('fetch failed'))
+                .mockResolvedValueOnce(Response.json(
+                    { error: { code: 'internal_server_error', message: 'Upstream failure' } },
+                    { status: 500 },
+                ));
+            vi.stubGlobal('fetch', providerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depLostReply = await envLostReply.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depLostReply } })).resolves.toMatchObject({
+                    state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'outcome_unknown' } },
+                });
+
+                const depServer500 = await envServer500.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depServer500 } })).resolves.toMatchObject({
+                    state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'outcome_unknown' } },
+                });
+            } finally {
+                await worker.stop();
+            }
+
+            // Deadline timeout -> outcome_unknown with provider_outcome_unknown
+            providerFetch.mockImplementationOnce(async (_url, init) => await new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+            }));
+            const timeoutWorker = startDeploymentWorker({ staleRunningAfterMs: 5_000, executionTimeoutMs: 40, concurrency: 1 });
+            try {
+                const depTimeout = await envTimeout.deploy();
+                await timeoutWorker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depTimeout } })).resolves.toMatchObject({
+                    state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'provider_outcome_unknown' } },
+                });
+            } finally {
+                await timeoutWorker.stop();
+            }
+
+            // Cancellation / shutdown -> outcome_unknown with cancelled
+            const cancelStarted = deferred();
+            providerFetch.mockImplementationOnce(async (_url, init) => {
+                cancelStarted.resolve();
+                return await new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+                });
+            });
+            const cancelWorker = startDeploymentWorker({ concurrency: 1 });
+            const depCancel = await envCancel.deploy();
+            await cancelStarted.promise;
+            await cancelWorker.stop();
+            await expect(db.deployment.findUniqueOrThrow({ where: { id: depCancel } })).resolves.toMatchObject({
+                state: 'outcome_unknown',
+                acceptedHostedOperation: { outcome: { error: 'cancelled' } },
+            });
+        });
+    });
+
+    it('applies the same failure classification rule to Broker definitive refusals vs uncertain or effectAttempted failures', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envRefusal = await createHostedEnv('env-broker-refusal');
+            const envUncertain = await createHostedEnv('env-broker-uncertain');
+            const envAttempted = await createHostedEnv('env-broker-attempted');
+
+            const brokerFetch = vi.fn<typeof fetch>()
+                .mockResolvedValueOnce(Response.json({
+                    ok: false,
+                    errorCode: 'deployment_access_denied',
+                    error: 'deployment_access_denied',
+                }))
+                .mockResolvedValueOnce(Response.json({
+                    ok: false,
+                    errorCode: 'outcome_unknown',
+                    error: 'outcome_unknown',
+                }))
+                .mockResolvedValueOnce(Response.json({
+                    ok: false,
+                    errorCode: 'provider_request_failed',
+                    error: 'provider_request_failed',
+                    effectAttempted: true,
+                }));
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depRefusal = await envRefusal.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depRefusal } })).resolves.toMatchObject({
+                    state: 'failed',
+                    acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } },
+                });
+
+                const depUncertain = await envUncertain.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depUncertain } })).resolves.toMatchObject({
+                    state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'outcome_unknown' } },
+                });
+
+                const depAttempted = await envAttempted.deploy();
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depAttempted } })).resolves.toMatchObject({
+                    state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'provider_request_failed' } },
+                });
+            } finally {
                 await worker.stop();
             }
         });

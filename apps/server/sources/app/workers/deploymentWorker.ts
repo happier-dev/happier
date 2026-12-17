@@ -1,4 +1,4 @@
-import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -45,6 +45,29 @@ function hostedOperationScope() {
     return { acceptedControllerMachineId: null, acceptedHostedOperation: { not: getActivePrismaRuntime().DbNull } } as const;
 }
 
+type HostedDeploymentFailureSettlement = Readonly<{
+    outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
+    state: 'failed' | 'outcome_unknown';
+}>;
+
+/** Classify a deployment execution refusal once for both Broker and non-Broker paths. */
+function classifyHostedDeploymentFailure(input: Readonly<{
+    code: string;
+    failureCause?: ActionFailureCauseV1;
+    effectAttempted?: boolean;
+}>): HostedDeploymentFailureSettlement {
+    const outcome = {
+        error: input.code,
+        ...(input.failureCause === undefined ? {} : { failureCause: input.failureCause }),
+    };
+    const uncertain = input.effectAttempted === true
+        || input.code === 'broker_operation_outcome_uncertain'
+        || input.code === 'provider_outcome_unknown'
+        || input.code === 'cancelled'
+        || isActionOutcomeUnknownErrorCodeV1(input.code);
+    return { outcome, state: uncertain ? 'outcome_unknown' : 'failed' };
+}
+
 async function runClaimedDeployment(job: HostedDeploymentExecution, signal: AbortSignal, executionTimeoutMs: number) {
     const deadline = AbortSignal.timeout(executionTimeoutMs);
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
@@ -79,13 +102,20 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
                     state = result.state;
                 }
             } else {
-                outcome = { error: run.error };
-                state = 'failed';
+                ({ outcome, state } = classifyHostedDeploymentFailure({ code: run.error }));
             }
         } catch (error) {
-            outcome = { error: deadline.aborted ? 'provider_outcome_unknown'
-                : signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'provider_outcome_unknown' };
-            state = 'outcome_unknown';
+            ({ outcome, state } = deadline.aborted
+                ? classifyHostedDeploymentFailure({ code: 'provider_outcome_unknown' })
+                : signal.aborted
+                    ? classifyHostedDeploymentFailure({ code: 'cancelled' })
+                    : isPluginError(error)
+                        ? classifyHostedDeploymentFailure({
+                            code: error.code,
+                            failureCause: projectActionFailureCauseV1(error, 'deployment.hosted.execute'),
+                            effectAttempted: error.data.effectAttempted,
+                        })
+                        : classifyHostedDeploymentFailure({ code: 'provider_outcome_unknown' }));
         }
     } else {
         const effectSignal = AbortSignal.any([signal, deadline]);
@@ -109,9 +139,11 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
                 state = run.result.state;
             }
         } else {
-            const code = run.errorCode ?? run.error;
-            outcome = { error: code, ...(run.failureCause === undefined ? {} : { failureCause: run.failureCause }) };
-            state = code === 'broker_operation_outcome_uncertain' || isActionOutcomeUnknownErrorCodeV1(code) ? 'outcome_unknown' : 'failed';
+            ({ outcome, state } = classifyHostedDeploymentFailure({
+                code: run.errorCode ?? run.error,
+                failureCause: run.failureCause,
+                effectAttempted: run.effectAttempted,
+            }));
         }
     }
     await settleHostedDeployment(job, outcome, state);
