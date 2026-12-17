@@ -433,49 +433,82 @@ describe('SessionWalkthroughView retained offline reading through real Account m
         const { useReviewExecutionRunLaunchOptions } = await import('@/components/sessions/runs/launcher/useReviewExecutionRunLaunchOptions');
         const { useExecutionRunLaunchContext } = await import('@/components/sessions/runs/launcher/useExecutionRunLaunchContext');
         const { useExecutionRunLauncherOptionsModel } = await import('@/components/sessions/runs/launcher/useExecutionRunLauncherOptionsModel');
-        const { useMachineCapabilitiesCache } = await import('@/hooks/server/useMachineCapabilitiesCache');
-        const { extractExecutionRunsBackendsFromMachineCapabilitiesState } = await import('@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities');
+        const { useReviewEngineInventory } = await import('@/components/sessions/runs/launcher/useReviewEngineInventory');
+        const { readReviewLauncherReviewers, selectReviewLauncherEngines } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
         const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
-        const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
-        let options!: ReturnType<typeof useReviewExecutionRunLaunchOptions>;
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { ReviewEngineInventorySchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
+        const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
+        const sessionId = 'review-model-options';
+        const machineId = `machine:${sessionId}`;
+        const agentIds = ['codex', 'claude'] as const;
+        const targetKey = (agentId: typeof agentIds[number]) => buildBackendTargetKeyV2({
+            kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId],
+        });
+        const inventory = ReviewEngineInventorySchema.parse({ items: agentIds.map(engineId => ({
+            engineId, value: targetKey(engineId), backendId: engineId, label: engineId,
+            enabled: true, available: true, capabilities: { structuredNarration: true },
+        })) });
+        const inventoryBoundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: `https://${sessionId}.example.test`,
+            serverIdentityId: 'srv_review_model_options',
+            accountId: 'walkthrough-account',
+            machineId,
+            actionId: 'review.engines.list',
+            tokenEpoch: 0,
+            requesterInvocation: 'none',
+            execute: input => {
+                expect(input).toMatchObject({ sessionId: null, machineId, scope: 'worktree' });
+                return inventory;
+            },
+        });
+        boundary.accountRoute = async request => await inventoryBoundary.handle(request.url, {
+            method: request.method, headers: request.headers, signal: request.signal,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        }) ?? undefined;
         let launcher!: ReturnType<typeof useExecutionRunLaunchContext>;
         let input!: Record<string, unknown>;
+        let reviewInventory!: ReturnType<typeof useReviewEngineInventory>;
         let chooseEngine!: (engine: string) => void;
         function ReviewOptions(props: React.ComponentProps<typeof SessionWalkthroughView>) {
-            const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ engineIds: ['codex'] });
+            const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({
+                reviewers: [{ kind: 'engine', engineId: 'codex' }],
+            });
             input = actionInput;
-            chooseEngine = engine => setActionInput(previous => ({ ...previous, engineIds: [engine] }));
-            launcher = useExecutionRunLaunchContext(props.sessionId, props.serverId ?? null);
-            const { state } = useMachineCapabilitiesCache({ machineId: launcher.machineId, enabled: Boolean(launcher.machineId),
-                ...(props.serverId ? { serverId: props.serverId } : {}), request: { requests: [{ id: 'tool.executionRuns' }] } });
-            const choices = useExecutionRunLauncherOptionsModel({ sessionId: props.sessionId, intent: 'review', actionInput, setActionInput,
-                enabledAgentIds: launcher.enabledAgentIds, executionRunsBackends: extractExecutionRunsBackendsFromMachineCapabilitiesState(state),
-                acpCatalogSnapshot: launcher.acpCatalogSnapshot, initialBackendTarget: null, fallbackAgentId: null, machineCapabilitiesState: state });
-            options = useReviewExecutionRunLaunchOptions({ launcher, sessionId: props.sessionId, serverId: props.serverId ?? null,
+            const serverId = props.serverId ?? null;
+            launcher = useExecutionRunLaunchContext(props.sessionId, serverId);
+            reviewInventory = useReviewEngineInventory({
+                enabled: true, scope: 'worktree', sessionId: props.sessionId, machineId: launcher.machineId ?? undefined,
+                serverId, accountBinding: launcher.accountBinding,
+            });
+            const choices = useExecutionRunLauncherOptionsModel({
+                sessionId: props.sessionId, intent: 'review', actionInput, setActionInput,
+                enabledAgentIds: launcher.enabledAgentIds, executionRunsBackends: null,
+                reviewEngines: reviewInventory.status === 'ready' ? reviewInventory.inventory.items : undefined,
+                acpCatalogSnapshot: launcher.acpCatalogSnapshot, initialBackendTarget: null, fallbackAgentId: null,
+                machineCapabilitiesState: { status: 'idle' },
+            });
+            chooseEngine = engine => setActionInput(previous => selectReviewLauncherEngines(previous, [engine], choices.backendChoices));
+            const options = useReviewExecutionRunLaunchOptions({ launcher, sessionId: props.sessionId, serverId,
                 backendChoices: choices.backendChoices, selectedBackendChoice: choices.selectedBackendChoice,
                 actionInput, setActionInput, busy: false });
             return <>{options.modelChoice}</>;
         }
-        boundary.capabilities = async () => ({ protocolVersion: 1, results: {
-            'tool.executionRuns': { ok: true, checkedAt: Date.now(), data: { backends: {
-                codex: { available: true, intents: ['review'] }, claude: { available: true, intents: ['review'] },
-            } } },
-        } });
-        boundary.accountRoute = async ({ path }) => path === ACP_CATALOG_ROWS_ROUTE_V1
-            ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } }) : undefined;
         boundary.nativeModelsByAgent = { codex: [{ id: 'served-codex', name: 'Served Codex model' }],
             claude: [{ id: 'served-claude', name: 'Served Claude model' }] };
         const inheritedModelId = 'served-codex';
         boundary.sessionMetadata = { sessionAppliedModelV1: { v: 1, provider: 'codex', modelId: inheritedModelId, updatedAt: 1 } };
-        const { screen } = await mount({ kind: 'workingTree' }, 'review-model-options', null, undefined, true, undefined,
+        const { screen } = await mount({ kind: 'workingTree' }, sessionId, null, undefined, true, undefined,
             props => <ReviewOptions {...props} />);
         const settings = getStorage().getState().settings;
         const picker = () => screen.tree.findByType(SessionModelPicker);
-        await vi.waitFor(() => expect(launcher.acpCatalogReady).toBe(true));
-        for (const agentId of ['codex', 'claude'] as const) {
+        await vi.waitFor(() => expect(['ready', 'error']).toContain(reviewInventory.status));
+        expect(reviewInventory).toMatchObject({ status: 'ready' });
+        const reviewer = () => readReviewLauncherReviewers(input)[0];
+        for (const agentId of agentIds) {
             await act(async () => chooseEngine(agentId));
             await vi.waitFor(() => expect(screen.findAllByType(SessionModelPicker)).toHaveLength(1));
-            expect(picker().props.agentTargetKey).toBe(buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId }));
+            expect(picker().props.agentTargetKey).toBe(targetKey(agentId));
             expect(picker().props.nativeModels[0].value).toBe('default');
             await vi.waitFor(() => {
                 const observed = { models: picker().props.nativeModels.map((model: { value: string }) => model.value),
@@ -483,16 +516,17 @@ describe('SessionWalkthroughView retained offline reading through real Account m
                 expect(observed.models, JSON.stringify(observed)).toContain(`served-${agentId}`);
             });
             expect(picker().props.nativeModels.map((model: { value: string }) => model.value)).not.toContain(`served-${agentId === 'codex' ? 'claude' : 'codex'}`);
-            expect(input).not.toHaveProperty('modelSelection');
+            expect(reviewer()).not.toHaveProperty('modelSelection');
             expect(picker().props.selected).toEqual(agentId === 'codex'
-                ? { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId }), providerConnectionId: null, modelId: inheritedModelId }
+                ? { agentTargetKey: targetKey(agentId), providerConnectionId: null, modelId: inheritedModelId }
                 : null);
             const modelId = `served-${agentId}`;
             await act(async () => picker().props.onSelect({ agentTargetKey: picker().props.agentTargetKey, providerConnectionId: null, modelId }));
-            expect(input.modelSelection).toMatchObject({ modelId, agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId }) });
+            expect(reviewer()).toMatchObject({ kind: 'engine', engineId: agentId,
+                modelSelection: { modelId, agentTargetKey: targetKey(agentId) } });
             await act(async () => picker().props.onSelect(null));
-            expect(input).not.toHaveProperty('modelSelection');
-            expect(input).not.toHaveProperty('childSelection');
+            expect(reviewer()).not.toHaveProperty('modelSelection');
+            expect(reviewer()).not.toHaveProperty('childSelection');
             // Leave an exact choice selected: the next engine must retire it rather than run it there.
             await act(async () => picker().props.onSelect({ agentTargetKey: picker().props.agentTargetKey, providerConnectionId: null, modelId }));
         }
