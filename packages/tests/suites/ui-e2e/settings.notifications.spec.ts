@@ -112,7 +112,7 @@ test.describe('ui e2e: settings notifications', () => {
         await expect(webhookRows).toHaveCount(1, { timeout: 60_000 });
     });
 
-    test('delivers live Ready in the open session and while the browser is hidden', async ({ context, page, request }) => {
+    test('delivers live Ready in the open session and while the browser is hidden', { tag: '@smoke' }, async ({ context, page, request }) => {
         test.setTimeout(180_000);
         if (!server || !uiBaseUrl) throw new Error('Missing notification test stack');
 

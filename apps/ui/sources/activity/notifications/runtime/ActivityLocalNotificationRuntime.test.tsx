@@ -492,6 +492,30 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
+    it('keeps notifications for the same shared session distinct across Home Accounts', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        try {
+            await act(async () => {
+                notifyActivityReady('session-1', [], 42);
+                storage.setState({ profileScope: { serverId: profiles.getActiveServerId(), accountId: 'account-2' } });
+                notifyActivityReady('session-1', [], 42);
+            });
+
+            expect(browser.shown).toHaveLength(2);
+            const tags = browser.shown.map(({ options }) => options?.tag);
+            expect(tags.every(Boolean)).toBe(true);
+            expect(new Set(tags).size).toBe(2);
+        } finally {
+            await act(async () => { tree.unmount(); });
+        }
+    });
+
     it('applies the in-app notification choice while the web window is in use', async () => {
         reactNativeRuntime.platformOs = 'web';
         const browser = installBrowserNotificationApiStub('granted');

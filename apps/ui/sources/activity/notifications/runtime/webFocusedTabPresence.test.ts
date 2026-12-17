@@ -1,29 +1,31 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 const scope = { serverId: 'server-a', accountId: 'account-a' };
 
-const runtimeState = vi.hoisted(() => ({
-    activelyViewed: true,
-    changeListeners: new Set<() => void>(),
-    intervalCallback: null as (() => void) | null,
-    intervalDispose: vi.fn(),
-}));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: { OS: 'web' }, AppState: { currentState: 'active' } });
+});
 
-vi.mock('@/utils/runtime/isRuntimeActive', () => ({
-    isHostActivelyViewed: () => runtimeState.activelyViewed,
-    subscribeToRuntimeActiveChange: (listener: () => void) => {
-        runtimeState.changeListeners.add(listener);
-        return () => {
-            runtimeState.changeListeners.delete(listener);
-        };
-    },
-    startRuntimeActiveGatedInterval: (tick: () => void) => {
-        runtimeState.intervalCallback = tick;
-        return runtimeState.intervalDispose;
-    },
-}));
+function installBrowserFocus() {
+    let focused = true;
+    const document = Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => focused });
+    const window = new EventTarget();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', window);
+    return {
+        setFocus(next: boolean) {
+            focused = next;
+            window.dispatchEvent(new Event(next ? 'focus' : 'blur'));
+        },
+        setVisibility(visibilityState: 'visible' | 'hidden') {
+            document.visibilityState = visibilityState;
+            document.dispatchEvent(new Event('visibilitychange'));
+        },
+    };
+}
 
 class MemoryStorage {
     private readonly values = new Map<string, string>();
@@ -50,15 +52,17 @@ class MemoryStorage {
 }
 
 describe('webFocusedTabPresence', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
     afterEach(() => {
-        runtimeState.activelyViewed = true;
-        runtimeState.changeListeners.clear();
-        runtimeState.intervalCallback = null;
-        runtimeState.intervalDispose.mockClear();
+        vi.useRealTimers();
         vi.unstubAllGlobals();
     });
 
     it('publishes the focused tab preferences and reads fresh presence from peers in the same scope', async () => {
+        installBrowserFocus();
         const localStorageStub = new MemoryStorage();
         vi.stubGlobal('localStorage', localStorageStub);
 
@@ -86,13 +90,16 @@ describe('webFocusedTabPresence', () => {
         expect(readFocusedWebTabPreferences({ scope, nowMs: now, excludeTabId: 'tab-other' }))
             .toMatchObject({ localNotificationsForegroundBehavior: 'silent' });
 
-        expect(readFocusedWebTabPreferences({ scope, nowMs: now + 60_000, excludeTabId: 'tab-other' })).toBeNull();
+        vi.advanceTimersByTime(60_000);
+        expect(readFocusedWebTabPreferences({ scope, excludeTabId: 'tab-other' }))
+            .toMatchObject({ localNotificationsForegroundBehavior: 'silent' });
+        expect(readFocusedWebTabPreferences({ scope, nowMs: Date.now() + 60_000, excludeTabId: 'tab-other' })).toBeNull();
 
         publisher.dispose();
-        expect(runtimeState.intervalDispose).toHaveBeenCalledTimes(1);
     });
 
     it('withdraws its own presence on blur, scope change, or disposal', async () => {
+        const browser = installBrowserFocus();
         const localStorageStub = new MemoryStorage();
         vi.stubGlobal('localStorage', localStorageStub);
 
@@ -110,16 +117,17 @@ describe('webFocusedTabPresence', () => {
         expect(readFocusedWebTabPreferences({ scope, excludeTabId: 'tab-other' }))
             .toMatchObject({ localNotificationsForegroundBehavior: 'off' });
 
-        runtimeState.activelyViewed = false;
-        for (const listener of runtimeState.changeListeners) {
-            listener();
-        }
+        browser.setFocus(false);
         expect(readFocusedWebTabPreferences({ scope, excludeTabId: 'tab-other' })).toBeNull();
 
-        runtimeState.activelyViewed = true;
-        for (const listener of runtimeState.changeListeners) {
-            listener();
-        }
+        browser.setFocus(true);
+        expect(readFocusedWebTabPreferences({ scope, excludeTabId: 'tab-other' }))
+            .toMatchObject({ localNotificationsForegroundBehavior: 'off' });
+
+        browser.setVisibility('hidden');
+        vi.advanceTimersByTime(60_000);
+        expect(readFocusedWebTabPreferences({ scope, excludeTabId: 'tab-other' })).toBeNull();
+        browser.setVisibility('visible');
         expect(readFocusedWebTabPreferences({ scope, excludeTabId: 'tab-other' }))
             .toMatchObject({ localNotificationsForegroundBehavior: 'off' });
 
@@ -140,6 +148,7 @@ describe('webFocusedTabPresence', () => {
     });
 
     it('keeps new focus when a different tab publishes during the previous tab cleanup', async () => {
+        installBrowserFocus();
         const localStorageStub = new MemoryStorage();
         vi.stubGlobal('localStorage', localStorageStub);
         const { publishWebFocusedTabPresence, readFocusedWebTabPreferences } = await import('./webFocusedTabPresence');

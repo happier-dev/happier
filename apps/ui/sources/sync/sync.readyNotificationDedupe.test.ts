@@ -473,6 +473,51 @@ describe('Sync ready notification dedupe', () => {
         expect(storage.getState().sessionMessages['s-projected']).toBeUndefined();
     });
 
+    it('notifies once when the first live Ready arrives before the session row', async () => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
+        syncForTest.encryption = { getSessionEncryption: () => null };
+
+        const update = readyProjectionUpdate('s-unloaded', 2);
+        await syncForTest.handleUpdate(update);
+        await syncForTest.handleUpdate(update);
+
+        expect(notifyActivityReadyMock).toHaveBeenCalledExactlyOnceWith('s-unloaded', [], 2);
+        expect(voiceOnReadyMock).not.toHaveBeenCalled();
+    });
+
+    it('notifies live Ready when HTTP has already applied a later historical sequence', async () => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        storage.getState().applySessions([createSession('s-multiple-ready', { seq: 8 })]);
+        syncForTest.encryption = { getSessionEncryption: () => null };
+        syncForTest.activeServerSessionIds = new Set(['s-multiple-ready']);
+        syncForTest.hasFetchedSessionsSnapshotForActiveServer = true;
+        syncForTest.isForeground = true;
+        markSessionVisible('s-multiple-ready');
+
+        apiRequestMock.mockResolvedValueOnce(new Response(JSON.stringify({
+            messages: [plainReadyApiMessage(4), plainReadyApiMessage(8)],
+            hasMore: false,
+            nextBeforeSeq: null,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        await syncForTest.refreshSessionMessages('s-multiple-ready');
+        expect(storage.getState().sessions['s-multiple-ready'].latestReadyEventSeq).toBe(8);
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
+
+        for (const sequence of [4, 8, 4, 8]) {
+            await syncForTest.handleUpdate(readyProjectionUpdate('s-multiple-ready', sequence));
+        }
+
+        expect(notifyActivityReadyMock.mock.calls).toEqual([
+            ['s-multiple-ready', [], 4],
+            ['s-multiple-ready', [], 8],
+        ]);
+        expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
+    });
+
     it('notifies immediately when a deferred hidden ready message is followed by opening the session before update-session arrives', async () => {
         const { sync } = await import('./sync');
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;

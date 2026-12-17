@@ -912,4 +912,53 @@ describe('sync AppState pause/resume', () => {
         expect(pauseController.isPaused()).toBe(true);
         expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
     });
+
+    it('preserves a persisted cross-tab notification disable when a stale tab edits another preference', async () => {
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
+        const { storage } = await import('./domains/state/storage');
+        const { loadLocalSettings, saveLocalSettings } = await import('./domains/state/persistence');
+        storage.getState().applyLocalSettings({ localNotificationsEnabled: true, activityBadgeShowUnread: true });
+        const { sync } = await import('./sync');
+        const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+        fixtures.emitVisibility('hidden');
+        expect(pauseController.isPaused()).toBe(false);
+
+        // The other tab has persisted Off and this runtime has yet to receive its storage event.
+        saveLocalSettings({ ...loadLocalSettings(), localNotificationsEnabled: false });
+        expect(storage.getState().localSettings.localNotificationsEnabled).toBe(true);
+
+        storage.getState().applyLocalSettings({ activityBadgeShowUnread: false });
+
+        expect(loadLocalSettings()).toMatchObject({ localNotificationsEnabled: false, activityBadgeShowUnread: false });
+        expect(storage.getState().localSettings.localNotificationsEnabled).toBe(false);
+        expect(pauseController.isPaused()).toBe(true);
+    });
+
+    it('updates device notification preview privacy in an already-hidden tab', async () => {
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
+        const { storage } = await import('./domains/state/storage');
+        const { loadLocalSettings, saveLocalSettings } = await import('./domains/state/persistence');
+        storage.getState().applyLocalSettings({
+            localNotificationsEnabled: true,
+            localNotificationsShowReadyMessageText: true,
+            localNotificationsShowRequestMessageText: true,
+        });
+        const { sync } = await import('./sync');
+        const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+        fixtures.emitVisibility('hidden');
+
+        saveLocalSettings({
+            ...loadLocalSettings(),
+            localNotificationsShowReadyMessageText: false,
+            localNotificationsShowRequestMessageText: false,
+        });
+        fixtures.emitWindowEvent('storage', { key: 'mmkv.default\\local-settings' });
+
+        expect(storage.getState().localSettings).toMatchObject({
+            localNotificationsEnabled: true,
+            localNotificationsShowReadyMessageText: false,
+            localNotificationsShowRequestMessageText: false,
+        });
+        expect(pauseController.isPaused()).toBe(false);
+    });
 });
