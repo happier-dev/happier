@@ -349,8 +349,18 @@ describe('Pi Agent runtime', () => {
     },
   );
 
-  it.each(['get_state', 'set_model'])('preserves the process exit diagnostic when Pi exits during startup %s', async command => {
+  it.each([
+    { command: 'get_state', source: 'system' },
+    { command: 'get_state', source: 'managed' },
+    { command: 'set_model', source: 'system' },
+  ])('preserves the $source Pi process exit diagnostic during startup $command', async ({ command, source }) => {
     const boundary = hostBoundaries();
+    const resolve = vi.mocked(boundary.context.services.exec.systemTools.resolve).getMockImplementation()!;
+    vi.mocked(boundary.context.services.exec.systemTools.resolve).mockImplementation(async request => ({
+      ...await resolve(request),
+      diagnostics: [{ code: 'agent_cli_resolved', detail: { source } }],
+    }));
+    const run = vi.spyOn(boundary.context.services.exec, 'run');
     const launchKey = 'fake-opaque-provider-key';
     const providerKeyPresent = command === 'get_state';
     const redaction = registerSensitiveDiagnosticValues([launchKey]);
@@ -393,13 +403,14 @@ Fatal startup marker: ${launchKey}
       code: 'pi_rpc_unexpected_exit',
       details: expect.objectContaining({
         executableBasename: 'pi',
-        resolutionClass: 'system',
+        resolutionClass: source,
         executableVersion: '0.82.1',
         environmentVariable: PI_PROVIDER_SECRET_ENV_KEY,
         environmentVariablePresent: providerKeyPresent,
         stderrTail: expect.stringContaining('Pi extension startup detail'),
       }),
     }));
+    expect(run.mock.calls.filter(([request]) => request.args?.includes('--version'))).toHaveLength(1);
     const serialized = JSON.stringify(log.mock.calls);
     expect(serialized).toContain('Fatal startup marker: [REDACTED]');
     expect(serialized).not.toContain(launchKey);
@@ -634,7 +645,7 @@ Fatal startup marker: ${launchKey}
       diagnostics: [{ code: 'agent_cli_resolved', detail: { source } }],
     }));
     const runTool = boundary.context.services.exec.run;
-    vi.spyOn(boundary.context.services.exec, 'run').mockImplementation(async (request, options) => ({
+    const run = vi.spyOn(boundary.context.services.exec, 'run').mockImplementation(async (request, options) => ({
       ...await runTool(request, options),
       stdout: new TextEncoder().encode(version),
     }));
@@ -652,6 +663,7 @@ Fatal startup marker: ${launchKey}
       }),
     } satisfies AgentSessionOpenRequest, boundary.context);
     openedSessions.push(session);
+    expect(run.mock.calls.filter(([request]) => request.args?.includes('--version'))).toHaveLength(source === 'managed' ? 1 : 0);
 
     const args = boundary.spawn.mock.calls[0]?.[0].launch.args;
     expect(args).toContain('--session');

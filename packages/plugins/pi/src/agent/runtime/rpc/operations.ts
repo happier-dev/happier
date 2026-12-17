@@ -1705,7 +1705,9 @@ async function createPiConversationRuntimeOperations(
     if (!(error instanceof PiRpcProcessExitError)) return;
     const stderr = error.readStartupStderr();
     if (!stderr) return;
-    const version = requestAuthProducerVersion ?? await readPiVersionOutput(
+    const launchCompatibility = nativeVersion === undefined ? null : resolvePiRequestAuthCompatibility(nativeVersion);
+    const observedVersion = launchCompatibility && 'version' in launchCompatibility ? launchCompatibility.version : null;
+    const version = requestAuthProducerVersion ?? observedVersion ?? await readPiVersionOutput(
       params.services.exec, executable, 'startup exit version probe', sessionOpenLifecycle ?? undefined,
     ).then(output => {
       const compatibility = resolvePiRequestAuthCompatibility(output);
