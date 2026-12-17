@@ -37,9 +37,18 @@ for (const jsx of [false, true]) {
       await writeFile(configPath, JSON.stringify({ compilerOptions: { types: [] }, files, include: [] }));
       foreignProjects.push({ configPath, files, references: [], ambientInputs: [], workspaceImports: new Set() });
     }
+    const consumers = [consumer];
+    if (jsx) {
+      // Several independent partitions import the same producers.
+      for (let index = 1; index < 5; index++) {
+        const path = join(dirname(consumer), `tsconfig.partition-${index}.json`);
+        await writeFile(path, await readFile(consumer));
+        consumers.push(path);
+      }
+    }
     const inventory = {
       baseline: { configPath: consumer }, foreignProjects,
-      sourceReferences: new Map([[consumer, required]]),
+      sourceReferences: new Map(consumers.map(path => [path, required])),
     };
     let projectReads = 0;
     const read = ts.sys.readFile;
@@ -48,14 +57,16 @@ for (const jsx of [false, true]) {
       if (path.endsWith('tsconfig.consumer-declarations.json')) projectReads++;
       return read(path, ...args);
     });
-    await prepareReferencedTypecheckDeclarations([{ project: consumer }], dirname(consumer), inventory);
+    await prepareReferencedTypecheckDeclarations(consumers.map(project => ({ project })), dirname(consumer), inventory);
     t.diagnostic(`${edgeCount} edges / ${ownerCount} producers / ${projectReads} project reads`);
     // Reference writing, dependency order, implementation membership, and JSX.
     assert.ok(projectReads <= ownerCount * 4,
       `project reads must follow producer projects, not ${edgeCount} edges; observed ${projectReads}`);
-    const prepared = JSON.parse(await readFile(consumer, 'utf8'));
-    assert.equal(prepared.references.length, ownerCount);
-    assert.equal(new Set(prepared.references.map(reference => reference.path)).size, ownerCount);
-    assert.equal(prepared.compilerOptions.jsx, jsx ? 'preserve' : undefined);
+    for (const path of consumers) {
+      const prepared = JSON.parse(await readFile(path, 'utf8'));
+      assert.equal(prepared.references.length, ownerCount);
+      assert.equal(new Set(prepared.references.map(reference => reference.path)).size, ownerCount);
+      assert.equal(prepared.compilerOptions.jsx, jsx ? 'preserve' : undefined);
+    }
   });
 }

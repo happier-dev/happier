@@ -102,11 +102,13 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
     } : foreign);
   }
   const memberships = new Map();
+  const jsxProjects = new Set();
   for (const group of groups) {
     const files = new Map();
     for (const project of group.projects) {
       const { parsed } = readTypecheckProject(project.project);
       if (parsed.options.noEmit) continue;
+      if (parsed.fileNames.some(file => file.endsWith('.tsx'))) jsxProjects.add(project.project);
       for (const file of parsed.fileNames) if (!files.has(file)) files.set(file, project.project);
     }
     memberships.set(group.inventory.baseline.configPath, files);
@@ -145,6 +147,7 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
     producers.push({ project, authoredProject: foreign.configPath, args, authoredArgs: args,
       workspaceImports: foreign.workspaceImports, observedDistImports: foreign.observedDistImports });
     redirects.set(foreign.configPath, project);
+    if (foreign.files.some(file => file.endsWith('.tsx'))) jsxProjects.add(project);
     memberships.set(foreign.configPath, new Map(foreign.files.map(file => [file, project])));
     ambientInputs.set(foreign.configPath, foreign.ambientInputs ?? []);
     ambientDependencies.set(foreign.configPath, foreign.ambientDependencies ?? new Map());
@@ -163,7 +166,7 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
     if (paths.some(path => !path)) throw new Error(`Missing TypeScript declaration owner for ${owned.find(reference => !referencePath(reference)).file}`);
     const references = [...new Set([...(config.references ?? []).map(reference => resolve(dirname(project), reference.path)), ...paths])]
       .filter(path => path !== project).map(path => ({ path }));
-    const importedJsx = paths.some(path => readTypecheckProject(path).parsed.fileNames.some(file => file.endsWith('.tsx')));
+    const importedJsx = paths.some(path => jsxProjects.has(path));
     // Native reference resolution still classifies the original .tsx specifier
     // before redirecting to its declaration. The consumer contains no producer
     // implementation; preserve enables that import without choosing its JSX ABI.
