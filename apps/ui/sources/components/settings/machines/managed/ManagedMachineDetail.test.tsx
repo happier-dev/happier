@@ -1126,6 +1126,8 @@ describe('managed Machine detail', () => {
             ...(removed === 'credential-many' ? [{ purpose: { consumer: provider, purpose: 'desktop' },
                 account: { ...account, accountId: 'other-cloud-account' } }] : [])];
         const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
+        // Restore the testkit's own mock before the next case opens a sheet.
+        onTestFinished(() => { show.mockRestore(); });
         const machine = { id: 'missing-native-owner', homeId: `srv_managed_missing_${removed}`, custodianAccountId: 'owner',
             launch: { provider, credentials, schemaVersion: 1, name: 'Retained resource', choices: {} },
             controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
@@ -1142,8 +1144,10 @@ describe('managed Machine detail', () => {
         operationRpcBoundary.answer = { items: [snapshot], nextCursor: null };
         if (removed === 'provider') operationRpcBoundary.registryAnswer = { protocolVersion: 1,
             projection: { v: 2, generation: 1, familiesById: {} } };
-        setRuntimeFetch(async input => {
+        setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
+            const machines = managedControllerReadBatch(machine, url, init);
+            if (machines) return machines;
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
@@ -1151,11 +1155,13 @@ describe('managed Machine detail', () => {
         });
         const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
             executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
-        await flushHookEffects({ cycles: 30 });
-        if (removed !== 'provider') expect(screen.tree.findByType(ManagedCreationProgress).props.operation)
-            .toMatchObject({ observation: 'available', snapshot: { operationId: snapshot.operationId } });
-        const state = screen.tree.findByType(ManagedMachineStateRow).props.state;
-        expect(state.kind).toBe(removed === 'provider' ? 'providerRemoved' : 'credentialRefused');
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            if (removed !== 'provider') expect(screen.tree.findByType(ManagedCreationProgress).props.operation)
+                .toMatchObject({ observation: 'available', snapshot: { operationId: snapshot.operationId } });
+            const state = screen.tree.findByType(ManagedMachineStateRow).props.state;
+            expect(state.kind).toBe(removed === 'provider' ? 'providerRemoved' : 'credentialRefused');
+        });
         expect(screen.findByTestId('managed-machine.installation-retry')).toBeNull();
         const trigger = { getBoundingClientRect: () => ({ left: 30, top: 40, width: 24, height: 24 }) };
         await act(async () => { screen.findByTestId(`managed-machine.progress:${removed === 'provider' ? 'reinstall' : 'reconnect'}`)!.props.onPress({ currentTarget: trigger }); });
@@ -4743,6 +4749,10 @@ describe('managed Machine detail', () => {
         let parentSignal: AbortSignal | null | undefined;
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
+            const machines = managedControllerReadBatch(machine, url, init);
+            if (machines) return machines;
+            const authorization = managedControllerAuthorization(machine, url, init);
+            if (authorization) return authorization;
             if (url.pathname === '/v1/actions/machines.provisioners.list') {
                 parentReads++;
                 parentSignal = init?.signal;
