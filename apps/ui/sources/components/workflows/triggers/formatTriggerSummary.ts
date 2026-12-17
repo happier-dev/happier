@@ -145,14 +145,26 @@ export const SESSION_ATTENTION_KIND_LABELS: Readonly<Record<'any' | AutomationSe
 
 export const SESSION_ATTENTION_KIND_FILTER_POINTER = '/attentionKind';
 
+export type SessionAttentionKindFilterSelection =
+    | Readonly<{ kind: 'any' }>
+    | Readonly<{ kind: 'kinds'; kinds: readonly AutomationSessionLifecycleAttentionKind[] }>
+    | Readonly<{ kind: 'custom' }>;
+
+/** Shortcut selection, not an evaluator: other attention expressions stay in the clause editor. */
 export function readSessionAttentionKindFilter(
     filter: AutomationEventFilterV1 | undefined,
-): 'any' | AutomationSessionLifecycleAttentionKind {
-    const clause = filter?.all.find(
-        (candidate) => candidate.field === SESSION_ATTENTION_KIND_FILTER_POINTER && candidate.op === 'eq',
-    );
-    if (clause?.op !== 'eq') return 'any';
-    return AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1.find((kind) => kind === clause.value) ?? 'any';
+): SessionAttentionKindFilterSelection {
+    const clauses = filter?.all.filter(candidate => candidate.field === SESSION_ATTENTION_KIND_FILTER_POINTER) ?? [];
+    if (clauses.length === 0) return { kind: 'any' };
+    if (clauses.length !== 1) return { kind: 'custom' };
+    const clause = clauses[0]!;
+    const values = clause.op === 'eq' ? [clause.value] : clause.op === 'in' ? clause.values : null;
+    if (values === null) return { kind: 'custom' };
+    const kinds = values.flatMap(value => {
+        const kind = AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1.find(candidate => candidate === value);
+        return kind === undefined ? [] : [kind];
+    });
+    return kinds.length === values.length && kinds.length > 0 ? { kind: 'kinds', kinds } : { kind: 'custom' };
 }
 
 const MINUTE_MS = 60_000;
@@ -439,10 +451,11 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
         }
         case 'sessionLifecycle': {
             const { policy } = trigger;
-            const attentionKind = trigger.events.includes('userActionRequired')
-                ? readSessionAttentionKindFilter(trigger.filter)
-                : 'any';
-            const attentionLabel = attentionKind === 'any' ? null : SESSION_ATTENTION_KIND_LABELS[attentionKind];
+            const attention = trigger.events.includes('userActionRequired')
+                ? readSessionAttentionKindFilter(trigger.filter) : null;
+            const attentionLabel = attention?.kind === 'kinds'
+                ? attention.kinds.map(kind => SESSION_ATTENTION_KIND_LABELS[kind]).join(` ${t('common.or')} `)
+                : attention?.kind === 'custom' ? t('settingsPlugins.eventAutomationComposer.addFilterClause') : null;
             if (!context?.sessionLifecycle || !policy) {
                 const base = t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
                 return attentionLabel ? `${base} · ${attentionLabel}` : base;

@@ -10,7 +10,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ getPreferredLanguage: () => language.value });
 });
 
-const { formatTriggerResultDecides, formatTriggerSetSentence, formatTriggerSetSummary, formatTriggerSummary, formatNextScheduledRun, formatNextScheduledRunAccessibilityLabel, readNextScheduledRunRefreshAtMs, readSessionLifecycleKind } = await import('./formatTriggerSummary');
+const { formatTriggerResultDecides, formatTriggerSetSentence, formatTriggerSetSummary, formatTriggerSummary, formatNextScheduledRun, formatNextScheduledRunAccessibilityLabel, readNextScheduledRunRefreshAtMs, readSessionLifecycleKind, readSessionAttentionKindFilter } = await import('./formatTriggerSummary');
 const { resolveTriggerEventGroup } = await import('./triggerEventGroups');
 const { formatClockTime, parseCalendarSchedule, parseClockTime } = await import('./triggerSchedule');
 const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
@@ -303,6 +303,31 @@ describe('formatTriggerSetSentence', () => {
         const sentence = formatTriggerSetSentence([turnEnds, turnEnds, sessionStarts, turnEnds]);
         expect(sentence).toBe(formatTriggerSetSentence([turnEnds, sessionStarts]));
         expect(sentence).not.toBe(formatTriggerSetSentence([turnEnds]));
+    });
+
+    it('names every selected attention kind and keeps other constrained expressions distinct from Any', () => {
+        const filter = { v: 1 as const, all: [{ field: '/attentionKind', op: 'in' as const, values: ['decision', 'blocked'] }] };
+        const trigger = { kind: 'sessionLifecycle' as const, events: ['userActionRequired' as const], filter };
+        expect(readSessionAttentionKindFilter(filter)).toEqual({ kind: 'kinds', kinds: ['decision', 'blocked'] });
+        const summary = formatTriggerSummary(trigger);
+        expect(summary).toContain('Asks a question');
+        expect(summary).toContain('Is blocked');
+        expect(summary).not.toContain('Requests permission');
+        expect(summary).not.toBe(formatTriggerSummary({ ...trigger, filter: undefined }));
+        expect(formatTriggerSummary({ ...trigger, policy: { kind: 'everyMatch' } }, {
+            sessionLifecycle: { sourceName: 'Original source' },
+        })).toContain(summary.replace('workflows.triggers.kind.needsYou · ', ''));
+
+        const constrained = { v: 1 as const, all: [
+            { field: '/attentionKind', op: 'eq' as const, value: 'decision' },
+            { field: '/attentionKind', op: 'eq' as const, value: 'blocked' },
+        ] };
+        expect(readSessionAttentionKindFilter(constrained)).toEqual({ kind: 'custom' });
+        expect(formatTriggerSummary({ ...trigger, filter: constrained }))
+            .not.toBe(formatTriggerSummary({ ...trigger, filter: undefined }));
+        expect(readSessionAttentionKindFilter({ v: 1, all: [
+            { field: '/contextUsagePercent', op: 'gte', value: 80 },
+        ] })).toEqual({ kind: 'any' });
     });
 
     it('includes the selected attentionKind filter in saved Needs-you summaries while preserving unfiltered labels (D3-C5)', () => {

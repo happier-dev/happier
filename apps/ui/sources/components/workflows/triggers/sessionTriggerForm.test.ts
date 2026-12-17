@@ -541,14 +541,14 @@ describe('session trigger form', () => {
 
     it('projects attentionKind filter options from the protocol schema and compiles/clears /attentionKind clauses', () => {
         expect(readSessionAttentionFilterOptions()).toEqual(['any', 'decision', 'approval', 'blocked']);
-        expect(readSessionAttentionKindFilter(undefined)).toBe('any');
+        expect(readSessionAttentionKindFilter(undefined)).toEqual({ kind: 'any' });
 
         const blocked = setSessionAttentionKindFilter(undefined, 'blocked');
         expect(blocked).toEqual({
             v: 1,
             all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }],
         });
-        expect(readSessionAttentionKindFilter(blocked)).toBe('blocked');
+        expect(readSessionAttentionKindFilter(blocked)).toEqual({ kind: 'kinds', kinds: ['blocked'] });
 
         // Selecting a different kind replaces the /attentionKind clause while keeping unrelated clauses.
         const withOther = {

@@ -129,7 +129,8 @@ export function SessionLifecycleFilterFields(props: Readonly<{
             {attentionOptions !== null ? (
                 <View style={styles.attentionRow}>
                     {attentionOptions.map((option) => {
-                        const isSelected = selectedAttentionKind === option;
+                        const isSelected = option === 'any' ? selectedAttentionKind?.kind === 'any'
+                            : selectedAttentionKind?.kind === 'kinds' && selectedAttentionKind.kinds.includes(option);
                         return (
                             <HappierPressable
                                 key={option}

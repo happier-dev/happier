@@ -90,3 +90,35 @@ it('renders numeric threshold quick-select chips for contextNearLimit and costTh
         all: [{ field: '/costUsd', op: 'gte', value: 5 }],
     });
 });
+
+it('retains a restored multi-kind operand and clears only attention when Any is explicitly pressed', async () => {
+    const when: SessionLifecycleWhen = { kind: 'needsYou', filter: { v: 1, all: [
+        { field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] },
+        { field: '/contextUsagePercent', op: 'gte', value: 80 },
+    ] } };
+    const onChange = vi.fn<(next: SessionLifecycleWhen) => void>();
+    const screen = await renderScreen(<SessionLifecycleFilterFields when={when} onChange={onChange} />);
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(false);
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-blocked')?.props['aria-pressed']).toBe(true);
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-approval')?.props['aria-pressed']).toBe(false);
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('["decision","blocked"]');
+    expect(onChange).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+    expect(onChange.mock.lastCall?.[0]).toEqual({ kind: 'needsYou', filter: { v: 1, all: [
+        { field: '/contextUsagePercent', op: 'gte', value: 80 },
+    ] } });
+});
+
+it('does not present a custom attention constraint as Any or a single-kind shortcut', async () => {
+    const onChange = vi.fn<(next: SessionLifecycleWhen) => void>();
+    const screen = await renderScreen(<SessionLifecycleFilterFields when={{ kind: 'needsYou', filter: { v: 1, all: [
+        { field: '/attentionKind', op: 'eq', value: 'decision' },
+        { field: '/attentionKind', op: 'eq', value: 'blocked' },
+    ] } }} onChange={onChange} />);
+    for (const option of ['any', 'decision', 'approval', 'blocked']) {
+        expect(screen.findHostByTestId(`session-lifecycle-attention-kind-${option}`)?.props['aria-pressed']).toBe(false);
+    }
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('"decision"');
+    expect(onChange).not.toHaveBeenCalled();
+});
