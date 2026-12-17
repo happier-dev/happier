@@ -219,6 +219,72 @@ describe('one in-flow confirmation for the requested operation', () => {
     expect(observed).toEqual([]);
   });
 
+  it.each([false, true])('holds a prepared UI webhook removal until the person decides (%s)', async accepted => {
+    const actionId = 'notifications.webhooks.remove';
+    const input = { channelId: 'confirmation-fixture' };
+    const effect = { channelId: input.channelId };
+    const removals: unknown[] = [];
+    const approvals: unknown[] = [];
+    const decision = Promise.withResolvers<boolean>();
+    const presenting = Promise.withResolvers<void>();
+    const executor = createActionExecutorWithEmptyAutomationPort({
+      presentUserActionConfirmation: async () => {
+        presenting.resolve();
+        return decision.promise;
+      },
+      notificationConfigurationAction: async ({ input }) => {
+        removals.push(input);
+        return effect;
+      },
+      approvalsCreate: async ({ request }) => {
+        approvals.push(request);
+        return { artifactId: 'unexpected-artifact' };
+      },
+    });
+    const prepared = await executor.prepare(actionId, input, {
+      ...context, actionRequestId: 'review-webhook-removal', externalActionTarget: undefined,
+    }, { reviewOnly: true });
+
+    expect(prepared).toMatchObject({ kind: 'ready', operation: { actionId, irreversible: true } });
+    expect(removals).toEqual([]);
+    expect(approvals).toEqual([]);
+    if (prepared.kind !== 'ready') throw new Error('Expected a ready review');
+
+    const run = prepared.invocation.run();
+    try {
+      expect(await Promise.race([
+        presenting.promise.then(() => 'presenting'),
+        run.then(result => ({ settled: result })),
+      ])).toBe('presenting');
+      expect(removals).toEqual([]);
+      expect(approvals).toEqual([]);
+    } finally {
+      decision.resolve(accepted);
+    }
+
+    expect(await run).toMatchObject(accepted
+      ? { ok: true, result: effect }
+      : { ok: false, errorCode: 'approval_canceled' });
+    expect(removals).toEqual(accepted ? [input] : []);
+    expect(approvals).toEqual([]);
+  });
+
+  it('refuses a prepared UI webhook removal when no one can present the review', async () => {
+    const actionId = 'notifications.webhooks.remove';
+    const input = { channelId: 'headless-confirmation-fixture' };
+    const removals: unknown[] = [];
+    const executor = createActionExecutorWithEmptyAutomationPort({
+      notificationConfigurationAction: async ({ input }) => {
+        removals.push(input);
+        return { channelId: 'headless-confirmation-fixture' };
+      },
+    });
+
+    expect(await executor.prepare(actionId, input, { ...context, externalActionTarget: undefined }, { reviewOnly: true }))
+      .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'action_interactive_review_required' } });
+    expect(removals).toEqual([]);
+  });
+
   it('exposes the safe prepared operation summary and digest without dispatching it', async () => {
     const actionId = 'notifications.webhooks.remove';
     const input = { channelId: 'spoken-webhook-removal' };
