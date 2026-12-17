@@ -447,7 +447,15 @@ export function createConnectedAccountEstablishedRuntimeOwner<
   refreshExportProjection(input: Readonly<{ account: QualifiedConnectedAccountRef; signal?: AbortSignal }>): Promise<void>;
 }> {
   const observeMaterializationPhase: ConnectedAccountEstablishedPhaseObserver = params.observePhase ?? (async (_phase, work) => work());
-  const { isAccountRuntimeCurrent, assertAccountRuntimeCurrent, runMaterialization, runCurrentAccountRead, runIndependentAccountRead } = params.readScope;
+  const {
+    isAccountRuntimeCurrent,
+    assertAccountRuntimeCurrent,
+    runMaterialization,
+    runCurrentAccountRead,
+    runIndependentAccountRead,
+    shareMaterializationOperation,
+  } = params.readScope;
+  const ownerScopeIdentity = {};
   const credentialSnapshotReader =
     params.readCredential;
   const readCredential: CredentialSnapshotReader = (input) => observeMaterializationPhase(
@@ -819,7 +827,13 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         throw new QualifiedConnectedAccountMaterialError('account_encryption_mode_unavailable', 'Connected-account account encryption mode is unavailable');
       }
       const initial = await (scheduledInitial
-        ?? observeMaterializationPhase('established_snapshots', () => readExactSnapshots(input.account, input.signal)));
+        ?? (input.operation.kind === 'materialize' && shareMaterializationOperation
+          ? shareMaterializationOperation(
+              ownerScopeIdentity,
+              `snapshots\0${input.account.service.pluginId}\0${input.account.service.localId}\0${input.account.accountId}`,
+              () => observeMaterializationPhase('established_snapshots', () => readExactSnapshots(input.account, input.signal)),
+            )
+          : observeMaterializationPhase('established_snapshots', () => readExactSnapshots(input.account, input.signal))));
       if (input.expectedConfigurationRevision !== undefined
         && initial.credential.configurationRevision !== input.expectedConfigurationRevision) {
         throw new Error('Connected-account configuration revision is no longer current');
@@ -917,7 +931,16 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         });
         const exportProjection = declarationExportProjection(initial.credential,
           resolveConnectedAccountDirectExportContractV1(mode, initial.credential.metadata.kind), connectedAccountContributionContractVersion(runtimeLease));
-        await publishExportProjection(initial.credential, exportProjection, input.signal);
+        if (input.operation.kind === 'materialize' && shareMaterializationOperation) {
+          const projectionKey = `export\0${input.account.service.pluginId}\0${input.account.service.localId}\0${input.account.accountId}\0${JSON.stringify([initial.credential.credentialRevision, initial.credential.configurationRevision, exportProjection])}`;
+          await shareMaterializationOperation(
+            ownerScopeIdentity,
+            projectionKey,
+            () => publishExportProjection(initial.credential, exportProjection, input.signal),
+          );
+        } else {
+          await publishExportProjection(initial.credential, exportProjection, input.signal);
+        }
         const configurationOwner: ConnectedAccountConfigurationOwner =
           params.configurationOwner ?? createConnectedAccountConfigurationOwner({
             read: params.configuration.read,

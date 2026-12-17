@@ -13,6 +13,10 @@ import { lstat, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import {
+  runWithConnectedAccountMaterializationPurposeScope,
+  runWithConnectedAccountMaterializationSnapshotReuse,
+} from '../establishedAccountRead';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -315,15 +319,18 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     const materializeAccount: StablePluginConnectedAccountsOwner['materialize'] = async input => {
       if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
       const materializationSecretValues: string[] = [];
-      const materialization = await connectedAccountsOwner.materialize({ ...input,
-        observeMaterializationSecretValues: (values) => {
-          for (const value of values) {
-            if (value.length === 0) continue;
-            secretValues.add(value);
-            materializationSecretValues.push(value);
-          }
-          input.observeMaterializationSecretValues?.(values);
-        } });
+      const materialization = await runWithConnectedAccountMaterializationPurposeScope(
+        qualifiedPurposeKey(input.purpose),
+        () => connectedAccountsOwner.materialize({ ...input,
+          observeMaterializationSecretValues: (values) => {
+            for (const value of values) {
+              if (value.length === 0) continue;
+              secretValues.add(value);
+              materializationSecretValues.push(value);
+            }
+            input.observeMaterializationSecretValues?.(values);
+          } }),
+      );
       // A live Session's runner holds these values before any file or env carrying them is written.
       if (params.registerSecretValues && materializationSecretValues.length > 0) {
         await params.registerSecretValues(materializationSecretValues);
@@ -408,6 +415,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       }
     }
     let memberAccountSettingsApplication: import('@/daemon/agentIsolation/agentLaunchFrame').AgentLaunchAccountSettingsApplication | undefined;
+    return await runWithConnectedAccountMaterializationSnapshotReuse(async (): Promise<ConnectedServicesMaterialization> => {
     const launchEnvironment: Awaited<ReturnType<typeof materializeQualifiedConnectedAccountLaunchUses>> = snapshot && connectedAccountsOwner && !projectionOnly
       ? await observeConnectedServiceMaterializationPhase(params, 'launch_credentials', () => materializeQualifiedConnectedAccountLaunchUses({
         connectedAccountsOwner: {
@@ -920,7 +928,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         const entered = startConnectedServiceMaterializationPhase(params, 'native_home_queue');
         await runSerializedMaterialization(nativeRoot, async () => {
           entered('completed');
-          return await materializeNativeHome();
+          // Open a fresh snapshot reuse scope strictly AFTER acquiring native_home_queue
+          // so rotation while waiting is always observed.
+          return await runWithConnectedAccountMaterializationSnapshotReuse(() => materializeNativeHome());
         }, signalController.signal);
       } else await materializeNativeHome();
     }
@@ -976,6 +986,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       diagnostics,
       ...(secretValues.size > 0 ? { secretValues: Object.freeze([...secretValues]) } : {}),
     };
+    });
   } catch (error) {
     await cleanup();
     throw error;

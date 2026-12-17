@@ -30,6 +30,7 @@ import {
   ConnectedServiceMaterializationBlockedError,
   materializeConnectedServicesForSpawn,
 } from './materialize/materializeConnectedServicesForSpawn';
+import { serializeConnectedServiceChildSelections } from './connectedServiceChildEnvironment';
 import { resolveConnectedServiceTargetMaterializedRoot } from './materialize/resolveConnectedServiceTargetMaterializedRoot';
 import { observeConnectedServiceMaterializationPhase, observeCurrentConnectedServiceMaterializationPhase } from './materialize/materializationPhase';
 import { verifySpawnResumeReachability } from './verifySpawnResumeReachability';
@@ -1619,6 +1620,18 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
     qualifiedPurposeBindingSnapshot,
     credentialBindings: buildCurrentSpawnCredentialBindings({ selections, groupSelections, credentialRevisionsByServiceId }),
   };
+}
+
+export function serializeAdmittedConnectedServiceSelections(
+  admitted: ConnectedServiceSpawnAdmission,
+): string | null {
+  return serializeConnectedServiceChildSelections(
+    buildSelectionsByServiceIdForSpawn({
+      selections: admitted.selections,
+      credentialRevisionsByServiceId: admitted.credentialRevisionsByServiceId,
+      groupSelections: admitted.groupSelections,
+    }),
+  );
 }
 
 export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput & Readonly<{

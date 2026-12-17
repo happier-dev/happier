@@ -156,14 +156,20 @@ export async function invokeCliProbeOrInstallMethod(
     const { invokeCliPreflightMethod, resolveCliProbeInvokeParams } = await import('@/capabilities/probes/agentPreflight');
     const { AgentPreflightDeadlineError } = await import('@/capabilities/probes/preflightDeadline');
     const { timeoutMs } = resolveCliProbeInvokeParams(params);
+    const callerSignal = requestContext.signal;
     const deadline = new AbortController();
-    const signal = requestContext.signal ? AbortSignal.any([requestContext.signal, deadline.signal]) : deadline.signal;
-    requestContext = { ...requestContext, signal, deadlineSignal: signal, deadlineAtMs: Date.now() + timeoutMs, cleanupScope: createPreflightCatalogCleanupScope() };
+    requestContext = {
+        ...requestContext,
+        ...(callerSignal ? { signal: callerSignal } : {}),
+        deadlineSignal: deadline.signal,
+        deadlineAtMs: Date.now() + timeoutMs,
+        cleanupScope: createPreflightCatalogCleanupScope(),
+    };
     const deadlineTimer = setTimeout(() => deadline.abort(new AgentPreflightDeadlineError()), timeoutMs);
     try {
       return await withAgentPreflightCatalog({
         agentId,
-        signal: requestContext.signal,
+        signal: callerSignal,
         isCurrent: dependencies.isAgentRegistryCurrent,
         cleanupScope: requestContext.cleanupScope,
     }, async (catalog) => {

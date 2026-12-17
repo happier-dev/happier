@@ -5,6 +5,12 @@ export type ConnectedAccountEstablishedReadScope = Readonly<{
     runMaterialization<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T>;
     runCurrentAccountRead<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T>;
     runIndependentAccountRead<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+    /** Optional attempt-local snapshot sharing provided by the host executor's attempt boundary. */
+    shareMaterializationOperation?<T>(
+        owner: object,
+        key: string,
+        load: () => Promise<T>,
+    ): Promise<T>;
 }>;
 
 export type ConnectedAccountEstablishedPhase =

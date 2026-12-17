@@ -70,11 +70,22 @@ export class AsyncTtlCache<T> {
   async runDedupe<R>(
     key: string,
     run: (context: AsyncTtlCacheRunContext) => Promise<R>,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{
+      signal?: AbortSignal;
+      /** An additional wait signal used only when this call joins an existing run. */
+      joinSignal?: AbortSignal;
+    }>,
   ): Promise<R> {
     if (options?.signal?.aborted) throw options.signal.reason;
     const existing = this.#inflight.get(key);
-    if (existing) return await this.#observe<R>(key, existing, options?.signal);
+    if (existing) {
+      const joinSignal = options?.joinSignal;
+      joinSignal?.throwIfAborted();
+      const observerSignal = options?.signal && joinSignal
+        ? AbortSignal.any([options.signal, joinSignal])
+        : options?.signal ?? joinSignal;
+      return await this.#observe<R>(key, existing, observerSignal);
+    }
 
     let resolve!: (value: R) => void;
     let reject!: (reason: unknown) => void;

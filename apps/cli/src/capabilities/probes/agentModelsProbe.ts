@@ -28,7 +28,13 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import type { StoredCredentials } from '@/persistence';
 import { buildAgentProbeCacheKey } from './buildAgentProbeCacheKey';
-import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
+import { createPreflightCatalogCleanupScope, type PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
+import { AgentPreflightDeadlineError, isAgentPreflightDeadlineAbort } from './preflightDeadline';
+import type { CapabilitiesInvokeResponse } from '@/capabilities/types';
+import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { ProviderProbeCancelledError } from '@/providers/probe/client';
+import { logger } from '@/ui/logger';
 import {
   normalizeProbedCatalogOption,
   type ProbedCatalogOption,
@@ -58,6 +64,40 @@ export type ProbedAgentModelsResult = Readonly<AgentModelsProbeObservation & {
   agentId: CatalogAgentLookupId;
   source: 'dynamic' | 'static' | 'unavailable';
 }>;
+
+/**
+ * Carries a typed preflight preparation refusal or confidence response past
+ * `probeAgentModels`'s last-good fallback so preparation refusals never
+ * degrade into stale cached models.
+ */
+export class PreflightPreparationResponseError extends Error {
+  constructor(public readonly response: CapabilitiesInvokeResponse) {
+    super('preflight_preparation_response');
+    this.name = 'PreflightPreparationResponseError';
+  }
+}
+
+export type PreparedColdModelsProbe = Readonly<{
+  env: NodeJS.ProcessEnv;
+  materializedEnv: Readonly<Record<string, string>>;
+  acquireEnvironment: PreflightSessionControlsProbeParams['acquireEnvironment'];
+  commandArgsSuffix?: readonly string[];
+}>;
+
+type SharedProbeCleanupHandle = {
+  readonly signal: AbortSignal;
+  readonly settle: () => Promise<void>;
+};
+
+const sharedProbeCleanups = new Map<string, SharedProbeCleanupHandle>();
+
+function readPluginReloadGeneration(): number {
+  try {
+    return pluginReloadController.getState().generation;
+  } catch {
+    return 0;
+  }
+}
 
 const DEFAULT_PROBE_MODELS_TIMEOUT_MS = 15_000;
 const PROBE_MODELS_SUCCESS_TTL_MS = 24 * 60 * 60_000;
@@ -409,6 +449,17 @@ export async function probeModelsFromAcpBackend(params: {
   );
 }
 
+function projectModelProbeRefreshFailure(
+  observation: ProbedAgentModelsResult,
+  failure: Pick<ProbedAgentModelsResult, 'refreshErrorMessage' | 'failureCause' | 'spawnFailure'>,
+): ProbedAgentModelsResult {
+  const { spawnFailure: _spawnFailure, refreshErrorMessage: _message, failureCause: _cause, ...models } = observation;
+  return { ...models, refreshError: true, cacheable: false,
+    ...(failure.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: failure.refreshErrorMessage }),
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+    ...(failure.spawnFailure ? { spawnFailure: failure.spawnFailure } : {}) };
+}
+
 async function probeAgentModels(params: {
   bypassCache?: boolean;
   includeConfiguredDefaultModel?: boolean;
@@ -441,6 +492,14 @@ async function probeAgentModels(params: {
   connectedServiceSelectionCacheKey?: string | null;
   profileCacheKey?: string | null;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
+  expectedRuntimeOccurrenceId?: string;
+  isCacheWriteCurrent?: () => boolean;
+  prepareColdProbe?: (context: Readonly<{
+    signal: AbortSignal;
+    deadlineSignal: AbortSignal;
+    cleanupScope: PreflightCatalogCleanupScope;
+    isRegistryCurrent: () => boolean;
+  }>) => Promise<PreparedColdModelsProbe>;
 }): Promise<ProbedAgentModelsResult> {
   const env = params.env ?? sessionProcessEnvironment();
   const cwd = typeof params.cwd === 'string' && params.cwd.trim().length > 0 ? params.cwd.trim() : sessionWorkingDirectory();
@@ -454,6 +513,8 @@ async function probeAgentModels(params: {
     return { ...resolveStaticFallback(params.agentId), refreshError: false };
   }
   const nowMs = Date.now();
+  const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : DEFAULT_PROBE_MODELS_TIMEOUT_MS;
+  const deadlineAtMs = nowMs + timeoutMs;
   const probeVariant = await resolveAgentProbeVariant({
     agentId: params.agentId,
     catalogEntry: params.catalogEntry,
@@ -490,14 +551,23 @@ async function probeAgentModels(params: {
 
   // The catalog can share storage, but an opt-in observation needs a different native read.
   const inFlightKey = includeConfiguredDefaultModel ? `configured-default:${cacheKey}` : cacheKey;
-  return agentModelsProbeCache.runDedupe(inFlightKey, async () => {
+  const buildFailureFallback = () => configuredAcp
+    ? buildUnavailable(params.agentId)
+    : resolveDynamicProbeFailureFallback(params.agentId);
+  const runCoreProbe = async (runtimeContext: Readonly<{
+    signal?: AbortSignal;
+    deadlineSignal?: AbortSignal;
+    cleanupScope?: PreflightCatalogCleanupScope;
+    canWriteCache: () => boolean;
+    isRetired: () => boolean;
+    isRegistryCurrent?: () => boolean;
+    prepareColdProbe?: typeof params.prepareColdProbe;
+  }>): Promise<ProbedAgentModelsResult> => {
     const cached2 = agentModelsProbeCache.get(cacheKey);
     const nowMs2 = Date.now();
     if (!needsNativeRead && cached2?.kind === 'success' && agentModelsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
-    const fallback = configuredAcp
-      ? buildUnavailable(params.agentId)
-      : resolveDynamicProbeFailureFallback(params.agentId);
+    const fallback = buildFailureFallback();
     let spawnFailure: SpawnFailure | undefined;
     let failureCause: ProbedAgentModelsResult['failureCause'];
     const observeFailure = (error: unknown) => {
@@ -513,18 +583,48 @@ async function probeAgentModels(params: {
       // A native inventory refusal also replaces rows from an older auth route.
       const acceptedScopeObservation = params.configOptionOverrides
         && Object.keys(params.configOptionOverrides).length > 0 && cold.source === 'dynamic' && cold.observedAt !== undefined;
-      const { spawnFailure: _previousFailure, refreshErrorMessage: _previousMessage, failureCause: _previousCause, ...observation } = catalogObserved || acceptedScopeObservation ? cold : lastGood ?? cold;
-      const currentFailureCause = cold.failureCause ?? failureCause;
-      const result = { ...observation, refreshError: true, cacheable: false,
-        ...(cold.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: cold.refreshErrorMessage }),
-        ...(currentFailureCause ? { failureCause: currentFailureCause } : {}),
-        ...(spawnFailure ? { spawnFailure } : {}) };
-      agentModelsProbeCache.setSuccess(cacheKey, result, { nowMs: Date.now(), ttlMs });
+      const result = projectModelProbeRefreshFailure(catalogObserved || acceptedScopeObservation ? cold : lastGood ?? cold, {
+        refreshErrorMessage: cold.refreshErrorMessage,
+        failureCause: cold.failureCause ?? failureCause,
+        spawnFailure,
+      });
+      if (runtimeContext.canWriteCache()) {
+        agentModelsProbeCache.setSuccess(cacheKey, result, { nowMs: Date.now(), ttlMs });
+      }
       return result;
     };
+
+    let preparedCold: PreparedColdModelsProbe | null = null;
+    if (runtimeContext.prepareColdProbe) {
+      runtimeContext.signal?.throwIfAborted();
+      try {
+        preparedCold = await runtimeContext.prepareColdProbe({
+          signal: runtimeContext.signal!,
+          deadlineSignal: runtimeContext.deadlineSignal!,
+          cleanupScope: runtimeContext.cleanupScope!,
+          isRegistryCurrent: runtimeContext.isRegistryCurrent!,
+        });
+      } catch (error) {
+        if (
+          !(error instanceof PreflightPreparationResponseError)
+          && !runtimeContext.isRetired()
+          && (error instanceof AgentPreflightDeadlineError || isAgentPreflightDeadlineAbort(runtimeContext.deadlineSignal))
+        ) {
+          observeFailure(error);
+          return failedResult(fallback);
+        }
+        throw error;
+      }
+      runtimeContext.signal?.throwIfAborted();
+    }
+    const effectiveEnv = preparedCold?.env ?? env;
+    const effectiveMaterializedEnv = preparedCold?.materializedEnv ?? params.materializedEnv;
+    const effectiveAcquireEnvironment = preparedCold?.acquireEnvironment ?? params.acquireEnvironment;
+    const effectiveCommandArgsSuffix = preparedCold?.commandArgsSuffix ?? params.commandArgsSuffix;
+
     if (!configuredAcp && modelConfig) {
       try {
-        if (!resolveAgentCliLaunchSpec(params.agentId, { processEnv: env })) {
+        if (!resolveAgentCliLaunchSpec(params.agentId, { processEnv: effectiveEnv })) {
           return failedResult({
             ...buildUnavailable(params.agentId),
             failureCause: { phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING },
@@ -535,7 +635,10 @@ async function probeAgentModels(params: {
         return failedResult(buildUnavailable(params.agentId));
       }
     }
-    const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : DEFAULT_PROBE_MODELS_TIMEOUT_MS;
+
+    const configuredAcpSignal = runtimeContext.signal && runtimeContext.deadlineSignal
+      ? AbortSignal.any([runtimeContext.signal, runtimeContext.deadlineSignal])
+      : runtimeContext.signal ?? runtimeContext.deadlineSignal;
 
     try {
       const configuredAcpProbe = await probeConfiguredAcpBackend({
@@ -548,11 +651,11 @@ async function probeAgentModels(params: {
         savedSecretOperationContext: params.savedSecretOperationContext,
         machineAdmission: params.machineAdmission,
         secretSources: params.secretSources,
-        processEnv: env, acquireEnvironment: params.acquireEnvironment,
-        signal: params.signal,
-        cleanupScope: params.cleanupScope,
+        processEnv: effectiveEnv, acquireEnvironment: effectiveAcquireEnvironment,
+        signal: configuredAcpSignal,
+        cleanupScope: runtimeContext.cleanupScope,
         onBackend: async (backend) => {
-          const controls = await probeAcpSessionControlsFromBackend({ backend, timeoutMs, signal: params.signal,
+          const controls = await probeAcpSessionControlsFromBackend({ backend, timeoutMs, signal: configuredAcpSignal,
             configOptionOverrides: params.configOptionOverrides });
           return { models: normalizeAcpModelsSnapshot(controls.models, null), refreshError: controls.refreshError,
             refreshErrorMessage: controls.refreshErrorMessage, failureCause: controls.failureCause, observedAt: controls.observedAt };
@@ -565,7 +668,9 @@ async function probeAgentModels(params: {
             ...(observedAt === undefined ? refreshError ? {} : { observedAt: Date.now() } : { observedAt }) };
           if (refreshError) return failedResult({ ...res, ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
             ...(failureCause ? { failureCause } : {}) });
-          agentModelsProbeCache.setSuccess(cacheKey, res, { nowMs: nowMs2, ttlMs: PROBE_MODELS_SUCCESS_TTL_MS });
+          if (runtimeContext.canWriteCache()) {
+            agentModelsProbeCache.setSuccess(cacheKey, res, { nowMs: nowMs2, ttlMs: PROBE_MODELS_SUCCESS_TTL_MS });
+          }
           return res;
         }
         if (refreshError || failureCause) {
@@ -592,13 +697,13 @@ async function probeAgentModels(params: {
             registrySnapshot: params.registrySnapshot ?? readCurrentContributionRegistry(),
             catalogEntry: params.catalogEntry,
             agentId: params.agentId,
-            processEnv: env,
-            materializedEnv: params.materializedEnv, acquireEnvironment: params.acquireEnvironment,
+            processEnv: effectiveEnv,
+            materializedEnv: effectiveMaterializedEnv, acquireEnvironment: effectiveAcquireEnvironment,
           }, async ({ env, acquireEnvironment }) => await probeModelsRaw({
             backendTarget: params.backendTarget,
-            ...(params.signal ? { signal: params.signal } : {}),
-            ...(params.deadlineSignal ? { deadlineSignal: params.deadlineSignal } : {}),
-            ...(params.cleanupScope ? { cleanupScope: params.cleanupScope } : {}),
+            ...(runtimeContext.signal ? { signal: runtimeContext.signal } : {}),
+            ...(runtimeContext.deadlineSignal ? { deadlineSignal: runtimeContext.deadlineSignal } : {}),
+            ...(runtimeContext.cleanupScope ? { cleanupScope: runtimeContext.cleanupScope } : {}),
             runtimeDescriptorV1: params.runtimeDescriptorV1,
             runtimeKindOverride: params.runtimeKindOverride,
             probeKind: 'models',
@@ -609,10 +714,14 @@ async function probeAgentModels(params: {
             accountSettings: params.accountSettings ?? null,
             pluginSettings: params.pluginSettings,
             configOptionOverrides: params.configOptionOverrides,
-            commandArgsSuffix: params.commandArgsSuffix,
+            commandArgsSuffix: effectiveCommandArgsSuffix,
             env,
             acquireEnvironment,
-          })).catch(observeFailure);
+          })).catch((error: unknown) => {
+            if (error instanceof PreflightPreparationResponseError) throw error;
+            if (runtimeContext.isRetired()) throw error;
+            return observeFailure(error);
+          });
           const declaredCause = readSessionRuntimeFailureCause(modelsRaw, 'client_start');
           const envelope = ProbeModelsObservationSchema.safeParse(declaredCause
             ? Object.assign({}, modelsRaw, { failureCause: declaredCause }) : modelsRaw);
@@ -638,6 +747,9 @@ async function probeAgentModels(params: {
           adapter: preflightModelsAdapter,
           probeOnce: probePreflightModelsOnce,
         });
+        if (runtimeContext.isRetired()) {
+          runtimeContext.signal?.throwIfAborted();
+        }
         const decision = resolveProviderOwnedPreflightControlsProbeDecision({
           probeResult,
           emptySuccess: 'success',
@@ -651,9 +763,11 @@ async function probeAgentModels(params: {
             ...(provenance.source !== 'static' ? { observedAt: Date.now() } : {}),
             ...provenance,
           };
-          agentModelsProbeCache.setSuccess(cacheKey, res, {
-            nowMs: nowMs2, ttlMs: PROBE_MODELS_SUCCESS_TTL_MS,
-          });
+          if (runtimeContext.canWriteCache()) {
+            agentModelsProbeCache.setSuccess(cacheKey, res, {
+              nowMs: nowMs2, ttlMs: PROBE_MODELS_SUCCESS_TTL_MS,
+            });
+          }
           return includeConfiguredDefaultModel && res.source === 'dynamic' && configuredDefaultModel?.cwd === cwd
             ? { ...res, configuredDefaultModel } : res;
         }
@@ -664,11 +778,137 @@ async function probeAgentModels(params: {
       // No contributed discovery hook is an unsupported catalog, not a failed read.
       return { ...fallback, refreshError: false };
     } catch (error) {
-      if (error instanceof AcpCatalogUnavailableError) throw error;
+      if (error instanceof AcpCatalogUnavailableError || error instanceof PreflightPreparationResponseError) {
+        throw error;
+      }
+      if (runtimeContext.isRetired()) throw error;
       observeFailure(error);
       return failedResult(fallback);
     }
-  });
+  };
+
+  if (!params.prepareColdProbe) {
+    // Preserve existing eager path's cancellation and cleanup semantics when
+    // resources are owned by the caller rather than the shared operation.
+    return agentModelsProbeCache.runDedupe(inFlightKey, async () => runCoreProbe({
+      signal: params.signal,
+      deadlineSignal: params.deadlineSignal,
+      cleanupScope: params.cleanupScope,
+      canWriteCache: () => params.isCacheWriteCurrent?.() !== false,
+      isRetired: () => false,
+    }));
+  }
+
+  let observedHandle: SharedProbeCleanupHandle | undefined;
+  let releaseCallerCleanup: (() => void) | undefined;
+  try {
+    const resultPromise = agentModelsProbeCache.runDedupe(inFlightKey, async (dedupeContext) => {
+      // The shared run owns its own registry lease, currentness, cleanup scope,
+      // and deadline controller so Caller 1 cancelling never retires Caller 2.
+      const sharedLease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+      const initialReloadGeneration = readPluginReloadGeneration();
+      const sharedPluginId = sharedLease?.registry.contributes.agentDefinitionsById.get(params.agentId)?.identity?.pluginId;
+      const sharedOccurrenceId = sharedPluginId
+        ? sharedLease?.registry.readPluginOccurrenceId?.(sharedPluginId) ?? undefined
+        : undefined;
+      const isSharedRegistryCurrent = (): boolean => {
+        if (dedupeContext.signal.aborted) return false;
+        if (sharedLease) {
+          if (!pluginReloadController.isRuntimeRegistryCurrent(sharedLease.registry)) return false;
+          if (params.expectedRuntimeOccurrenceId !== undefined
+            && sharedOccurrenceId !== undefined
+            && sharedOccurrenceId !== params.expectedRuntimeOccurrenceId) {
+            return false;
+          }
+          return true;
+        }
+        return readPluginReloadGeneration() === initialReloadGeneration;
+      };
+      const sharedCleanupScope = createPreflightCatalogCleanupScope();
+      const sharedDeadline = new AbortController();
+      // Only the RPC that starts the work sets its deadline. Its call can
+      // return on cancellation while the shared probe still has observers.
+      const expire = () => sharedDeadline.abort(new AgentPreflightDeadlineError());
+      const remainingMs = deadlineAtMs - Date.now();
+      if (params.deadlineSignal?.aborted || remainingMs <= 0) expire();
+      const deadlineTimer = sharedDeadline.signal.aborted ? undefined : setTimeout(expire, remainingMs);
+      let cleanupSettled: Promise<void> | undefined;
+      const handle: SharedProbeCleanupHandle = {
+        signal: dedupeContext.signal,
+        settle: () => (cleanupSettled ??= (async () => {
+          try {
+            await sharedCleanupScope.dispose();
+          } catch (cleanupError) {
+            logger.warnLocalFile('[agent-preflight] Shared model probe cleanup failed', {
+              agentId: params.agentId,
+              error: cleanupError,
+            });
+          }
+        })()),
+      };
+      sharedProbeCleanups.set(inFlightKey, handle);
+      const onSharedAbort = () => { void handle.settle(); };
+      dedupeContext.signal.addEventListener('abort', onSharedAbort, { once: true });
+      try {
+        if (!isSharedRegistryCurrent()) throw new ProviderProbeCancelledError();
+        return await runCoreProbe({
+          signal: dedupeContext.signal,
+          deadlineSignal: sharedDeadline.signal,
+          cleanupScope: sharedCleanupScope,
+          canWriteCache: () => dedupeContext.isCurrent()
+            && !dedupeContext.signal.aborted
+            && isSharedRegistryCurrent(),
+          isRetired: () => !dedupeContext.isCurrent() || dedupeContext.signal.aborted,
+          isRegistryCurrent: isSharedRegistryCurrent,
+          prepareColdProbe: params.prepareColdProbe,
+        });
+      } finally {
+        clearTimeout(deadlineTimer);
+        dedupeContext.signal.removeEventListener('abort', onSharedAbort);
+        await handle.settle();
+        // Cleanup can start when the last observer leaves. Release the registry
+        // only after the callback (including late launch disposal) has settled.
+        try {
+          await sharedLease?.release();
+        } catch (cleanupError) {
+          logger.warnLocalFile('[agent-preflight] Shared model probe registry release failed', {
+            agentId: params.agentId,
+            error: cleanupError,
+          });
+        }
+        if (sharedProbeCleanups.get(inFlightKey) === handle) {
+          sharedProbeCleanups.delete(inFlightKey);
+        }
+      }
+    }, { signal: params.signal, joinSignal: params.deadlineSignal });
+
+    observedHandle = sharedProbeCleanups.get(inFlightKey);
+    if (params.cleanupScope && observedHandle) {
+      void resultPromise.catch(() => undefined);
+      const handleForCallerCleanup = observedHandle;
+      releaseCallerCleanup = await params.cleanupScope.retain(async () => {
+        if (handleForCallerCleanup.signal.aborted) {
+          await handleForCallerCleanup.settle();
+        }
+      });
+    }
+    return await resultPromise;
+  } catch (error) {
+    if (observedHandle?.signal.aborted) {
+      // All observers have left (or cache retired): settle shared cleanup before
+      // the last caller rejects so cleanup never outlives the last caller.
+      await observedHandle.settle();
+    }
+    if (error === params.deadlineSignal?.reason && isAgentPreflightDeadlineAbort(params.deadlineSignal)) {
+      const lastGood = cached?.kind === 'success' && cached.value.source !== 'unavailable' ? cached.value : null;
+      return projectModelProbeRefreshFailure(lastGood ?? buildFailureFallback(), {
+        failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models'),
+      });
+    }
+    throw error;
+  } finally {
+    releaseCallerCleanup?.();
+  }
 }
 
 export async function probeAgentModelsBestEffort(

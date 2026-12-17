@@ -34,7 +34,12 @@ import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedServiceIds, resolveCatalogAgentConnectedServiceIds, readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveProbeBackendContext } from '@/rpc/handlers/capabilitiesProbeContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import {
+    admitConnectedServiceAuthForSpawn,
+    resolveConnectedServiceAuthForSpawn,
+    serializeAdmittedConnectedServiceSelections,
+    type ConnectedServiceSpawnAdmission,
+} from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { isConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { resolveQualifiedPurposeBindingsForAgentProbe, type AgentSpawnQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -47,7 +52,12 @@ import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessi
 import { isDynamicModelProbeEnabled, resolveNativeCatalogTarget, type NativeCatalogTargetResolution } from '@/providers/probe/nativeCatalogCredential';
 import { resolveNativeCatalogObservationContext } from '@/providers/probe/resolveNativeCatalogObservationContext';
 import { ProviderProbeCancelledError } from '@/providers/probe/client';
-import { probeAgentModelsBestEffort } from './agentModelsProbe';
+import {
+    PreflightPreparationResponseError,
+    probeAgentModelsBestEffort,
+} from './agentModelsProbe';
+import { isAgentPreflightDeadlineAbort } from './preflightDeadline';
+import { logger } from '@/ui/logger';
 import { probeAgentModesBestEffort } from './agentModesProbe';
 import { probeAgentConfigOptionsBestEffort } from './agentConfigOptionsProbe';
 import { probeAgentCatalogs } from './agentCatalogsProbe';
@@ -103,6 +113,74 @@ type ConnectedServiceProbeEnvironment = Readonly<{
     cleanup: (() => Promise<void>) | null;
 }>;
 
+type PreparedNativeLaunch = Readonly<{
+    env: NodeJS.ProcessEnv;
+    materializedEnv: Readonly<Record<string, string>>;
+    acquireEnvironment: (signal?: AbortSignal) => Promise<NodeJS.ProcessEnv>;
+    commandArgsSuffix?: readonly string[];
+    connectedServiceSelectionCacheKey: string | null;
+    profileCacheKey: string | null;
+    dispose: () => Promise<void>;
+}>;
+
+function mapConnectedServicePreflightError(
+    agentId: string,
+    error: unknown,
+): CapabilitiesInvokeResponse {
+    const failure = buildConnectedServiceCredentialSpawnErrorResult({ agentId, error });
+    const failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.credentials');
+    if (failure && isConnectedServiceUxDiagnosticSpawnErrorDetail(failure.errorDetail)) {
+        const diagnostic = failure.errorDetail.uxDiagnostic;
+        return { ok: false, error: {
+            code: diagnostic.code,
+            message: diagnostic.code,
+            retryable: diagnostic.retryable,
+            failureCause,
+        } };
+    }
+    // The capability service owns typed exception projection. Never
+    // forward credential-bearing messages or arbitrary error metadata.
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string') throw error;
+    return {
+        ok: false,
+        error: {
+            code: 'connected-service-preflight-failed',
+            message: 'Could not prepare the selected connected-service account for this probe.',
+            failureCause,
+        },
+    };
+}
+
+function buildConnectedServicePurposeSnapshotResolver(params: Readonly<{
+    purposeBindingSnapshot: AgentSpawnQualifiedPurposeBindingSnapshot | null;
+    nativeCatalog: boolean;
+    stateSharing: Awaited<ReturnType<NonNullable<AgentCatalogEntry['getConnectedServiceStateSharingDescriptor']>>> | null;
+    hasPreparePreflightLaunchEnvironment: boolean;
+}>): () => AgentSpawnQualifiedPurposeBindingSnapshot | null {
+    return () => {
+        const snapshot = params.purposeBindingSnapshot;
+        if (params.nativeCatalog && snapshot) {
+            // A purpose declaration alone does not put credentials in a native process.
+            // The Agent's native preparation hook is also a credential
+            // destination and runs below with this exact admitted purpose.
+            for (const binding of snapshot.bindings) {
+                const key = qualifiedPurposeKey(binding.purpose);
+                const hasEnvironment = snapshot.environmentUses?.some(use => qualifiedPurposeKey(use.purpose) === key);
+                const hasFileEnvironment = snapshot.fileEnvironmentUses?.some(use => qualifiedPurposeKey(use.purpose) === key);
+                const hasNativeHome = params.stateSharing?.providerSupportStatus === 'supported'
+                    && params.stateSharing.nativeHome
+                    && params.stateSharing.authIsolation.secretEntries.length > 0
+                    && snapshot.fileMaterializationPurposes?.some(scope => qualifiedPurposeKey(scope.purpose) === key);
+                if (!hasEnvironment && !hasFileEnvironment && !hasNativeHome
+                    && !params.hasPreparePreflightLaunchEnvironment) {
+                    throw new Error('Selected Connected Account has no declared native catalog credential destination');
+                }
+            }
+        }
+        return snapshot;
+    };
+}
+
 async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     agentId: string;
     cwd: string;
@@ -116,6 +194,10 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     cleanupScope?: PreflightCatalogCleanupScope;
     dependencies: CliProbeDependencies;
     processEnv: NodeJS.ProcessEnv;
+    isRegistryCurrent?: () => boolean;
+    admittedAuth?: ConnectedServiceSpawnAdmission;
+    api?: ConnectedServiceProbeApi;
+    materializationIdentity?: ReturnType<typeof generateConnectedServiceMaterializationIdentityV1>;
 }>): Promise<ConnectedServiceProbeEnvironment> {
     if (!params.requiresMaterializedAuth || !params.connectedServices) {
         return {
@@ -128,11 +210,11 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     if (!params.credentials) {
         throw new Error('Connected-service credentials are unavailable for this preflight probe');
     }
-    if (!params.dependencies.createApiClient) {
+    if (!params.api && !params.dependencies.createApiClient) {
         throw new Error('Connected-service API owner is unavailable for this preflight probe');
     }
 
-    const materializationIdentity = generateConnectedServiceMaterializationIdentityV1();
+    const materializationIdentity = params.materializationIdentity ?? generateConnectedServiceMaterializationIdentityV1();
     const materializationBaseDir = join(
         configuration.happyHomeDir,
         'daemon',
@@ -149,6 +231,8 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     const probeStateSharing = ConnectedServicesProviderStateSharingSettingsV1Schema.parse(
         params.accountSettings?.connectedServicesProviderStateSharingSettingsV1,
     );
+    const isRegistryCurrent = params.isRegistryCurrent
+        ?? (() => params.dependencies.isAgentRegistryCurrent?.() === true);
     const resolved = await resolveConnectedServiceAuthForSpawn({
         signal: params.signal,
         retainCleanup: params.cleanupScope?.retain,
@@ -160,7 +244,8 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
         activeServerDir: configuration.activeServerDir,
         baseDir: materializationBaseDir,
         credentials: params.credentials,
-        api: await params.dependencies.createApiClient(params.credentials),
+        api: params.api ?? await params.dependencies.createApiClient!(params.credentials),
+        ...(params.admittedAuth ? { admittedAuth: params.admittedAuth } : {}),
         connectedAccountsOwner: params.dependencies.connectedAccountsOwner,
         accountSettings: {
             ...params.accountSettings,
@@ -173,28 +258,12 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
             },
         },
         processEnv: params.processEnv,
-        resolveQualifiedPurposeBindingSnapshot: () => {
-            const snapshot = params.purposeBindingSnapshot;
-            if (params.nativeCatalog && snapshot) {
-                // A purpose declaration alone does not put credentials in a native process.
-                // The Agent's native preparation hook is also a credential
-                // destination and runs below with this exact admitted purpose.
-                for (const binding of snapshot.bindings) {
-                    const key = qualifiedPurposeKey(binding.purpose);
-                    const hasEnvironment = snapshot.environmentUses?.some(use => qualifiedPurposeKey(use.purpose) === key);
-                    const hasFileEnvironment = snapshot.fileEnvironmentUses?.some(use => qualifiedPurposeKey(use.purpose) === key);
-                    const hasNativeHome = stateSharing?.providerSupportStatus === 'supported'
-                        && stateSharing.nativeHome
-                        && stateSharing.authIsolation.secretEntries.length > 0
-                        && snapshot.fileMaterializationPurposes?.some(scope => qualifiedPurposeKey(scope.purpose) === key);
-                    if (!hasEnvironment && !hasFileEnvironment && !hasNativeHome
-                        && !params.dependencies.agentCatalogEntry?.preparePreflightLaunchEnvironment) {
-                        throw new Error('Selected Connected Account has no declared native catalog credential destination');
-                    }
-                }
-            }
-            return snapshot;
-        },
+        resolveQualifiedPurposeBindingSnapshot: buildConnectedServicePurposeSnapshotResolver({
+            purposeBindingSnapshot: params.purposeBindingSnapshot,
+            nativeCatalog: params.nativeCatalog,
+            stateSharing,
+            hasPreparePreflightLaunchEnvironment: Boolean(params.dependencies.agentCatalogEntry?.preparePreflightLaunchEnvironment),
+        }),
         ...(params.dependencies.activatePurposeBindings && consumer
             ? {
                 activateQualifiedPurposeBindings: (snapshot) =>
@@ -203,7 +272,7 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
                             kind: 'operation',
                             operationId: materializationIdentity.id,
                             consumer,
-                            isCurrent: () => !params.signal?.aborted && params.dependencies.isAgentRegistryCurrent?.() === true,
+                            isCurrent: () => !params.signal?.aborted && isRegistryCurrent(),
                         },
                         purposes: snapshot.purposes,
                         bindings: snapshot.bindings,
@@ -266,6 +335,9 @@ export async function invokeCliPreflightMethod(
 ): Promise<CapabilitiesInvokeResponse> {
     const processEnv = sessionProcessEnvironment();
     const { cwd, timeoutMs } = resolveCliProbeInvokeParams(params);
+    const operationSignal = requestContext.signal && requestContext.deadlineSignal
+        ? AbortSignal.any([requestContext.signal, requestContext.deadlineSignal])
+        : requestContext.signal ?? requestContext.deadlineSignal;
     const modelTarget = method === 'probeModels'
         ? requestContext.cloudModelAdmission?.target ?? resolveModelProbeRuntimeTarget(agentId, params)
         : null;
@@ -273,7 +345,13 @@ export async function invokeCliPreflightMethod(
     if (modelTarget?.kind === 'cloud') {
         const { probeCloudAgentModels } = await import('./probeCloudAgentModels');
         try {
-            return { ok: true, result: await probeCloudAgentModels({ agentId, modelTarget, cwd, dependencies, context: requestContext }) };
+            return { ok: true, result: await probeCloudAgentModels({
+                agentId,
+                modelTarget,
+                cwd,
+                dependencies,
+                context: { ...requestContext, ...(operationSignal ? { signal: operationSignal } : {}) },
+            }) };
         } catch (error) {
             if (!(error instanceof PluginError)) throw error;
             return { ok: false, error: { code: error.code, message: error.code, retryable: error.data.retryable,
@@ -358,7 +436,7 @@ export async function invokeCliPreflightMethod(
     );
     const probeContext = await resolveProbeBackendContext(
         { ...params, agentId },
-        { requireCredentials: requiresMaterializedAuth, catalogEntry: dependencies.agentCatalogEntry, signal: requestContext.signal,
+        { requireCredentials: requiresMaterializedAuth, catalogEntry: dependencies.agentCatalogEntry, signal: operationSignal,
           accountContext: dependencies.accountContext },
     );
     const acpCatalogSnapshot = dependencies.savedSecretOperationContext?.readSnapshot()?.acpCatalog;
@@ -383,6 +461,7 @@ export async function invokeCliPreflightMethod(
             secretSources: dependencies.secretSources,
             machineAdmission: requestContext.machineAdmission,
             ...(requestContext.signal ? { signal: requestContext.signal } : {}),
+            ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
             backendTarget: probeContext.backendTarget,
             runtimeDescriptorV1: probeContext.runtimeDescriptorV1,
             runtimeKindOverride: probeContext.runtimeKindOverride,
@@ -396,8 +475,16 @@ export async function invokeCliPreflightMethod(
             env: processEnv,
         }) };
     }
+    // Keep one observation and preparation path when nativeCatalogObservation
+    // is active with an observation runtime; use lazy preparation for the
+    // cached `probeAgentModelsBestEffort` path.
+    const hasObservationServicePath = Boolean(
+        method === 'probeModels'
+        && modelConfig?.nativeCatalogObservation
+        && dependencies.getAgentCatalogObservation?.(),
+    );
+    const useLazyModelsPreparation = method === 'probeModels' && !hasObservationServicePath;
     let preparedProfile: Awaited<ReturnType<typeof prepareProfileProbeEnvironment>> = null;
-    let profileProbeEnvironment: ProfileProbeEnvironment | null = null;
     let profilePreparationFailure: CapabilitiesInvokeResponse | null = null;
     const profileFailure = (error: unknown) => ({
         ok: false, error: {
@@ -406,16 +493,7 @@ export async function invokeCliPreflightMethod(
             failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.profile'),
         },
     } as const);
-    const acquireProfileEnvironment = async (signal?: AbortSignal) => {
-        try {
-            requestContext.signal?.throwIfAborted();
-            profileProbeEnvironment = preparedProfile ? await preparedProfile.materialize(signal) : null;
-            return profileProbeEnvironment;
-        } catch (error) {
-            profilePreparationFailure = profileFailure(error);
-            throw error;
-        }
-    };
+    requestContext.signal?.throwIfAborted();
     try {
         const secretReferenceOverlay = params?.secretReferenceOverlay == null
             ? undefined : SecretReferenceOverlayV1Schema.parse(params.secretReferenceOverlay);
@@ -429,156 +507,398 @@ export async function invokeCliPreflightMethod(
             savedSecretOperationContext: dependencies.savedSecretOperationContext,
             machineAdmission: requestContext.machineAdmission,
             secretSources: dependencies.secretSources,
-            signal: requestContext.signal,
+            // Shared lazy preparation materializes profile secrets strictly under
+            // the deduped operation's own signal, never the first caller's signal.
+            signal: useLazyModelsPreparation ? undefined : operationSignal,
         });
-        profileProbeEnvironment = preparedProfile;
-        // Existing native-home and Connected Account preparation consume the complete
-        // Profile environment at their acquisition boundary.
-        if (method === 'probeCatalogs' && dependencies.agentCatalogEntry?.resolveSessionRuntimePreferences
-            || requiresMaterializedAuth) {
-            await acquireProfileEnvironment();
-        }
     } catch (error) {
         return profileFailure(error);
     }
-    const nativeLaunchEnvironment = method === 'probeCatalogs'
-        ? await resolveAgentNativeHomeLaunchEnvironment({
-            agent: dependencies.agentCatalogEntry,
-            settings: probeContext.accountSettings ?? {},
-            pluginSettings: probeContext.pluginSettings,
-            environment: { ...processEnv, ...explicitEnvironment, ...(profileProbeEnvironment?.env ?? {}) },
-            signal: requestContext.signal,
-        })
-        : {};
-    requestContext.signal?.throwIfAborted();
-    const profileProcessEnv: NodeJS.ProcessEnv = {
-        ...processEnv,
-        ...nativeLaunchEnvironment,
-        ...explicitEnvironment,
-        ...(profileProbeEnvironment?.env ?? {}),
-    };
-    let connectedServiceProbeEnvironment: ConnectedServiceProbeEnvironment = {
-        materializedEnv: null,
-        unsetEnvKeys: [],
-        connectedServiceSelectionCacheKey: null,
-        cleanup: null,
-    };
-    if (materializationAgentId) {
-        try {
-            connectedServiceProbeEnvironment = await resolveConnectedServiceProbeEnvironment({
-                agentId: materializationAgentId,
-                cwd,
-                connectedServices,
-                purposeBindingSnapshot: probePurposeBindings?.snapshot ?? null,
-                credentials: probeContext.credentials,
-                accountSettings: probeContext.accountSettings,
-                requiresMaterializedAuth,
-                nativeCatalog: method === 'probeCatalogs',
-                signal: requestContext.signal,
-                cleanupScope: requestContext.cleanupScope,
-                dependencies,
-                processEnv: profileProcessEnv,
-            });
-        } catch (error) {
-            const failure = buildConnectedServiceCredentialSpawnErrorResult({ agentId: materializationAgentId, error });
-            const failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.credentials');
-            if (failure && isConnectedServiceUxDiagnosticSpawnErrorDetail(failure.errorDetail)) {
-                const diagnostic = failure.errorDetail.uxDiagnostic;
-                return { ok: false, error: {
-                    code: diagnostic.code,
-                    message: diagnostic.code,
-                    retryable: diagnostic.retryable,
-                    failureCause,
-                } };
+
+    const preparePreflightNativeLaunch = async (options: Readonly<{
+        signal?: AbortSignal;
+        cancellationSignal?: AbortSignal;
+        cleanupScope?: PreflightCatalogCleanupScope;
+        retainInCleanupScope: boolean;
+        isRegistryCurrent: () => boolean;
+        nativeCatalog: boolean;
+        admittedAuth?: ConnectedServiceSpawnAdmission;
+        admittedApi?: ConnectedServiceProbeApi;
+        admittedMaterializationIdentity?: ReturnType<typeof generateConnectedServiceMaterializationIdentityV1>;
+        onProfileFailure?: (response: CapabilitiesInvokeResponse) => void;
+    }>): Promise<PreparedNativeLaunch> => {
+        options.cancellationSignal?.throwIfAborted();
+        options.signal?.throwIfAborted();
+        let materializedProfile: ProfileProbeEnvironment | null = null;
+        const materializeProfile = async (signal?: AbortSignal): Promise<ProfileProbeEnvironment | null> => {
+            const acquisitionSignal = options.signal && signal
+                ? AbortSignal.any([options.signal, signal])
+                : signal ?? options.signal;
+            options.cancellationSignal?.throwIfAborted();
+            acquisitionSignal?.throwIfAborted();
+            if (!preparedProfile) return null;
+            try {
+                const materialized = await preparedProfile.materialize(acquisitionSignal);
+                materializedProfile = materialized;
+                return materialized;
+            } catch (error) {
+                if (options.cancellationSignal?.aborted || isAgentPreflightDeadlineAbort(acquisitionSignal)) throw error;
+                const failure = profileFailure(error);
+                options.onProfileFailure?.(failure);
+                throw new PreflightPreparationResponseError(failure);
             }
-            // The capability service owns typed exception projection. Never
-            // forward credential-bearing messages or arbitrary error metadata.
-            if (error instanceof Error && 'code' in error && typeof error.code === 'string') throw error;
-            return {
-                ok: false,
-                error: {
-                    code: 'connected-service-preflight-failed',
-                    message: 'Could not prepare the selected connected-service account for this probe.',
-                    failureCause,
-                },
-            };
-        }
-    }
-    let preparedLaunchEnvironment: Awaited<ReturnType<NonNullable<AgentCatalogEntry['preparePreflightLaunchEnvironment']>>> | undefined;
-    const preparationLifetime = new AbortController();
-    const preparationSignal = requestContext.signal
-        ? AbortSignal.any([requestContext.signal, preparationLifetime.signal]) : preparationLifetime.signal;
-    try {
-    requestContext.signal?.throwIfAborted();
-    const ambientEnv = stripUnsetEnvironmentVariables(processEnv, connectedServiceProbeEnvironment.unsetEnvKeys);
-    let materializedEnv = buildScopedProcessEnv({
-        baseEnv: {
+        };
+
+        const needsEagerProfileMaterialization = (
+            method === 'probeCatalogs' && Boolean(dependencies.agentCatalogEntry?.resolveSessionRuntimePreferences)
+        ) || requiresMaterializedAuth;
+        const initialProfile = needsEagerProfileMaterialization
+            ? await materializeProfile(options.signal)
+            : preparedProfile;
+        const nativeLaunchEnvironment = method === 'probeCatalogs'
+            ? await resolveAgentNativeHomeLaunchEnvironment({
+                agent: dependencies.agentCatalogEntry,
+                settings: probeContext.accountSettings ?? {},
+                pluginSettings: probeContext.pluginSettings,
+                environment: { ...processEnv, ...explicitEnvironment, ...(initialProfile?.env ?? {}) },
+                signal: options.signal,
+            })
+            : {};
+        options.signal?.throwIfAborted();
+        const profileProcessEnv: NodeJS.ProcessEnv = {
+            ...processEnv,
             ...nativeLaunchEnvironment,
             ...explicitEnvironment,
-            ...(profileProbeEnvironment?.env ?? {}),
-        },
-        explicitEnv: connectedServiceProbeEnvironment.materializedEnv ?? {},
-        unsetEnvKeys: connectedServiceProbeEnvironment.unsetEnvKeys,
-    });
-    if (requiresMaterializedAuth && dependencies.agentCatalogEntry?.preparePreflightLaunchEnvironment) {
-        const agent = dependencies.agentRegistrySnapshot?.agentDefinitionsById.get(agentId);
-        const identity = agent?.identity;
-        const target = dependencies.agentRegistrySnapshot?.activationTargets.find(target => target.pluginId === identity?.pluginId);
-        if (!identity || !target || !dependencies.agentRuntimeCacheKey || !dependencies.createAgentInvocationServices
-            || !connectedServiceProbeEnvironment.exactPurposeBindingSubjectId) {
-            return { ok: false, error: { code: 'connected-service-preflight-failed', message: 'Native account preparation is unavailable for this probe.' } };
+            ...(initialProfile?.env ?? {}),
+        };
+
+        let connectedEnv: ConnectedServiceProbeEnvironment = {
+            materializedEnv: null,
+            unsetEnvKeys: [],
+            connectedServiceSelectionCacheKey: null,
+            cleanup: null,
+        };
+        if (requiresMaterializedAuth && materializationAgentId) {
+            try {
+                connectedEnv = await resolveConnectedServiceProbeEnvironment({
+                    agentId: materializationAgentId,
+                    cwd,
+                    connectedServices,
+                    purposeBindingSnapshot: probePurposeBindings?.snapshot ?? null,
+                    credentials: probeContext.credentials,
+                    accountSettings: probeContext.accountSettings,
+                    requiresMaterializedAuth,
+                    nativeCatalog: options.nativeCatalog,
+                    signal: options.signal,
+                    cleanupScope: options.cleanupScope,
+                    dependencies,
+                    processEnv: profileProcessEnv,
+                    isRegistryCurrent: options.isRegistryCurrent,
+                    admittedAuth: options.admittedAuth,
+                    api: options.admittedApi,
+                    materializationIdentity: options.admittedMaterializationIdentity,
+                });
+            } catch (error) {
+                if (options.cancellationSignal?.aborted || isAgentPreflightDeadlineAbort(options.signal)) throw error;
+                throw new PreflightPreparationResponseError(mapConnectedServicePreflightError(materializationAgentId, error));
+            }
+            // Retain credential-home cleanup BEFORE launch preparation so
+            // LIFO disposal always stops the launch before releasing the home.
+            if (options.retainInCleanupScope && connectedEnv.cleanup && options.cleanupScope) {
+                await options.cleanupScope.retain(connectedEnv.cleanup);
+            }
         }
-        const environment = (await resolvePreflightSessionControlsProbeEnvironment({ agentId, registrySnapshot, catalogEntry: dependencies.agentCatalogEntry, modelConfig, processEnv: ambientEnv, materializedEnv })).env;
-        const values = Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-        const services = await dependencies.createAgentInvocationServices({
-            pluginId: identity.pluginId, pluginVersion: target.manifest.version, agentId,
-            occurrenceId: dependencies.agentRuntimeCacheKey, correlationId: randomUUID(), cwd,
-            exactPurposeBindingSubjectId: connectedServiceProbeEnvironment.exactPurposeBindingSubjectId,
-            connectedAccountsOwner: dependencies.connectedAccountsOwner,
-            environment: values, signal: preparationSignal,
-            isOccurrenceCurrent: dependencies.isAgentRegistryCurrent ?? (() => false),
-        });
+
+        let preparedLaunch: Awaited<ReturnType<NonNullable<AgentCatalogEntry['preparePreflightLaunchEnvironment']>>> | undefined;
+        const preparationLifetime = new AbortController();
+        const preparationSignal = options.signal
+            ? AbortSignal.any([options.signal, preparationLifetime.signal])
+            : preparationLifetime.signal;
+        let launchDisposePromise: Promise<void> | undefined;
+        const disposePreparedLaunch = async () => {
+            preparationLifetime.abort();
+            const launch = preparedLaunch;
+            if (launch) {
+                launchDisposePromise ??= Promise.resolve(launch.dispose());
+                await launchDisposePromise;
+            }
+        };
+        const dispose = async () => {
+            try {
+                await disposePreparedLaunch();
+            } finally {
+                await connectedEnv.cleanup?.();
+            }
+        };
+
         try {
-            preparedLaunchEnvironment = await dependencies.agentCatalogEntry.preparePreflightLaunchEnvironment({
-                environment: values, modelId, connectedAccounts: services.connectedAccounts, signal: preparationSignal,
+            options.signal?.throwIfAborted();
+            const ambientEnv = stripUnsetEnvironmentVariables(processEnv, connectedEnv.unsetEnvKeys);
+            let materializedEnv = buildScopedProcessEnv({
+                baseEnv: {
+                    ...nativeLaunchEnvironment,
+                    ...explicitEnvironment,
+                    ...((initialProfile ?? preparedProfile)?.env ?? {}),
+                },
+                explicitEnv: connectedEnv.materializedEnv ?? {},
+                unsetEnvKeys: connectedEnv.unsetEnvKeys,
             });
+            if (requiresMaterializedAuth && materializationAgentId && dependencies.agentCatalogEntry?.preparePreflightLaunchEnvironment) {
+                const agent = dependencies.agentRegistrySnapshot?.agentDefinitionsById.get(agentId);
+                const identity = agent?.identity;
+                const target = dependencies.agentRegistrySnapshot?.activationTargets.find(candidate => candidate.pluginId === identity?.pluginId);
+                if (!identity || !target || !dependencies.agentRuntimeCacheKey || !dependencies.createAgentInvocationServices
+                    || !connectedEnv.exactPurposeBindingSubjectId) {
+                    throw new PreflightPreparationResponseError({
+                        ok: false,
+                        error: { code: 'connected-service-preflight-failed', message: 'Native account preparation is unavailable for this probe.' },
+                    });
+                }
+                // Retained AFTER credential-home cleanup so LIFO disposal stops
+                // the prepared launch before releasing the credential home.
+                if (options.retainInCleanupScope && options.cleanupScope) {
+                    await options.cleanupScope.retain(disposePreparedLaunch);
+                }
+                const environment = (await resolvePreflightSessionControlsProbeEnvironment({
+                    agentId, registrySnapshot, catalogEntry: dependencies.agentCatalogEntry, modelConfig,
+                    processEnv: ambientEnv, materializedEnv,
+                })).env;
+                const values = Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+                const services = await dependencies.createAgentInvocationServices({
+                    pluginId: identity.pluginId, pluginVersion: target.manifest.version, agentId,
+                    occurrenceId: dependencies.agentRuntimeCacheKey, correlationId: randomUUID(), cwd,
+                    exactPurposeBindingSubjectId: connectedEnv.exactPurposeBindingSubjectId,
+                    connectedAccountsOwner: dependencies.connectedAccountsOwner,
+                    environment: values, signal: preparationSignal,
+                    isOccurrenceCurrent: options.isRegistryCurrent,
+                });
+                try {
+                    preparedLaunch = await dependencies.agentCatalogEntry.preparePreflightLaunchEnvironment({
+                        environment: values, modelId, connectedAccounts: services.connectedAccounts, signal: preparationSignal,
+                    });
+                } catch (error) {
+                    if (options.cancellationSignal?.aborted || isAgentPreflightDeadlineAbort(options.signal)) throw error;
+                    const cause = isRecord(error) && isRecord(error.details)
+                        ? SessionRuntimeFailureCauseV1Schema.safeParse(error.details.failureCause) : null;
+                    if (method !== 'probeModels' || !cause?.success || cause.data.failureReason !== 'model_selection_required') {
+                        throw error;
+                    }
+                    // A known selection prerequisite is a typed refusal at the probe
+                    // boundary too; callers must not infer it from display text.
+                    throw new PreflightPreparationResponseError({
+                        ok: false,
+                        error: {
+                            code: cause.data.failureReason,
+                            message: 'Choose an explicit model; this Connected Account has no verified Agent catalog or default.',
+                            retryable: cause.data.retryable,
+                            details: { phase: cause.data.phase },
+                            failureCause: cause.data,
+                        },
+                    });
+                }
+                if (preparationLifetime.signal.aborted || options.signal?.aborted) {
+                    try {
+                        await disposePreparedLaunch();
+                    } catch (cleanupError) {
+                        logger.warnLocalFile('[agent-preflight] Prepared model probe launch cleanup failed', {
+                            agentId,
+                            error: cleanupError,
+                        });
+                    }
+                    options.signal?.throwIfAborted();
+                }
+                if (method === 'probeModels' && !isProviderSourceModelCatalogConfidenceUsable(preparedLaunch.catalogConfidence)) {
+                    throw new PreflightPreparationResponseError({
+                        ok: true,
+                        result: {
+                            agentId,
+                            availableModels: [],
+                            supportsFreeform: modelConfig?.supportsSelection === true && modelConfig.supportsFreeform === true,
+                            source: 'unavailable',
+                            refreshError: true,
+                            cacheable: false,
+                            refreshErrorMessage: 'account_unverified: The Agent cannot verify model membership for this Connected Account.',
+                        },
+                    });
+                }
+                materializedEnv = { ...preparedLaunch.environment };
+                for (const key of preparedLaunch.unset ?? []) delete materializedEnv[key];
+            }
+            const probeProcessEnv = (await resolvePreflightSessionControlsProbeEnvironment({
+                agentId,
+                modelConfig,
+                registrySnapshot,
+                catalogEntry: dependencies.agentCatalogEntry,
+                // Preparation receives the complete cold launch environment. Do not
+                // reintroduce an inherited native home/key that it explicitly removed.
+                processEnv: preparedLaunch ? {} : ambientEnv,
+                materializedEnv,
+            })).env;
+            const acquireEnvironment = async (signal?: AbortSignal) => {
+                const profile = materializedProfile ?? await materializeProfile(signal);
+                const nativeMaterializedEnv = preparedLaunch ? materializedEnv : buildScopedProcessEnv({
+                    baseEnv: { ...nativeLaunchEnvironment, ...explicitEnvironment, ...(profile?.env ?? {}) },
+                    explicitEnv: connectedEnv.materializedEnv ?? {},
+                    unsetEnvKeys: connectedEnv.unsetEnvKeys,
+                });
+                return (await resolvePreflightSessionControlsProbeEnvironment({
+                    agentId, modelConfig, registrySnapshot, catalogEntry: dependencies.agentCatalogEntry,
+                    processEnv: preparedLaunch ? {} : ambientEnv, materializedEnv: nativeMaterializedEnv,
+                })).env;
+            };
+            return {
+                env: probeProcessEnv,
+                materializedEnv,
+                acquireEnvironment,
+                commandArgsSuffix: preparedLaunch?.commandArgsSuffix,
+                connectedServiceSelectionCacheKey: connectedEnv.connectedServiceSelectionCacheKey,
+                profileCacheKey: (materializedProfile ?? preparedProfile)?.cacheKey ?? null,
+                dispose,
+            };
         } catch (error) {
-            const cause = isRecord(error) && isRecord(error.details)
-                ? SessionRuntimeFailureCauseV1Schema.safeParse(error.details.failureCause) : null;
-            if (method !== 'probeModels' || !cause?.success || cause.data.failureReason !== 'model_selection_required') throw error;
-            // A known selection prerequisite is a typed refusal at the probe
-            // boundary too; callers must not infer it from display text.
-            return { ok: false, error: { code: cause.data.failureReason,
-                message: 'Choose an explicit model; this Connected Account has no verified Agent catalog or default.',
-                retryable: cause.data.retryable, details: { phase: cause.data.phase },
-                failureCause: cause.data,
-            } };
+            if (!options.retainInCleanupScope) {
+                await dispose();
+            }
+            throw error;
         }
-        materializedEnv = { ...preparedLaunchEnvironment.environment };
-        for (const key of preparedLaunchEnvironment.unset ?? []) delete materializedEnv[key];
-    }
-    const probeProcessEnv = (await resolvePreflightSessionControlsProbeEnvironment({
-        agentId,
-        modelConfig,
-        registrySnapshot,
-        catalogEntry: dependencies.agentCatalogEntry,
-        // Preparation receives the complete cold launch environment. Do not
-        // reintroduce an inherited native home/key that it explicitly removed.
-        processEnv: preparedLaunchEnvironment ? {} : ambientEnv,
-        materializedEnv,
-    })).env;
-    const acquireEnvironment = async (signal?: AbortSignal) => {
-        const profile = await acquireProfileEnvironment(signal);
-        const nativeMaterializedEnv = preparedLaunchEnvironment ? materializedEnv : buildScopedProcessEnv({
-            baseEnv: { ...nativeLaunchEnvironment, ...explicitEnvironment, ...(profile?.env ?? {}) },
-            explicitEnv: connectedServiceProbeEnvironment.materializedEnv ?? {},
-            unsetEnvKeys: connectedServiceProbeEnvironment.unsetEnvKeys,
-        });
-        return (await resolvePreflightSessionControlsProbeEnvironment({
-            agentId, modelConfig, registrySnapshot, catalogEntry: dependencies.agentCatalogEntry,
-            processEnv: preparedLaunchEnvironment ? {} : ambientEnv, materializedEnv: nativeMaterializedEnv,
-        })).env;
     };
+
+    if (useLazyModelsPreparation) {
+        let admittedAuth: ConnectedServiceSpawnAdmission | undefined;
+        let admittedApi: ConnectedServiceProbeApi | undefined;
+        let admittedMaterializationIdentity: ReturnType<typeof generateConnectedServiceMaterializationIdentityV1> | undefined;
+        let connectedServiceSelectionCacheKey: string | null = null;
+        if (requiresMaterializedAuth && materializationAgentId) {
+            try {
+                if (!probeContext.credentials) {
+                    throw new Error('Connected-service credentials are unavailable for this preflight probe');
+                }
+                if (!dependencies.createApiClient) {
+                    throw new Error('Connected-service API owner is unavailable for this preflight probe');
+                }
+                requestContext.signal?.throwIfAborted();
+                admittedApi = await dependencies.createApiClient(probeContext.credentials);
+                admittedMaterializationIdentity = generateConnectedServiceMaterializationIdentityV1();
+                const admitted = await admitConnectedServiceAuthForSpawn({
+                    signal: operationSignal,
+                    agentId: materializationAgentId,
+                    modelId,
+                    connectedServicesBindingsRaw: connectedServices,
+                    materializationKey: admittedMaterializationIdentity.id,
+                    credentials: probeContext.credentials,
+                    api: admittedApi,
+                    resolveQualifiedPurposeBindingSnapshot: buildConnectedServicePurposeSnapshotResolver({
+                        purposeBindingSnapshot: probePurposeBindings?.snapshot ?? null,
+                        nativeCatalog: false,
+                        stateSharing: null,
+                        hasPreparePreflightLaunchEnvironment: Boolean(dependencies.agentCatalogEntry?.preparePreflightLaunchEnvironment),
+                    }),
+                    authGroupSwitchCoordinator: null,
+                    credentialRefreshService: null,
+                });
+                if (!admitted) {
+                    throw new Error('The selected connected-service account could not be materialized for this preflight probe');
+                }
+                admittedAuth = admitted;
+                connectedServiceSelectionCacheKey = serializeAdmittedConnectedServiceSelections(admitted);
+            } catch (error) {
+                if (requestContext.signal?.aborted) throw error;
+                return mapConnectedServicePreflightError(materializationAgentId, error);
+            }
+        }
+        requestContext.signal?.throwIfAborted();
+        const routingMaterializedEnv = buildScopedProcessEnv({
+            baseEnv: {
+                ...explicitEnvironment,
+                ...(preparedProfile?.env ?? {}),
+            },
+            explicitEnv: {},
+            unsetEnvKeys: [],
+        });
+        const routingProbeEnv = (await resolvePreflightSessionControlsProbeEnvironment({
+            agentId,
+            modelConfig,
+            registrySnapshot,
+            catalogEntry: dependencies.agentCatalogEntry,
+            processEnv,
+            materializedEnv: routingMaterializedEnv,
+        })).env;
+        try {
+            const result = await probeAgentModelsBestEffort({
+                agentId,
+                catalogEntry: dependencies.agentCatalogEntry,
+                registrySnapshot,
+                runtimeCacheKey,
+                expectedRuntimeOccurrenceId: dependencies.agentRuntimeCacheKey,
+                acpCatalogSnapshot,
+                savedSecretOperationContext: dependencies.savedSecretOperationContext,
+                secretSources: dependencies.secretSources,
+                machineAdmission: requestContext.machineAdmission,
+                ...(requestContext.signal ? { signal: requestContext.signal } : {}),
+                ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
+                ...(requestContext.cleanupScope ? { cleanupScope: requestContext.cleanupScope } : {}),
+                backendTarget: probeContext.backendTarget,
+                runtimeDescriptorV1: probeContext.runtimeDescriptorV1,
+                runtimeKindOverride: probeContext.runtimeKindOverride,
+                pluginSettings: probeContext.pluginSettings,
+                configOptionOverrides,
+                modelId,
+                cwd,
+                timeoutMs: requestContext.deadlineAtMs === undefined ? timeoutMs : Math.max(0, requestContext.deadlineAtMs - Date.now()),
+                accountSettings: probeContext.accountSettings,
+                credentials: probeContext.credentials,
+                env: routingProbeEnv,
+                materializedEnv: routingMaterializedEnv,
+                profileCacheKey: preparedProfile?.cacheKey ?? null,
+                connectedServiceSelectionCacheKey,
+                prepareColdProbe: async ({ signal: sharedSignal, deadlineSignal: sharedDeadlineSignal, cleanupScope: sharedCleanupScope, isRegistryCurrent }) => {
+                    const coldSignal = AbortSignal.any([sharedSignal, sharedDeadlineSignal]);
+                    const cold = await preparePreflightNativeLaunch({
+                        signal: coldSignal,
+                        cancellationSignal: sharedSignal,
+                        cleanupScope: sharedCleanupScope,
+                        retainInCleanupScope: true,
+                        isRegistryCurrent,
+                        nativeCatalog: false,
+                        admittedAuth,
+                        admittedApi,
+                        admittedMaterializationIdentity,
+                    });
+                    return {
+                        env: cold.env,
+                        materializedEnv: cold.materializedEnv,
+                        acquireEnvironment: cold.acquireEnvironment,
+                        commandArgsSuffix: cold.commandArgsSuffix,
+                    };
+                },
+                bypassCache: params?.bypassCache === true,
+                currentOnly: params?.currentOnly === true,
+                includeConfiguredDefaultModel: params?.includeConfiguredDefaultModel === true
+                    && typeof params.cwd === 'string' && params.cwd.trim().length > 0 && isAbsolute(cwd),
+            });
+            return { ok: true, result };
+        } catch (error) {
+            if (error instanceof PreflightPreparationResponseError) return error.response;
+            throw error;
+        }
+    }
+
+    let prepared: PreparedNativeLaunch;
+    try {
+        prepared = await preparePreflightNativeLaunch({
+            signal: operationSignal,
+            cancellationSignal: requestContext.signal,
+            cleanupScope: requestContext.cleanupScope,
+            retainInCleanupScope: false,
+            isRegistryCurrent: () => dependencies.isAgentRegistryCurrent?.() === true,
+            nativeCatalog: method === 'probeCatalogs',
+            onProfileFailure: (failure) => { profilePreparationFailure = failure; },
+        });
+    } catch (error) {
+        if (error instanceof PreflightPreparationResponseError) return error.response;
+        throw error;
+    }
+    try {
     const commonProbeArgs = {
         agentId,
         catalogEntry: dependencies.agentCatalogEntry,
@@ -588,7 +908,7 @@ export async function invokeCliPreflightMethod(
         savedSecretOperationContext: dependencies.savedSecretOperationContext,
         secretSources: dependencies.secretSources,
         machineAdmission: requestContext.machineAdmission,
-        ...(requestContext.signal ? { signal: requestContext.signal } : {}),
+        ...(operationSignal ? { signal: operationSignal } : {}),
         ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
         ...(requestContext.cleanupScope ? { cleanupScope: requestContext.cleanupScope } : {}),
         backendTarget: probeContext.backendTarget,
@@ -601,17 +921,16 @@ export async function invokeCliPreflightMethod(
         timeoutMs: requestContext.deadlineAtMs === undefined ? timeoutMs : Math.max(0, requestContext.deadlineAtMs - Date.now()),
         accountSettings: probeContext.accountSettings,
         credentials: probeContext.credentials,
-        env: probeProcessEnv,
-        acquireEnvironment,
-        materializedEnv,
-        commandArgsSuffix: preparedLaunchEnvironment?.commandArgsSuffix,
-        profileCacheKey: profileProbeEnvironment?.cacheKey ?? null,
-        connectedServiceSelectionCacheKey:
-            connectedServiceProbeEnvironment.connectedServiceSelectionCacheKey,
+        env: prepared.env,
+        acquireEnvironment: prepared.acquireEnvironment,
+        materializedEnv: prepared.materializedEnv,
+        commandArgsSuffix: prepared.commandArgsSuffix,
+        profileCacheKey: prepared.profileCacheKey,
+        connectedServiceSelectionCacheKey: prepared.connectedServiceSelectionCacheKey,
     };
 
       const runProbe = async (): Promise<CapabilitiesInvokeResponse> => {
-      requestContext.signal?.throwIfAborted();
+      operationSignal?.throwIfAborted();
       if (method === 'probeCatalogs') {
           return { ok: true, result: await probeAgentCatalogs({ ...commonProbeArgs, bypassCache: params?.bypassCache === true }) };
       }
@@ -621,9 +940,9 @@ export async function invokeCliPreflightMethod(
           modelConfig,
           registrySnapshot,
           catalogEntry: dependencies.agentCatalogEntry,
-          processEnv: probeProcessEnv,
+          processEnv: prepared.env,
           materializedEnv: commonProbeArgs.materializedEnv,
-          acquireEnvironment,
+          acquireEnvironment: prepared.acquireEnvironment,
         }, async ({ env, acquireEnvironment }) => {
           if (!preflightAdapter?.probePassiveRealtimeSetupRaw) return { v: 1, status: 'unavailable' } as const;
           const raw = await preflightAdapter.probePassiveRealtimeSetupRaw({
@@ -637,8 +956,8 @@ export async function invokeCliPreflightMethod(
             accountSettings: probeContext.accountSettings,
             env,
             acquireEnvironment,
-            commandArgsSuffix: preparedLaunchEnvironment?.commandArgsSuffix,
-            ...(requestContext.signal ? { signal: requestContext.signal } : {}),
+            commandArgsSuffix: prepared.commandArgsSuffix,
+            ...(operationSignal ? { signal: operationSignal } : {}),
             ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
             ...(requestContext.cleanupScope ? { cleanupScope: requestContext.cleanupScope } : {}),
           });
@@ -653,13 +972,6 @@ export async function invokeCliPreflightMethod(
         return { ok: true, result };
       }
       if (method === 'probeModels') {
-        if (!isProviderSourceModelCatalogConfidenceUsable(preparedLaunchEnvironment?.catalogConfidence)) {
-          return { ok: true, result: { agentId, availableModels: [],
-            supportsFreeform: modelConfig?.supportsSelection === true && modelConfig.supportsFreeform === true,
-            source: 'unavailable', refreshError: true, cacheable: false,
-            refreshErrorMessage: 'account_unverified: The Agent cannot verify model membership for this Connected Account.',
-          } };
-        }
         const observation = modelConfig?.nativeCatalogObservation;
         const observationRuntime = dependencies.getAgentCatalogObservation?.() ?? null;
         if (observation && observationRuntime) {
@@ -668,7 +980,7 @@ export async function invokeCliPreflightMethod(
                 registry.agentDefinitionsById.get(agentId)?.richDefinition?.definition,
             )?.formats;
             const resolveContributedCatalogParsers = dependencies.resolveContributedCatalogParsers;
-            const isCurrent = (): boolean => requestContext.signal?.aborted !== true
+            const isCurrent = (): boolean => operationSignal?.aborted !== true
                 && (dependencies.isAgentRegistryCurrent?.() ?? true);
             const agent = registry.agentDefinitionsById.get(agentId);
             const consumer = agent?.identity;
@@ -702,7 +1014,7 @@ export async function invokeCliPreflightMethod(
                     trigger: params?.bypassCache === true ? 'manual_refresh' : 'picker_open',
                     currentOnly: params?.currentOnly === true,
                     isCurrent,
-                    ...(requestContext.signal ? { signal: requestContext.signal } : {}),
+                    ...(operationSignal ? { signal: operationSignal } : {}),
                 });
                 if (!isCurrent()) throw new ProviderProbeCancelledError();
                 return {
@@ -721,9 +1033,7 @@ export async function invokeCliPreflightMethod(
                 ? resolveNativeCatalogObservationContext({ agentId, observation, registry, catalogEntry: dependencies.agentCatalogEntry })
                 : null;
             if (nativeContext && observation.nativeTarget) {
-                const signal = requestContext.signal && requestContext.deadlineSignal
-                    ? AbortSignal.any([requestContext.signal, requestContext.deadlineSignal])
-                    : requestContext.signal ?? requestContext.deadlineSignal;
+                const signal = operationSignal;
                 const catalog = nativeContext.provider.catalog;
                 const probe = catalog.source === 'static+probe' ? catalog.probes[0] : undefined;
                 const defaultEndpointUrl = nativeContext.provider.endpointTemplates.find(endpoint => endpoint.id === probe?.endpointTemplateId)?.baseUrl;
@@ -733,7 +1043,7 @@ export async function invokeCliPreflightMethod(
                 const target = defaultEndpointUrl ? await (dependencies.resolveNativeCatalogTarget ?? resolveNativeCatalogTarget)({
                     observation,
                     catalogEntry: nativeContext.catalogEntry,
-                    environment: await acquireEnvironment(signal),
+                    environment: await prepared.acquireEnvironment(signal),
                     cwd,
                     defaultEndpointUrl,
                     enabledSettingSources,
@@ -784,6 +1094,9 @@ export async function invokeCliPreflightMethod(
             }
         }
           return { ok: true, result: await probeAgentModelsBestEffort({ ...commonProbeArgs,
+            ...(requestContext.signal ? { signal: requestContext.signal } : {}),
+            ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
+            isCacheWriteCurrent: () => dependencies.isAgentRegistryCurrent?.() ?? true,
             bypassCache: params?.bypassCache === true, currentOnly: params?.currentOnly === true,
             includeConfiguredDefaultModel: params?.includeConfiguredDefaultModel === true
                 && typeof params.cwd === 'string' && params.cwd.trim().length > 0 && isAbsolute(cwd),
@@ -798,13 +1111,12 @@ export async function invokeCliPreflightMethod(
           const result = await runProbe();
           return profilePreparationFailure ?? result;
       } catch (error) {
+          if (error instanceof PreflightPreparationResponseError) return error.response;
           if (profilePreparationFailure) return profilePreparationFailure;
           throw error;
       }
     } finally {
-      preparationLifetime.abort();
-      try { await preparedLaunchEnvironment?.dispose(); }
-      finally { await connectedServiceProbeEnvironment.cleanup?.(); }
+      await prepared.dispose();
     }
 }
 
