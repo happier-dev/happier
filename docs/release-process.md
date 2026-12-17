@@ -1253,18 +1253,16 @@ tokens retain their narrower scope.
 dispatch from `v0.3`. It resolves the current `v0.3` SHA once and builds it.
 GitHub runs the schedule only from the repository default branch.
 
-The Docker publisher's reusable `build_only` input runs the real multi-platform
-image builds with `--no-push`: no registry login, image push, published-index
-check or Sentry release tracking. Relay and dev-box images consume the existing
-verified dev release artifacts; the webapp image builds current source and
-exercises dependency acquisition. Weekly builds do not restore the GHA Docker
-layer cache. `--dry-run` remains a command preview and is not build validation.
+The weekly workflow builds the webapp, SQLite backup helper and voice realtime
+bridge for Linux x64 and ARM64 from the selected source. It calls the Docker
+publisher with `build_only: true` and `--no-push`, keeping build output and
+QEMU and Buildx caches on the runner. Relay and dev-box are outside the weekly
+selection because they require exact published server and CLI artifacts. The
+publisher's `--dry-run` flag previews commands.
 
-Packaged CLI archives and their runtime smoke on every native target already
-run nightly in `tests.yml` (`pre-release-packaged-cli`), so this workflow does
-not repeat them. Desktop and EAS mobile builds are not covered yet: both
-reusable workflows sign or authenticate even when they do not publish, and a
-secret-free preparation-only path is required before adding them here.
+The workflow covers these Docker images. Packaged CLI archives and runtime
+smoke on every native target run separately in `tests.yml`
+(`pre-release-packaged-cli`).
 
 ## Deploy branches → production infrastructure
 
