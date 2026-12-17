@@ -118,6 +118,7 @@ import {
 } from './domains/settings/clientEncryptionRequirement';
 import { Profile, profileDefaults } from './domains/profiles/profile';
 import {
+    isBrowserLocalSettingsRuntime,
     loadLocalSettings,
     loadSessionMaterializedMaxSeqById,
     saveSessionMaterializedMaxSeqById,
@@ -8590,6 +8591,7 @@ class Sync {
     }
 
     private readLocalNotificationsEnabled(): boolean {
+        if (isBrowserLocalSettingsRuntime()) return loadLocalSettings().localNotificationsEnabled !== false;
         try {
             if (typeof storage !== 'undefined' && typeof storage.getState === 'function') {
                 return storage.getState().localSettings.localNotificationsEnabled !== false;

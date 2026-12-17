@@ -111,29 +111,35 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         ? loadPendingAccountSettingsState(settingsScope).themeProfileMigration : null;
     const submittedThemeEdits = submittedThemeIntent?.edits ?? [];
 
-    const migrationLocalSettings = loadLocalSettings();
+    let migrationLocalSettings = loadLocalSettings();
+    if (settingsScope && isSettingsScopeActive() && !migrationLocalSettings.themeProfileLegacyAccountScope
+        && migrationLocalSettings.themeProfiles.profiles.length > 0) {
+        // Claim the device library before any network work can retire its source.
+        await storage.getState().applyLocalSettings(current => (
+            isSettingsScopeActive() && !current.themeProfileLegacyAccountScope && current.themeProfiles.profiles.length > 0
+                ? { themeProfileLegacyAccountScope: settingsScope } : null
+        ));
+        migrationLocalSettings = loadLocalSettings();
+    }
     const legacyThemeProfiles = settingsScope
         && areAccountSettingsScopesEqual(storage.getState().settingsScope, settingsScope)
         && canUseLegacyThemeProfiles(migrationLocalSettings.themeProfileLegacyAccountScope, settingsScope)
         && migrationLocalSettings.themeProfiles.profiles.length > 0
         ? migrationLocalSettings.themeProfiles : null;
-    if (legacyThemeProfiles && !migrationLocalSettings.themeProfileLegacyAccountScope) {
-        // Bind before awaiting network work: an account switch must not import this library twice.
-        storage.getState().applyLocalSettings({ themeProfileLegacyAccountScope: settingsScope });
-    }
-
-    function finishThemeProfileMigration(legacyProfileIds: ReadonlyMap<string, string>): void {
-        if (!legacyThemeProfiles) return;
-        const latest = loadLocalSettings();
-        if (!areAccountSettingsJsonValuesEqual(latest.themeProfiles, legacyThemeProfiles)) return;
-        if (settingsScope) rememberThemeProfileMigration(settingsScope, legacyProfileIds);
-        storage.getState().applyLocalSettings({
-            themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE,
-            themeProfileLegacyAccountScope: null,
-            ...(isSettingsScopeActive() || areAccountSettingsJsonValuesEqual(
-                latest.themeProfileSelection, migrationLocalSettings.themeProfileSelection,
-            ) ? { themeProfileSelection: resolveThemeProfileSelection(latest.themeProfileSelection,
-                legacyThemeProfiles, legacyProfileIds) } : {}),
+    async function finishThemeProfileMigration(legacyProfileIds: ReadonlyMap<string, string>): Promise<void> {
+        if (!legacyThemeProfiles || !settingsScope) return;
+        await storage.getState().applyLocalSettings(latest => {
+            if (!areAccountSettingsScopesEqual(latest.themeProfileLegacyAccountScope, settingsScope)
+                || !areAccountSettingsJsonValuesEqual(latest.themeProfiles, legacyThemeProfiles)) return null;
+            rememberThemeProfileMigration(settingsScope, legacyProfileIds);
+            return {
+                themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE,
+                themeProfileLegacyAccountScope: null,
+                ...(isSettingsScopeActive() || areAccountSettingsJsonValuesEqual(
+                    latest.themeProfileSelection, migrationLocalSettings.themeProfileSelection,
+                ) ? { themeProfileSelection: resolveThemeProfileSelection(latest.themeProfileSelection,
+                    legacyThemeProfiles, legacyProfileIds) } : {}),
+            };
         });
     }
 
@@ -545,10 +551,10 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         return nextPendingSettings;
     }
 
-    function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined,
-        remainingPendingSettings: Partial<Settings>): void {
+    async function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined,
+        remainingPendingSettings: Partial<Settings>): Promise<void> {
         if (!theme) return;
-        finishThemeProfileMigration(theme.legacyProfileIds);
+        await finishThemeProfileMigration(theme.legacyProfileIds);
         if (settingsScope) savePendingAccountSettings(settingsScope, remainingPendingSettings, null);
         clearPendingSettings(remainingPendingSettings);
     }
@@ -664,7 +670,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                     version,
                     remainingPendingSettings,
                 });
-                completeThemeProfileMigration(theme, remainingPendingSettings);
+                await completeThemeProfileMigration(theme, remainingPendingSettings);
                 return;
             }
 
@@ -710,7 +716,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                     version: data.version,
                     remainingPendingSettings,
                 });
-                completeThemeProfileMigration(theme, remainingPendingSettings);
+                await completeThemeProfileMigration(theme, remainingPendingSettings);
                 return;
             }
 

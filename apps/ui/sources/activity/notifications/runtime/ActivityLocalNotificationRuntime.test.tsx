@@ -418,6 +418,33 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
+    it('uses a peer preview opt-out before the browser delivers its storage event', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        vi.stubGlobal('window', new EventTarget());
+        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'hidden' }));
+        const browser = installBrowserNotificationApiStub('granted');
+        const { loadLocalSettings, saveLocalSettings } = await import('@/sync/domains/state/persistence');
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        try {
+            saveLocalSettings({ ...loadLocalSettings(), localNotificationsShowReadyMessageText: false });
+            expect(storage.getState().localSettings.localNotificationsShowReadyMessageText).toBe(true);
+
+            await act(async () => {
+                notifyActivityReady('session-1', [{
+                    kind: 'agent-text', id: 'live-reply', createdAt: 1, text: 'Private assistant response.',
+                }], 19);
+            });
+
+            expect(browser.shown).toHaveLength(1);
+            expect(browser.shown[0].options?.body).toBe('Turn finished. Open the session to continue.');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('uses sessionListRenderables metadata title for cache-only background sessions', async () => {
         reactNativeRuntime.platformOs = 'web';
         const browser = installBrowserNotificationApiStub('granted');

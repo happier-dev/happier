@@ -4,7 +4,10 @@ import { z } from 'zod';
 import { ACCOUNT_SETTING_ARTIFACTS } from '../settings/settings';
 import type { Settings } from '../settings/settings';
 import { voiceSettingsParse } from '../settings/voiceSettings';
-import { LocalSettings, localSettingsDefaults, localSettingsParse } from '../settings/localSettings';
+import { applyLocalSettings, LocalSettings, localSettingsDefaults, localSettingsParse } from '../settings/localSettings';
+import { LOCAL_NOTIFICATION_SETTING_KEYS } from '../settings/registry/local/localSettingDefinitions';
+import { isTauriDesktop } from '@/utils/platform/tauri';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Profile, profileDefaults, profileParse } from '../profiles/profile';
 import {
     migrateThemeProfileLocalStateTokenIds,
@@ -515,6 +518,15 @@ const LOCAL_SETTINGS_KEY = 'local-settings';
 // The web implementation of the default MMKV instance prefixes localStorage keys with its id.
 const WEB_LOCAL_SETTINGS_KEY = `mmkv.default\\${LOCAL_SETTINGS_KEY}`;
 
+export function isBrowserLocalSettingsRuntime(): boolean {
+    return Platform.OS === 'web' && isWebRuntime() && !isTauriDesktop();
+}
+
+function withLocalSettingsWrite<T>(write: () => T): T | Promise<T> {
+    const locks = isBrowserLocalSettingsRuntime() ? globalThis.navigator?.locks : undefined;
+    return locks ? locks.request(WEB_LOCAL_SETTINGS_KEY, write) : write();
+}
+
 export function subscribeToBrowserLocalSettingsChanges(onChange: () => void): void {
     if (!isWebRuntime() || typeof window.addEventListener !== 'function') return;
     window.addEventListener('storage', (event) => {
@@ -539,9 +551,22 @@ export function loadLocalSettings(): LocalSettings {
     return { ...localSettingsDefaults };
 }
 
-export function saveLocalSettings(settings: LocalSettings) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
+function writeLocalSettings(settings: LocalSettings): void {
+    getPersistenceStorage().set(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
+}
+
+export function saveLocalSettings(
+    edit: Partial<LocalSettings> | ((previous: LocalSettings) => Partial<LocalSettings> | null),
+    onSaved?: (previous: LocalSettings, next: LocalSettings) => void,
+): void | Promise<void> {
+    return withLocalSettingsWrite(() => {
+        const previous = loadLocalSettings();
+        const delta = typeof edit === 'function' ? edit(previous) : edit;
+        if (!delta) return;
+        const next = applyLocalSettings(previous, delta);
+        writeLocalSettings(next);
+        onSaved?.(previous, next);
+    });
 }
 
 export type ThemeRuntimeLocalState = Readonly<{
@@ -556,6 +581,14 @@ function readLocalSettingsJsonForThemeRuntime(raw: string): unknown | null {
         console.error('Failed to parse local settings for theme runtime', e);
         return null;
     }
+}
+
+function repairThemeProfiles(storedValue: unknown): { profiles: ThemeProfilesLocalStateV1; changed: boolean } {
+    const parsedProfiles = parseThemeProfilesLocalState(
+        typeof storedValue === 'object' && storedValue !== null ? Reflect.get(storedValue, 'themeProfiles') : undefined,
+    );
+    const migrated = migrateThemeProfileLocalStateTokenIds(parsedProfiles.state);
+    return { profiles: migrated.state, changed: parsedProfiles.changed || migrated.changed };
 }
 
 export function loadThemeRuntimeLocalState(): ThemeRuntimeLocalState {
@@ -577,27 +610,24 @@ export function loadThemeRuntimeLocalState(): ThemeRuntimeLocalState {
     }
 
     const settings = localSettingsParse(parsed);
-    const parsedProfiles = parseThemeProfilesLocalState(
-        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-            ? (parsed as Readonly<Record<string, unknown>>).themeProfiles
-            : undefined,
-    );
-    const migratedProfiles = migrateThemeProfileLocalStateTokenIds(parsedProfiles.state);
+    const repaired = repairThemeProfiles(parsed);
     const scope = loadActiveAccountSettingsScope();
     const accountSettings = settingsParse((scope ? loadAccountSettings(scope) : loadSettings()).settings);
     const pending = scope ? loadPendingAccountSettingsState(scope) : null;
     const themeProfiles = resolveAccountThemeProfiles({
-        profiles: accountSettings.themeProfiles, legacy: migratedProfiles.state,
+        profiles: accountSettings.themeProfiles, legacy: repaired.profiles,
         selection: settings.themeProfileSelection, legacyScope: settings.themeProfileLegacyAccountScope, scope,
         pendingProfiles: pending?.settings.themeProfiles, pendingIntent: pending?.themeProfileMigration,
     });
 
-    if (parsedProfiles.changed || migratedProfiles.changed) {
-        const healedSettings = localSettingsParse({
-            ...(typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {}),
-            themeProfiles: migratedProfiles.state,
+    if (repaired.changed) {
+        const write = saveLocalSettings(() => {
+            const latest = mmkv.getString(LOCAL_SETTINGS_KEY);
+            if (!latest) return null;
+            const next = repairThemeProfiles(readLocalSettingsJsonForThemeRuntime(latest));
+            return next.changed ? { themeProfiles: next.profiles } : null;
         });
-        mmkv.set(LOCAL_SETTINGS_KEY, JSON.stringify(healedSettings));
+        if (write) fireAndForget(write, { tag: 'localSettings.repairThemeProfiles' });
     }
 
     return {
@@ -1739,16 +1769,37 @@ export function saveProfile(profile: Profile) {
     mmkv.set('profile', JSON.stringify(profile));
 }
 
-export function clearPersistence(): void | Promise<void> {
+export function clearPersistence(options?: { retainDevicePreferences?: boolean }): void | Promise<void> {
     const mmkv = getPersistenceStorage();
+    const clearAccountStorage = () => {
+        if (!options?.retainDevicePreferences) {
+            mmkv.clearAll();
+            return;
+        }
+        const saved = loadLocalSettings();
+        const { brandHeroSeenAt, hasCompletedAuthOnce, primaryModifierConfirmationBypassAcknowledged } = saved;
+        const retained = { ...localSettingsDefaults, brandHeroSeenAt, hasCompletedAuthOnce, primaryModifierConfirmationBypassAcknowledged };
+        if (isBrowserLocalSettingsRuntime() && mmkv.getString(LOCAL_SETTINGS_KEY) !== undefined) {
+            for (const key of LOCAL_NOTIFICATION_SETTING_KEYS) Object.assign(retained, { [key]: saved[key] });
+            writeLocalSettings(retained);
+            for (const key of mmkv.getAllKeys()) {
+                if (key !== LOCAL_SETTINGS_KEY) mmkv.delete(key);
+            }
+            return;
+        }
+        mmkv.clearAll();
+        if (brandHeroSeenAt != null || hasCompletedAuthOnce || primaryModifierConfirmationBypassAcknowledged) {
+            writeLocalSettings(retained);
+        }
+    };
     if (Platform.OS === 'web') {
         return (async () => {
             const { discardSessionDraftPersistenceWrites } = await import('../../ops/sessionDrafts/sessionDraftPersistenceStorage');
             const { clearBrowserRecords } = await import('./browserRecordStorage');
             await discardSessionDraftPersistenceWrites();
             await clearBrowserRecords();
-            mmkv.clearAll();
+            await withLocalSettingsWrite(clearAccountStorage);
         })();
     }
-    mmkv.clearAll();
+    clearAccountStorage();
 }

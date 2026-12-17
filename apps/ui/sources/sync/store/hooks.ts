@@ -1750,11 +1750,11 @@ export function useAllSessionListRenderablesForAttention(): SessionListRenderabl
 
 export function useLocalSettingMutable<K extends keyof LocalSettings>(
   name: K
-): [LocalSettings[K], (value: LocalSettings[K]) => void] {
+): [LocalSettings[K], (value: LocalSettings[K]) => void | Promise<void>] {
   const applyLocalSettings = useApplyLocalSettings();
   const setValue = React.useCallback(
     (value: LocalSettings[K]) => {
-      applyLocalSettings({ [name]: value } as Partial<LocalSettings>);
+      return applyLocalSettings({ [name]: value } as Partial<LocalSettings>);
     },
     [applyLocalSettings, name]
   );
@@ -2383,7 +2383,7 @@ export function useThemeProfiles(): ThemeProfilesLocalStateV1 {
   return useThemeProfileView().state;
 }
 
-export function useThemeProfilesMutable(): [ThemeProfilesLocalStateV1, (value: ThemeProfilesLocalStateV1) => ThemeProfileView, ThemeProfileView] {
+export function useThemeProfilesMutable(): [ThemeProfilesLocalStateV1, (value: ThemeProfilesLocalStateV1) => Promise<ThemeProfileView>, ThemeProfileView] {
   const before = useThemeProfileView();
   return [before.state, React.useCallback((value: ThemeProfilesLocalStateV1) => applyThemeProfilesFromUi(value, before), [before]), before];
 }

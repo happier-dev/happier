@@ -218,7 +218,7 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         setDraft(replaceThemeProfileDraftFromPresetSource(draft, nextPreset, nowThemeProfileTimestamp()));
     }, [draft, presetOptions, readonly, selectedPreset]);
 
-    const cloneProfile = React.useCallback(() => {
+    const cloneProfile = React.useCallback(async () => {
         if (!draft || themeProfiles.profiles.length >= THEME_PROFILE_MAX_PROFILES) return;
         const id = createThemeProfileId();
         const now = nowThemeProfileTimestamp();
@@ -228,7 +228,7 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
             now,
             sourceProfile: draft,
         });
-        setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
+        await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
         router.push(profileEditorRoute(id, themeProfileView));
     }, [draft, profileDisplayName, router, setThemeProfiles, themeProfiles, themeProfileView]);
 
@@ -282,8 +282,8 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
             themePreference,
             themeProfiles: nextThemeProfiles,
             setThemePreference,
-            setThemeProfiles: next => {
-                const accepted = editSession.setThemeProfiles(next);
+            setThemeProfiles: async next => {
+                const accepted = await editSession.setThemeProfiles(next);
                 commit.view = accepted;
                 return accepted;
             },
@@ -306,7 +306,7 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         if (draft) {
             const editSession = editSessionRef.current;
             const nextThemeProfiles = clearActiveThemeProfileReferences(editSession.themeProfiles, draft.id);
-            const accepted = editSession.setThemeProfiles(nextThemeProfiles);
+            const accepted = await editSession.setThemeProfiles(nextThemeProfiles);
             committedRef.current = true;
             applyThemeRuntimeSelection({
                 themePreference,
@@ -341,7 +341,7 @@ export const ThemeProfileEditorScreen = React.memo(function ThemeProfileEditorSc
         );
         if (!confirmed) return;
         const nextThemeProfiles = removeThemeProfile(editSession.themeProfiles, draft.id);
-        const accepted = editSession.setThemeProfiles(nextThemeProfiles);
+        const accepted = await editSession.setThemeProfiles(nextThemeProfiles);
         committedRef.current = true;
         applyThemeRuntimeSelection({
             themePreference,

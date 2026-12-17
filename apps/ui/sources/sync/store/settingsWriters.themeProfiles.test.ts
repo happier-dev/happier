@@ -16,27 +16,27 @@ describe('theme profile UI edit basis', () => {
     const initial = storage.getState();
     afterEach(() => { getPersistenceStorage().clearAll(); storage.setState(initial, true); });
 
-    it('preserves profiles arriving while a captured delete confirmation is open', () => {
+    it('preserves profiles arriving while a captured delete confirmation is open', async () => {
         const legacy = { profiles: [profile('delete-me')], activeProfileIds: { light: null, dark: null } };
         storage.setState({ settingsScope: null, settings: { ...settingsDefaults },
             localSettings: { ...localSettingsDefaults, themeProfiles: legacy } });
         const before = resolveAccountThemeProfileView({ profiles: [], legacy, selection: null, legacyScope: null, scope: null });
         storage.getState().applyLocalSettings({ themeProfiles: { ...legacy, profiles: [...legacy.profiles, profile('arrived')] } });
 
-        applyThemeProfilesFromUi({ ...before.state, profiles: [] }, before);
+        await applyThemeProfilesFromUi({ ...before.state, profiles: [] }, before);
 
         expect(storage.getState().localSettings.themeProfiles.profiles.map(entry => entry.id)).toEqual(['arrived']);
     });
 
-    it('refuses a captured selection after the active account changes', () => {
+    it('refuses a captured selection after the active account changes', async () => {
         const scope = { serverId: 'server', accountId: 'first' };
         const before = resolveAccountThemeProfileView({ profiles: [], legacy: localSettingsDefaults.themeProfiles,
             selection: null, legacyScope: null, scope });
         storage.setState({ settingsScope: { ...scope, accountId: 'second' }, settings: { ...settingsDefaults },
             localSettings: { ...localSettingsDefaults } });
 
-        expect(() => applyThemeProfilesFromUi({ ...before.state, activeProfileIds: { light: 'premiumLight', dark: null } }, before))
-            .toThrow();
+        await expect(applyThemeProfilesFromUi({ ...before.state, activeProfileIds: { light: 'premiumLight', dark: null } }, before))
+            .rejects.toThrow();
         expect(storage.getState().localSettings.themeProfileSelection).toBeNull();
     });
 });

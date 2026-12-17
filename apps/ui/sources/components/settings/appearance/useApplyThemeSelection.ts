@@ -9,8 +9,8 @@ import { runThemePreferenceChange } from './themePreferenceTransition';
 
 export function useApplyThemeSelection(input: Readonly<{
     themePreference: ThemePreference;
-    setThemePreference: (value: ThemePreference) => void;
-    setThemeProfiles: (value: ThemeProfilesLocalStateV1) => ThemeProfileView;
+    setThemePreference: (value: ThemePreference) => void | Promise<void>;
+    setThemeProfiles: (value: ThemeProfilesLocalStateV1) => ThemeProfileView | Promise<ThemeProfileView>;
     reduceMotion: boolean;
 }>): (nextThemePreference: ThemePreference, nextThemeProfiles: ThemeProfilesLocalStateV1) => void {
     const { themePreference, setThemePreference, setThemeProfiles, reduceMotion } = input;
@@ -23,9 +23,9 @@ export function useApplyThemeSelection(input: Readonly<{
             reduceMotion,
             forceAnimate: true,
             systemTheme,
-            mutation: () => {
-                const accepted = setThemeProfiles(nextThemeProfiles);
-                setThemePreference(nextThemePreference);
+            mutation: async () => {
+                const accepted = await setThemeProfiles(nextThemeProfiles);
+                await setThemePreference(nextThemePreference);
                 applyThemeRuntimeSelection({
                     themePreference: nextThemePreference,
                     themeProfiles: accepted.state,

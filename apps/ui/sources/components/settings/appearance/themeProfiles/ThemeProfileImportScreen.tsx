@@ -37,7 +37,7 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
         [],
     );
 
-    const submit = React.useCallback(() => {
+    const submit = React.useCallback(async () => {
         const result = importThemeProfileFromJson(json, {
             now: nowThemeProfileTimestamp(),
             existingProfileIds: new Set(themeProfiles.profiles.map((profile) => profile.id)),
@@ -49,7 +49,7 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
         }
         setError(null);
         setWarnings(result.warnings.length);
-        setThemeProfiles(upsertThemeProfile(themeProfiles, result.profile));
+        await setThemeProfiles(upsertThemeProfile(themeProfiles, result.profile));
         if (result.warnings.length === 0) {
             router.back();
         }

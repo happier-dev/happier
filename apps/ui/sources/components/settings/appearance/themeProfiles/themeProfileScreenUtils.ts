@@ -49,8 +49,8 @@ export const activateThemeProfileFromSettingsScreen = async (input: Readonly<{
     themePreference: ThemePreference;
     nextThemePreference?: ThemePreference;
     themeProfiles: ThemeProfilesLocalStateV1;
-    setThemePreference?: (themePreference: ThemePreference) => void;
-    setThemeProfiles: (state: ThemeProfilesLocalStateV1) => ThemeProfileView;
+    setThemePreference?: (themePreference: ThemePreference) => void | Promise<void>;
+    setThemeProfiles: (state: ThemeProfilesLocalStateV1) => ThemeProfileView | Promise<ThemeProfileView>;
     forceAnimate?: boolean;
     reduceMotion?: boolean;
 }>): Promise<void> => {
@@ -64,9 +64,9 @@ export const activateThemeProfileFromSettingsScreen = async (input: Readonly<{
             themePreference: input.themePreference,
             themeProfiles: input.themeProfiles,
         }),
-        saveLocalSettings: (settings: LocalSettings) => {
-            const accepted = input.setThemeProfiles(settings.themeProfiles);
-            input.setThemePreference?.(settings.themePreference);
+        saveLocalSettings: async (settings: LocalSettings) => {
+            const accepted = await input.setThemeProfiles(settings.themeProfiles);
+            await input.setThemePreference?.(settings.themePreference);
             return { ...settings, themeProfiles: accepted.state };
         },
     });

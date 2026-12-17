@@ -58,7 +58,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
 
     const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemePreference, setThemeProfiles, reduceMotion });
 
-    const duplicateTheme = React.useCallback((option: ThemePresetSourceOption) => {
+    const duplicateTheme = React.useCallback(async (option: ThemePresetSourceOption) => {
         if (profileLimitReached) return;
         const id = createThemeProfileId();
         const now = nowThemeProfileTimestamp();
@@ -68,7 +68,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
             now,
             sourceProfile: option.profile ?? undefined,
         });
-        setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
+        await setThemeProfiles(upsertThemeProfile(themeProfiles, profile));
         router.push(profileEditorRoute(id, themeProfileView));
     }, [profileLimitReached, router, setThemeProfiles, themeProfiles, themeProfileView]);
 
@@ -101,7 +101,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
             applyThemeSelection(themePreference, nextThemeProfiles);
             return;
         }
-        setThemeProfiles(nextThemeProfiles);
+        await setThemeProfiles(nextThemeProfiles);
     }, [applyThemeSelection, setThemeProfiles, themePreference, themeProfiles]);
 
     const isPresetOptionActive = React.useCallback((option: ThemePresetSourceOption): boolean => {

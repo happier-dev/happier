@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { storage } from '@/sync/domains/state/storage';
+import { isBrowserLocalSettingsRuntime, loadLocalSettings } from '@/sync/domains/state/persistence';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { getActiveViewingSessionId } from '@/sync/domains/session/activeViewingSession';
 import { getActiveServerUrl, resolveServerProfileScopeIdForIdentifier, subscribeActiveServer } from '@/sync/domains/server/serverProfiles';
@@ -82,7 +83,8 @@ function resolveWebNotificationTag(
  * a browser tab for the same server and account is actively focused. Native applies it via Expo.
  */
 function resolveDocumentHostForegroundBehavior(
-    state: ReturnType<typeof storage.getState>,
+    localSettings: LocalSettings,
+    accountSettings: ReturnType<typeof storage.getState>['settings'],
     scope: ReturnType<typeof readBrowserNotificationScope>,
     browserTabId: string,
 ): ForegroundNotificationBehavior {
@@ -91,8 +93,8 @@ function resolveDocumentHostForegroundBehavior(
     if (!hasFocusedHost) return 'full';
 
     return resolveForegroundNotificationBehavior({
-        localSettings: state.localSettings,
-        accountSettings: state.settings,
+        localSettings,
+        accountSettings,
     });
 }
 
@@ -131,7 +133,7 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
     React.useEffect(() => {
         return subscribeActivityLocalNotifications((event) => {
             const state = storage.getState();
-            const { localSettings } = state;
+            const localSettings = isBrowserLocalSettingsRuntime() ? loadLocalSettings() : state.localSettings;
             if (!shouldNotifyForEvent(localSettings, event)) {
                 return;
             }
@@ -142,7 +144,7 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
 
             const scope = readBrowserNotificationScope();
             const foregroundBehavior = Platform.OS === 'web'
-                ? resolveDocumentHostForegroundBehavior(state, scope, browserTabId)
+                ? resolveDocumentHostForegroundBehavior(localSettings, state.settings, scope, browserTabId)
                 : 'full';
             if (foregroundBehavior === 'off') {
                 return;

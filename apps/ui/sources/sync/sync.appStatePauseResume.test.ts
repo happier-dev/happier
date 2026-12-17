@@ -934,6 +934,46 @@ describe('sync AppState pause/resume', () => {
         expect(pauseController.isPaused()).toBe(true);
     });
 
+    it('preserves a peer notification opt-out committed during an unrelated preference write', async () => {
+        const fixtures = installWebBackgroundFixtures();
+        const locks = new Map<string, Promise<unknown>>();
+        Object.assign(navigator, {
+            locks: {
+                request<T>(name: string, callback: () => T): Promise<T> {
+                    const held = (locks.get(name) ?? Promise.resolve()).then(callback);
+                    locks.set(name, held.catch(() => undefined));
+                    return held;
+                },
+            },
+        });
+        const { storage } = await import('./domains/state/storage');
+        const { getPersistenceStorage, loadLocalSettings, saveLocalSettings } = await import('./domains/state/persistence');
+        await storage.getState().applyLocalSettings({ localNotificationsEnabled: true, activityBadgeShowUnread: true });
+
+        const accountStorage = getPersistenceStorage();
+        const write = accountStorage.set.bind(accountStorage);
+        let peerSave: Promise<void> | void = undefined;
+        let peerStarted = false;
+        const interleave = vi.spyOn(accountStorage, 'set').mockImplementation((key, value) => {
+            if (key === 'local-settings' && !peerStarted) {
+                peerStarted = true;
+                peerSave = saveLocalSettings({ localNotificationsEnabled: false });
+            }
+            write(key, value);
+        });
+        try {
+            await storage.getState().applyLocalSettings({ activityBadgeShowUnread: false });
+            await peerSave;
+        } finally {
+            interleave.mockRestore();
+        }
+
+        expect(peerStarted).toBe(true);
+        expect(loadLocalSettings()).toMatchObject({ localNotificationsEnabled: false, activityBadgeShowUnread: false });
+        fixtures.emitWindowEvent('storage', { key: 'mmkv.default\\local-settings' });
+        expect(storage.getState().localSettings.localNotificationsEnabled).toBe(false);
+    });
+
     it('updates device notification preview privacy in an already-hidden tab', async () => {
         const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
         const { storage } = await import('./domains/state/storage');

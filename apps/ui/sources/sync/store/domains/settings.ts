@@ -1,10 +1,8 @@
-import { Platform } from 'react-native';
-
 import type { Machine, Session } from '../../domains/state/storageTypes';
 import type { SessionListViewItem } from '../../domains/session/listing/sessionListViewData';
 import type { SessionListRenderableSession } from '../../domains/session/listing/sessionListRenderable';
 import type { MachineDisplayRenderable } from '../../domains/machines/machineDisplayRenderable';
-import { applyLocalSettings, type LocalSettings } from '../../domains/settings/localSettings';
+import type { LocalSettings } from '../../domains/settings/localSettings';
 import { applySettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
 import { reconcileSettingsReferences } from '../../domains/settings/reconcileSettingsReferences';
 import { LOCAL_NOTIFICATION_SETTING_KEYS } from '../../domains/settings/registry/local/localSettingDefinitions';
@@ -38,6 +36,7 @@ import { emitLocalSettingChangedEvents } from '@/track/settingsAnalytics/emitSet
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import { setPreferredLanguageFromSettings } from '@/text/i18n';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { StoreGet, StoreSet } from './_shared';
 
@@ -62,7 +61,7 @@ export type SettingsDomain = {
     clearSettingsScope: () => void;
     applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
     replaceSettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
-    applyLocalSettings: (delta: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource }) => void;
+    applyLocalSettings: (edit: Parameters<typeof saveLocalSettings>[0], options?: { source?: SettingsAnalyticsSource }) => void | Promise<void>;
 };
 
 type SettingsDomainDependencies = Readonly<{
@@ -142,17 +141,6 @@ function loadParsedAccountSettings(scope: AccountSettingsScope): { settings: Set
 function shouldAcceptScopedSettings(scope: AccountSettingsScope, nextVersion: number): boolean {
     const loaded = loadAccountSettings(scope);
     return loaded.version == null || loaded.version < nextVersion;
-}
-
-function readLocalSettingsForUpdate(current: LocalSettings): LocalSettings {
-    // A peer may have saved a preference before this tab receives its storage event.
-    return Platform.OS === 'web' && !isTauriDesktop() ? loadLocalSettings() : current;
-}
-
-function persistLocalSettingsUpdate(previous: LocalSettings, delta: Partial<LocalSettings>): LocalSettings {
-    const next = applyLocalSettings(previous, delta);
-    saveLocalSettings(next);
-    return next;
 }
 
 export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDependencies>({
@@ -268,17 +256,20 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 }
                 return buildSettingsProjectionState(state, nextSettings, nextVersion, scope);
             }),
-        applyLocalSettings: (delta, options) =>
-            set((state) => {
-                const previousLocalSettings = readLocalSettingsForUpdate(state.localSettings);
-                const updatedLocalSettings = persistLocalSettingsUpdate(previousLocalSettings, delta);
+        applyLocalSettings: (edit, options) => {
+            const write = saveLocalSettings(edit, (previousLocalSettings, updatedLocalSettings) => {
                 emitLocalSettingChangedEvents({
                     previousSettings: previousLocalSettings,
                     nextSettings: updatedLocalSettings,
                     source: options?.source,
                 });
-                const localSettings = reconcileSettingsReferences(state.localSettings, updatedLocalSettings);
-                return localSettings === state.localSettings ? state : { ...state, localSettings };
-            }),
+                set((state) => {
+                    const localSettings = reconcileSettingsReferences(state.localSettings, updatedLocalSettings);
+                    return localSettings === state.localSettings ? state : { ...state, localSettings };
+                });
+            });
+            if (write) fireAndForget(write, { tag: 'localSettings.apply' });
+            return write;
+        },
     };
 }

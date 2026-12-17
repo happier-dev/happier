@@ -292,7 +292,7 @@ describe('theme profile runtime', () => {
     it('activates profiles through the theme transition path with forced animation', async () => {
         const saveLocalSettings = vi.fn();
         const runThemePreferenceChange = vi.fn(async (input: { mutation: () => void; forceAnimate?: boolean; reduceMotion: boolean }) => {
-            input.mutation();
+            await input.mutation();
         });
 
         await activateThemeProfile({
@@ -336,7 +336,7 @@ describe('theme profile runtime', () => {
         });
         const runThemePreferenceChange = vi.fn(async (input: { mutation: () => void }) => {
             currentSettings = { ...currentSettings, uiFontScale: 1.2 };
-            input.mutation();
+            await input.mutation();
         });
 
         await activateThemeProfile({
@@ -363,7 +363,7 @@ describe('theme profile runtime', () => {
     it('activates built-in presets without adding them to the custom profile collection', async () => {
         const saveLocalSettings = vi.fn();
         const runThemePreferenceChange = vi.fn(async (input: { mutation: () => void }) => {
-            input.mutation();
+            await input.mutation();
         });
 
         await activateThemeProfile({
@@ -391,7 +391,7 @@ describe('theme profile runtime', () => {
 
     it('keeps reduced motion authoritative for forced profile activation', async () => {
         const runThemePreferenceChange = vi.fn(async (input: { mutation: () => void }) => {
-            input.mutation();
+            await input.mutation();
         });
 
         await activateThemeProfile({
