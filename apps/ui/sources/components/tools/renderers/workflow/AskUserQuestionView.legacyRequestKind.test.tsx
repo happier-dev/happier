@@ -203,7 +203,7 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
             name: 'AskUserQuestion', state: 'running',
             input: { questions: [{ id: 'answer', question: 'Describe it', selection: 'text', required: true }] },
             permission: state === 'withdrawn'
-                ? { id: 'question-1', status: 'canceled', reason: 'Session archived' }
+                ? { id: 'question-1', status: 'canceled', reason: 'The requester withdrew this question' }
                 : { id: 'question-1', status: 'pending' },
         });
         const source = {
@@ -231,7 +231,8 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         }
         const withdrawn = screen.findHostByTestId('ask-user-question.withdrawn');
         expect(withdrawn).toBeTruthy();
-        expect(withdrawn?.findAll(node => node.children.includes(' · Session archived')).length).toBeGreaterThan(0);
+        const reason = state === 'archived' ? 'workflows.events.sessionArchived' : 'The requester withdrew this question';
+        expect(withdrawn?.findAll(node => node.children.includes(` · ${reason}`)).length).toBeGreaterThan(0);
         expect(screen.findHostByTestId('ask-user-question.freeform:0')).toBeNull();
         expect(screen.findHostByTestId('ask-user-question.submit')).toBeNull();
         expect(screen.findHostByTestId('ask-user-question.dismiss')).toBeNull();
