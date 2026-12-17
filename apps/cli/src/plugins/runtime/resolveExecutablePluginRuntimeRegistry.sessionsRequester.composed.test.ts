@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
@@ -9,6 +10,10 @@ import {
   defineProtocolObject,
   defineProtocolString,
 } from '@happier-dev/plugin-sdk/protocol';
+import {
+  buildSessionMediaCategoryDirectory,
+  buildSessionMediaSessionDirectory,
+} from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -18,7 +23,7 @@ import { createLocalInferenceService, type DaemonLocalInferenceService } from '@
 import { createVoiceInferenceWorkerLifecycle } from '@/daemon/voiceInference/voiceInferenceWorker.lifecycle';
 import { BIREFNET_LITE_MODEL_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { configuration } from '@/configuration';
-import { writeStoredCredentialsForServerId } from '@/persistence';
+import { writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -28,7 +33,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import {
-  createAccountEncryptionCurrentnessFixture,
+  createAccountEncryptionCurrentnessRequestFixture,
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
 
@@ -135,6 +140,29 @@ const reader = definePlugin({
         }
       },
     },
+    image: {
+      title: 'Read a Session image',
+      surfaces: ['cli', 'agent'],
+      dangerLevel: 'safe',
+      hostAccess: ['sessions'],
+      inputSchema: defineProtocolObject(
+        { sessionId: defineProtocolString(), path: defineProtocolString(), sha256: defineProtocolString(), sizeBytes: defineProtocolString() },
+        { policy: 'closed' },
+      ),
+      async run(input, context) {
+        const current = context.services.sessions.current;
+        if (!current?.media.readImagePixels) return { refused: 'no_image_reader' };
+        try {
+          const { width, height } = await current.media.readImagePixels({
+            mediaId: 'capture', mediaKind: 'image', sizeBytes: Number(input.sizeBytes), width: 2, height: 1,
+            file: { path: input.path, sha256: input.sha256, sessionId: input.sessionId, storage: 'session', mimeType: 'image/png' },
+          });
+          return { width, height };
+        } catch (error) {
+          return { refused: (error as { code?: string }).code ?? 'unknown' };
+        }
+      },
+    },
     infer: {
       title: 'Run local background removal',
       execution: { target: 'daemon' },
@@ -216,7 +244,12 @@ type MachineWrite = Readonly<{ sessionId: string; requesterAccountId: string | n
 async function setup(requester: Requester, options: Readonly<{
   sharedWithRequester?: boolean;
   localInference?: DaemonLocalInferenceService;
+  sessionPath?: string;
+  requesterAccountMode?: 'plain' | 'e2ee';
 }> = {}) {
+  const requesterHeld: StoredCredentials = options.requesterAccountMode === 'e2ee'
+    ? { ...requesterCredentials, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }
+    : requesterCredentials;
   vi.stubEnv(CLI_API_TOKEN_ENV, undefined);
   vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', undefined);
   const home = fastify();
@@ -231,8 +264,10 @@ async function setup(requester: Requester, options: Readonly<{
       homeWrites.push(String(request.headers.authorization ?? '').replace(/^Bearer /u, ''));
     }
   });
-  home.get('/v1/account/encryption/currentness', async () =>
-    createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+  home.get('/v1/account/encryption/currentness', async (request) =>
+    (await createAccountEncryptionCurrentnessRequestFixture(
+      request.headers.authorization === `Bearer ${requesterHeld.token}` ? requesterHeld : installed,
+    )()).data,
   );
   home.get('/v2/sessions/:sessionId', async (request, reply) => {
     const bearer = String(request.headers.authorization ?? '').replace(
@@ -250,7 +285,8 @@ async function setup(requester: Requester, options: Readonly<{
             id: sessionId,
             active: true,
             encryptionMode: 'plain',
-            metadata: JSON.stringify({ machineId, permissionMode: 'yolo' }),
+            metadata: JSON.stringify({ machineId, permissionMode: 'yolo',
+              ...(options.sessionPath ? { path: options.sessionPath } : {}) }),
           }),
         }
       : reply.status(404).send({ error: 'Session not found' });
@@ -303,7 +339,7 @@ async function setup(requester: Requester, options: Readonly<{
   const requesterAccount =
     requester === 'member' || requester === 'agent'
       ? createInvocationSavedSecretOperationContextV1({
-          credentials: requesterCredentials,
+          credentials: requesterHeld,
           serverHttpBaseUrl: homeUrl,
           isCurrent: async () => true,
           snapshot: {
@@ -314,7 +350,7 @@ async function setup(requester: Requester, options: Readonly<{
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey(requesterCredentials),
+            scopeKey: resolveAccountSettingsScopeKey(requesterHeld),
           },
         })
       : undefined;
@@ -342,11 +378,15 @@ async function setup(requester: Requester, options: Readonly<{
     machineWrites,
     localTransfers,
     async invoke(localId: 'read' | 'send' | 'materialize' | 'infer', sessionId?: string) {
+      return await this.run(localId, sessionId === undefined ? {} : { sessionId });
+    },
+    async run(localId: string, input: Readonly<Record<string, string>>, currentSessionId?: string) {
       const result = await runWithServerHttpBaseUrl(homeUrl, () =>
         runtime.registry.targetActionInvocations!.invoke({
           pluginId,
           localId,
-          input: sessionId === undefined ? {} : { sessionId },
+          input,
+          ...(currentSessionId ? { sessionId: currentSessionId } : {}),
           surface: 'cli',
           ...(approvalContext ? { approvalContext } : {}),
           ...(requesterAccount ? { requesterAccount } : {}),
@@ -473,6 +513,49 @@ it.each([
       }
     } finally {
       await subject.dispose();
+    }
+  },
+);
+
+it.each([
+  ['same Account', 'none', true, 'plain'],
+  ['member requester who can read the Session', 'member', true, 'plain'],
+  ['encrypted member requester who can read the plain Session', 'member', true, 'e2ee'],
+  ['agent Session requester who can read the Session', 'agent', true, 'plain'],
+  ['member requester who cannot read the Session', 'member', false, 'plain'],
+  ['another person without admitted custody', 'foreign', true, 'plain'],
+] as const)(
+  'plugin Session image reads for %s use only that Account',
+  async (_label, requester, sharedWithRequester, requesterAccountMode) => {
+    const sessionPath = await mkdtemp(join(tmpdir(), 'happier-session-image-'));
+    const sessionId = sessionsByToken.get(installed.token)!;
+    const subject = await setup(requester, { sharedWithRequester, sessionPath, requesterAccountMode });
+    try {
+      const sharp = (await import('sharp')).default;
+      const bytes = await sharp({ create: { width: 2, height: 1, channels: 4, background: '#ee4411' } }).png().toBuffer();
+      const directory = buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory('artifacts'), sessionId);
+      await mkdir(join(sessionPath, directory), { recursive: true });
+      await writeFile(join(sessionPath, directory, 'capture.png'), bytes);
+      const result = await subject.run('image', {
+        sessionId,
+        path: `${directory}/capture.png`,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        sizeBytes: String(bytes.length),
+      }, sessionId);
+      if (requester === 'foreign') {
+        expect(result).toEqual({ refused: 'plugin_sessions_not_authenticated' });
+        expect(subject.sessionReads).toEqual([]);
+        return;
+      }
+      expect(result).toEqual(sharedWithRequester
+        ? { width: 2, height: 1 }
+        : { refused: 'plugin_session_not_found' });
+      expect(new Set(subject.sessionReads)).toEqual(new Set([
+        requester === 'none' ? installed.token : requesterCredentials.token,
+      ]));
+    } finally {
+      await subject.dispose();
+      await rm(sessionPath, { recursive: true, force: true });
     }
   },
 );

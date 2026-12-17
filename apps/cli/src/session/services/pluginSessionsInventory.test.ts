@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 
 import type { StoredCredentials } from '@/persistence';
@@ -207,6 +211,68 @@ describe('Plugin Sessions External Sessions binding', () => {
       'takeover',
     ]);
   });
+});
+
+it('opens a verified image on the current Session and refuses a different Session reference', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'plugin-session-image-'));
+  try {
+    const sharp = (await import('sharp')).default;
+    const bytes = await sharp({ create: { width: 1, height: 1, channels: 4, background: '#ee4411' } }).png().toBuffer();
+    const { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } = await import('@happier-dev/protocol/sessions/messages/sessionMediaV1');
+    const directory = buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory('artifacts'), 'session-image');
+    const path = `${directory}/image.png`;
+    await mkdir(join(cwd, directory), { recursive: true });
+    await writeFile(join(cwd, path), bytes);
+    const inventory = createTestPluginSessionsInventory({
+      credentials, isCurrent: () => true, currentSessionId: 'session-image',
+      readStoragePolicy: async () => 'optional',
+      fetchById: async ({ sessionId }) => rawSession({ id: sessionId, metadata: JSON.stringify({ path: cwd }) }),
+      sessionScopes: [{ access: ['read'], sessionIds: ['session-image'] }],
+    });
+    const media = { mediaId: 'image', mediaKind: 'image' as const, sizeBytes: bytes.length, width: 1, height: 1,
+      file: { path, sha256: createHash('sha256').update(bytes).digest('hex'), sessionId: 'session-image', storage: 'session' as const, mimeType: 'image/png' as const } };
+    const read = inventory.current?.media.readImagePixels;
+    expect(read).toBeTypeOf('function');
+    await expect(read!(media)).resolves.toMatchObject({ width: 1, height: 1, rgba: new Uint8Array([238, 68, 17, 255]) });
+    await expect(read!({ ...media, file: { ...media.file, sessionId: 'different-session' } }))
+      .rejects.toMatchObject({ code: 'plugin_session_media_unavailable' });
+  } finally { await rm(cwd, { force: true, recursive: true }); }
+});
+
+it('opens a selected uploaded screenshot from the admitted Session message', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'plugin-uploaded-image-'));
+  const sessionId = 'c1234567890123456789012345';
+  const message = { v: 1 as const, sessionId, messageId: 'message-image', observedRevision: 'message-updated-at:10' };
+  const directory = '.happier/uploads/messages/message-image';
+  const path = `${directory}/image.png`;
+  try {
+    const sharp = (await import('sharp')).default;
+    const bytes = await sharp({ create: { width: 1, height: 1, channels: 4, background: '#ee4411' } }).png().toBuffer();
+    await mkdir(join(cwd, directory), { recursive: true });
+    await writeFile(join(cwd, path), bytes);
+    const session = rawSession({ id: sessionId, metadata: JSON.stringify({ path: cwd }) });
+    const record = { id: 'selected-image', path, sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length, mimeType: 'image/png' };
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'available',
+      message: { sessionId, messageId: message.messageId, observedRevision: message.observedRevision, seq: 7, messageRole: 'user' } } });
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const requestPath = new URL(String(url)).pathname;
+      if (requestPath === '/v1/account/encryption/currentness') return { status: 200, data: plainAccountEncryptionCurrentness };
+      if (requestPath === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (requestPath === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [{
+        id: message.messageId, seq: 7, createdAt: 10, updatedAt: 10, messageRole: 'user', messageActionReference: message,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Reference screenshot' },
+          meta: { happier: { kind: 'attachments.v1', payload: { attachments: [record] } } } } },
+      }] } };
+      throw new Error(`Unexpected HTTP request: ${requestPath}`);
+    });
+    const inventory = createTestPluginSessionsInventory({ credentials, isCurrent: () => true, currentSessionId: sessionId,
+      readStoragePolicy: async () => 'optional', fetchById: async () => session,
+      sessionScopes: [{ access: ['read'], sessionIds: [sessionId] }] });
+    const read = inventory.current?.media.readImagePixels;
+    expect(read).toBeTypeOf('function');
+    await expect(read!({ message, attachmentId: record.id })).resolves.toMatchObject({ rgba: new Uint8Array([238, 68, 17, 255]) });
+    await expect(read!({ message, attachmentId: 'unlisted' })).rejects.toMatchObject({ code: 'plugin_session_media_unavailable' });
+  } finally { vi.restoreAllMocks(); await rm(cwd, { force: true, recursive: true }); }
 });
 
 function rawSession(overrides: Partial<RawSessionRecord> & Pick<RawSessionRecord, 'id'>): RawSessionRecord {

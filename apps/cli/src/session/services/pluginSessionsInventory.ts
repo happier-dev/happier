@@ -115,7 +115,6 @@ export type PluginSessionsInventoryParams = Readonly<{
   signal: AbortSignal;
   readCredentials?: () => Promise<StoredCredentials | null>;
   currentSessionId: string | null;
-  allowCurrentSessionImageRead?: boolean;
   /** Required final authority; an omitted binding must never become ambient Session access. */
   sessionScopes: readonly PluginSessionAccessScope[];
   isCurrent: () => boolean;
@@ -450,7 +449,7 @@ export function createPluginSessionsInventory(
     sessionId: string,
     signal?: AbortSignal,
     currentCredentials?: StoredCredentials,
-  ): Promise<Readonly<{ credentials: StoredCredentials; summary: SessionSummary | null; raw: RawSessionRecord | null }>> => {
+  ): Promise<Readonly<{ credentials: StoredCredentials; summary: SessionSummary | null; raw: RawSessionRecord | null; accountMode: AccountEncryptionCurrentnessResponse['mode'] }>> => {
     const credentials = currentCredentials ?? await readCurrentCredentials(signal);
     const serverFeaturesSnapshot = params.resolveServerFeaturesSnapshot?.();
     const [raw, storagePolicy, accountEncryptionCurrentness] = await Promise.all([
@@ -466,6 +465,7 @@ export function createPluginSessionsInventory(
     assertGenerationCurrent();
     return Object.freeze({
       credentials,
+      accountMode: accountEncryptionCurrentness.mode,
       raw,
       summary: raw
         ? Object.freeze({ ...projectSessionSummary({
@@ -498,7 +498,7 @@ export function createPluginSessionsInventory(
     sessionId: string,
     access: PluginSessionAccess,
     signal?: AbortSignal,
-  ): Promise<Readonly<{ credentials: StoredCredentials; summary: SessionSummary; raw: RawSessionRecord }>> => {
+  ) => {
     assertDeclaredSessionAccess(access);
     const session = await readSession(sessionId, signal);
     if (!session.summary || !session.raw) {
@@ -507,7 +507,7 @@ export function createPluginSessionsInventory(
     if (!hasSessionAccess(params.sessionScopes, session.summary, access)) {
       throw pluginError('plugin_session_scope_unavailable', 'This Session access scope is unavailable');
     }
-    return Object.freeze({ credentials: session.credentials, summary: session.summary, raw: session.raw });
+    return Object.freeze({ ...session, summary: session.summary, raw: session.raw });
   };
   const unavailableHandleMethod = () => {
     throw pluginError('plugin_session_service_unavailable', 'This Session capability is unavailable');
@@ -615,7 +615,7 @@ export function createPluginSessionsInventory(
       },
     });
     const guardedMedia: SessionHandle['media'] = Object.freeze({
-      ...(params.allowCurrentSessionImageRead && sessionId === params.currentSessionId ? {
+      ...(sessionId === params.currentSessionId ? {
         async readImagePixels(
           media: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[0],
           options?: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[1],
@@ -627,7 +627,6 @@ export function createPluginSessionsInventory(
           if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
           const signal = options?.signal;
           const { credentials, raw, accountMode } = await readAuthorizedSession(sessionId, 'read', signal);
-          if (raw.encryptionMode !== accountMode) throw invalid();
           const metadata = tryDecryptSessionPresentationMetadataView({ credentials, rawSession: raw, accountEncryptionMode: accountMode });
           if (typeof metadata?.path !== 'string') throw invalid();
           const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
