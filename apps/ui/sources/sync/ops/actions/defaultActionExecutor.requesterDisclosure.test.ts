@@ -3,7 +3,7 @@ import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalR
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import tweetnacl from 'tweetnacl';
@@ -26,6 +26,8 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machi
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { storage } from '@/sync/domains/state/storage';
 import type { ActionConfirmationReviewInput } from '@/components/approvals/ActionConfirmationReview';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
@@ -122,6 +124,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+const { callWorkflowAction } = await import('@/sync/domains/workflows/callWorkflowAction');
+const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { executeManualSessionSpawnNewAction, buildManualSessionCreationKey } = await import('./sessionSpawnNewAction');
 // Keep the real receiving owner in its own compiler program, as the composed spawn suite does.
 const currentnessSource = '../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -343,7 +347,11 @@ describe('requester credential disclosure at the human Action front door', () =>
     // P03 14:32Z Option 1: one requester review with the disclosure; only the confirmed start relays.
     // The target is the effective one: named by the caller, or inherited from the origin Session.
     // GUARDS 16:09: the confirmed mint carries { runId, inputDigest, requesterDisclosure } from that same review; a declined review mints nothing.
-    it.each([['explicit target', 'confirm'], ['origin Session', 'confirm'], ['explicit target', 'decline']] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s, %s)', async (targetFrom, answer) => {
+    // The requester disposition requires that review under any policy: an Account that never chose one, or chose Allowed, still confirms.
+    it.each([
+        ['explicit target', 'confirm', 'default'], ['origin Session', 'confirm', 'default'], ['explicit target', 'decline', 'default'],
+        ['explicit target', 'confirm', 'allowed'], ['explicit target', 'confirm', 'ask'],
+    ] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s, %s, %s policy)', async (targetFrom, answer, policy) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-confirmed.test',
             serverIdentityId: 'srv_workflow_confirmed', accountId: 'bob', currentAccount: true });
         const originSessionId = 'alice-machine-origin';
@@ -352,7 +360,7 @@ describe('requester credential disclosure at the human Action front door', () =>
                 machineId: 'alice-machine', path: '/agent/repo', sessionWorkspaceLocationV1: { v: 1, machineId: 'alice-machine',
                     agentPath: '/agent/repo', machinePath: '/host/repo' } } }),
         } } }] } });
-        await harness.requireUiApproval(serverId, 'workflow.run.start');
+        if (policy !== 'default') await harness.setActionPolicy(serverId, 'workflow.run.start', 'ui', policy);
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
@@ -367,6 +375,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         const mintPath = '/v1/actions/workflow.run.start/execution-authorization';
         harness.answer(serverId, mintPath, { select: body => {
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            // As the Home does, a foreign start without the requester's confirmation is refused before any effect.
+            if (!mint.workflowRequesterConfirmation) return { status: 409, body: { error: 'invalid_request', code: 'workflow_requester_confirmation_required' } };
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirmed-root', binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_workflow_confirmed',
                 machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
@@ -415,6 +425,42 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(mint.workflowRequesterConfirmation).toEqual({ runId: '44444444-4444-4444-8444-444444444444',
             inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', relayedRun),
             requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } });
+
+        // An earlier confirmation never answers the next Start: it asks again and carries its own Run.
+        const nextRunId = '44444444-4444-4444-8444-444444444445';
+        await createFrontDoorActionExecute(executor)('workflow.run.start', { runId: nextRunId, source: { kind: 'inline', definition } },
+            { surface: 'ui', serverId, actionRequestId: 'confirmed-workflow-start-again',
+                externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(prompts).toHaveLength(2);
+        const laterMints = harness.requestsFor(mintPath).slice(mints.length)
+            .map(request => ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).workflowRequesterConfirmation?.runId);
+        expect(laterMints.length).toBeGreaterThanOrEqual(1);
+        expect(new Set(laterMints)).toEqual(new Set([nextRunId]));
+
+        if (policy === 'ask') return;
+        // The person's own press on a Board button an agent wrote is theirs (owner 12-14): it opens the same one requester review.
+        const boardRunId = '44444444-4444-4444-8444-444444444446';
+        const mintsBeforeBoard = harness.requestsFor(mintPath).length;
+        await createFrontDoorActionExecute(executor)('workflow.run.start', { runId: boardRunId, source: { kind: 'inline', definition } },
+            { surface: 'ui', serverId, actionRequestId: 'board-workflow-start', agentAuthoredContent: true,
+                externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(prompts).toHaveLength(3);
+        expect(prompts[2]).toMatchObject({ mintsBefore: mintsBeforeBoard, preview: { requesterCredentialDisclosure: { disposition: 'ordinary_requester' } } });
+        const boardMints = harness.requestsFor(mintPath).slice(mintsBeforeBoard)
+            .map(request => ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).workflowRequesterConfirmation?.runId);
+        expect(boardMints.length).toBeGreaterThanOrEqual(1);
+        expect(new Set(boardMints)).toEqual(new Set([boardRunId]));
+
+        // Hosted HTML is automation: it opens no review, so its start carries no confirmation for the Home to accept.
+        const mintsBeforeHosted = harness.requestsFor(mintPath).length;
+        const hostedStart = await createFrontDoorActionExecute(executor)('workflow.run.start', { runId: '44444444-4444-4444-8444-444444444447', source: { kind: 'inline', definition } },
+            { surface: 'ui', serverId, actionRequestId: 'hosted-workflow-start', authority: 'account_automation', agentAuthoredContent: true,
+                externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(prompts).toHaveLength(3);
+        expect(hostedStart, JSON.stringify(hostedStart)).toMatchObject({ ok: false, errorCode: 'workflow_requester_confirmation_required' });
+        for (const request of harness.requestsFor(mintPath).slice(mintsBeforeHosted)) {
+            expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).workflowRequesterConfirmation).toBeUndefined();
+        }
     });
 
     // GUARDS 16:04 / P03 16:04: the Home refuses a missing, replayed or stale requester confirmation before any effect.
@@ -481,10 +527,10 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // Neighbour of the shared-Machine case: no requester sign-in leaves for the person's own Machine,
     // so its Workflow start stays Machine-owned and the receiving daemon's own review is the Ask.
-    it('keeps a Workflow start on the person\'s own Machine at the receiving daemon, with no requester disclosure', async () => {
+    it.each(['default', 'ask'] as const)('keeps a Workflow start on the person\'s own Machine at the receiving daemon, with no requester disclosure (%s policy)', async policy => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow own Home', serverUrl: 'https://workflow-own.test',
             serverIdentityId: 'srv_workflow_own', accountId: 'bob', currentAccount: true });
-        await harness.requireUiApproval(serverId, 'workflow.run.start');
+        if (policy !== 'default') await harness.setActionPolicy(serverId, 'workflow.run.start', 'ui', policy);
         const custodian = { accountId: 'bob', displayName: 'Bob' };
         const machine = { ...createPlainMachineRowFixture({ id: 'bob-machine', accountId: 'bob' }),
             installationId: 'bob-installation',
@@ -513,6 +559,57 @@ describe('requester credential disclosure at the human Action front door', () =>
             // No requester review is raised in this UI: the start is handed to the receiving daemon unconfirmed.
             expect(previews, JSON.stringify(result)).toEqual([]);
         } finally { controller.abort(); await pending; }
+    });
+
+    // The composer's own dispatch, Project and typed input through the real confirmation sheet: what Start sends live.
+    // A press after a cancelled one opens the sheet again rather than sending an unconfirmed Start.
+    it.each([['plain', 'default', 'inline'], ['e2ee', 'ask', 'inline'], ['e2ee', 'default', 'saved']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow)', async (mode, policy, sourceKind) => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Composer Home', serverUrl: 'https://workflow-composer.test',
+            serverIdentityId: 'srv_workflow_composer', accountId: 'bob', currentAccount: true, accountEncryptionMode: mode,
+            ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('bob', { currentAccount: true }),
+                secret: Buffer.from(new Uint8Array(32).fill(24)).toString('base64url') } } : {}) });
+        // The Home reports the Account's encryption state; the harness answers it only for plain Accounts.
+        if (mode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: new Uint8Array(32).fill(24), homeId: 'srv_workflow_composer', accountId: 'bob' }) });
+        if (policy !== 'default') await harness.setActionPolicy(serverId, 'workflow.run.start', 'ui', policy);
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready' } as const };
+        answerMachineAccessClass(serverId, machine);
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full' },
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const askOnce = getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition;
+        // The person saved it earlier through the real definition owner, so its body is stored under their own Account key.
+        const saved = sourceKind === 'saved' ? await createWorkflowDefinition({ definitionId: '66666666-6666-4666-8666-666666666666',
+            definition: askOnce, metadata: { title: 'Ask once' }, context: { serverId, runtimeAccountId: 'bob' } }) : null;
+        const storedBefore = harness.artifacts(serverId).list().length;
+        const press = (runId: string) => callWorkflowAction({ actionId: 'workflow.run.start', parseResult: value => value,
+            input: WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({ runId,
+                ...(saved
+                    ? { source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } }
+                    : { source: { kind: 'inline', definition: askOnce }, metadata: { title: 'Ask once' } }),
+                inputs: { request: 'Say hello' } })),
+            context: { serverId, runtimeAccountId: 'bob', externalActionTarget: { kind: 'machine', machineId: 'alice-machine',
+                project: { machineId: 'alice-machine', directory: '~' } } },
+        }).then(() => null, (reason: unknown) => reason);
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        for (const [index, runId] of ['77777777-7777-4777-8777-777777777777', '77777777-7777-4777-8777-777777777778'].entries()) {
+            const error = await press(runId);
+            expect(error, error instanceof Error ? error.stack : String(error)).toMatchObject({ rawCode: 'approval_canceled' });
+            const reviews = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
+            expect(reviews).toHaveLength(index + 1);
+            // The host places the consequence above the facts, so it must arrive as the sheet's own summary.
+            expect((reviews[index]![0].chrome as { subtitle?: string }).subtitle)
+                .toContain(t('machineRequester.fullSignIn', { machine: 'alice-machine', retention: 'run' }));
+        }
+        expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
+        expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
+        expect(harness.artifacts(serverId).list()).toHaveLength(storedBefore);
     });
 
     it.each([

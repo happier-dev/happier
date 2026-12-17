@@ -2923,6 +2923,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     });
   };
 
+  const projectThrownFailure = (error: unknown, signal?: AbortSignal): ActionExecuteFailure => {
+    const normalized = normalizeActionExecutorThrownError(error, undefined, signal?.aborted ? 'cancelled' : 'action_failed');
+    return carryActionFailureDiagnostic({
+      ok: false,
+      errorCode: normalized.errorCode,
+      error: normalized.error,
+      failureCause: normalized.failureCause,
+      ...(normalized.requestId === undefined ? {} : { requestId: normalized.requestId }),
+      ...(normalized.details !== undefined ? { details: normalized.details } : {}),
+      ...(normalized.effectAttempted === false ? { effectAttempted: false } : {}),
+    }, normalized);
+  };
+
   const ready = (
     admission: PreparedCoreAdmission,
     runOnce?: () => Promise<ActionExecuteResult>,
@@ -2931,7 +2944,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     admission,
     invocation: createOneShotInvocation(async () => {
       const result = runOnce
-        ? settleActionOutput(admission.actionId, await runOnce())
+        // A review runs after admission returned, so what it throws settles through the same failure owner.
+        ? settleActionOutput(admission.actionId, await runOnce().catch(error => projectThrownFailure(error, admission.context.signal)))
         : await executeCoreTerminal(
           admission.actionId,
           admission.input,
@@ -4533,6 +4547,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || spec.approvalPolicy?.computerConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
     const preparedReviewRequired = discussionDraftReviewRequired || requiredHandoffTargetApproval !== null
+      || ctx.requesterReviewRequired === true
       || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && options?.approvalReplay !== true
         && readRecord(readRecord(deploymentReview).removal).volumeRemoval !== undefined;
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
@@ -9409,16 +9424,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           },
         };
       }
-      const normalized = normalizeActionExecutorThrownError(error, undefined, ctx.signal?.aborted ? 'cancelled' : 'action_failed');
-      const failure: ActionExecuteFailure = carryActionFailureDiagnostic({
-        ok: false,
-        errorCode: normalized.errorCode,
-        error: normalized.error,
-        failureCause: normalized.failureCause,
-        ...(normalized.requestId === undefined ? {} : { requestId: normalized.requestId }),
-        ...(normalized.details !== undefined ? { details: normalized.details } : {}),
-        ...(normalized.effectAttempted === false ? { effectAttempted: false } : {}),
-      }, normalized);
+      const failure = projectThrownFailure(error, ctx.signal);
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(failure, dispatchFacts.executionRunStartDispatched ? 'outcomeUnknown' : 'noRunCreated', error)
         : failure;

@@ -166,7 +166,8 @@ import { machineResourcesPolicyGet } from '@/sync/ops/machineResourcesPolicy';
 import { listMachineVitalsSummariesV1, readMachineVitalsMonitoringModeV1, readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { filterVisibleMachines, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
-import { readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { readDisplayedMachineName, readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { formatRequesterDisclosureCopy } from '@/components/machines/managed/requesterDisclosureNotice';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { createTerminalUtf8ProjectionDecoder, TERMINAL_OUTPUT_GAP_MARKER } from '@/sync/domains/terminal/stream/runtime';
@@ -2082,13 +2083,12 @@ function deferActionPort<T>(create: () => T): () => T {
           }
           const disclosure = disclosures[0];
           if (!disclosure) return defaultPreview;
-          return { ...defaultPreview, requesterCredentialDisclosure: disclosure, summary: [defaultPreview.summary,
-            ...disclosures.flatMap(disclosure => [
-              t('machineRequester.fullSignIn', { machine: disclosure.machineId, retention: actionId === 'workflow.run.start' ? 'run' : 'trigger' }),
-              t('machineRequester.osVisibility', { owner: disclosure.custodian.displayName || disclosure.custodian.accountId,
-                machine: disclosure.machineId }),
-            ]),
-          ].join('\n\n') };
+          const requesterDisclosureSummary = disclosures.map(({ custodian, machineId }) => formatRequesterDisclosureCopy({
+            owner: custodian.displayName?.trim() || null, signIn: 'full', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
+            machine: readDisplayedMachineName(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId)) ?? machineId,
+          }).description).join('\n\n');
+          return { ...defaultPreview, requesterCredentialDisclosure: disclosure, requesterDisclosureSummary,
+            summary: [defaultPreview.summary, requesterDisclosureSummary].join('\n\n') };
         } catch (error) { return normalizeWorkflowActionThrownError(error, undefined, true); }
       }
       const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
@@ -6221,7 +6221,10 @@ function deferActionPort<T>(create: () => T): () => T {
       // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
       if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return context;
       const disposition = await readRequesterWorkflowStartDisposition(context);
-      return disposition === 'requester' ? null : disposition === 'own' ? context : disposition;
+      // Only the person's own press can answer that review, including a Board button they press; automation keeps the Home's typed refusal.
+      if (disposition === 'requester') return context.surface === 'ui' && isPresentUserHostInvocation(context)
+        ? { ...context, requesterReviewRequired: true } : null;
+      return disposition === 'own' ? context : disposition;
     }
     if (actionId !== MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 || !accountContext) return null;
     const target = await resolveUiMachinePresetArchiveExecutionTarget(input, accountContext, context.signal);
@@ -6242,8 +6245,9 @@ function deferActionPort<T>(create: () => T): () => T {
     const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
     if ('ok' in targeted) return targeted;
     resolved = targeted;
-    const machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
+    let machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
     if (machineContext && 'ok' in machineContext) return machineContext;
+    if (machineContext?.requesterReviewRequired) { resolved = machineContext; machineContext = null; }
     const result = machineContext
       ? await executeMachineAction(actionId, input, machineContext, confirmInFlow)
       : await confirmOwnUiRefusal(actionId, input, resolved,
@@ -6311,8 +6315,9 @@ function deferActionPort<T>(create: () => T): () => T {
       resolved = targeted;
       // The daemon owns implicit and explicit review for its admitted Actions.
       // Preparation must not create an app-local approval before that owner runs.
-      const machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
+      let machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
       if (machineContext && 'ok' in machineContext) return { kind: 'settled', result: machineContext };
+      if (machineContext?.requesterReviewRequired) { resolved = machineContext; machineContext = null; }
       if (machineContext) {
         const review = options?.reviewOnly && !isSessionSpawnNewActionIdV1(actionId) ? await executor.prepare(actionId, input, machineContext, options) : null;
         if (review?.kind === 'settled') return { ...review, result: project(review.result) };

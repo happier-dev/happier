@@ -337,8 +337,14 @@ function describeApprovalKeyReference(key: string | undefined, value: unknown): 
 /** Lists of declared references use the same name reader as their scalar operands. */
 function describeApprovalKeyReferenceEntries(key: string | undefined, label: string, value: unknown, depth: number): ApprovalStructuredValueEntry[] | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
-  const entries = value.map(id => ({ label, value: String(id), depth, reference: describeApprovalKeyReference(key, id) }));
-  return entries.every(entry => entry.reference !== undefined) ? entries : undefined;
+  const entries: ApprovalStructuredValueEntry[] = [];
+  for (const id of value) {
+    // Only a string names a reference. A list of records is structured data, and one without a prototype cannot be stringified.
+    const reference = describeApprovalKeyReference(key, id);
+    if (reference === undefined) return undefined;
+    entries.push({ label, value: String(id), depth, reference });
+  }
+  return entries;
 }
 
 /**

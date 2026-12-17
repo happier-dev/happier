@@ -52,6 +52,19 @@ describe('one in-flow confirmation for the requested operation', () => {
     expect(admitPresentUserConfirmationV1(actionId, input, confirmed)).toBeNull();
   });
 
+  it('settles a review that could not be presented as a typed failure, with no effect', async () => {
+    let effects = 0;
+    const executor = createActionExecutorWithEmptyAutomationPort({
+      presentUserActionConfirmation: async () => { throw new TypeError('Cannot convert object to primitive value'); },
+      workflowAction: { execute: async () => { effects += 1; return {}; } },
+    } as unknown as Parameters<typeof createActionExecutorWithEmptyAutomationPort>[0]);
+    const result = executor.execute('workflow.run.cancel', { runId: '77777777-7777-4777-8777-777777777777', expectedRevision: 1 }, { surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'cancel',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'workflow.run.cancel': { approvalRequiredSurfaces: ['ui'] } } }) });
+    await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'action_failed', failureCause: { errorClass: 'TypeError' } });
+    expect(effects).toBe(0);
+  });
+
   it('never turns Plugin Account wrapper consent into a present-user host review', () => {
     const confirmed = signedVoiceContext();
     const wrapper = { action: { pluginId: 'acme.picker', localId: 'assign' }, input: { assignee: 'alice' } };

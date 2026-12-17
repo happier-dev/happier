@@ -990,6 +990,8 @@ export type ActionExecutorContext = Readonly<{
   mountedHostedUiEffect?: true;
   /** The Account surface selected its local executor before Session read admission. */
   localAccountSessionReadSet?: true;
+  /** Private host fact: this effect stores the requester's sign-in on another person's Machine, so its review cannot be waived. */
+  requesterReviewRequired?: true;
 
   /**
    * Exact dangerous Action whose direct-surface present-user confirmation has

@@ -12,7 +12,7 @@ import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/execu
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
@@ -396,7 +396,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const disclosure = spec.id === 'relay.runtime.personal_home.backup' ? t('personalHome.settings.backupDisclosureBody')
         // A Create whose review records the sign-in says it beside what it creates (BL63); older previews omit it.
         : spec.id === MANAGED_ACQUIRE_ACTION_ID_V1 && readRecord(input.preview).accountSignIn === 'requester_confirms'
-            ? t('machineSignIn.consequence') : null;
+            ? t('machineSignIn.consequence')
+            // The Inbox reads the whole saved summary; a confirmation states the requester disclosure it answers above its facts.
+            : input.kind === 'confirmation' ? readNonEmptyString(readRecord(input.preview).requesterDisclosureSummary) ?? null : null;
     const subjectInReview = input.kind === 'confirmation' && input.preview !== undefined
         && readActionApprovalSubject(input) !== undefined;
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;

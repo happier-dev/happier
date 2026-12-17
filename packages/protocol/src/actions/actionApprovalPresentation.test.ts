@@ -13,6 +13,8 @@ import { readBuiltInSettingDeclarationV1 } from './settings/settingsDeclarations
 import { skillFileFromBytesV1 } from '../prompts/library/skills/skillZipV1.js';
 import type { ActionId } from './actionIds.js';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/examples.js';
 import { decideApprovalRequestTransition, settleApprovalRequestActionArgs, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { describeApprovalRequestFields, describeWorkflowApprovalReadText } from './actionApprovalPresentation.js';
 import { createPluginInstallationReviewFixture } from '../testing/pluginInstallationReviewFixture.js';
@@ -25,6 +27,17 @@ import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescripto
 import { buildApprovalDecisionResult } from './executor/approvalResults.js';
 
 describe('approval field presentation', () => {
+  it('describes a transport-projected Workflow definition, whose block records carry no prototype', () => {
+    // The composer sends the projected request, so every nested record is prototype-free.
+    const definition = projectNativeJsonValueForTransport(getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition);
+    let rows: ReturnType<typeof describeApprovalActionFields>['rows'] = [];
+    expect(() => {
+      ({ rows } = describeApprovalActionFields({ actionId: 'workflow.run.start',
+        actionArgs: { runId: '77777777-7777-4777-8777-777777777777', source: { kind: 'inline', definition }, inputs: { request: 'Say hello' } } }));
+    }).not.toThrow();
+    expect(rows.map(row => row.path)).toEqual(expect.arrayContaining(['source.definition', 'inputs']));
+  });
+
   it.each([
     ['connectedServices.pools.members.add', { teamCredential: { teamId: 'team', resourceId: 'share' } }, 'teamCredential'],
     ['connectedServices.pools.members.patch', { memberKey: 'borrowed-share', priority: 10 }, 'memberKey'],
