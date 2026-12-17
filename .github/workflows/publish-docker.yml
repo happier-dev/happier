@@ -471,15 +471,27 @@ jobs:
           node-version-file: .node-version
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        with:
+          cache-image: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cache-binary: false
       - name: Build release images without publishing
         env:
-          # Fresh weekly builds exercise external dependency acquisition, not a GHA layer cache.
+          # Keep the rehearsal's build layers on the ephemeral runner.
           GITHUB_ACTIONS: "false"
           CHANNEL: ${{ inputs.channel }}
+          BUILD_RELAY: ${{ inputs.build_relay }}
+          BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
+          BUILD_SQLITE_HELPER: ${{ inputs.build_sqlite_helper }}
           BUILD_VOICE_BRIDGE: ${{ inputs.build_voice_bridge }}
+          HOSTED_SERVICES: ${{ inputs.hosted_services }}
+          HAPPIER_DOCKER_SERVER_VERSION: ${{ inputs.server_version }}
+          HAPPIER_DOCKER_CLI_VERSION: ${{ inputs.cli_version }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --build-voice-bridge "$BUILD_VOICE_BRIDGE" --no-push
-          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --build-relay false --build-dev-box false --hosted-services ui --no-push
+          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr \
+            --build-relay "$BUILD_RELAY" --build-dev-box "$BUILD_DEV_BOX" \
+            --build-sqlite-helper "$BUILD_SQLITE_HELPER" --build-voice-bridge "$BUILD_VOICE_BRIDGE" \
+            --hosted-services "$HOSTED_SERVICES" --no-push

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 
@@ -28,4 +31,51 @@ test('the weekly dev build cannot publish or receive signing secrets', () => {
   const source = JSON.stringify(buildOnly.steps);
   assert.match(source, /--no-push/);
   assert.doesNotMatch(source, /secrets\.|login-action/);
+});
+
+test('the weekly workflow builds the source-backed images without published binary inputs', {
+  skip: process.platform === 'win32' && 'the hosted workflow runs with Bash on Ubuntu',
+}, (t) => {
+  const caller = workflow('release-build-dry-run');
+  const docker = workflow('publish-docker');
+  const inputs = caller.jobs.docker.with;
+  const defaults = docker.on.workflow_call.inputs;
+  const step = docker.jobs.build_only.steps.find(({ run }) => run?.includes('publish-images.mjs'));
+  const env = Object.fromEntries(Object.entries(step.env).map(([name, value]) => {
+    const input = /^\$\{\{ inputs\.(\w+) \}\}$/.exec(value)?.[1];
+    return [name, input ? String(inputs[input] ?? defaults[input].default) : value];
+  }));
+
+  // Exercise the real workflow command and publisher, replacing only the Docker engine boundary.
+  const bin = mkdtempSync(join(tmpdir(), 'weekly-docker-'));
+  const stub = join(bin, 'docker');
+  writeFileSync(stub, `#!/bin/sh
+case "$1 $2" in
+  'info ') exit 0 ;;
+  'buildx inspect') printf '%s\\n' 'Driver: docker-container' ;;
+  'buildx build') printf 'DOCKER_BUILD %s\\n' "$*" ;;
+  *) printf 'Unexpected Docker command: %s\\n' "$*" >&2; exit 1 ;;
+esac
+`, { mode: 0o700 });
+  t.after(() => {
+    unlinkSync(stub);
+    rmdirSync(bin);
+  });
+  const run = spawnSync('bash', ['-c', step.run], {
+    cwd: new URL('../../', import.meta.url),
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: bin, ...env },
+    encoding: 'utf8',
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  const builds = run.stdout.split('\n').filter((line) => line.startsWith('DOCKER_BUILD '));
+  assert.equal(builds.length, 3);
+  for (const image of ['webapp', 'sqlite-helper', 'voice-realtime-bridge']) {
+    assert.ok(builds.some((line) => line.includes(`ghcr.io/happier-dev/${image}:dev`)), image);
+  }
+  for (const build of builds) {
+    assert.match(build, /--platform linux\/amd64,linux\/arm64\b/);
+    assert.match(build, /--output type=cacheonly\b/);
+    assert.doesNotMatch(build, /--push|type=gha/);
+  }
 });

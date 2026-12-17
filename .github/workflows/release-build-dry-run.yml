@@ -35,3 +35,9 @@ jobs:
       channel: dev
       source_ref: ${{ needs.source.outputs.sha }}
       build_only: true
+      # Relay and dev-box consume exact published server and CLI binaries.
+      build_relay: false
+      build_dev_box: false
+      build_sqlite_helper: true
+      build_voice_bridge: true
+      hosted_services: ui
