@@ -14,6 +14,8 @@ import {
   runCandidateHostPayloadSmoke,
 } from '../pipeline/release-validation/executors/binary-smoke.mjs';
 
+import { releaseControlNodeArgs } from '../pipeline/release/lib/release-script-arguments.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 const scriptPath = resolve(repoRoot, 'scripts', 'pipeline', 'release-validation', 'validate-release.mjs');
@@ -596,11 +598,11 @@ test('release-validate plans artifact verification against a local build source'
   assert.deepEqual(parsed.execution, {
     type: 'command',
     command: process.execPath,
-    args: [
+    args: releaseControlNodeArgs([
       resolve(repoRoot, 'scripts', 'pipeline', 'release', 'verify-artifacts.mjs'),
       '--artifacts-dir',
       resolve(repoRoot, 'dist/release-assets/cli'),
-    ],
+    ]),
     cwd: repoRoot,
   });
 });
@@ -640,7 +642,7 @@ test('release-validate forwards artifact verification flags through the centrali
   assert.deepEqual(parsed.execution, {
     type: 'command',
     command: process.execPath,
-    args: [
+    args: releaseControlNodeArgs([
       resolve(repoRoot, 'scripts', 'pipeline', 'release', 'verify-artifacts.mjs'),
       '--artifacts-dir',
       resolve(repoRoot, 'dist/release-assets/server'),
@@ -649,7 +651,7 @@ test('release-validate forwards artifact verification flags through the centrali
       '--public-key',
       resolve(repoRoot, 'scripts/release/installers/happier-release.pub'),
       '--skip-smoke',
-    ],
+    ]),
     cwd: repoRoot,
   });
 });
@@ -688,7 +690,7 @@ test('release-validate plans artifact verification from a centralized product/ve
   assert.deepEqual(parsed.execution, {
     type: 'command',
     command: process.execPath,
-    args: [
+    args: releaseControlNodeArgs([
       resolve(repoRoot, 'scripts', 'pipeline', 'release', 'verify-artifacts.mjs'),
       '--artifacts-dir',
       resolve(repoRoot, 'dist/release-assets/cli'),
@@ -697,7 +699,7 @@ test('release-validate plans artifact verification from a centralized product/ve
       '--public-key',
       resolve(repoRoot, 'scripts/release/installers/happier-release.pub'),
       '--skip-smoke',
-    ],
+    ]),
     cwd: repoRoot,
   });
 });
