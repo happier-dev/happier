@@ -411,7 +411,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   const hasCodeModeDelivery = hasSessionToolsBridge
     && isSessionHappierToolsEnabled(params.sessionMetadata ?? scopedSession.getMetadataSnapshot?.());
   const disabledCodeMode = { bootstrap: false, scriptRunner: false };
-  const resolveCodeMode = (hasDeferredServers: boolean) => {
+  const resolveCodeMode = (hasDeferredServers: boolean): NonNullable<SessionMcpCustomToolsBridge['codeMode']> => {
     if (!codeModeEnabled || !hasCodeModeDelivery
       || (!hasDeferredServers && params.scriptRunnerEnabled !== true) || readConfinement()) {
       return disabledCodeMode;

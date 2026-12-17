@@ -11,6 +11,7 @@ it('prepares the selected requester MCP relay once per launch and defers On-dema
     codeMode: { enabled: true } } }, capabilities: {} });
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, browserStartup: {
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
+    getApiMachineForSessions: () => null,
   } });
   try {
     // The test transport builds the runner principal that it passes to dispatch.
