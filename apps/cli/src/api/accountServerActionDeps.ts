@@ -1724,16 +1724,21 @@ export function createAccountServerActionDeps(input: Readonly<{
       });
       if ('ok' in wire && wire.ok === false) return wire;
       if (!('pool' in wire) && !('pools' in wire)) return wire;
-      const custody = await resolveMachinePoolLabelCustody(actionContext);
-      if (!custody.ok) return custody;
-      const authorization = resolveRequestHeaders({ context: actionContext, effectActionId,
-        method: 'GET', path: '/v1/account/encryption/currentness' });
-      if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
-      const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: custody.endpoint,
-        authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
-      const opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
-        view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null,
-      }));
+      let opened: Awaited<ReturnType<typeof openMachinePoolActionOutputV1>>;
+      if ('pools' in wire && wire.pools.length === 0) {
+        opened = { ...wire, pools: [] };
+      } else {
+        const custody = await resolveMachinePoolLabelCustody(actionContext);
+        if (!custody.ok) return custody;
+        const authorization = resolveRequestHeaders({ context: actionContext, effectActionId,
+          method: 'GET', path: '/v1/account/encryption/currentness' });
+        if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
+        const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: custody.endpoint,
+          authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
+        opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
+          view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null,
+        }));
+      }
       if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
