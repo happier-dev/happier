@@ -209,7 +209,10 @@ export function machineUpdateHandler(
     socket.on('machine-alive', handleMachineAlive);
     socket.on(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, captureMachineSessionTerminal);
     socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
+    registerPendingEnqueueHandler(1);
+    registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
     if (options.restrictedInstallationOnly) return;
+    registerPendingEnqueueHandler(2);
 
     socket.on(LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, async (data: unknown) => {
         try {
@@ -406,7 +409,7 @@ export function machineUpdateHandler(
         }
     });
 
-    for (const version of [1, 2] as const) {
+    function registerPendingEnqueueHandler(version: 1 | 2) {
         const event = version === 2 ? SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 : SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
         socket.on(event, async (
             request: unknown,
@@ -443,7 +446,10 @@ export function machineUpdateHandler(
                     }) : null;
                 // The custodian's socket carries its hosted requester's verified Action as
                 // it carries the unsigned hosted tuple; Pending admission owns the Session.
-                const proofRefused = externalAction !== undefined && (!verifiedInvocation
+                // A Restricted connection carries only the first message its guest signed with the Start.
+                const proofRefused = options.restrictedInstallationOnly === true
+                    && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
+                    || externalAction !== undefined && (!verifiedInvocation
                     || verifiedInvocation.principal.accountId !== userId
                         && (verifiedInvocation.binding.custodianAccountId !== userId
                             || parsed.data.targetMachineId !== sourceMachineId)
@@ -1005,8 +1011,6 @@ export function machineUpdateHandler(
                 "External Session source-unavailable occurrence handling failed.");
         }
     });
-
-    registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
 }
 
 function registerMachineMetadataHandler(userId: string, socket: Socket): void {

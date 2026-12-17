@@ -4983,6 +4983,9 @@ authorizes enrollment and reads of its registered Machine detail and key
 envelope. The existing signed currentness check for
 the exact Action returns status. Live use requires a Restricted daemon consumer
 that presents the installation bearer alongside the signed Action proof.
+Its Machine connection also publishes that Machine's own capabilities and can
+deliver the signed first message of a guest's Start. Home refuses every other
+Session message on that connection.
 
 For the first foreign native Session, the same signed spawn authorizes one
 originless layout-1 birth. The Session's creation tag is derived from the exact

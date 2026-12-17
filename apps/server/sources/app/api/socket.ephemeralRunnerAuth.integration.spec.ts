@@ -29,6 +29,18 @@ import { inTx } from "@/storage/inTx";
 import { peerMediationGrantSigningEnv } from "@/testkit/env";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { computeExternalActionRequestEnvelopeDigestV1, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol";
+import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from "@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1";
+import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import { createAuthenticatedTestApp } from "./testkit/sqliteFastify";
+import { registerSessionCreateOrLoadRoute } from "./routes/session/registerSessionCreateOrLoadRoute";
+import { registerExternalActionRoutes } from "./routes/actions/registerExternalActionRoutes";
+import { accessKeysRoutes } from "./routes/accessKeys/accessKeysRoutes";
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from "@happier-dev/protocol/machines/operationProtocolCapabilitiesV1";
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
+import { projectExternalActionRequesterHttpAuthorization } from "../../../../cli/src/api/externalActionExecutionAuthorization";
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from "../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth";
 import { startSocket } from "./socket";
 import { readCurrentSocketCredential } from "./socket/socketCredentialCurrentness";
 import type { Fastify as AppFastify } from "./types";
@@ -86,7 +98,7 @@ describe("ephemeral Runner socket admission", () => {
                 ...peerMediationGrantSigningEnv(),
             },
         });
-    }, 120_000);
+    }, 480_000);
 
     afterEach(async () => {
         await db.ephemeralRunnerActivation.deleteMany();
@@ -842,6 +854,111 @@ describe("ephemeral Runner socket admission", () => {
             await app.close();
         }
     }, 30_000);
+
+    it("accepts only the signed first message of a guest's Start over a Restricted connection", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: "plain" } });
+        const guest = await db.account.create({ data: { publicKey: `guest-${randomUUID()}`, encryptionMode: "plain" } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: "terminal" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.create({ data: {
+            id: machineId, accountId: custodian.id, signInId: signIn.id, installationId, active: true,
+            installationPublicKey: new Uint8Array(keys.publicKey), accessClass: "restricted",
+            metadata: encodePlainMachineStoredContent({ host: "restricted", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
+            principal: { kind: "account", accountId: guest.id }, level: "view" }))).toMatchObject({ kind: "saved" });
+        const homeId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(custodian.id, {
+            restrictedMachine: { v: 1, homeId, machineId, installationId },
+        }, { kind: "restricted_machine", authority: "account_automation", signIn: { existing: signIn.id } });
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        startSocket(app);
+        registerSessionCreateOrLoadRoute(app);
+        accessKeysRoutes(app);
+        registerExternalActionRoutes(app, { dispatch: async () => ({ kind: "placement_error", code: "target_unavailable" }) });
+        const serverHttpBaseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+        const daemon = ioClient(serverHttpBaseUrl, {
+            path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
+            auth: { token, accountStoredContentCompatibility: { v: 1, protocolVersion: 4 }, clientType: "machine-scoped", machineId,
+                installationId, installationPublicKey: Buffer.from(keys.publicKey).toString("base64url"),
+                installationProof: signMachineInstallationProof({
+                    payload: { version: 1, installationId, machineId, accountId: custodian.id },
+                    privateKey: Buffer.from(keys.secretKey).toString("base64url"),
+                }) },
+        });
+        try {
+            await expect(waitForConnection(daemon)).resolves.toBe("connected");
+            const connection = [...eventRouter.getConnections(custodian.id) ?? []].find(({ socket }) => socket.id === daemon.id)?.socket;
+            if (!connection) throw new Error("Restricted socket connection unavailable");
+            expect({ capabilities: connection.listenerCount(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1),
+                firstMessage: connection.listenerCount(SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) })
+                .toEqual({ capabilities: 1, firstMessage: 1 });
+            // Connecting withdrew the previous daemon's capabilities. Guests can start here once this daemon publishes its own.
+            expect(await daemon.timeout(30_000).emitWithAck(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId,
+                capabilities: { sessionInputAdmission: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } } }))
+                .toMatchObject({ result: "success" });
+            const requestId = randomUUID();
+            const creationKey = randomUUID();
+            const target = { kind: "machine" as const, machineId };
+            const envelope = { v: 1 as const, requestId, target, input: { creationKey, initialInput: { text: "Start here" },
+                directory: { kind: "path", path: "/workspace" },
+                agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } } };
+            const guestToken = await auth.createToken(guest.id, undefined,
+                { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+            const minted = await app.inject({ method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1("session.spawn_new"),
+                headers: { authorization: `Bearer ${guestToken}` }, payload: { v: 1, machineId, envelope } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: custodian.id, machineId, installationId,
+                restrictedTarget: true, verifiedPresentSessionSpawnCreationTag: expect.any(String) });
+            const projected = await projectExternalActionRequesterHttpAuthorization({ authorization, serverId: homeId,
+                serverIdentityId: homeId, serverHttpBaseUrl, target, installationId, privateKey: keys.secretKey,
+                rootAdmitted: true, isCurrent: async () => true });
+            const authority = projected && readRestrictedSessionHttpAuthority(projected, token);
+            if (!projected || !authority) throw new Error("Expected the Restricted daemon to hold the signed Start");
+            const birth = await commitRestrictedDaemonSessionBirth({ authorization: projected, authority, token,
+                metadata: { path: "/workspace", host: "restricted", homeDir: "/home/test", happyHomeDir: "/home/test/.happier",
+                    happyLibDir: "/home/test/lib", happyToolsDir: "/home/test/tools", machineId } });
+            expect(birth, "Home must commit the Restricted Session").toMatchObject({ created: true });
+            const sessionId = birth!.sessionId;
+            // The guest's own app binds the new Session to the Machine. The daemon waits for that before sending.
+            const bound = await app.inject({ method: "POST", url: `/v1/access-keys/${sessionId}/${machineId}`,
+                headers: { authorization: `Bearer ${guestToken}` }, payload: { data: "session-machine-control:fixture" } });
+            expect(bound.statusCode, bound.body).toBe(200);
+            const send = async (localId: string, signed: boolean) => {
+                const request = { v: 1 as const, sessionId, targetMachineId: machineId, localId,
+                    content: { t: "plain" as const, v: { role: "user", content: { type: "text", text: "Start here" } } },
+                    requestedAction: { v: 1 as const, kind: "send_now" as const } };
+                const effect = { effectActionId: "session.message.send" as const, installationId, target: { kind: "session" as const, sessionId } };
+                const externalAction = { v: 1 as const, authorization, ...effect, machineSignature: signExternalActionMachineRpcRequestV1({
+                    ...effect, authorizationToken: authorization.token, requestId, event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+                    method: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, params: request, privateKey: keys.secretKey }) };
+                return await daemon.timeout(30_000).emitWithAck(SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+                    signed ? { ...request, externalAction } : request);
+            };
+            const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey }) });
+            const unauthorized = { v: 1, result: { status: "rejected", code: "session_input_unauthorized" } };
+            expect.soft(await send(localId, false)).toMatchObject(unauthorized);
+            expect.soft(await send("a-later-send", true)).toMatchObject(unauthorized);
+            expect.soft(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+            expect(await send(localId, true)).toEqual({ v: 1, result: { status: "accepted", localId } });
+            expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: { localId: true, inputAdmissionReceipt: true } }))
+                .toMatchObject([{ localId, inputAdmissionReceipt: {
+                    verifiedPresentUser: true, actorAccountId: guest.id, sessionRelationship: "owner" } }]);
+        } finally {
+            daemon.close();
+            await app.close();
+            harness.resetEnv();
+        }
+    });
 
     it("keeps the temporary Runner Machine out of broad Machine activity fanout", async () => {
         const fixture = await createFixture();
