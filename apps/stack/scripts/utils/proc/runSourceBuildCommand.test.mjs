@@ -164,6 +164,7 @@ const sourceReloadPriority = { HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' };
 for (const [admissionClass, priorityEnvironment, queueFirst, route = 'native'] of [
   ['source-reload', sourceReloadPriority, true],
   ['source-bundle', sourceReloadPriority, true],
+  ['source-web-export', sourceReloadPriority, true],
   ['dependency-install', preparationPriority, true],
   ['package-dist', preparationPriority, true],
   ['native-custody', preparationPriority, true],

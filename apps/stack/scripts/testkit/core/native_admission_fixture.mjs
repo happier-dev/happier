@@ -401,9 +401,11 @@ export async function holdNativeAdmissionFixtureMemory(t, native, { totalKiB, av
   // observation file substitutes only OS memory, never broker admission state.
   await writeFile(native.memoryOverridePath, JSON.stringify({ availableMemoryKiB: totalKiB, totalMemoryKiB: totalKiB }));
   const client = pathToFileURL(native.admissionClientPath).href;
+  // The broker keeps 10% of the host free, so a whole-host floor is never admitted.
+  const floorKiB = Math.max(1, Math.min(totalKiB - availableKiB, Math.floor(totalKiB * 0.9)));
   const program = `import { runAdmissionCommand } from ${JSON.stringify(client)};
 process.exitCode = await runAdmissionCommand({ root: ${JSON.stringify(native.admissionRoot)},
-  className: 'native-source-test', floorKiB: ${Math.max(1, totalKiB - availableKiB)}, machine: 'fixture',
+  className: 'native-source-test', floorKiB: ${floorKiB}, machine: 'fixture',
   repoDir: ${JSON.stringify(resolve(native.launcher, '../../../..'))}, cacheBaseDir: ${JSON.stringify(dirname(native.memoryOverridePath))},
   command: process.execPath, args: ['-e', 'process.stdout.write("ready"); process.stdin.resume();'], env: process.env });`;
   const child = spawn(process.execPath, ['--input-type=module', '-e', program], { env: buildNativeAdmissionFixtureEnv(native.env ?? process.env), stdio: ['pipe', 'pipe', 'pipe'] });

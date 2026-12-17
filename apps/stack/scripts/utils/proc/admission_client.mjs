@@ -347,7 +347,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   // finite preparation. A nested command of another class queues normally.
   if (env.HAPPIER_DEV_TARGET_EXECUTION === '1') {
     queueFirst ||= env.HAPPIER_SOURCE_RELOAD_QUEUE_FIRST === '1'
-      && (className === SOURCE_RELOAD_ADMISSION_CLASS || className === 'source-bundle');
+      && [SOURCE_RELOAD_ADMISSION_CLASS, 'source-bundle', SOURCE_WEB_EXPORT_ADMISSION_CLASS].includes(className);
     if (queueFirst) env = { ...env, HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
     else if (PREPARATION_ADMISSION_CLASSES.has(className)) {
       queueFirst = env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1';
