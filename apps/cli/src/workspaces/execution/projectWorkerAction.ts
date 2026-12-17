@@ -98,7 +98,7 @@ export function createProjectWorkerAction(options: Readonly<{
           const basis = await trace('topology', () => resolveWorkspaceSyncWorkerTarget({ serverId: request.workspace.serverId,
             sourceWorkspaceRefId: request.workspace.refId, targetMachineId: options.machineId,
             workspaceRefs: snapshot.workspaceRefs, relationships: snapshot.relationships, childMachines: snapshot.childMachines,
-            relationshipStatuses: snapshot.relationshipStatuses }));
+            relationshipStatuses: snapshot.relationshipStatuses }, snapshot.topology));
           if (!basis.ok) {
             if (basis.errorCode === 'workspace_sync_target_ambiguous') return {
               ok: false, errorCode: basis.errorCode, error: basis.errorCode,

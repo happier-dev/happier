@@ -1,7 +1,7 @@
 import { areWorkspaceSyncWorkerCopyProvenancesEqual,
   getWorkspaceSyncWorkerCopyV1, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute,
-  type WorkspaceSyncChildMachineFacts } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+  type WorkspaceSyncChildMachineFacts, type WorkspaceSyncTopology, type WorkspaceSyncTransferRoute } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1, WorkspaceSyncPrepareBetweenResultV1, WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
@@ -67,17 +67,24 @@ export async function readWorkspaceSyncWorkerTargetSnapshot(input: Parameters<ty
   readRelationshipStatuses?: (controllerMachineId: string) => Promise<readonly WorkspaceSyncStatusV1[]>;
 }>): Promise<Awaited<ReturnType<typeof readWorkspaceSyncWorkerRouteSnapshot>> & Readonly<{
   relationshipStatuses: readonly WorkspaceSyncStatusV1[];
+  topology?: WorkspaceSyncTopology;
 }>> {
   const snapshot = await readWorkspaceSyncWorkerRouteSnapshot(input);
   const source = resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId: input.serverId, id: input.sourceWorkspaceRefId });
-  const endpoint = source.kind === 'resolved'
-    ? resolveWorkspaceSyncEndpoint({ ...snapshot, workspace: source.ref }) : null;
-  const component = endpoint?.ok ? deriveWorkspaceSyncTopology({ ...snapshot, serverId: input.serverId }).sets.find(set =>
+  if (source.kind !== 'resolved' || source.ref.machineId === input.targetMachineId) {
+    return { ...snapshot, relationshipStatuses: [] };
+  }
+  const endpoint = resolveWorkspaceSyncEndpoint({ ...snapshot, workspace: source.ref });
+  if (!endpoint.ok) return { ...snapshot, relationshipStatuses: [] };
+  const topology = deriveWorkspaceSyncTopology({ ...snapshot, serverId: input.serverId });
+  const component = topology.sets.find(set =>
     set.relationships.some(relationship => relationship.alphaWorkspaceRefId === endpoint.endpoint.id
-      || relationship.betaWorkspaceRefId === endpoint.endpoint.id)) : undefined;
-  const controller = source.kind === 'resolved' && source.ref.machineId !== input.targetMachineId
-    ? component?.controllerMachineId : undefined;
-  if (!controller) return { ...snapshot, relationshipStatuses: [] };
+      || relationship.betaWorkspaceRefId === endpoint.endpoint.id));
+  if (!component?.controllerMachineId
+    || !component.relationships.some(relationship => getWorkspaceSyncWorkerCopyV1(relationship))) {
+    return { ...snapshot, topology, relationshipStatuses: [] };
+  }
+  const controller = component.controllerMachineId;
   const readStatuses = input.readRelationshipStatuses ?? (async (machineId: string) => {
     const { callMachineRpc } = await import('@/session/transport/rpc/machineRpc');
     const response = readMachineActionRpcResult(await callMachineRpc({ credentials: input.credentials, serverUrl: input.serverHttpBaseUrl,
@@ -89,7 +96,7 @@ export async function readWorkspaceSyncWorkerTargetSnapshot(input: Parameters<ty
     const parsed = WorkspaceSyncStatusV1Schema.safeParse(value);
     return parsed.success && parsed.data.controllerMachineId === controller ? [parsed.data] : [];
   });
-  return { ...snapshot, relationshipStatuses };
+  return { ...snapshot, topology, relationshipStatuses };
 }
 
 /** Installed finite and service consumers share the same exact route and clean preparation. */
@@ -127,7 +134,7 @@ export function createWorkspaceSyncWorkerPreparation(input: Readonly<{
       const basis = resolveWorkspaceSyncWorkerTarget({ serverId: source.serverId,
         sourceWorkspaceRefId: source.id, targetMachineId: input.targetMachineId,
         workspaceRefs: snapshot.workspaceRefs, relationships: snapshot.relationships, childMachines: snapshot.childMachines,
-        relationshipStatuses: snapshot.relationshipStatuses });
+        relationshipStatuses: snapshot.relationshipStatuses }, snapshot.topology);
       if (!basis.ok) return fail(basis.errorCode);
       if (basis.source.machineId !== source.machineId || basis.source.rootPath !== source.rootPath
         || basis.source.projectKey !== source.projectKey
@@ -185,7 +192,7 @@ export function resolveWorkspaceSyncWorkerTarget(input: Readonly<{
   relationships: readonly WorkspaceSyncRelationshipV1[];
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
   relationshipStatuses: readonly WorkspaceSyncStatusV1[];
-}>): (WorkspaceSyncWorkerTargetBasis & Readonly<{ ok: true }>) | Readonly<{ ok: false; errorCode: string; targetCount?: number }> {
+}>, computedTopology?: WorkspaceSyncTopology): (WorkspaceSyncWorkerTargetBasis & Readonly<{ ok: true }>) | Readonly<{ ok: false; errorCode: string; targetCount?: number }> {
   const source = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: input.serverId, id: input.sourceWorkspaceRefId });
   if (source.kind !== 'resolved') return { ok: false, errorCode: 'workspace_ref_not_ready' };
   if (source.ref.machineId === input.targetMachineId) {
@@ -193,7 +200,7 @@ export function resolveWorkspaceSyncWorkerTarget(input: Readonly<{
   }
   const sourceEndpoint = resolveWorkspaceSyncEndpoint({ ...input, workspace: source.ref });
   if (!sourceEndpoint.ok) return { ok: false, errorCode: sourceEndpoint.code };
-  const topology = deriveWorkspaceSyncTopology(input);
+  const topology = computedTopology ?? deriveWorkspaceSyncTopology(input);
   if (topology.issues.some(issue => issue.workspaceRefIds.includes(source.ref.id))) {
     return { ok: false, errorCode: 'topology_invalid' };
   }
@@ -201,37 +208,41 @@ export function resolveWorkspaceSyncWorkerTarget(input: Readonly<{
     relationship.alphaWorkspaceRefId === sourceEndpoint.endpoint.id || relationship.betaWorkspaceRefId === sourceEndpoint.endpoint.id));
   if (!component) return { ok: false, errorCode: 'worker_copy_missing' };
   const statuses = new Map(input.relationshipStatuses.map(status => [status.relationshipId, status]));
-  const matchingCopyTargets: Array<Readonly<{ ref: WorkspaceRefV1; endpointId: string }>> = [];
-  const targets = input.workspaceRefs.filter(ref => ref.serverId === input.serverId
-    && (input.targetWorkspaceRefId === undefined || ref.id === input.targetWorkspaceRefId)
-    && ref.machineId === input.targetMachineId && (() => {
-      const resolved = resolveWorkspaceSyncEndpoint({ ...input, workspace: ref });
-      if (!resolved.ok) return false;
-      const copyLinks = component.relationships.filter(relationship =>
-        getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId === resolved.endpoint.id);
-      if (copyLinks.length === 0) return false;
-      matchingCopyTargets.push({ ref, endpointId: resolved.endpoint.id });
-      if (!copyLinks.some(relationship => relationship.enabled)) return false;
-      // The parent already admitted this exact copy; replay consumes its route.
-      if (input.targetWorkspaceRefId !== undefined) return true;
-      const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: ref.id });
-      if (!route.ok) return route.code !== 'relationship_paused';
-      return route.relationships.every(relationship => {
-        const status = statuses.get(relationship.relationshipId);
-        return status?.controllerMachineId === relationship.controllerMachineId
-          && status.conflictCount === 0
-          && (status.state === 'starting' || status.state === 'watching' || status.state === 'flushing');
-      });
-    })());
+  const matchingCopyTargets: Array<Readonly<{
+    ref: WorkspaceRefV1;
+    copyLinks: readonly WorkspaceSyncRelationshipV1[];
+    route: WorkspaceSyncTransferRoute;
+  }>> = [];
+  const targets = input.workspaceRefs.flatMap(ref => {
+    if (ref.serverId !== input.serverId
+      || (input.targetWorkspaceRefId !== undefined && ref.id !== input.targetWorkspaceRefId)
+      || ref.machineId !== input.targetMachineId) return [];
+    const resolved = resolveWorkspaceSyncEndpoint({ ...input, workspace: ref });
+    if (!resolved.ok) return [];
+    const copyLinks = component.relationships.filter(relationship =>
+      getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId === resolved.endpoint.id);
+    if (copyLinks.length === 0) return [];
+    const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: ref.id }, topology);
+    const candidate = { ref, copyLinks, route };
+    matchingCopyTargets.push(candidate);
+    if (!copyLinks.some(relationship => relationship.enabled)) return [];
+    // The parent already admitted this exact copy; replay consumes its route.
+    if (input.targetWorkspaceRefId !== undefined) return [candidate];
+    if (!route.ok) return route.code !== 'relationship_paused' ? [candidate] : [];
+    return route.relationships.every(relationship => {
+      const status = statuses.get(relationship.relationshipId);
+      return status?.controllerMachineId === relationship.controllerMachineId
+        && status.conflictCount === 0
+        && (status.state === 'starting' || status.state === 'watching' || status.state === 'flushing');
+    }) ? [candidate] : [];
+  });
   if (targets.length !== 1) {
     if (targets.length > 1) return { ok: false, errorCode: 'workspace_sync_target_ambiguous', targetCount: targets.length };
     if (matchingCopyTargets.length > 0) {
       let hasConflicted = false;
       let hasPaused = false;
       for (const candidate of matchingCopyTargets) {
-        const copyLinks = component.relationships.filter(relationship =>
-          getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId === candidate.endpointId);
-        const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: candidate.ref.id });
+        const { copyLinks, route } = candidate;
         const inspectedLinks = route.ok && route.kind !== 'same_workspace' ? route.relationships : copyLinks;
         for (const relationship of inspectedLinks) {
           const status = statuses.get(relationship.relationshipId);
@@ -250,8 +261,7 @@ export function resolveWorkspaceSyncWorkerTarget(input: Readonly<{
     }
     return { ok: false, errorCode: 'worker_copy_missing' };
   }
-  const target = targets[0]!;
-  const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: target.id });
+  const { ref: target, route } = targets[0]!;
   if (!route.ok) return { ok: false, errorCode: route.code };
   const routeRefs = new Set(route.relationships.flatMap(relationship =>
     [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId]));

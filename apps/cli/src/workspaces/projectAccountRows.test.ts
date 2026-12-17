@@ -352,6 +352,7 @@ describe('Project snapshot refresh availability', () => {
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const relationship = { v: 1 as const, relationshipId: 'sync', controllerMachineId: ref.machineId,
       alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: other.id, mode: 'keep_both_in_sync' as const, enabled: true,
+      provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: ref.id, targetWorkspaceRefId: other.id },
       createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
     boundary([createPlainProjectAccountRefRow(ref), createPlainProjectAccountRefRow(other),
       { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }]);

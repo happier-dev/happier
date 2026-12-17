@@ -403,7 +403,7 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
   sourceWorkspaceRefId: string;
   targetWorkspaceRefId: string;
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
-}>): WorkspaceSyncTransferRoute {
+}>, computedTopology?: WorkspaceSyncTopology): WorkspaceSyncTransferRoute {
   let sourceWorkspaceRefId = input.sourceWorkspaceRefId.trim();
   let targetWorkspaceRefId = input.targetWorkspaceRefId.trim();
   const source = resolveWorkspaceRefV1(input.workspaceRefs, { id: sourceWorkspaceRefId, serverId: input.serverId }, input.context);
@@ -424,7 +424,7 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
     return { ok: true, kind: 'same_workspace', relationships: [] };
   }
 
-  const topology = deriveWorkspaceSyncTopology({
+  const topology = computedTopology ?? deriveWorkspaceSyncTopology({
     serverId: input.serverId,
     context: input.context,
     workspaceRefs: input.workspaceRefs,

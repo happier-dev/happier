@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import * as syncTopology from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceRefV1, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
-import { createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween, resolveWorkspaceSyncWorkerTarget, assertWorkspaceSyncWorkerTargetCurrent,
+import { readWorkspaceSyncWorkerTargetSnapshot, createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween, resolveWorkspaceSyncWorkerTarget, assertWorkspaceSyncWorkerTargetCurrent,
   resolveWorkspaceSyncRelationshipDependencyMachines } from './workspaceSyncPreparation';
 import type { WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -277,6 +278,9 @@ describe('createWorkspaceSyncWorkerPreparation', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it('reuses the fresh unqueued snapshot once and never calls DAEMON_WORKSPACE_SYNC_LIST on prepareDequeue', async () => {
+    // Call-through spies measure derivations without replacing internal domain logic.
+    const topology = vi.spyOn(syncTopology, 'deriveWorkspaceSyncTopology');
+    const route = vi.spyOn(syncTopology, 'resolveWorkspaceSyncTransferRoute');
     const dir = await mkdtemp(join(tmpdir(), 'ws-prep-rank6-'));
     const targetDir = join(dir, 'target');
     await mkdir(targetDir, { recursive: true });
@@ -316,6 +320,10 @@ describe('createWorkspaceSyncWorkerPreparation', () => {
       const choice = { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'mb' } };
 
       const basis = await preparation.resolveWorkerTarget({ source: sourceRef, signal });
+      expect(basis).toMatchObject({ source: sourceRef, target: targetRef, relationships: [rel] });
+      expect(topology).toHaveBeenCalledTimes(1);
+      expect(route).toHaveBeenCalledTimes(1);
+      expect(Array.from(route.mock.calls[0] ?? [])[1]).toBe(topology.mock.results[0]?.value);
       expect(rowListCalls).toBe(1);
       expect(machineGetCalls).toBe(2);
       expect(rpcSpy).toHaveBeenCalledTimes(1);
@@ -343,10 +351,57 @@ describe('createWorkspaceSyncWorkerPreparation', () => {
         .rejects.toMatchObject({ code: 'relationship_changed' });
       expect(rowListCalls).toBe(4);
       expect(rpcSpy).toHaveBeenCalledTimes(2);
+
+      for (const scenario of ['same_machine', 'ordinary_link', 'no_links'] as const) {
+        topology.mockClear();
+        route.mockClear();
+        rpcSpy.mockClear();
+        rows[2] = { key: { kind: 'relationship-graph' }, revision: 5, content: { t: 'plain', v: {
+          key: { kind: 'relationship-graph' }, value: { relationships: scenario === 'no_links' ? []
+            : [scenario === 'ordinary_link' ? relationship('ordinary', 'src', 'tgt', 'keep_synced') : rel] },
+        } } };
+        const targetMachineId = scenario === 'same_machine' ? 'ma' : 'mb';
+        const snapshot = await readWorkspaceSyncWorkerTargetSnapshot({ serverId, serverHttpBaseUrl: 'https://prep.invalid',
+          sourceWorkspaceRefId: sourceRef.id, targetMachineId, credentials, signal });
+        expect(snapshot.relationshipStatuses).toEqual([]);
+        expect(topology).toHaveBeenCalledTimes(scenario === 'same_machine' ? 0 : 1);
+        expect(route).not.toHaveBeenCalled();
+        expect(rpcSpy).not.toHaveBeenCalled();
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(['clean', 'topology_invalid', 'worker_copy_missing', 'workspace_sync_conflicted',
+    'workspace_sync_paused', 'workspace_sync_target_ambiguous'] as const)(
+    'derives topology once and each candidate route once while preserving %s', outcome => {
+      const topology = vi.spyOn(syncTopology, 'deriveWorkspaceSyncTopology');
+      const route = vi.spyOn(syncTopology, 'resolveWorkspaceSyncTransferRoute');
+      const dedicated = workerCopy(relationship('ab', 'a', 'b', 'keep_synced'));
+      const second = { ...refs[1]!, id: 'second', rootPath: '/second' };
+      const relationships = outcome === 'worker_copy_missing' ? []
+        : outcome === 'topology_invalid' ? [dedicated, { ...dedicated, relationshipId: 'duplicate' }]
+        : outcome === 'workspace_sync_target_ambiguous'
+          ? [dedicated, workerCopy(relationship('a-second', 'a', second.id))] : [dedicated];
+      const result = resolveWorkspaceSyncWorkerTarget({
+        serverId: 's', sourceWorkspaceRefId: 'a', targetMachineId: 'mb',
+        workspaceRefs: [...refs, second], relationships,
+        relationshipStatuses: [outcome === 'workspace_sync_conflicted'
+          ? { ...status('ab'), state: 'conflicted', conflictCount: 1 }
+          : outcome === 'workspace_sync_paused' ? { ...status('ab'), state: 'paused' } : status('ab'), status('a-second')],
+      });
+      expect(result).toMatchObject(outcome === 'clean'
+        ? { ok: true, source: refs[0], target: refs[1], relationships: [dedicated] }
+        : outcome === 'workspace_sync_target_ambiguous'
+          ? { ok: false, errorCode: outcome, targetCount: 2 } : { ok: false, errorCode: outcome });
+      expect(topology).toHaveBeenCalledTimes(1);
+      expect(route).toHaveBeenCalledTimes(outcome === 'topology_invalid' || outcome === 'worker_copy_missing'
+        ? 0 : outcome === 'workspace_sync_target_ambiguous' ? 2 : 1);
+      for (const call of route.mock.calls) {
+        expect(Array.from(call)[1]).toBe(topology.mock.results[0]?.value);
+      }
+    });
 
   it('refuses paused and conflicted worker copies with honest typed codes instead of worker_copy_missing', () => {
     const dedicated = workerCopy(relationship('ab', 'a', 'b', 'keep_synced'));
