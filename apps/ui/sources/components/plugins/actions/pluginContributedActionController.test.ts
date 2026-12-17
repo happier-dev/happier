@@ -1395,6 +1395,42 @@ describe('plugin contributed Action controller', () => {
         });
     });
 
+    it('refuses a Machine card with the recorded unreadable-declarations cause while an Account card still opens', async () => {
+        const machineSetup = action({ id: 'machine-setup', scopes: ['settings'], surfaces: ['plugin'], placementBindings: [],
+            occurrenceId: 'machine-occurrence-a' });
+        const accountSetup = action({ id: 'account-setup', scopes: ['settings'], surfaces: ['plugin'], placementBindings: [],
+            inputSchema: { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false },
+            inputHints: { fields: [{ path: 'name', title: 'Name', widget: 'text' }] } });
+        // The Machine's declarations could not be read, so admission kept the Account custody occurrence.
+        const machineCard = targetedOperation({ localId: 'machine-setup', occurrenceId: 'contributor-generation-a' });
+        const accountCard = targetedOperation({ localId: 'account-setup' });
+        const targeted = targetedContributions(machineCard);
+        const admitted: PluginUiTargetedContributionsV1 = { ...targeted, points: [{ ...targeted.points[0]!, protocols: [{
+            ...targeted.points[0]!.protocols[0]!, contributions: [{
+                ...targeted.points[0]!.protocols[0]!.contributions[0]!, operations: [machineCard, accountCard] }] }] }] };
+        const current = { ...snapshot([machineSetup, accountSetup], { targeted: admitted }),
+            machineDeclarationReadFailure: { machineId: MACHINE_ID, code: 'plugin_daemon_invalid_response' as const } };
+        const controller = createPluginContributedActionController({ resolveCurrent: () => current });
+
+        await expect(controller.selectActionInput(selectionRequest(machineCard))).resolves.toMatchObject({
+            kind: 'unavailable',
+            failure: { ok: false, code: 'unavailable', reason: 'plugin_daemon_invalid_response',
+                diagnostics: ['plugin_daemon_invalid_response'] },
+        });
+        await expect(controller.selectActionInput(selectionRequest(accountCard))).resolves.toMatchObject({ kind: 'form' });
+
+        const unconfirmed = { ...current, machineDeclarationReadFailure: { machineId: MACHINE_ID, code: 'account_mode_downgrade_unverified' as const } };
+        await expect(createPluginContributedActionController({ resolveCurrent: () => unconfirmed })
+            .selectActionInput(selectionRequest(machineCard))).resolves.toMatchObject({ kind: 'unavailable',
+            failure: { code: 'unavailable', reason: 'account_mode_downgrade_unverified', diagnostics: ['account_mode_downgrade_unverified'] } });
+
+        // Another Machine's unreadable answer never explains this Machine's retired Action.
+        const otherMachine = { ...current, machineDeclarationReadFailure: { machineId: 'machine-b', code: 'plugin_daemon_invalid_response' as const } };
+        const retiredController = createPluginContributedActionController({ resolveCurrent: () => otherMachine });
+        await expect(retiredController.selectActionInput(selectionRequest(machineCard))).resolves.toEqual({
+            kind: 'stale', reason: 'action_retired' });
+    });
+
     it('settles an exact stale setup Action as unavailable without invoking or rejoining a same-local-id replacement', async () => {
         const configureSource = action({
             id: 'configure-source',

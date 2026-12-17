@@ -32,7 +32,9 @@ import {
     getMachineContributionRegistryProjectionRevision,
     machinePluginUiTargetedContributionsRead,
     publishMachineContributionRegistryProjectionInvalidation,
+    readMachineDeclarationReadFailure,
     subscribeMachineContributionRegistryProjectionInvalidation,
+    type MachineDeclarationReadFailure,
     type MachinePluginUiTargetedContributionsReadResult,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { getMachineContributionRegistryProjectionAuthorityRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -154,6 +156,8 @@ export type MountedTargetedContributionsState = Readonly<{
     resourceDeclarationsByPluginId: DaemonPluginUiResourceDeclarationsByPluginIdV1 | null;
     actionInputSelectionFactsKey: PluginActionInputSelectionSnapshot;
     failure: MountedTargetedContributionsFailure | null;
+    /** An Account target's Machine whose declarations answer was unreadable; its Action selection refuses with this cause. */
+    machineDeclarationReadFailure: MachineDeclarationReadFailure | null;
 }>;
 
 const IDLE_STATE: MountedTargetedContributionsState = Object.freeze({
@@ -165,6 +169,7 @@ const IDLE_STATE: MountedTargetedContributionsState = Object.freeze({
     resourceDeclarationsByPluginId: null,
     actionInputSelectionFactsKey: readPluginActionInputSelectionPresenceSnapshot({ hasPluginProjection: false, hasTargetedContributions: false }),
     failure: null,
+    machineDeclarationReadFailure: null,
 });
 
 const LOADING_STATE: MountedTargetedContributionsState = Object.freeze({
@@ -237,7 +242,9 @@ function sameReadyState(previous: MountedTargetedContributionsState, next: Mount
         && previous.projectionInputs === next.projectionInputs
         && previous.pluginUiProjection === next.pluginUiProjection
         && previous.resourceDeclarationsByPluginId === next.resourceDeclarationsByPluginId
-        && previous.actionInputSelectionFactsKey === next.actionInputSelectionFactsKey;
+        && previous.actionInputSelectionFactsKey === next.actionInputSelectionFactsKey
+        && previous.machineDeclarationReadFailure?.machineId === next.machineDeclarationReadFailure?.machineId
+        && previous.machineDeclarationReadFailure?.code === next.machineDeclarationReadFailure?.code;
 }
 
 function normalizeKeyPart(value: string | null | undefined): string {
@@ -507,6 +514,7 @@ export function useMountedTargetedContributions(params: Readonly<{
                     resourceDeclarationsByPluginId: sameTarget ? previous.state.resourceDeclarationsByPluginId : null,
                     actionInputSelectionFactsKey: sameTarget ? previous.state.actionInputSelectionFactsKey : IDLE_STATE.actionInputSelectionFactsKey,
                     failure: null,
+                    machineDeclarationReadFailure: sameTarget ? previous.state.machineDeclarationReadFailure : null,
                 },
             };
         });
@@ -552,6 +560,7 @@ export function useMountedTargetedContributions(params: Readonly<{
                 ...(accountOrigin && machineTarget ? [machineTarget] : []),
                 ...preparedMounts.filter(mount => !mount.accountExecutionOrigin).map(mount => mount.contributorTargetedContributions.target),
             ].map(caller => [caller.pluginId, caller] as const)).values()] : [];
+            const declarationReadFailure = 'machineDeclarationReadFailure' in result ? result.machineDeclarationReadFailure : null;
             const callerPluginIds = new Set(callers.map(caller => caller.pluginId));
             const actions = new Map<string, PluginContributionIdentityV1>();
             for (const action of Object.values(declaredActionsRef.current ?? {})) {
@@ -584,7 +593,8 @@ export function useMountedTargetedContributions(params: Readonly<{
                         : { ...previous, state: { ...previous.state,
                             phase: accountOrigin && targetPublication.current && !targetPublication.projectionInputs ? 'ready' : 'failed', failure: {
                             reason: exact?.kind === 'error' ? exact.reason : exact?.kind === 'unsupported' ? 'not-supported' : 'aborted',
-                        } } });
+                        }, machineDeclarationReadFailure: declarationReadFailure
+                            ?? (accountOrigin && exact?.kind === 'error' ? readMachineDeclarationReadFailure(machineId, exact.reason) : null) } });
                     return;
                 }
                 targetPublication.projectionInputs = exact.inputs;
@@ -652,7 +662,8 @@ export function useMountedTargetedContributions(params: Readonly<{
             const targetedContributions = retainDeep(targetPublication.current, { ...ownedTarget, points }, { freeze: true });
             targetPublication.current = targetedContributions;
             const sources = readCurrentSources();
-            const readyState: MountedTargetedContributionsState = { phase: 'ready', targetedContributions, ...sources, failure: null };
+            const readyState: MountedTargetedContributionsState = { phase: 'ready', targetedContributions, ...sources, failure: null,
+                machineDeclarationReadFailure: declarationReadFailure };
             if (reacquireOccurrence) recovery.current = null;
             if (!accountOrigin && includeMachine && machineId) {
                 keepSettledTarget(accountLifetime, targetKey, { projectionRevision, authorityRevision,

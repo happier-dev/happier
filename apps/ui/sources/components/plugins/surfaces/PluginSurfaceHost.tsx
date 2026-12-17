@@ -2915,6 +2915,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         resourceDeclarations: targetedMount?.request.mount.mount.resourceDeclarations
             ?? currentMountedTargetRead?.resourceDeclarationsByPluginId?.[baseControllerFacts.pluginId],
         actionInputSelectionFactsKey,
+        // Only this mount's own target read knows which Machine answer was unreadable.
+        machineDeclarationReadFailure: targetedContributions !== null && targetedContributions === mountedTargetedContributions
+            ? currentMountedTargetRead?.machineDeclarationReadFailure ?? null : null,
         targetSourceCustody: baseControllerFacts.targetedContributions?.target.sourceCustody ?? mountedTargetSourceCustody,
         machinePresentationOrigin: needsMachineExecution ? pluginExecution.machinePresentationOrigin : null,
         executionOriginSelectionKind: needsMachineExecution ? pluginExecution.selection.state.kind : undefined,

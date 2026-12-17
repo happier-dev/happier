@@ -18,6 +18,8 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     createPluginContributedActionController,
+    refuseUnreadableMachineDeclarations,
+    type PluginContributedActionCurrentSnapshot,
     type PluginContributedActionHostFacts,
     type PluginContributedActionConnectedAccountOptionsTransport,
     type PluginContributedActionSelectionOutcome,
@@ -157,6 +159,8 @@ type PluginActionInputSelectionBinding = Readonly<{
     /** Exact mounted projection used only to resolve Action presentation text. */
     pluginUiProjection?: PluginUiProjectionModel | null;
     targetedContributions?: PluginUiTargetedContributionsV1 | null;
+    /** The target read's unreadable Machine answer; carried unchanged to the controller snapshot. */
+    machineDeclarationReadFailure?: PluginContributedActionCurrentSnapshot['machineDeclarationReadFailure'];
     /**
      * The mount's current raw V2 Action resolver. The generic controller needs
      * it to read an admitted operation's declared execution realm: without it
@@ -336,6 +340,11 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                 const pluginProjectionById = selectionFacts.pluginProjectionById;
                 const targetedContributions = selectionFacts.targetedContributions;
                 if (!selectionFacts.hasPluginProjection || !targetedContributions) {
+                    // A Machine that refuses every read also leaves no Action catalogue: its cause says why.
+                    const readFailure = input.machineDeclarationReadFailure;
+                    if (readFailure && readFailure.machineId === input.host.machineId) {
+                        return selectionFailure(refuseUnreadableMachineDeclarations(readFailure));
+                    }
                     return errorPayload('unavailable', 'host_unavailable');
                 }
                 const controller = createPluginContributedActionController({
@@ -343,6 +352,7 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         pluginProjectionById,
                         targetedContributions,
                         pluginUiProjection: selectionFacts.pluginUiProjection,
+                        machineDeclarationReadFailure: input.machineDeclarationReadFailure ?? null,
                         ...(input.resolveContributedAction
                             ? { resolveContributedAction: input.resolveContributedAction }
                             : {}),

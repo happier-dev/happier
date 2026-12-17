@@ -38,7 +38,9 @@ import {
     type PluginSurfaceHostPresentedActionInvocation,
 } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
-import { projectPluginActionFailure } from '@/components/plugins/surfaces/actionFailure';
+import { createPluginSurfaceActionFailure, projectPluginActionFailure } from '@/components/plugins/surfaces/actionFailure';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import type { MachineDeclarationReadFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import { storage } from '@/sync/domains/state/storageStore';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -249,6 +251,12 @@ export type PluginContributedActionCurrentSnapshot = Readonly<{
      */
     targetedContributions?: PluginUiTargetedContributionsV1 | null;
     /**
+     * The Machine whose declarations answer could not be read while this
+     * snapshot was admitted. Its live Actions refuse with that typed cause
+     * instead of reading as retired.
+     */
+    machineDeclarationReadFailure?: MachineDeclarationReadFailure | null;
+    /**
      * A Session reads plugin slices of its Machine's catalogue. A plugin
      * outside them is not loaded, never retired: lookups report it as
      * `action_not_loaded` and `load` reads that plugin's slice. Absent when
@@ -306,6 +314,13 @@ export type PluginContributedActionDescriptor =
         inputHints: ActionInputHints;
         kind: 'form';
     }>);
+
+/** The one refusal for a card whose Machine's declarations could not be read: its typed cause, never `action_retired`. */
+export function refuseUnreadableMachineDeclarations(readFailure: MachineDeclarationReadFailure): PluginContributedActionUnavailableOutcome {
+    return { kind: 'unavailable', reason: 'host_unavailable', failure: createPluginSurfaceActionFailure('unavailable', readFailure.code, {
+        message: resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: readFailure.code }).body,
+        diagnostics: [readFailure.code] }) };
+}
 
 export type PluginContributedActionUnavailableOutcome = Readonly<{
     kind: 'unavailable';
@@ -1560,6 +1575,11 @@ export function createPluginContributedActionController(params: Readonly<{
         const identity = PluginContributionIdentityV1Schema.safeParse(operation.action);
         if (!identity.success) return { kind: 'unavailable', reason: 'invalid_input' };
         const action = plugin.actions.find((candidate) => candidate.id === operation.action.localId);
+        const readFailure = snapshot.machineDeclarationReadFailure;
+        if (action && readFailure && readFailure.machineId === snapshot.host.machineId
+            && readRequiredString(action.occurrenceId) !== operation.contributor.occurrenceId) {
+            return refuseUnreadableMachineDeclarations(readFailure);
+        }
         if (
             !action
             || readRequiredString(action.occurrenceId) !== operation.contributor.occurrenceId

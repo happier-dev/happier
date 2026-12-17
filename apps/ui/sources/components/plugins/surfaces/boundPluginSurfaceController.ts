@@ -141,6 +141,7 @@ import {
 import type { PluginActionInputSelectionSnapshot } from './pluginActionInputSelectionFacts';
 import { createPluginOpenNewSessionHostApiHandler, createPluginOpenSideChatHostApiHandler } from './pluginOpenNewSessionHostApi';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import type { MachineDeclarationReadFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import { createPluginContributedActionController } from '@/components/plugins/actions/pluginContributedActionController';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { createPluginSurfaceSessionHandlers } from './pluginSurfaceSessionState';
@@ -314,6 +315,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
      * unavailable when this surface has no exact snapshot.
      */
     targetedContributions?: PluginUiTargetedContributionsV1 | null;
+    /** The target read's Machine whose declarations answer was unreadable; selection refuses its Actions with that cause. */
+    machineDeclarationReadFailure?: MachineDeclarationReadFailure | null;
     /** Undefined is unknown; a present empty set is producer-complete. */
     resourceDeclarations?: PluginUiProjectionModel['resourcesById'];
     /** Current mounted facts; catalog-only readers may override a subset of the captured facts. */
@@ -1504,6 +1507,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ? { pluginUiProjection: current.pluginUiProjection }
                 : {}),
             targetedContributions: current.targetedContributions,
+            ...(current.machineDeclarationReadFailure
+                ? { machineDeclarationReadFailure: current.machineDeclarationReadFailure } : {}),
             // Reuse the mounted raw V2 resolver for execution-realm admission.
             ...(current.resolveContributedAction
                 ? { resolveContributedAction: current.resolveContributedAction }

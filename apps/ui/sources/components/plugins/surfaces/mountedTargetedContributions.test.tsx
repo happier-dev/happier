@@ -80,6 +80,14 @@ function mount(occurrenceId: string) {
 
 // Load the mounted source graph outside an individual hook-case deadline.
 const mountedTargetOwner = await import('./mountedTargetedContributions');
+const { createPluginActionInputSelector } = await import('./pluginActionInputSelectionHostApi');
+const { readPluginUiAccountExecutableOrigin: readAccountCardOrigin } = await import('@/sync/domains/plugins/ui/projectionOrigins');
+const { PluginAccountAvailabilityIntentReadResponseV1Schema: CardIntentResponse, PluginPortableReleaseManifestV1Schema: CardManifest }
+    = await import('@happier-dev/protocol/plugins/availability');
+const { clearPluginAccountAvailabilityProjection: clearCardAvailability, replacePluginAccountAvailabilityProjection: replaceCardAvailability,
+    readPluginAccountAvailability: readCardAvailability } = await import('@/sync/domains/plugins/availability/projection');
+const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjection');
 
 /** Mirrors the Host join: one routed binding supplies both target and controller custody. */
 function useMountedTargetedContributions(params: Omit<Parameters<typeof mountedTargetOwner.useMountedTargetedContributions>[0], 'accountLifetime'>) {
@@ -182,6 +190,72 @@ describe('useMountedTargetedContributions', () => {
             await act(async () => { machineB.resolve({ supported: true, projection: projectionB }); });
             await vi.waitFor(() => expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(projectionB));
         }
+        await rendered.unmount();
+    });
+
+    it('refuses a card with the Machine cause when the Machine refuses every read, then clears it on recovery', async () => {
+        onTestFinished(clearCardAvailability);
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const manifest = CardManifest.parse({ schemaVersion: 2, id: 'acme.triage',
+            version: '1.0.0', displayName: 'Account target', runtime: { apiVersion: 1 }, contributes: { actions: [{
+                id: 'aggregate', title: 'Aggregate', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
+                dangerLevel: 'safe', execution: { target: 'account', account: { artifactId: 'aggregate', exportName: 'activate' } },
+            }], ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }] } } });
+        replaceCardAvailability({ scope: lifetime.scope, snapshot: { availabilityCursor: 1,
+            materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id,
+                response: CardIntentResponse.parse({ availabilityCursor: 1,
+                    hostingCapability: { enabled: false }, intent: { pluginId: manifest.id, desiredVersion: manifest.version,
+                        enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: 'current' },
+                    release: { ref: { pluginId: manifest.id, version: manifest.version }, normalizedManifest: manifest,
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, collectionContracts: [], uiSlots: [],
+                        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+                    uiArtifacts: [], packageAssets: [] }) }] } });
+        const action = readCardAvailability(lifetime.scope).readAccountUiProjection()?.actionsById['acme.triage/aggregate'];
+        const accountExecutionOrigin = action && readAccountCardOrigin(action);
+        if (!accountExecutionOrigin) throw new Error('Expected admitted Account target');
+        const machineId = 'machine-unconfirmed';
+        // The scoped RPC delivers the decoded wire reply to the declaration reader.
+        let sourceDeclarationsReply: unknown = {
+            error: 'RPC encryption material is unavailable', errorCode: 'account_mode_downgrade_unverified',
+        };
+        vi.mocked(machineRpcWithServerScope).mockImplementation(async ({ decodeResult }) => {
+            if (!decodeResult) throw new Error('Expected the source-declarations decoder');
+            return decodeResult(sourceDeclarationsReply);
+        });
+        onTestFinished(() => { vi.mocked(machineRpcWithServerScope).mockReset(); });
+        const refusal = { supported: false, reason: 'account_mode_downgrade_unverified' } as const;
+        describeMock.mockResolvedValue(refusal);
+        targetedReadMock.mockResolvedValue(refusal);
+        const rendered = await renderHook(() => useMountedTargetedContributions({ machineId, serverId: focusedHomeId,
+            pluginId: manifest.id, mountedOccurrenceId: accountExecutionOrigin.custodyId, enabled: true,
+            accountExecutionOrigin, machineTarget: snapshot('occurrence-a').target }));
+        const contributor = { pluginId: 'acme.source', contributionId: 'telegram', occurrenceId: 'source-a', sourceCustody };
+        const point = { pointId: 'review-detail', protocol: { id: 'review/detail', version: 1 } };
+        const openCard = () => {
+            const mounted = rendered.getCurrent();
+            return createPluginActionInputSelector({
+                host: { serverId: focusedHomeId, machineId, targetPluginId: manifest.id, accountLifetime: lifetime },
+                isCurrent: () => true,
+                pluginProjectionById: mounted.projectionInputs?.pluginProjectionById,
+                pluginUiProjection: mounted.pluginUiProjection, targetedContributions: mounted.targetedContributions,
+                machineDeclarationReadFailure: mounted.machineDeclarationReadFailure,
+            })({ operation: { point, contributor, role: 'setup', action: { pluginId: 'acme.source', localId: 'setup' } } });
+        };
+        // Both versions first publish the Account, then settle the Machine's separate Action read.
+        await vi.waitFor(() => expect(rendered.getCurrent()).toMatchObject({ phase: 'ready', failure: expect.any(Object) }));
+        expect(await openCard()).toMatchObject({ code: 'unavailable',
+            diagnostics: expect.arrayContaining(['account_mode_downgrade_unverified']) });
+
+        // Confirmed: the Machine answers both reads, so the cause is gone and the Action catalogue decides again.
+        sourceDeclarationsReply = { status: 'sourceDeclarations', pluginId: manifest.id, sourceDeclarations: [] };
+        describeMock.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 2 }) });
+        targetedReadMock.mockResolvedValue({ supported: true, targetedContributions: snapshot('occurrence-a'), targetedSurfaceMounts: [] });
+        await act(async () => {
+            publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: focusedHomeId }, 'authority');
+        });
+        await vi.waitFor(() => expect(rendered.getCurrent()).toMatchObject({ phase: 'ready', failure: null,
+            projectionInputs: { pluginProjectionV2: { generation: 2 } } }));
+        expect(JSON.stringify(await openCard())).not.toContain('account_mode_downgrade_unverified');
         await rendered.unmount();
     });
 
