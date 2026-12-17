@@ -456,8 +456,9 @@ audit storage.
 
 ### Sharing from a Home without a public address in 0.3 development
 
-In unreleased 0.3 builds, every Dev server share goes through the Home, with the same
-audiences, audit, lifetime and rate limits, whether or not the Home has a public address.
+In unreleased 0.3 builds, shares for **People you choose** and **Anyone with the link**
+go through your Happier Home. The same audience, audit, lifetime and rate-limit rules
+apply with or without a public Home address.
 
 When the Home has no host origin base domain and `https:` public URL, it opens one
 Cloudflare quick tunnel per share. The tunnel is the share's own origin. It reaches only
@@ -476,8 +477,10 @@ the tunnel stops on its own, the share ends and you can share again.
 **Your tailnet** (mode `tailnet`, through Tailscale Serve) is offered beside the Home on an
 eligible Machine, for viewers on its tailnet only. It is served from that Machine, not through
 the Home: the Home admits it once, and then anyone on the tailnet can open it. The share dialog
-asks no audience for it. If the HTTPS root is occupied, the dialog shows the conflict and
-the existing route keeps serving.
+asks no audience for it. Tailnet can still be offered when sharing through the Home is
+unavailable, provided the operator enables temporary previews and the Machine can serve
+its tailnet HTTPS root. If the root is occupied, the dialog shows the conflict and the
+existing route keeps serving.
 
 ## Stored-content public links in 0.3 development
 

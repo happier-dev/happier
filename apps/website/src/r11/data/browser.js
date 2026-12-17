@@ -96,8 +96,7 @@ const VIEWPORT_POP = auiPop([
 ], 'class="br-vp"');
 const EXT_PANEL = `<div class="br-pair">${EXT_SHEET}<div class="aui br-pair__pop"><p class="br-pair__l">${auiIcon('phone', 14)}Test a device size</p>${VIEWPORT_POP}</div></div>`;
 
-// Share a dev server: audience first, then the provider and lifetime, then the live link with Stop and Replace
-// (local-service previews doc + build-address-grade F2: eligible provider, audience and caveats, readiness, stop or replace).
+// Share a dev server: audience, route, lifetime, then the active link and its Stop action.
 const SHARE_SHEET = `<div class="aui br-sheet"><div class="aui-body">
   <div class="br-sheet__h"><b>Share web</b><small>localhost:5173 · Vite on MacBook Pro</small></div>
   <div class="aui-group"><p class="aui-group__t">Who can open it</p>
@@ -109,7 +108,7 @@ const SHARE_SHEET = `<div class="aui br-sheet"><div class="aui-body">
       auiRow({ title: 'Lifetime', meta: 'While it runs', chev: true }),
     ],
   })}
-  ${auiGroup({ title: 'Live now', rows: [auiRow({ g: 'globe', title: 'quiet-river.trycloudflare.com', sub: 'Ready · expires in 58 min', right: `${auiBtn('Replace')}${auiBtn('Stop', 'danger')}` })] })}
+  ${auiGroup({ title: 'Live now', rows: [auiRow({ g: 'globe', title: 'quiet-river.trycloudflare.com', sub: 'Ready · expires in 58 min', right: auiBtn('Stop', 'danger') })] })}
 </div></div>`;
 
 /* ── 3. Living Diagram: Claude Drives / You Take a Turn (5 steps, verbatim from copy/browser.md) ──────────────────────── */
@@ -378,8 +377,8 @@ export default {
           label: 'Share and browse together',
           icon: 'team',
           title: 'Share a dev server with exactly the right people',
-          text: 'Choose who can open a running dev server: people you pick, anyone with the link, or only devices on your tailnet. Shares go through your Happier Home, and a Home without a public address gets a quick tunnel for it. By default a share lasts while the dev server runs. You see who can open it first, and Stop or Replace ends it. Teammates in a shared session can also watch or steer its browser; your saved logins stay yours.',
-          pic: { html: SHARE_SHEET, ar: 0.92, w: 470, alt: 'Share web on localhost:5173: Anyone with the link selected, shared through your Happier Home with a quick tunnel while it runs, and the live link ready with Replace and Stop.' },
+          text: 'Share a running dev server with people you choose or anyone with the link through your Happier Home. A Home without a public address uses a quick tunnel for that share. If offered, Your tailnet shares directly from the Machine to devices on its tailnet. You see who can open a link before sharing. Stop ends the share, and you can share again. Teammates in a shared session can also watch or steer its browser while your saved logins stay yours.',
+          pic: { html: SHARE_SHEET, ar: 0.92, w: 470, alt: 'Share web on localhost:5173: Anyone with the link selected, shared through your Happier Home with a quick tunnel while it runs, and the live link ready with a Stop action.' },
         },
       ],
     },

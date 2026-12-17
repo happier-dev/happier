@@ -1277,15 +1277,14 @@ their existing Session or current service authorization before returning URLs
 or exposure diagnostics. Machine custody alone grants no Session access.
 The strict version-1 response remains unchanged; the HTTP status selector and
 its daemon/client readers use the same contract.
-When the Home disables `localServices.publicPreview`, all public-preview control
-requests refuse with HTTP 403 and the existing `public_preview_disabled` reason.
-The daemon preserves known policy refusals as RPC error codes; authorization
-refusals remain coded failures, never malformed-success responses. Status,
-create, revoke and copy UI clients share one admission boundary and return
-`feature_disabled` without issuing a Machine RPC unless the exact Home's
-canonical enabled bit is explicitly true. Missing or malformed bits fail closed.
-Public application traffic retains its concealed 404 response; arbitrary legacy
-404s are never inferred to mean feature disabled. No policy or authorization is bypassed.
+`localServices.publicPreview` governs Home audience shares. If it is disabled,
+creating a Home share returns HTTP 403 with `public_preview_disabled`. Tailnet
+can still be offered when `localServices.temporaryPreview` is enabled and Tailscale
+Serve is available on the target Machine. Sharing controls use one admission
+boundary and read the selected Home's explicit feature decisions. Missing or
+malformed bits fail closed. Policy and authorization refusals retain their typed
+codes through the daemon. Public application traffic retains its concealed 404
+when unavailable.
 
 Final effective access loss retires serving authority immediately, even when a
 native Stop is unsupported or unconfirmed and custody remains. Another valid
