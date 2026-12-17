@@ -428,7 +428,7 @@ export async function approveCliDirectHomeQr(input: Readonly<{
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_START_FAILED', `The Home did not accept the device code (HTTP ${started.status}).`);
     }
     if (started.pairId !== invite.pairId || Date.parse(started.expiresAt) !== invite.expiresAtMs) {
-      throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_INVITE', 'The Home did not acknowledge the exact device code.');
+      throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_ACKNOWLEDGMENT_MISMATCH', 'The Home did not acknowledge the exact device code.');
     }
     const outcome = await runDirectHomeQrCompletion({
       direction: invite.direction,

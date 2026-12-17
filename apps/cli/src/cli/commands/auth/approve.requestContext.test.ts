@@ -222,7 +222,11 @@ describe('auth approve request pairing context', () => {
     }
   });
 
-  it.each(['interactive approval', 'fallback label', 'explicit confirmation', 'keyless', 'rootless data-key', 'other Account', 'wrong Home', 'decline', 'non-interactive'] as const)(
+  it.each([
+    'interactive approval', 'fallback label', 'explicit confirmation', 'keyless', 'rootless data-key',
+    'other Account', 'wrong Home', 'decline', 'non-interactive',
+    'invalid local invite', 'mismatched pair ID', 'mismatched expiry',
+  ] as const)(
     'handles a requester-displayed app invite with %s',
     async (scenario) => {
       const origin = 'https://happier-auth.test';
@@ -236,7 +240,9 @@ describe('auth approve request pairing context', () => {
         ...(scenario === 'fallback label' ? {} : { requestedDeviceLabel: 'Fixture Browser' }),
       });
       const { invite, qrSecret, requesterPublicKey } = reverse;
-      const link = `happier:///pair?v=2&payload=${encodeHomeQrInviteV2Payload(invite)}`;
+      const link = scenario === 'invalid local invite'
+        ? 'happier:///pair?v=2&payload=invalid'
+        : `happier:///pair?v=2&payload=${encodeHomeQrInviteV2Payload(invite)}`;
       const expiresAt = new Date(invite.expiresAtMs).toISOString();
       const token = 'fixture-account-token';
       const secret = new Uint8Array(32).fill(9);
@@ -291,7 +297,10 @@ describe('auth approve request pairing context', () => {
           });
           if (scenario === 'other Account') return Response.json({ error: 'pair_id_conflict' }, { status: 409 });
           started = true;
-          return Response.json({ pairId: invite.pairId, expiresAt });
+          return Response.json({
+            pairId: scenario === 'mismatched pair ID' ? `${invite.pairId}-different` : invite.pairId,
+            expiresAt: scenario === 'mismatched expiry' ? new Date(invite.expiresAtMs + 1_000).toISOString() : expiresAt,
+          });
         }
         if (target.pathname === '/v1/auth/pairing/status') {
           expect(started).toBe(true);
@@ -341,16 +350,21 @@ describe('auth approve request pairing context', () => {
         'wrong Home': 'HOME_AUTHORITY_MISMATCH',
         decline: 'HOME_QR_APPROVAL_DECLINED',
         'non-interactive': 'HOME_QR_APPROVAL_CONFIRMATION_REQUIRED',
+        'invalid local invite': 'HOME_QR_APPROVAL_INVALID_INVITE',
+        'mismatched pair ID': 'HOME_QR_APPROVAL_ACKNOWLEDGMENT_MISMATCH',
+        'mismatched expiry': 'HOME_QR_APPROVAL_ACKNOWLEDGMENT_MISMATCH',
       };
       const code = refusals[scenario];
-      if (scenario === 'non-interactive') {
+      if (scenario === 'non-interactive' || scenario === 'invalid local invite'
+        || scenario === 'mismatched pair ID' || scenario === 'mismatched expiry') {
         const { handleAuthCliCommand } = await import('../auth');
         const stdout = captureStdoutJsonOutput();
         const commandArgs = ['auth', 'approve', ...args];
         await expect(handleAuthCliCommand({ args: commandArgs, rawArgv: commandArgs, terminalRuntime: null }))
           .rejects.toThrow('process.exit:1');
         expect(stdout.json()).toMatchObject({ success: false, error: { code } });
-        expect(posts).toEqual([]);
+        expect(posts).toEqual(scenario === 'mismatched pair ID' || scenario === 'mismatched expiry'
+          ? ['/v1/auth/pairing/start'] : []);
       } else if (code) {
         await expect(handleAuthApprove(args)).rejects.toMatchObject({
           code,
