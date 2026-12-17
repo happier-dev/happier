@@ -792,7 +792,7 @@ exit 97
   const sourceEnv = { ...env, NODE_OPTIONS: `${fixtureNodeOptions} --conditions=happier-source` };
   // The public controller is plain Node. Only the simulated worker needs
   // the source loader, whose transform process cannot survive caller execve.
-  const callerEnv = { ...env, HAPPIER_EXACT_TREE_PILOT: '1', NODE_OPTIONS: undefined, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: undefined,
+  const callerEnv = { ...env, NODE_OPTIONS: undefined, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: undefined,
     HSTACK_EXEC_PRE_DISPATCH_REFUSALS: undefined };
   const monitoredEnv = { ...callerEnv, NODE_OPTIONS: '--import=' + pathToFileURL(ackHook).href };
   const clients = [];

@@ -2439,15 +2439,11 @@ The check adds the 8.6 GB emergency reserve to the stated write budget. Exit 75
 means that filesystem has less space than the launch actually needs. Worker
 admission checks the worker filesystem independently.
 
-During the worker upgrade, ordinary submissions keep their current route.
-For the scoped pilot only, set `HAPPIER_EXACT_TREE_PILOT=1` and restrict
-`HAPPIER_COMMIT_TYPECHECK_WORKERS` to the upgraded workers. A failed
-pilot reports its own outcome without resubmitting through the ordinary route.
-Remove this temporary opt-in once the resident controller and all eligible
-workers have demonstrated support for the scoped output protocol.
-
-On Linux, enrolled focused exact invocations wait in the coordinating
-checkout's controller. Pending phases share a carrier per compatible worker.
+On Linux, eligible focused exact invocations wait in the coordinating
+checkout's controller by default. `HAPPIER_COMMIT_TYPECHECK_WORKERS`
+restricts the eligible workers. Once selected, the scoped route reports
+its own outcome without retrying through ordinary placement.
+Pending phases share a carrier per compatible worker.
 The worker broker decides each actual no-wait offer and retains an achievable
 protected head on one carrier when needed. The controller sends offers when
 the running worker broker advertises head support. Each offer carries its

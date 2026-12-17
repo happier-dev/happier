@@ -2667,9 +2667,6 @@ export async function stageExactTreePhase({ repo, toolingTree, request, id }, { 
 
 export async function prepareExactTreeSubmission({ repo, toolingTree, request, id, submittedAt, arrivedAt,
   signal, env = process.env }) {
-  // During the worker upgrade the current route must still serve ordinary
-  // callers. Select before opening a carrier, never replay a possible grant.
-  if (env.HAPPIER_EXACT_TREE_PILOT !== '1') return null;
   // The paired UI worker compares both tree layouts and owns one scratch
   // directory for reusable preparation. Independent grants cannot share it.
   if (request.red && request.preparationComponent === 'apps/ui' && request.validationKind !== 'typecheck') return null;

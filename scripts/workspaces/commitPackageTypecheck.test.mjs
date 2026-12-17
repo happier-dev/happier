@@ -108,7 +108,7 @@ esac
     request: { component: '.', resourceClass: 'focused-validation', command: ['node', '--test'], tests: [], green: tree },
   };
   const submissionEnv = { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1',
-    HAPPIER_GATE_TEST_PRIMARY: repo, HAPPIER_EXACT_TREE_PILOT: '1' };
+    HAPPIER_GATE_TEST_PRIMARY: repo };
   const exactSubmission = failure => prepareExactTreeSubmission({
     ...input, env: { ...submissionEnv, HAPPIER_GATE_TEST_ENDPOINT_FAILURE: failure },
   });
