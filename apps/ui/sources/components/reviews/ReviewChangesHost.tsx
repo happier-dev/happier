@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { resolveReviewSourceSessionIdV1, type ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
@@ -13,7 +14,7 @@ import { useCapturedScmComparison } from '@/components/sessions/files/comparison
 import type { useScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useScmDiffSummaryBinding';
 import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useSessionScmDiffSummaryBinding';
 import { useWorkspaceScmDiffSummaryBinding } from '@/components/projects/scm/useWorkspaceScmDiffSummaryBinding';
-import { useScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
+import { useScmReviewedMarks, type ScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
 import { ScmWalkthroughEntry } from '@/components/sessions/files/walkthrough/ScmWalkthroughEntry';
 import type { SessionScmReviewComparison, SessionScmReviewView } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -204,8 +205,12 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
     const activeReviewFile = React.useMemo(() => ({ key: identity, presented, externalLifecycle: true }), [identity, presented]);
     const index = useCapturedScmComparison({ host, comparisonSessionId: sessionId, machine, identity: machine,
         serverId, comparison, active: presented && props.view === 'files' && !reachability.unreachable, indexPageSize });
-    const marks = useScmReviewedMarks({ host, serverId, comparisonSessionId: sessionId, comparison: props.view === 'files' ? index.comparison : null,
-        source: props.view === 'files' ? { repositoryRootPath: cwd, source: capture.input.source, changeKeys: [] } : undefined,
+    const [walkthroughComparison, setWalkthroughComparison] = React.useState<ScmComparison | null>(null);
+    const readingMarks = presented && !reachability.unreachable;
+    const marks = useScmReviewedMarks({ host, serverId, comparisonSessionId: sessionId,
+        comparison: readingMarks ? index.comparison ?? walkthroughComparison : null,
+        source: readingMarks && props.view === 'files'
+            ? { repositoryRootPath: cwd, source: capture.input.source, changeKeys: [] } : undefined,
         observation: 'keyed' });
     const limits = useScmReviewLimits();
     const saveGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
@@ -236,9 +241,10 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
     ), [activeReviewFile, host, index.comparison, index.error, index.loadMore, index.loading, index.page, index.retry, limits, marks, openPhoneFile, props.comments, props.renderFileNotes, saveGutterComment, serverId, sessionId, workspaceScope]);
     const renderWalkthrough = React.useCallback((context: ScmReviewViewContext) => (
         <ReviewChangesWalkthrough context={context} capture={capture} comparison={comparison}
-            scopeLabel={scopeLabel} serverId={serverId} machine={machine}
+            scopeLabel={scopeLabel} serverId={serverId} machine={machine} marks={marks}
+            onComparisonRead={setWalkthroughComparison}
             onOpenFile={context.layout === 'phone' ? openPhoneFile : openFile} />
-    ), [capture, comparison, machine, openFile, openPhoneFile, scopeLabel, serverId]);
+    ), [capture, comparison, machine, marks, openFile, openPhoneFile, scopeLabel, serverId]);
     const unavailable = reachability.unreachable ? describeCheckoutUnreachable(reachability) : index.error;
     if (reachability.unreachable) return <ReviewChangesUnavailable reason={unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
     const filesState = index.comparison ? null : unavailable ? <>
@@ -261,6 +267,8 @@ type ReviewChangesWalkthroughProps = Readonly<{
     scopeLabel: string;
     serverId: string;
     machine: Readonly<{ machineId: string; basePath: string }>;
+    marks: ScmReviewedMarks;
+    onComparisonRead: (comparison: ScmComparison) => void;
     onOpenFile: (path: string) => void;
 }>;
 
@@ -284,6 +292,12 @@ function WorkspaceReviewChangesWalkthrough(props: ReviewChangesWalkthroughProps)
 }
 
 function ReviewChangesWalkthroughView(props: ReviewChangesWalkthroughProps & Readonly<{ bound: ReturnType<typeof useScmDiffSummaryBinding> }>) {
+    const { capturedComparison } = props.bound;
+    const { onComparisonRead } = props;
+    React.useLayoutEffect(() => {
+        if (capturedComparison) onComparisonRead(capturedComparison);
+    }, [capturedComparison, onComparisonRead]);
     return <ScmWalkthroughEntry {...props.context} bound={props.bound} comparison={props.comparison} scopeLabel={props.scopeLabel}
-        sessionId={resolveReviewSourceSessionIdV1(props.capture)} displayMachineId={props.machine.machineId} serverId={props.serverId} onOpenFile={props.onOpenFile} />;
+        sessionId={resolveReviewSourceSessionIdV1(props.capture)} displayMachineId={props.machine.machineId} serverId={props.serverId}
+        reviewedMarks={props.marks} onOpenFile={props.onOpenFile} />;
 }

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { afterAll, vi } from 'vitest';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
@@ -49,6 +51,7 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
         return socket;
     });
     vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload) => {
+        if (event === SESSION_CONSUMPTION_REPLACE_EVENT) return { ok: true, ...SessionConsumptionReplaceV1Schema.parse(payload) };
         if (event !== 'rpc-call') return { v: 1, ok: true, admittedSessionIds: [] };
         const request = payload as { method: string; params: unknown };
         const separator = request.method.indexOf(':');
@@ -228,6 +231,8 @@ export async function createSessionFilesViewFixture(input: Readonly<{
             return createMachineReadBatchResponseFixture(init.body, id => machine && machineRow && id === machine.id ? publishedRow : null);
         }
         if (path === '/v1/machines') return Response.json(machineRow ? [machineRow] : []);
+        const bootstrap = createEmptyAccountBootstrapHttpResponse(path + requestUrl.search, init);
+        if (bootstrap) return bootstrap;
         if ((init?.method ?? 'GET') === 'GET' && /^\/v2\/sessions\/[^/]+$/.test(path)) {
             return Response.json(V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }), { status: 404 });
         }

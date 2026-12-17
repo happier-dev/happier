@@ -1,4 +1,5 @@
 import { buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmReviewScopeId, ScmReviewedMarksError, type ScmReviewedMarkResponse, type ScmReviewedMarksSelection, type ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm';
+import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { ServerFetch } from '@/sync/http/client';
@@ -9,12 +10,15 @@ import { createScmReviewedMarksState, reconcileScmReviewedMarksState, type ScmRe
 function errorCode(error: unknown): string {
   return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'reviewed_marks_unavailable';
 }
+
+type SetReviewedAction = (input: ScmReviewedUnmarkInput, reviewed: boolean) => Promise<ScmReviewedMarkResponse>;
+
 /** A mounted comparison captures its Home/Account lifetime; no global marks singleton. */
 export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelection & Readonly<{
   credentials: AuthCredentials; request: ServerFetch;
   shouldContinue: () => boolean; encryption?: AccountStorageContext['encryption'];
   /** Every UI intent enters the mounted Action; this observer never writes Account data directly. */
-  setReviewedAction: (input: ScmReviewedUnmarkInput, reviewed: boolean) => Promise<ScmReviewedMarkResponse>;
+  setReviewedAction: SetReviewedAction;
   getSelection?: () => ScmReviewedMarksSelection;
 }>) {
   const scopeId = buildScmReviewScopeId(params.comparison ? { repositoryRootPath: params.comparison.repository.rootPath, source: params.comparison.source } : params.source);
@@ -77,18 +81,19 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
       return result;
     } catch (error) { fail(error); return { success: false, errorCode: errorCode(error), error: error instanceof Error ? error.message : 'Reviewed marks are unavailable' }; }
   };
-  const selection = () => {
-    const selected = params.getSelection?.() ?? params;
+  const selection = (selected: ScmReviewedMarksSelection = params.getSelection?.() ?? params) => {
     const scope = selected.comparison ? { repositoryRootPath: selected.comparison.repository.rootPath, source: selected.comparison.source } : selected.source;
     if (buildScmReviewScopeId(scope) !== scopeId) throw new ScmReviewedMarksError('reviewed_marks_invalid_selection', 'The displayed review scope changed');
     return { selected, input: { v: 2 as const, cwd: scope.repositoryRootPath, source: scope.source,
       ...(selected.comparison ? { comparisonId: selected.comparison.id } : {}) } };
   };
   return {
-    key, read, setReviewed: (refs: readonly string[], reviewed: boolean) => perform(() => {
-      const { selected, input } = selection();
+    key, read, setReviewed: (refs: readonly string[], reviewed: boolean,
+      view?: Readonly<{ comparison: ScmComparison; setReviewedAction: SetReviewedAction }>) => perform(() => {
+      const { selected, input } = selection(view ? { comparison: view.comparison } : undefined);
       if (!selected.comparison) throw new ScmReviewedMarksError('reviewed_marks_invalid_selection', 'Captured evidence is required for occurrence references');
-      return params.setReviewedAction({ ...input, comparisonId: selected.comparison.id, changeRefs: [...refs] }, reviewed);
+      const dispatch = view?.setReviewedAction ?? params.setReviewedAction;
+      return dispatch({ ...input, comparisonId: selected.comparison.id, changeRefs: [...refs] }, reviewed);
     }),
     setReviewedKeys: (keys: readonly string[], reviewed: boolean) => perform(() => params.setReviewedAction({ ...selection().input, changeKeys: [...keys] }, reviewed)),
     clear: () => perform(() => params.setReviewedAction({ ...selection().input, reset: true }, false)),

@@ -5,7 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonSchema, type ScmComparisonSource } from '@happier-dev/protocol/scm';
 import { buildScmFileReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
-import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
@@ -14,9 +14,24 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+const [
+    { ReviewChangesHost: RetainedReviewChangesHost },
+    { loadSavedScmDiffSummaryResult, retireScmDiffSummaryScope },
+    { WorkspaceScmReviewBody: RetainedReviewBody },
+    { DiffViewer: RetainedReviewDiff },
+    { DiffFileActionsMenu: RetainedFileActionsMenu },
+] = await Promise.all([
+    import('./ReviewChangesHost'),
+    import('@/sync/ops/scmDiffSummary/generate'),
+    import('@/components/projects/scm/WorkspaceScmReviewBody'),
+    import('@/components/ui/code/diff/DiffViewer'),
+    import('@/components/ui/code/diff/DiffFileActionsMenu'),
+]);
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
@@ -190,6 +205,198 @@ it('keeps sealed finding excerpts readable without a capture or Machine read', a
     expect(screen.getTextContent()).toContain('sealed text remains readable');
     expect(fixture.requests).toEqual([]);
     await screen.unmount();
+});
+
+it('reads and updates saved Walkthrough marks under the captured repository root before Files opens', async () => {
+    const source = { kind: 'workingTree', area: 'pending' } as const;
+    const comparison = ScmComparisonSchema.parse({ id: 'a'.repeat(64), source, repository: { rootPath: '/repo' }, endpoints: {},
+        inventory: { state: 'complete', reasons: [], files: [{ path: 'total.ts', changeKind: 'modified', binary: false,
+            generated: false, lockfile: false, occurrences: [{ id: 'total-change', alias: 'total-change', path: 'total.ts', position: 0,
+                before: { startLine: 2, lineCount: 1 }, after: { startLine: 2, lineCount: 1 } }],
+            evidence: { state: 'available', unifiedDiff: '@@ -2,1 +2,1 @@\n-before\n+after\n' } }] } });
+    const requestedCwd = '/repo/subdir';
+    const scopeId = buildScmReviewScopeId({ repositoryRootPath: comparison.repository.rootPath, source });
+    const marksKey = buildScmReviewedMarksKey(scopeId);
+    const otherKey = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: requestedCwd, source }));
+    const reviewedChangeKeys = buildScmFileReviewUnits(comparison.inventory.files[0]!).map(unit => unit.key);
+    const stored = { key: marksKey, version: 7, value: encodeBase64StoredJsonContentEnvelope({
+        t: 'plain', v: { v: 1, scopeId, reviewedChangeKeys },
+    }) };
+    const kv = createAccountKvHttpFixture({ rows: new Map([[marksKey, stored]]) });
+    const captures: { targetId: string; input: unknown }[] = [];
+    const sessionId = 'capturing-session';
+    const session = createSessionFixture({ id: sessionId, active: true,
+        metadata: { path: '/repo', machineId: 'm1', host: 'tester.local' } });
+    const requestedMarkKeys: string[] = [];
+    const request = createSessionReadBatchFetchBoundary(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        const method = init?.method ?? 'GET';
+        if (path === `/v2/sessions/${sessionId}` && method === 'GET') {
+            return Response.json(createPlainSessionByIdResponseFixture(session));
+        }
+        const response = await kv.handleFetch(url, init);
+        const bulk: { keys: string[] } = path === '/v1/kv/bulk' ? await new Response(init?.body).json() : { keys: [] };
+        const keys = method === 'GET' && path.startsWith('/v1/kv/')
+            ? [decodeURIComponent(path.slice('/v1/kv/'.length))] : bulk.keys;
+        requestedMarkKeys.push(...keys.filter(key => key === marksKey || key === otherKey));
+        return response;
+    });
+    fixture = await createSessionFilesViewFixture({ rootPath: '/repo', sessionId, request, rpc: async request => {
+        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
+            captures.push({ targetId: request.targetId, input: request.payload });
+            return { success: true, comparison, metadata: { sourceKey: comparison.id, source } };
+        }
+        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) return { success: true, results: [], count: 0, bytes: 0,
+            sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 1 } };
+        return undefined;
+    } });
+    const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+    const props = { reviewId: 'retained-root', roundOrdinal: 2, scope, comments: [], onSelectView() {}, onOpenComment() {},
+        capture: { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: requestedCwd, comparisonId: comparison.id, source,
+            sessionId: fixture.session.id } } satisfies
+            ReviewRoundComparisonCaptureV1 } as const;
+    const stop = { id: 'saved', title: 'The changed sum', explanationMarkdown: 'The total changed.', changeRefs: ['total-change'] };
+    loadSavedScmDiffSummaryResult({ sessionId: fixture.session.id, scope, result: {
+        resultId: 'saved-reviewed-comparison', revision: 1, canUndo: false, output: {
+            success: true, sourceKey: comparison.id, metadata: { source, sourceKey: comparison.id }, comparison,
+            requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'complete',
+                value: { title: 'Saved Walkthrough', intro: '', stops: [stop], otherChangeRefs: [] } } },
+            analysis: { suppliedChangeRefs: ['total-change'], analysedChangeRefs: ['total-change'], remainingChangeRefs: [] },
+        },
+    } });
+    console.info('[review-host-walkthrough-root-stage] mounting saved Session Walkthrough');
+    const screen = await fixture.render(<RetainedReviewChangesHost {...props} view="walkthrough" />);
+    console.info('[review-host-walkthrough-root-stage] mounted');
+    let stage = 'Walkthrough mounted';
+    try {
+        const toggle = () => screen.findByTestId('walkthrough-mark-saved') ?? screen.findByTestId('walkthrough-phone-mark');
+        await vi.waitFor(() => expect(toggle()).not.toBeNull());
+        stage = 'Saved Walkthrough control rendered';
+        console.info('[review-host-walkthrough-root-stage]', stage);
+        expect(captures).toEqual([]);
+        await vi.waitFor(() => expect(requestedMarkKeys.length).toBeGreaterThan(0));
+        expect(requestedMarkKeys[0], 'first Walkthrough marks read uses the captured repository').toBe(marksKey);
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(toggle()?.props['aria-pressed'], 'saved mark is visible before Files opens').toBe(true);
+        });
+        stage = 'Saved mark visible';
+        const unmark = toggle();
+        if (!unmark) throw new Error('The saved step must expose its reviewed control');
+        expect(unmark.props.disabled).not.toBe(true);
+        await screen.pressByTestIdAsync(unmark.props.testID);
+        await vi.waitFor(() => expect(kv.read(marksKey)?.version).toBe(8));
+        expect(decodeBase64StoredJsonContentEnvelope(kv.read(marksKey)!.value))
+            .toMatchObject({ t: 'plain', v: { scopeId, reviewedChangeKeys: [] } });
+        expect(kv.read(otherKey)).toBeUndefined();
+        expect(kv.readRequests().filter(request => request.path === '/v1/kv' && request.method !== 'GET')).toHaveLength(1);
+        expect(captures).toContainEqual(expect.objectContaining({
+            input: expect.objectContaining({ cwd: '/repo', comparisonId: comparison.id, source }),
+        }));
+        await vi.waitFor(() => expect(toggle()?.props['aria-pressed']).toBe(false));
+    } finally {
+        console.info('[review-host-walkthrough-root-stage]', JSON.stringify({ stage, requests: kv.readRequests(), captures: captures.length }));
+        await screen.unmount();
+        retireScmDiffSummaryScope(scope);
+    }
+});
+
+it('keeps the viewed marks for one retained comparison across Files and Walkthrough', async () => {
+    const source = { kind: 'workingTree', area: 'pending' } as const;
+    const comparison = ScmComparisonSchema.parse({ id: 'a'.repeat(64), source, repository: { rootPath: '/repo' }, endpoints: {},
+        inventory: { state: 'complete', reasons: [], files: [{ path: 'total.ts', changeKind: 'modified', binary: false,
+            generated: false, lockfile: false, occurrences: [{ id: 'total-change', alias: 'total-change', path: 'total.ts', position: 0,
+                before: { startLine: 2, lineCount: 1 }, after: { startLine: 2, lineCount: 1 } }],
+            evidence: { state: 'available', unifiedDiff: '@@ -2,1 +2,1 @@\n-before\n+after\n' } }] } });
+    const kv = createAccountKvHttpFixture();
+    const marksKey = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: '/repo', source }));
+    const captures: { targetId: string; input: unknown }[] = [];
+    fixture = await createSessionFilesViewFixture({ rootPath: '/repo', request: kv.handleFetch, rpc: async request => {
+        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
+            captures.push({ targetId: request.targetId, input: request.payload });
+            return { success: true, comparison, metadata: { sourceKey: comparison.id, source } };
+        }
+        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) return { success: true, results: [], count: 0, bytes: 0,
+            sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 1 } };
+        return undefined;
+    } });
+    const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+    const props = { reviewId: 'viewed-round-trip', roundOrdinal: 1, scope, comments: [], onSelectView() {}, onOpenComment() {},
+        capture: { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId: comparison.id, source } } satisfies
+            ReviewRoundComparisonCaptureV1 } as const;
+    const stop = { id: 'saved', title: 'The changed sum', explanationMarkdown: 'The total changed.', changeRefs: ['total-change'] };
+    loadSavedScmDiffSummaryResult({ machineId: 'm1', cwd: '/repo', scope, result: {
+        resultId: 'saved-reviewed-comparison', revision: 1, canUndo: false, output: {
+            success: true, sourceKey: comparison.id, metadata: { source, sourceKey: comparison.id }, comparison,
+            requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'complete',
+                value: { title: 'Saved Walkthrough', intro: '', stops: [stop], otherChangeRefs: [] } } },
+            analysis: { suppliedChangeRefs: ['total-change'], analysedChangeRefs: ['total-change'], remainingChangeRefs: [] },
+        },
+    } });
+    const screen = await fixture.render(<RetainedReviewChangesHost {...props} view="files" />);
+    let stage = "Files mounted";
+    try {
+        await vi.waitFor(() => expect(screen.findAllByType(RetainedReviewBody)).toHaveLength(1));
+        await act(async () => screen.findByType(RetainedReviewBody)
+            .findAll(node => typeof node.props.onLayout === 'function')[0]?.props.onLayout({ nativeEvent: { layout: { width: 900, height: 360 } } }));
+        await vi.waitFor(() => expect(screen.findAllByType(RetainedReviewDiff)).toHaveLength(1));
+        stage = 'Files diff rendered';
+        await vi.waitFor(() => expect(kv.readRequests()).toContainEqual({ method: 'POST', path: '/v1/kv/bulk' }));
+        await screen.pressByTestIdAsync('diff-file-menu:total.ts');
+        await vi.waitFor(() => {
+            const viewed = screen.findByTestId('diff-file-viewed');
+            expect(viewed).not.toBeNull();
+            expect(viewed?.props.disabled).not.toBe(true);
+        });
+        stage = 'Files mark control enabled';
+        await screen.pressByTestIdAsync('diff-file-viewed');
+        const expectedKeys = buildScmFileReviewUnits(comparison.inventory.files[0]!).map(unit => unit.key);
+        await vi.waitFor(() => expect(decodeBase64StoredJsonContentEnvelope(kv.read(marksKey)?.value ?? ''))
+            .toMatchObject({ t: 'plain', v: { reviewedChangeKeys: expectedKeys } }));
+        const reads = () => kv.readRequests().filter(request => request.method === 'GET' || request.path === '/v1/kv/bulk').length;
+        const mutations = () => kv.readRequests().filter(request => request.path === '/v1/kv' && request.method !== 'GET').length;
+        stage = 'Files mark committed';
+        const fromFiles = reads();
+        expect(fromFiles).toBeGreaterThan(0);
+        await screen.update(fixture.wrap(<RetainedReviewChangesHost {...props} view="walkthrough" />));
+        const walkthroughToggle = () => screen.findByTestId('walkthrough-mark-saved') ?? screen.findByTestId('walkthrough-phone-mark');
+        await vi.waitFor(() => expect(walkthroughToggle()?.props['aria-pressed']).toBe(true));
+        stage = 'Walkthrough displays marked';
+        const fromWalkthrough = reads();
+        await screen.update(fixture.wrap(<RetainedReviewChangesHost {...props} view="files" />));
+        await vi.waitFor(() => expect(screen.findAllByType(RetainedReviewDiff)).toHaveLength(1));
+        await flushHookEffects();
+        stage = 'Files reopened';
+        const reopenedFiles = reads();
+        console.info('[review-host-walkthrough-marks-cost]', JSON.stringify({ fromFiles, fromWalkthrough, reopenedFiles, mutations: mutations() }));
+        expect([fromWalkthrough, reopenedFiles]).toEqual([fromFiles, fromFiles]);
+
+        await screen.update(fixture.wrap(<RetainedReviewChangesHost {...props} view="walkthrough" />));
+        await vi.waitFor(() => expect(walkthroughToggle()?.props['aria-pressed']).toBe(true));
+        stage = 'Walkthrough reopened before unmark';
+        const beforeUnmark = mutations();
+        const beforeUnmarkCapture = captures.length;
+        const toggle = walkthroughToggle();
+        if (!toggle) throw new Error('The saved step must expose its reviewed control');
+        expect(toggle.props.disabled).not.toBe(true);
+        await screen.pressByTestIdAsync(toggle.props.testID);
+        await vi.waitFor(() => expect(decodeBase64StoredJsonContentEnvelope(kv.read(marksKey)?.value ?? ''))
+            .toMatchObject({ t: 'plain', v: { reviewedChangeKeys: [] } }));
+        // The App Action asks this Machine for captured evidence and writes through the current Account.
+        expect(captures.slice(beforeUnmarkCapture)).toContainEqual(expect.objectContaining({ targetId: 'm1',
+            input: expect.objectContaining({ cwd: '/repo', comparisonId: comparison.id, source }),
+        }));
+        stage = 'Walkthrough unmark committed';
+        expect(mutations() - beforeUnmark).toBe(1);
+        await screen.update(fixture.wrap(<RetainedReviewChangesHost {...props} view="files" />));
+        await vi.waitFor(() => expect(screen.findAllByType(RetainedReviewDiff)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findAllByType(RetainedFileActionsMenu)
+            .find(menu => menu.props.filePath === 'total.ts')?.props.fileReview?.reviewed).toBe(false));
+    } finally {
+        console.info('[review-host-walkthrough-marks-stage]', JSON.stringify({ stage, requests: kv.readRequests(), captures: captures.length }));
+        await screen.unmount();
+        retireScmDiffSummaryScope(scope);
+    }
 });
 
 it.each([

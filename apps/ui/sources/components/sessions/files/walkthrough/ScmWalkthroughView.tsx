@@ -32,7 +32,7 @@ import { WalkthroughStopExchangesProvider, type WalkthroughStopExchangesSource }
 import { EMPTY_WALKTHROUGH_READING, type WalkthroughPhase, type WalkthroughStop } from './walkthroughReading';
 import { useWalkthroughReading } from './useWalkthroughReading';
 import { useCapturedComparisonEvidence } from '../comparison/useCapturedComparisonEvidence';
-import { useScmReviewedMarks } from '../comparison/useScmReviewedMarks';
+import { useScmReviewedMarks, type ScmReviewedMarks } from '../comparison/useScmReviewedMarks';
 import { useWalkthroughSavedActions } from './WalkthroughSavedActions';
 import type { ScmComparisonMenuSection } from '@/components/sessions/files/comparison/ScmComparisonMoreMenu';
 import { useWalkthroughReview } from '@/components/sessions/reviews/walkthrough/useWalkthroughReview';
@@ -71,6 +71,7 @@ export type ScmWalkthroughViewProps = Readonly<{
     onRetryReviewEngines?: (engineIds: readonly string[]) => void;
     /** Hosted by a page that heads the comparison and states its review (a Review): no header of its own. */
     hosted?: boolean;
+    reviewedMarks?: ScmReviewedMarks;
 }>;
 
 /**
@@ -104,9 +105,12 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const openExplainSetting = useOpenExplainChangesSetting();
     const key = viewModel?.requestKey;
     const runId = viewModel?.executionRunId ?? null;
-    const marks = useScmReviewedMarks({ comparison: capturedComparison, serverId: props.serverId ?? null, host: bound.host,
+    const marksOfflineReason = bound.machineReachable ? null : t('walkthrough.notice.offlineA11y');
+    const ownedMarks = useScmReviewedMarks({ comparison: props.reviewedMarks ? null : capturedComparison,
+        serverId: props.serverId ?? null, host: bound.host,
         observation: 'keyed',
-        writeUnavailableReason: bound.machineReachable ? null : t('walkthrough.notice.offlineA11y') });
+        writeUnavailableReason: marksOfflineReason });
+    const marks = props.reviewedMarks ?? ownedMarks;
     const layoutPresented = useLayoutPresentationActive();
     const presented = layoutPresented && props.active !== false;
     const evidence = useCapturedComparisonEvidence(presented ? capturedComparison : null, { host: bound.host, serverId: props.serverId, presented });
@@ -266,9 +270,12 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     }, [producerEngine, producerTarget]);
     const marksReadable = capturedComparison !== null && marks.record !== null;
     const setReviewed = marks.setReviewed;
-    const onToggleReviewed = React.useMemo(() => (marksReadable
-        ? (stop: WalkthroughStop) => setReviewed(stop.changeRefs, !stop.reviewed)
-        : undefined), [marksReadable, setReviewed]);
+    const sharesMarks = props.reviewedMarks !== undefined;
+    const onToggleReviewed = React.useMemo(() => (marksReadable && capturedComparison
+        ? (stop: WalkthroughStop) => setReviewed(stop.changeRefs, !stop.reviewed, sharesMarks ? {
+            comparison: capturedComparison, host: bound.host, isCurrent: () => !marksOfflineReason && bound.isCurrent(),
+        } : undefined)
+        : undefined), [bound.host, bound.isCurrent, capturedComparison, marksOfflineReason, marksReadable, setReviewed, sharesMarks]);
 
     // The saved result's operations are rows of the comparison menu; what they open renders under the header.
     const savedActions = useWalkthroughSavedActions(saved && cwd && key && operations ? {
@@ -335,7 +342,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                 active={presented}
                 offline={offline}
                 onToggleReviewed={onToggleReviewed}
-                marksDisabledReason={marks.unavailableReason}
+                marksDisabledReason={marks.unavailableReason ?? marksOfflineReason}
                 reviewedProgressAvailable={marksReadable}
                 reviewedProgressPending={marks.pending}
                 onAsk={onAsk}

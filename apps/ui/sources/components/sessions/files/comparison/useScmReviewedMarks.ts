@@ -1,6 +1,6 @@
 import * as React from 'react';
-import type { ScmComparison} from '@happier-dev/protocol/scm/comparison';
-import type { ScmReviewedMarksRecord, ScmReviewedMarksSelection, ScmReviewedMarksSource } from '@happier-dev/protocol/scm/reviewedMarks';
+import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import type { ScmReviewedMarksRecord, ScmReviewedMarksSelection, ScmReviewedMarksSource, ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm/reviewedMarks';
 import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
@@ -15,6 +15,12 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ScmReviewedMarksRecordSource } from '@/sync/domains/scm/diffSummary/reviewedMarks';
 
+type ReviewedMarksView = Readonly<{
+    comparison: ScmComparison;
+    host: ScmDiffSummaryHost;
+    isCurrent: () => boolean;
+}>;
+
 export type ScmReviewedMarks = Readonly<{
     record: ScmReviewedMarksRecord | null;
     /** Keyed reading owners observe record changes without waking the screen's status consumer. */
@@ -23,7 +29,8 @@ export type ScmReviewedMarks = Readonly<{
     pending: boolean;
     /** Null while marks can be written; the record remains readable when its host is unavailable. */
     unavailableReason: string | null;
-    setReviewed: (refs: readonly string[], reviewed: boolean) => void;
+    /** A sibling reader can submit its own displayed evidence and retained Action target. */
+    setReviewed: (refs: readonly string[], reviewed: boolean, view?: ReviewedMarksView) => void;
     setReviewedKeys: (keys: readonly string[], reviewed: boolean) => void;
     clear: () => void;
 }>;
@@ -96,22 +103,27 @@ export function useScmReviewedMarks(params: Readonly<{
             isCurrent: shouldContinue,
             ...(accountEncryptionObservation ? { accountEncryptionObservation } : {}),
         });
+        const dispatch = async (input: ScmReviewedUnmarkInput, reviewed: boolean, view?: ReviewedMarksView) => {
+            const target = writeTarget.current;
+            const host = view?.host ?? target.host;
+            const comparisonSessionId = view ? undefined : target.comparisonSessionId;
+            const isCurrent = () => shouldContinue() && (view ? view.isCurrent()
+                : writeTarget.current.host?.sessionId === host?.sessionId
+                    && writeTarget.current.host?.machineId === host?.machineId && !writeTarget.current.unavailableReason);
+            if (!host || !isCurrent()) return {
+                success: false as const, errorCode: 'reviewed_marks_unavailable', error: target.unavailableReason ?? 'The review host is unavailable.',
+            };
+            return createScmDiffSummaryResultOperations({ ...host, serverId: server.serverId,
+                actionExecutor: createFrontDoorActionExecute({ execute: (actionId, actionInput, context) => executeRef.current(actionId, actionInput, {
+                    ...(context?.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
+                    ...(context?.externalActionTarget ? { externalActionTarget: context.externalActionTarget } : {}),
+                    ...(context?.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
+                }) }),
+                accountId: lifetime.scope.accountId, shouldContinue: isCurrent,
+            }).setReviewed({ ...input, ...(comparisonSessionId ? { sessionId: comparisonSessionId } : {}) }, reviewed);
+        };
         const operations = createScmReviewedMarksOperations({ ...selected, credentials, request, shouldContinue,
-            setReviewedAction: async (input, reviewed) => {
-                const target = writeTarget.current;
-                if (!target.host || target.unavailableReason || !shouldContinue()) return {
-                    success: false, errorCode: 'reviewed_marks_unavailable', error: target.unavailableReason ?? 'The review host is unavailable.',
-                };
-                return createScmDiffSummaryResultOperations({ ...target.host, serverId: server.serverId,
-                    actionExecutor: createFrontDoorActionExecute({ execute: (actionId, actionInput, context) => executeRef.current(actionId, actionInput, {
-                        ...(context?.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
-                        ...(context?.externalActionTarget ? { externalActionTarget: context.externalActionTarget } : {}),
-                        ...(context?.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
-                    }) }),
-                    accountId: lifetime.scope.accountId, shouldContinue: () => shouldContinue() && writeTarget.current.host?.sessionId === target.host?.sessionId
-                        && writeTarget.current.host?.machineId === target.host?.machineId && !writeTarget.current.unavailableReason,
-                }).setReviewed({ ...input, ...(target.comparisonSessionId ? { sessionId: target.comparisonSessionId } : {}) }, reviewed);
-            },
+            setReviewedAction: dispatch,
             getSelection: () => {
                 const current = selectionRef.current;
                 if (!current) throw new Error('The displayed review scope is unavailable');
@@ -119,7 +131,13 @@ export function useScmReviewedMarks(params: Readonly<{
             },
         });
         const canWrite = () => Boolean(writeTarget.current.host && !writeTarget.current.unavailableReason && shouldContinue());
-        const setReviewed = (refs: readonly string[], reviewed: boolean) => { if (canWrite()) void operations.setReviewed(refs, reviewed); };
+        const setReviewed: ScmReviewedMarks['setReviewed'] = (refs, reviewed, view) => {
+            if (view) {
+                if (shouldContinue() && view.isCurrent()) void operations.setReviewed(refs, reviewed, {
+                    comparison: view.comparison, setReviewedAction: (input, intent) => dispatch(input, intent, view),
+                });
+            } else if (canWrite()) void operations.setReviewed(refs, reviewed);
+        };
         const setReviewedKeys = (keys: readonly string[], reviewed: boolean) => { if (canWrite()) void operations.setReviewedKeys(keys, reviewed); };
         const clear = () => { if (canWrite()) void operations.clear(); };
         const publish = () => {
