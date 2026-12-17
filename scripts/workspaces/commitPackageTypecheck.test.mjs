@@ -1548,6 +1548,44 @@ test('a borrowed replica cannot certify an empty private compiler worktree', asy
   assert.throws(() => prepare(tree), { status: 42 }, 'refresh-enabled preparation reaches the private installer');
 });
 
+test('compiler worktree custody does not block declaration waits or hide a real package writer', async t => {
+  const { withWorkspaceBuildResources } =
+    await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
+  const { isWorkspaceBundleLockActive, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } = await import('./workspaceBundleLock.mjs');
+  const { repo } = await workspace(t);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  for (const writer of [false, true]) {
+    const state = join(repo, writer ? '.writer' : '.rolling');
+    const lock = join(state, 'worktree.lock');
+    const locks = [{ path: lock }];
+    if (writer) locks.push({ path: join(state, 'package.lock') });
+    await withWorkspaceBuildResources({ locks, env: {} }, async env => {
+      let compiler;
+      const { rowsAt } = treeTypechecker({ repo, state, env, log: () => {}, bootstrap: () => {},
+        compile(worktree, dir, childEnv) {
+          compiler = childEnv;
+          return fakeCompiler([])(worktree, dir);
+        } });
+      assert.deepEqual(rowsAt(tree, ['packages/leaf'], 'head').get('packages/leaf'), []);
+      const output = join(state, 'shared-output.lock');
+      const waiting = Promise.withResolvers();
+      const stderr = t.mock.method(console, 'error', message => {
+        if (String(message).includes(output)) waiting.resolve();
+      });
+      let declaration;
+      await withWorkspaceBundleLock(async () => {
+        declaration = withWorkspaceBuildResources({ locks: [{ path: output }], env: compiler,
+          admittedResourceWait: true, signal: t.signal }, (_, { waited }) => waited);
+        await Promise.race([waiting.promise, declaration.catch(() => {})]);
+        assert.ok(isWorkspaceBundleLockActive(lock), 'the parent still excludes another worktree user');
+      }, { lockPath: output });
+      stderr.mock.restore();
+      if (writer) await assert.rejects(declaration, { code: WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE });
+      else assert.equal(await declaration, true, 'the compiler resumes when the shared output becomes available');
+    });
+  }
+});
+
 test('only an explicitly mounted compiler capture inherits the borrowed publication', async t => {
   const { repo } = await workspace(t);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();

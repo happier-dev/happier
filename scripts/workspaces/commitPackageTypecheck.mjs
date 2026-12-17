@@ -470,6 +470,18 @@ const compileEnvOf = (env, privateWorktree) => {
     delete compileEnv.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
     delete compileEnv.HAPPIER_ROUTED_VALIDATION_BORROWED;
     delete compileEnv.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
+    // Admission keeps the worktree locked for the whole run. Passing its
+    // lease to declaration builders would make them see a package writer
+    // and refuse to wait for a busy shared output.
+    const worktreeLock = join(dirname(privateWorktree), 'worktree.lock');
+    const held = env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD;
+    if (held && callerHoldsWorkspaceBundleLock(worktreeLock, held)) delete compileEnv.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD;
+    if (env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES) {
+      const leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES)
+        .filter(value => !callerHoldsWorkspaceBundleLock(worktreeLock, value));
+      if (leases.length) compileEnv.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES = JSON.stringify(leases);
+      else delete compileEnv.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES;
+    }
   }
   delete compileEnv.HAPPIER_TYPECHECK_REPORT_DIR;
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete compileEnv[name];
