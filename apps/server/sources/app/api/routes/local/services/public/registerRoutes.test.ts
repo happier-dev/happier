@@ -316,7 +316,7 @@ describe("local service public exposure routes", () => {
         });
         const handler = getRouteHandler(app, 'POST', '/v1/local-services/public');
         const request = { authAuthority: 'present_user', userId: 'user_1', body: { machineId: preview.machineId,
-            sessionId: preview.sessionId, previewId: preview.previewId, mode: 'public', ttlMs: 120_000,
+            sessionId: preview.sessionId, previewId: preview.previewId, mode: 'tailnet', ttlMs: 120_000,
             confirmation: { acknowledged: true }, temporaryProvider: 'tailscaleServe' } };
         const reply = createReplyStub();
         await handler(request, reply);
@@ -378,8 +378,15 @@ describe("local service public exposure routes", () => {
         expect(missing.send).toHaveBeenCalledWith({ error: 'public_preview_unavailable', reasonCode: 'cloudflared_setup_required' });
 
         const direct = createReplyStub();
-        await handler({ authAuthority: 'present_user', userId: 'user_1', body: { ...body, mode: 'public', temporaryProvider: 'cloudflareQuick' } }, direct);
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body: { ...body, mode: 'tailnet', temporaryProvider: 'cloudflareQuick' } }, direct);
         expect(direct.statusCode).toBe(400);
+        // A tailnet share always names its Tailscale Serve provider; a Home share never does.
+        const bare = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body: { ...body, mode: 'tailnet' } }, bare);
+        expect(bare.statusCode).toBe(400);
+        const homeWithProvider = createReplyStub();
+        await handler({ authAuthority: 'present_user', userId: 'user_1', body: { ...body, mode: 'secret_link', temporaryProvider: 'tailscaleServe' } }, homeWithProvider);
+        expect(homeWithProvider.statusCode).toBe(400);
         expect(createExposure).toHaveBeenCalledTimes(1);
     });
 
@@ -418,7 +425,7 @@ describe("local service public exposure routes", () => {
         });
         const request = { authAuthority: 'present_user', userId: 'user_1', body: {
             machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
-            mode: 'public', ttlMs: requestedTtlMs, confirmation: { acknowledged: true },
+            mode: 'tailnet', ttlMs: requestedTtlMs, confirmation: { acknowledged: true },
             temporaryProvider: 'tailscaleServe',
         } };
         const reply = createReplyStub();

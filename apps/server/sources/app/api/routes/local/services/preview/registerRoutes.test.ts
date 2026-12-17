@@ -83,14 +83,14 @@ const sharedSession: SessionAccessProjectionRow = {
         effectiveAt: new Date(0), accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false,
         account: { status: 'active' }, team: null, teamGroup: null }],
 };
-const HOST = 'preview-1.preview.happier.test';
+const HOST = 'preview-1.preview.usercontent.test';
 const DECODED_CRLF_PATH = 'foo\r\nX-Injected: yes\r\n\r\nGET /admin HTTP/1.1';
 const ENCODED_CRLF_PATH = '/foo%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/admin%20HTTP/1.1';
 
 function fixture(openTunnel?: OpenLocalServicePreviewTunnel) {
     const runtime = createLocalServicePreviewRuntime({
         tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test',
-        hostOriginBaseDomain: 'preview.happier.test', nowMs: () => 1_000,
+        hostOriginBaseDomain: 'preview.usercontent.test', nowMs: () => 1_000,
     });
     const registered = runtime.registerPreview({ resource: preview, accountId: 'user_1' });
     if (!registered.ok) throw new Error(registered.reasonCode);
@@ -107,7 +107,7 @@ function fixture(openTunnel?: OpenLocalServicePreviewTunnel) {
     });
     registerLocalServicePreviewRoutes(app as never, {
         resolvePreview: runtime.resolvePreview, resolvePreviewByHost: runtime.resolvePreviewByHost,
-        hostOriginBaseDomain: 'preview.happier.test', registerPreview: runtime.registerPreview,
+        hostOriginBaseDomain: 'preview.usercontent.test', registerPreview: runtime.registerPreview,
         unregisterPreview: runtime.unregisterPreview, validateAccess: runtime.validateAccess,
         exchangeAccessToken: runtime.exchangeAccessToken,
         retainMachineAccess: runtime.retainMachineAccess,
@@ -212,9 +212,9 @@ describe('local service preview routes', () => {
         eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'public',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1',
@@ -233,7 +233,7 @@ describe('local service preview routes', () => {
             }
             const links = [resource, resource, resource, sessionResource, sessionResource, sessionResource,
                 deniedResource, deniedResource, mismatchedResource].map(candidate => {
-                const result = runtimes.public.createExposure({ preview: candidate, requestedMode: 'public', requestedTtlMs: 60_000,
+                const result = runtimes.public.createExposure({ preview: candidate, requestedMode: 'secret_link', requestedTtlMs: 60_000,
                     actorId: 'user_1', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
                 if (!result.ok) throw new Error(result.reasonCode);
                 return result.exposure;
@@ -312,9 +312,9 @@ describe('local service preview routes', () => {
         const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
         eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link,public,people',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link,people',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000', HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1', [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: 'default',
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
@@ -491,7 +491,7 @@ describe('local service preview routes', () => {
                 .toEqual([expect.objectContaining({
                     exposureId: exposed.exposure.exposureId, state: 'revoked', revokedAt: expect.any(Number),
                 })]);
-            expect(runtimes.public.resolveExposure(exposed.exposure.exposureId)?.state).toBe('revoked');
+            expect(runtimes.public.resolveExposure(exposed.exposure.exposureId)).toBeNull();
             // F7: drive both real data planes with a verified Account bearer. No exposure
             // mode consumes a daemon admission per request; a people share is admitted once
             // at its admission URL (public/runtime.ts admitViewer), never on the data plane.
@@ -502,7 +502,7 @@ describe('local service preview routes', () => {
                 try {
                     await auth.init();
                     const bearer = await auth.createToken('viewer_1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-                    for (const mode of ['public', 'secret_link'] as const) {
+                    for (const mode of ['secret_link'] as const) {
                         const created = runtimes.public.createExposure({ preview: resource as LocalServicePreviewResourceV1,
                             requestedMode: mode, requestedTtlMs: 60_000, actorId: 'viewer_1', sessionAuthorized: true,
                             dnsTlsValid: true, rateLimitProfileId: 'default' });
@@ -537,7 +537,7 @@ describe('local service preview routes', () => {
                 // the daemon ACK, before an exposure exists for the public sweep.
                 const before = runtimes.public.getSnapshot({ machineId: resource.machineId }).exposures.map(value => value.exposureId);
                 const publish = { userId: 'viewer_1', body: { machineId: resource.machineId, previewId: resource.previewId,
-                    serviceTarget: target, mode: 'public', ttlMs: 60_000, confirmation: { acknowledged: true } } };
+                    serviceTarget: target, mode: 'secret_link', ttlMs: 60_000, confirmation: { acknowledged: true } } };
                 revokeAtAdmissionReply = () => {
                     machineFindUnique.mockResolvedValue({ ...facts,
                         grants: (facts.grants.filter(grant => grant.accountId !== 'viewer_1')).map(grant => ({ ...grant, principalKind: 'account' as const, teamId: null, teamGroupId: null, team: null, teamGroup: null })) });
@@ -624,7 +624,7 @@ describe('local service preview routes', () => {
 
     it('retires only a revoked Machine viewer token and stream while another viewer remains admitted', async () => {
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1', [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
         const runtimes = createLocalServiceRouteRuntimes(env);
         const native = { ...preview, sessionId: undefined, owner: { kind: 'user' as const, id: 'starter_1' },
@@ -675,11 +675,11 @@ describe('local service preview routes', () => {
             enableServeUi(app, { dir: uiDir, prefix: '/', mountRoot: true, required: true });
             const runtime = createLocalServicePreviewRuntime({
                 tokenSecret: 'test-secret', publicBaseUrl: 'https://app.happier.test',
-                hostOriginBaseDomain: 'preview.happier.test', nowMs: () => 1_000,
+                hostOriginBaseDomain: 'preview.usercontent.test', nowMs: () => 1_000,
             });
             registerLocalServicePreviewRoutes(app.withTypeProvider<ZodTypeProvider>() as unknown as Fastify, {
                 resolvePreview: runtime.resolvePreview, resolvePreviewByHost: runtime.resolvePreviewByHost,
-                hostOriginBaseDomain: 'preview.happier.test', validateAccess: runtime.validateAccess,
+                hostOriginBaseDomain: 'preview.usercontent.test', validateAccess: runtime.validateAccess,
                 exchangeAccessToken: runtime.exchangeAccessToken,
                 retainMachineAccess: runtime.retainMachineAccess,
             });
@@ -698,7 +698,7 @@ describe('local service preview routes', () => {
             await assertRefusal('/', 401, 'preview_access_denied', 'preview_token_missing');
             await assertRefusal('/?previewToken=invalid', 401, 'preview_access_denied', 'token_mismatch');
             await assertRefusal('/qa-preview-probe', 401, 'preview_access_denied', 'preview_token_missing');
-            await assertRefusal('/', 404, 'preview_not_found', 'preview_not_found', 'unknown.preview.happier.test');
+            await assertRefusal('/', 404, 'preview_not_found', 'preview_not_found', 'unknown.preview.usercontent.test');
 
             // The pane's state probe reads the proxy's typed refusal, so an ended preview can say so. Only
             // the parent its own collector identity names may read it; any other origin gets no CORS grant.
@@ -706,18 +706,18 @@ describe('local service preview routes', () => {
             const collector = encodeURIComponent(JSON.stringify({ browserSessionId: 'bs', viewId: 'v', navigationGeneration: 0,
                 collector: { collectorId: 'collector_1', nonce: 'nonce_1', version: '1.0.0' }, webPostMessageTargetOrigin: appOrigin }));
             const probe = (host: string, origin: string) => app.inject({ method, url: `/?__happierCollector=${collector}&__happierCollectorState=1`, headers: { host, origin } });
-            for (const [host, status] of [['unknown.preview.happier.test', 404], [HOST, 401]] as const) {
+            for (const [host, status] of [['unknown.preview.usercontent.test', 404], [HOST, 401]] as const) {
                 const read = await probe(host, appOrigin);
                 expect(read.statusCode).toBe(status);
                 expect(read.headers['access-control-allow-origin']).toBe(appOrigin);
                 expect(read.headers['access-control-allow-credentials']).toBe('true');
                 expect((await probe(host, 'https://elsewhere.test')).headers['access-control-allow-origin']).toBeUndefined();
             }
-            expect((await injectPreview('/', 'unknown.preview.happier.test')).headers['access-control-allow-origin']).toBeUndefined();
+            expect((await injectPreview('/', 'unknown.preview.usercontent.test')).headers['access-control-allow-origin']).toBeUndefined();
 
             const ui = await app.inject({ method, url: '/', headers: { host: 'app.happier.test' } });
             expect(ui.statusCode).toBe(200);
-            expect(ui.headers['content-security-policy']).toBe("frame-ancestors 'none'");
+            expect(ui.headers['content-security-policy']).toBe("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
             if (method === 'GET') expect(ui.body).toContain('Happier root fixture');
             else expect(ui.body).toBe('');
         } finally {
@@ -727,7 +727,7 @@ describe('local service preview routes', () => {
     });
 
     it.each([
-        { context: 'HTTPS document', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.happier.test', destination: 'document', sameSite: 'None', secure: true },
+        { context: 'HTTPS document', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.usercontent.test', destination: 'document', sameSite: 'None', secure: true },
         { context: 'HTTPS loopback document behind TLS termination', publicBaseUrl: 'https://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'None', secure: true },
         { context: 'HTTP loopback document', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'Lax', secure: false },
         { context: 'HTTP loopback iframe', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'iframe', sameSite: 'None', secure: true },
@@ -844,8 +844,9 @@ describe('local service preview routes', () => {
             } });
             expect(publicRevoke.statusCode).toBe(200);
             const publicRetired = await app.inject({ method: 'GET', url: String(exchanged.headers.location), headers: publicHeaders });
-            expect(publicRetired.statusCode).toBe(403);
-            expect(publicRetired.json()).toEqual({ error: 'public_preview_access_denied', reasonCode: 'revoked' });
+            expect(publicRetired.statusCode).toBe(404);
+            // An ended share gives up its own address, so nothing there says a share ever existed.
+            expect(publicRetired.json()).toEqual({ error: 'not_found' });
             const revoke = await app.inject({ method: 'DELETE', url: `/v1/local-services/preview/${preview.previewId}` });
             expect(revoke.statusCode).toBe(200);
             const retired = await app.inject({ method: 'GET', url: '/', headers: { host: firstUrl.host, cookie: secondCookie } });
@@ -860,7 +861,7 @@ describe('local service preview routes', () => {
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
@@ -946,7 +947,7 @@ describe('local service preview routes', () => {
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
@@ -1024,7 +1025,7 @@ describe('local service preview routes', () => {
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
         const runtimes = createLocalServiceRouteRuntimes(env);
@@ -1074,7 +1075,7 @@ describe('local service preview routes', () => {
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
@@ -1141,7 +1142,7 @@ describe('local service preview routes', () => {
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
@@ -1311,7 +1312,7 @@ describe('local service preview routes', () => {
             HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '5173' };
         let now = 1_000;
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
-            hostOriginBaseDomain: 'preview.happier.test', tokenTtlMs: 60_000, nowMs: () => now });
+            hostOriginBaseDomain: 'preview.usercontent.test', tokenTtlMs: 60_000, nowMs: () => now });
         const registered = runtime.registerPreview({ resource: preview, accountId: 'user_1' });
         if (!registered.ok || !registered.accessUrl) throw new Error('Expected isolated server admission');
         const binding = { previewId: preview.previewId, sessionId: preview.sessionId, machineId: preview.machineId };
@@ -1330,7 +1331,7 @@ describe('local service preview routes', () => {
         expect(refreshed).toMatchObject({ v: 1, kind: 'server_preview', previewId: preview.previewId, machineId: preview.machineId });
         expect(refreshed.expiresAt).toBeGreaterThan(now);
         const freshUrl = new URL(refreshed.accessUrl);
-        expect(freshUrl.hostname).toBe('preview-1.preview.happier.test');
+        expect(freshUrl.hostname).toBe('preview-1.preview.usercontent.test');
         expect(runtime.exchangeAccessToken({ ...binding, rawToken: freshUrl.searchParams.get('previewToken') }).ok).toBe(true);
         sessionFindUnique.mockResolvedValue(null);
         const denied = createReplyStub();
@@ -1346,7 +1347,7 @@ describe('local service preview routes', () => {
             HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
             HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '5173' };
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
-            hostOriginBaseDomain: 'preview.happier.test' });
+            hostOriginBaseDomain: 'preview.usercontent.test' });
         expect(runtime.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
         const app = createFakeRouteApp();
         registerLocalServiceRoutes(app as never, { env, runtimes: { ...createLocalServiceRouteRuntimes(env), preview: runtime } });
@@ -1379,7 +1380,7 @@ describe('local service preview routes', () => {
         const env = { HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HANDY_MASTER_SECRET: 'secret',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true' };
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
-            hostOriginBaseDomain: 'preview.happier.test' });
+            hostOriginBaseDomain: 'preview.usercontent.test' });
         runtime.registerPreview({ resource: preview, accountId: 'user_1' });
         const app = createFakeRouteApp();
         registerLocalServiceRoutes(app as never, { env, runtimes: { ...createLocalServiceRouteRuntimes(env), preview: runtime } });
@@ -1650,7 +1651,7 @@ describe('local service preview routes', () => {
         });
         const { runtime, cookie: privateCookie } = fixture();
         const publicRuntime = createLocalServicePublicRuntime({
-            tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.happier.test',
+            tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.usercontent.test',
             policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000, dnsTlsRequired: false, auditRequired: true },
             nowMs: () => 1_000, resolvePreview: runtime.resolvePreview,
             allowTestDevAuditSink: true,
@@ -1683,7 +1684,7 @@ describe('local service preview routes', () => {
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test' };
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test' };
         registerLocalServiceRoutes(app as never, { env, runtimes: { preview: runtime, public: publicRuntime }, openTunnel });
         const raw = downstreamBoundary();
         let closeClient!: () => void;

@@ -123,7 +123,7 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
         });
         let origin: Awaited<ReturnType<NonNullable<typeof routes.acquireTemporaryApplication>>> | undefined;
         const request = { machineId: MACHINE_ID, sessionId: resource.sessionId, previewId: resource.previewId,
-            mode: 'public', temporaryProvider: 'tailscaleServe', ttlMs: 60_000, confirmation: { acknowledged: true } } as const;
+            mode: 'tailnet', temporaryProvider: 'tailscaleServe', ttlMs: 60_000, confirmation: { acknowledged: true } } as const;
         try {
             origin = await routes.acquireTemporaryApplication!(request);
             expect(origin.ttlMs).toBe(30_000);

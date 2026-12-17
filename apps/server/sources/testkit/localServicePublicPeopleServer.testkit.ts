@@ -14,7 +14,10 @@ import { createLightSqliteHarness } from './lightSqliteHarness';
 import { makeShareEligibleForTest } from './shareEligibility.testkit';
 
 /** Real bearer authentication, Session access, audience eligibility and exposure routes for cross-app callers. */
-export async function createLocalServicePublicPeopleServer() {
+export async function createLocalServicePublicPeopleServer(options: Readonly<{
+    /** The Home's landing-origin owner, replaceable by a caller that measures it. */
+    resolveLandingBaseUrl?: (request: object) => Promise<string | null>;
+}> = {}) {
     const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-ui-preview-people-', initAuth: true });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     const close = async () => { try { await app.close(); } finally { await sqlite.close(); } };
@@ -50,7 +53,9 @@ export async function createLocalServicePublicPeopleServer() {
             retainMachineAccess: privateRuntime.retainMachineAccess, getStatus: runtime.getSnapshot,
             authorizeSessionAccess: createLocalServiceRouteSessionAccessAuthorizer(),
             validateAudience: isLocalServicePublicAudienceEligible,
-            resolveLandingBaseUrl: async () => 'https://app.example.test', dnsTlsValid: true });
+            resolveLandingBaseUrl: options.resolveLandingBaseUrl ?? (async () => 'https://app.example.test'), dnsTlsValid: true,
+            // A tailnet share is admitted once by the Home, then served from the sharing Machine.
+            temporaryAdmission: async () => ({ maxTtlMs: 600_000 }) });
         await app.ready();
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const audience: LocalServicePublicExposureAudienceV1 = [

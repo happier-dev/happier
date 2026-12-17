@@ -50,11 +50,16 @@ function rejectUnsafeLocalServicePublicPolicyDiagnosticKeys(
 }
 
 import {
+  LocalServiceHomeExposureModeV1Schema,
   LocalServicePublicExposureModeV1Schema,
   type LocalServicePublicExposureModeV1,
 } from './kinds.js';
 export {
+  DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1,
+  LOCAL_SERVICE_HOME_EXPOSURE_MODES_V1,
+  LocalServiceHomeExposureModeV1Schema,
   LocalServicePublicExposureModeV1Schema,
+  type LocalServiceHomeExposureModeV1,
   type LocalServicePublicExposureModeV1,
 } from './kinds.js';
 
@@ -97,7 +102,7 @@ export type LocalServiceTemporaryPreviewStoppedV1 = z.infer<typeof LocalServiceT
 
 const LocalServiceTemporaryRouteV1Schema = lazyZodSchema(() => z.strictObject({
     provider: LocalServiceShareTemporaryProviderV1Schema,
-    audience: z.enum(['public', 'tailnet']),
+    audience: z.literal('tailnet'),
     testOnly: z.boolean(),
 }));
 const LocalServiceTemporaryOfferV1Schema = lazyZodSchema(() => z.extend(LocalServiceTemporaryRouteV1Schema, {
@@ -111,7 +116,7 @@ export type LocalServicePublicExposureStateV1 = z.infer<typeof LocalServicePubli
 
 export const LocalServicePublicPolicyV1Schema = lazyZodSchema(() => z.strictObject({
     enabled: z._default(z.optional(z.boolean()), false),
-    allowedModes: z._default(z.optional(z.array(LocalServicePublicExposureModeV1Schema)), []),
+    allowedModes: z._default(z.optional(z.array(LocalServiceHomeExposureModeV1Schema)), []),
     maxTtlMs: z.optional(z.number().check(z.int(), z.positive())),
     maxConcurrentExposures: z.optional(z.number().check(z.int(), z.positive())),
     dnsTlsRequired: z._default(z.optional(z.boolean()), true),
@@ -188,7 +193,10 @@ export const LocalServicePublicExposureV1Schema = lazyZodSchema(() => z.strictOb
   }).check(z.superRefine((exposure, context) => {
     refinePublicServiceBinding(exposure, context);
     refineExposureAudience(exposure, context);
-    if (exposure.temporaryRoute ? exposure.mode !== 'public' || exposure.rateLimitProfileId !== undefined : !exposure.rateLimitProfileId) {
+    if ((exposure.mode === 'tailnet') !== Boolean(exposure.temporaryRoute)) {
+      context.addIssue({ code: 'custom', path: ['temporaryRoute'], message: 'A tailnet share carries its route; a Home share never does.' });
+    }
+    if (exposure.temporaryRoute ? exposure.rateLimitProfileId !== undefined : !exposure.rateLimitProfileId) {
       context.addIssue({ code: 'custom', path: ['rateLimitProfileId'], message: 'Home and selected-provider exposures carry distinct policy.' });
     }
     if ((exposure.state === 'stopped') !== Boolean(exposure.stopReason)) {
@@ -337,8 +345,11 @@ export const DaemonLocalServicePublicPreviewCreateRequestV1Schema = lazyZodSchem
   }).check(z.superRefine((request, context) => {
     refinePublicServiceBinding(request, context);
     refineExposureAudience(request, context);
-    if (request.temporaryProvider && (request.mode !== 'public' || request.rateLimitProfileId !== undefined)) {
-      context.addIssue({ code: 'custom', path: ['temporaryProvider'], message: 'Selected native routes have their own audience and request policy.' });
+    if ((request.mode === 'tailnet') !== Boolean(request.temporaryProvider)) {
+      context.addIssue({ code: 'custom', path: ['temporaryProvider'], message: 'A tailnet share names its Tailscale Serve provider; a Home share never does.' });
+    }
+    if (request.temporaryProvider && request.rateLimitProfileId !== undefined) {
+      context.addIssue({ code: 'custom', path: ['rateLimitProfileId'], message: 'Selected native routes have their own request policy.' });
     }
   })));
 export type DaemonLocalServicePublicPreviewCreateRequestV1 = z.infer<

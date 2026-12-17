@@ -4,7 +4,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { LocalServiceActionKindV1Schema } from '../../../local/services/actions/kinds.js';
 import { LocalServiceLaunchTargetSourceV1Schema } from '../../../local/services/launcher/kinds.js';
 import { LocalServicePreviewDiagnosticReasonCodeV1Schema } from '../../../local/services/preview/diagnostics/kinds.js';
-import { LocalServicePublicExposureModeV1Schema } from '../../../local/services/public/kinds.js';
+import { LocalServiceHomeExposureModeV1Schema } from '../../../local/services/public/kinds.js';
 
 export const DEFAULT_LOCAL_SERVICE_PREVIEW_MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_LOCAL_SERVICE_PREVIEW_MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
@@ -95,7 +95,7 @@ export const DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES: LocalServicePreviewCapa
 
 export const LocalServicePublicCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
-    allowedModes: z._default(z.optional(z.array(LocalServicePublicExposureModeV1Schema)), []),
+    allowedModes: z._default(z.optional(z.array(LocalServiceHomeExposureModeV1Schema)), []),
     maxTtlMs: z.optional(z.number().check(z.int(), z.positive())),
     maxConcurrentExposures: z.optional(z.number().check(z.int(), z.positive())),
     dnsTlsHostModeAvailable: z._default(z.optional(z.boolean()), false),

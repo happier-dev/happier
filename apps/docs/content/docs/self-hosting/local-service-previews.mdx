@@ -412,7 +412,14 @@ comma-separated, and the app, API and agents all receive the same list:
   your Teams and Groups). Sharing with a Team does not include that Team's guests; sharing with
   a Group does.
 - `secret_link` gives a link that anyone holding it can open, for people outside Happier.
-- `public` opens the preview to anyone.
+
+The Home serves only these two modes. A share to the sharing Machine's own tailnet is a separate
+route (see below), not a Home mode, so it is never listed here; `public` is not a mode and is
+ignored if it appears in the list.
+
+A share lasts while it runs by default: the Home's maximum link lifetime, ending sooner when
+sharing stops or the dev server does. A shorter limit stays available in the share dialog.
+When the Home sets no maximum, a tailnet share lasts up to 24 hours.
 
 Revoking or expiry ends a people share at the viewer's next request. To change who can open
 it, revoke it and share again.
@@ -466,9 +473,10 @@ returns HTTP 503 with `cloudflared_setup_required`, `cloudflared_unsupported_pla
 Revoking, expiry, retirement of the preview, or the Home shutting down ends the tunnel. If
 the tunnel stops on its own, the share ends and you can share again.
 
-**Tailscale Serve** is still offered on an eligible Machine for viewers on its tailnet. It is
-served from that Machine, not through the Home: the Home admits it once, and then anyone
-on the tailnet can open it. If the HTTPS root is occupied, the dialog shows the conflict and
+**Your tailnet** (mode `tailnet`, through Tailscale Serve) is offered beside the Home on an
+eligible Machine, for viewers on its tailnet only. It is served from that Machine, not through
+the Home: the Home admits it once, and then anyone on the tailnet can open it. The share dialog
+asks no audience for it. If the HTTPS root is occupied, the dialog shows the conflict and
 the existing route keeps serving.
 
 ## Stored-content public links in 0.3 development

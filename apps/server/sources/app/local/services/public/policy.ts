@@ -1,12 +1,11 @@
 import {
+    DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1,
     LocalServicePublicPolicyV1Schema,
+    type LocalServiceHomeExposureModeV1,
     type LocalServicePublicExposureModeV1,
     type LocalServicePublicExposureV1,
     type LocalServicePublicPolicyV1,
 } from "@happier-dev/protocol/local/services/public/v1";
-
-// Keep the full set of lifetimes offered by the share dialog when Home has no override.
-const DEFAULT_TEMPORARY_PREVIEW_MAX_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type LocalServicePublicExposureRejectionReason =
     | "public_preview_disabled"
@@ -21,7 +20,7 @@ export type LocalServicePublicExposureRejectionReason =
 export type LocalServicePublicExposureDecision =
     | Readonly<{
           ok: true;
-          mode: LocalServicePublicExposureModeV1;
+          mode: LocalServiceHomeExposureModeV1;
           ttlMs: number;
           expiresAt: number;
           rateLimitProfileId: string;
@@ -51,7 +50,7 @@ function normalizeRequestedTtlMs(requestedTtlMs: number, maxTtlMs: number): numb
 
 export function resolveLocalServiceTemporaryPreviewTtlMs(
     requestedTtlMs: number,
-    maxTtlMs = DEFAULT_TEMPORARY_PREVIEW_MAX_TTL_MS,
+    maxTtlMs = DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1,
 ): number {
     return normalizeRequestedTtlMs(requestedTtlMs, maxTtlMs);
 }
@@ -78,7 +77,9 @@ export function resolveLocalServicePublicExposureDecision(
     if (!input.sessionAuthorized) {
         return { ok: false, reasonCode: "session_not_authorized" };
     }
-    if (!policy.allowedModes.includes(input.requestedMode)) {
+    // The Home serves only its own modes: a tailnet share is never admitted here.
+    const mode = policy.allowedModes.find((allowed) => allowed === input.requestedMode);
+    if (!mode) {
         return { ok: false, reasonCode: "mode_not_allowed" };
     }
     if (policy.dnsTlsRequired && !input.dnsTlsValid) {
@@ -101,7 +102,7 @@ export function resolveLocalServicePublicExposureDecision(
     const ttlMs = normalizeRequestedTtlMs(input.requestedTtlMs, policy.maxTtlMs);
     return {
         ok: true,
-        mode: input.requestedMode,
+        mode,
         ttlMs,
         expiresAt: input.nowMs + ttlMs,
         rateLimitProfileId: input.rateLimitProfileId,

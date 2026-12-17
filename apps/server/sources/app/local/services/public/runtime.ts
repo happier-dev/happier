@@ -116,7 +116,6 @@ type PublicExchangeFailureReason =
     | "expired"
     | "revoked"
     | "rate_limited"
-    | "exchange_not_supported"
     | "public_token_missing"
     | "public_token_mismatch"
     | "public_token_secret_missing"
@@ -697,10 +696,6 @@ export function createLocalServicePublicRuntime(
         const entry = entries.get(exchangeInput.exposureId);
         if (!entry || expireExposureIfNeeded(entry, nowMs())) {
             return { ok: false, reasonCode: "exposure_not_found" };
-        }
-
-        if (entry.exposure.mode === "public") {
-            return { ok: false, reasonCode: "exchange_not_supported" };
         }
 
         const tokenSecret = nonEmptyString(input.tokenSecret);

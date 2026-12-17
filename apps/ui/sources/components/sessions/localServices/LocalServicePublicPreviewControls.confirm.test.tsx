@@ -473,12 +473,12 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('offers the modes admitted by the server policy', async () => {
+    it('offers the modes admitted by the server policy, named for who can open the link', async () => {
         const create = vi.fn(async () => undefined);
         answerExposureSheet({ chooseModeIndex: 1 });
         const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
             ...snapshot,
-            policy: { ...snapshot.policy, allowedModes: ['secret_link', 'public'] },
+            policy: { ...snapshot.policy, allowedModes: ['people', 'secret_link'] },
         });
         const result = await renderWithAppProviders(
             <LocalServicePublicPreviewControls launchTargets={[target]} state={state}
@@ -487,8 +487,11 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         try {
             await findCreatePressable(result).props.onPress();
             await flushCreateChain();
-            expect(lastExposureSheetProps().modeChoices.map(choice => choice.mode)).toEqual(['secret_link', 'public']);
-            expect(create).toHaveBeenCalledWith(target, { mode: 'public', ttlMs: 600_000 });
+            expect(lastExposureSheetProps().modeChoices).toEqual([
+                { mode: 'people', label: t('localServices.publicPreview.peopleMode') },
+                { mode: 'secret_link', label: t('localServices.publicPreview.anyoneWithLinkMode') },
+            ]);
+            expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs: 600_000 });
         } finally { await result.unmount(); }
     });
 
@@ -508,7 +511,11 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('reviews a tailnet route within the Home cap when Home sharing is unavailable', async () => {
+    it.each([
+        { home: 'a configured cap', maxTtlMs: 600_000, offeredTtls: [600_000] },
+        // With no cap the Home admits a tailnet share for 24 hours, so "while it runs" must ask for that long.
+        { home: 'no configured cap', maxTtlMs: undefined, offeredTtls: [24 * 60 * 60_000, 8 * 60 * 60_000, 60 * 60_000, 600_000] },
+    ])('reviews a tailnet route for as long as a Home with $home allows when Home sharing is unavailable', async ({ maxTtlMs, offeredTtls }) => {
         storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },
         } } });
@@ -527,7 +534,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             capabilities: { localServices: { publicPreview: {
                 ...DEFAULT_LOCAL_SERVICE_CAPABILITIES.publicPreview,
                 enabled: false,
-                maxTtlMs: 600_000,
+                maxTtlMs,
             } } },
         }) } });
         function PreviewControls() {
@@ -546,7 +553,8 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             });
             const config = modalSpies.show.mock.calls[0]?.[0];
             if (!config) throw new Error('the consequence sheet was never shown');
-            expect(lastExposureSheetProps().ttlChoices).toEqual([{ ttlMs: 600_000, label: t('localServices.publicPreview.ttlOptionMinutes', { count: 10 }) }]);
+            // The longest lifetime the Home allows comes first, as "while it runs".
+            expect(lastExposureSheetProps().ttlChoices.map((choice) => choice.ttlMs)).toEqual(offeredTtls);
             const sheet = await renderScreen(React.createElement(
                 config.component as React.ComponentType<Record<string, unknown>>,
                 { ...config.props, onClose: () => {} },
@@ -556,15 +564,15 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             // It opens on a way that works, so the primary is never a dead end.
             expect(commit()?.props.disabled).toBe(false);
             expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
-            expect(sheet.findByTestId(`${prefix}-route:tailscaleServe`)?.props.accessibilityState?.checked).toBe(true);
+            expect(sheet.findByTestId(`${prefix}-route:tailnet`)?.props.accessibilityState?.checked).toBe(true);
             expect(runtimeActionExecute).not.toHaveBeenCalled();
 
             await pressTestInstanceAsync(commit(), 'share with the tailnet');
             await flushCreateChain();
             expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({
                 actionId: 'localServices.publicPreview.create',
-                input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'public',
-                    temporaryProvider: 'tailscaleServe', ttlMs: 600_000, confirmation: { acknowledged: true } },
+                input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'tailnet',
+                    temporaryProvider: 'tailscaleServe', ttlMs: offeredTtls[0], confirmation: { acknowledged: true } },
             }));
         } finally {
             await result.unmount();
@@ -616,9 +624,10 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             expect(sheet.findByTestId(`${prefix}-route:home`)?.props.accessibilityState?.checked).toBe(true);
             expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.homeQuickTunnel'));
             expect(sheet.findByTestId(`${prefix}-route:cloudflareQuick`)).toBeNull();
-            // The tailnet stays a way to share.
-            expect(sheet.findByTestId(`${prefix}-mode:tailnet`)).not.toBeNull();
+            // The tailnet stays a way to share: the second value of the same row.
+            expect(sheet.findByTestId(`${prefix}-route:tailnet`)).not.toBeNull();
 
+            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-mode:secret_link`), 'anyone with the link');
             await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-commit`), 'share through the Home');
             await flushCreateChain();
             // An ordinary Home share: the Home, not the request, decides the tunnel.
@@ -706,7 +715,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             { ...snapshot, policy: { ...snapshot.policy, maxTtlMs: 24 * 60 * 60_000 } },
         );
 
-        answerExposureSheet({ chooseTtlIndex: 1 }); // the second offered lifetime: 1 hour
+        answerExposureSheet({ chooseTtlIndex: 2 }); // a shorter limit than the default: 1 hour
 
         const result = await renderWithAppProviders(
             <LocalServicePublicPreviewControls
@@ -721,7 +730,8 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
 
         // A generous ceiling opens up real choice, and the sheet offers it inline rather than as a
         // second dialog. The user's pick is what reaches the daemon.
-        expect(lastExposureSheetProps().ttlChoices.length).toBeGreaterThan(1);
+        // The default is the Home's maximum ("while it runs"); the shorter limits follow, longest first.
+        expect(lastExposureSheetProps().ttlChoices.map((choice) => choice.ttlMs)).toEqual([24, 8, 1].map((hours) => hours * 60 * 60_000).concat(10 * 60_000));
         expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs: 60 * 60_000 });
         await result.unmount();
     });
@@ -745,7 +755,8 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         );
 
         await pressTestInstanceAsync(findCreatePressable(result), 'create a link with the admitted lifetime');
-        expect(lastExposureSheetProps().ttlChoices).toEqual([{ ttlMs, label: '90.125 seconds' }]);
+        expect(lastExposureSheetProps().ttlChoices).toEqual([{ ttlMs, label: t('localServices.publicPreview.whileItRuns'),
+            detail: t('localServices.publicPreview.whileItRunsDetail', { duration: '90.125 seconds' }) }]);
         expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs });
         await result.unmount();
     });
@@ -870,7 +881,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             ...snapshot,
             policy: { ...snapshot.policy, enabled: false },
             temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
-            exposures: [{ ...activeCurrentPreviewExposure, issuedAt: now - 60_000, expiresAt: now + 60_000, mode: 'public',
+            exposures: [{ ...activeCurrentPreviewExposure, issuedAt: now - 60_000, expiresAt: now + 60_000, mode: 'tailnet',
                 rateLimitProfileId: undefined, state: 'stopped', stopReason: 'connector_exited',
                 temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } }],
         });

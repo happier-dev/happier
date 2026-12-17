@@ -4,6 +4,7 @@ import { Socket } from 'node:net';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 import { createLocalServicePublicRuntime } from './runtime';
+import { LOCAL_SERVICE_PUBLIC_TOKEN_COOKIE_NAME } from './accessToken';
 import { createLocalServicePublicRateLimitChecker } from './rateLimits';
 import { handleLocalServicePublicWebSocketUpgrade } from './websocket';
 import { resolveApiTrustProxy } from '@/app/api/utils/apiRateLimitPolicy';
@@ -15,14 +16,22 @@ const preview: LocalServicePreviewResourceV1 = {
     display: { title: 'App', addressLabel: 'localhost:5173' }, originMode: 'host',
 };
 
+let viewerCookie = '';
+
 function createRuntime() {
     const runtime = createLocalServicePublicRuntime({
         publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
-        policy: { enabled: true, allowedModes: ['public'], maxTtlMs: 60_000, auditRequired: false, rateLimitProfileIds: ['default'] },
+        tokenSecret: 'fixture-key',
+        policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000, auditRequired: false, rateLimitProfileIds: ['default'] },
         nowMs: () => 1_000, generateExposureId: () => 'share', resolvePreview: () => preview,
         checkRateLimit: createLocalServicePublicRateLimitChecker({ kind: 'fixed_window', maxRequests: 1, windowMs: 60_000 }),
     });
-    expect(runtime.createExposure({ preview, requestedMode: 'public', requestedTtlMs: 60_000, actorId: 'owner', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' }).ok).toBe(true);
+    const created = runtime.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: 60_000, actorId: 'owner', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
+    if (!created.ok) throw new Error(created.reasonCode);
+    // The viewer arrives with the cookie the link's exchange mints.
+    const exchanged = runtime.exchangeAccessToken({ exposureId: created.exposure.exposureId, rawToken: new URL(created.exposure.publicUrl).searchParams.get('publicToken') });
+    if (!exchanged.ok) throw new Error(exchanged.reasonCode);
+    viewerCookie = `${LOCAL_SERVICE_PUBLIC_TOKEN_COOKIE_NAME}=${exchanged.rawToken}`;
     return runtime;
 }
 
@@ -53,7 +62,7 @@ function socketBoundary(hold = false) {
 }
 
 function upgradeRequest(ip: string, host = 'share.preview.other.test') {
-    const headers = { host, upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13', 'x-forwarded-for': ip };
+    const headers = { host, upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13', 'x-forwarded-for': ip, cookie: viewerCookie };
     // Node owns headers through a prototype accessor; a plain object hides lost-header projections.
     const request = new IncomingMessage(new Socket());
     request.url = '/v1/local-services/public/share/socket';

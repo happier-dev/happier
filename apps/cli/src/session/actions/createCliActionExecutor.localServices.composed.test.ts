@@ -249,7 +249,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
             kind: 'managed_service' as const, machineId: 'machine-a', managedServiceId: 'managed-a', cwd: '/accepted',
             declaration: { workspaceRefId: 'workspace-a', selection: { kind: 'manifest' as const, name: 'web' } },
         },
-            ...(actionId === 'localServices.publicPreview.create' ? { mode: 'public' as const, ttlMs: 60000, confirmation: { acknowledged: true as const } } : { exposureId: 'exposure-a' }) };
+            ...(actionId === 'localServices.publicPreview.create' ? { mode: 'secret_link' as const, ttlMs: 60000, confirmation: { acknowledged: true as const } } : { exposureId: 'exposure-a' }) };
         const wireSchema = actionId === 'localServices.publicPreview.create'
             ? DaemonLocalServicePublicPreviewCreateRequestV1Schema : DaemonLocalServicePublicPreviewRevokeRequestV1Schema;
         const { executor, requests, context } = receivingMachineBoundary(refused, actionId, false, 'cli', async payload => {

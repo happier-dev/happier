@@ -48,7 +48,7 @@ describe("local service public exposure policy", () => {
 
         const modeDecision = mod?.resolveLocalServicePublicExposureDecision({
             policy: { enabled: true, allowedModes: ["people"], dnsTlsRequired: false },
-            requestedMode: "public",
+            requestedMode: "secret_link",
             requestedTtlMs: 60_000,
             nowMs: 1_000,
             previewEligible: true,
@@ -57,6 +57,19 @@ describe("local service public exposure policy", () => {
             rateLimitProfileId: "default",
         });
         expect(modeDecision).toEqual({ ok: false, reasonCode: "mode_not_allowed" });
+
+        // The Home serves only its own modes: a tailnet share is the sharing Machine's route, never admitted here.
+        const tailnetDecision = mod?.resolveLocalServicePublicExposureDecision({
+            policy: { enabled: true, allowedModes: ["people", "secret_link"], dnsTlsRequired: false },
+            requestedMode: "tailnet",
+            requestedTtlMs: 60_000,
+            nowMs: 1_000,
+            previewEligible: true,
+            sessionAuthorized: true,
+            dnsTlsValid: true,
+            rateLimitProfileId: "default",
+        });
+        expect(tailnetDecision).toEqual({ ok: false, reasonCode: "mode_not_allowed" });
 
         const dnsDecision = mod?.resolveLocalServicePublicExposureDecision({
             policy: { enabled: true, allowedModes: ["secret_link"], dnsTlsRequired: true },

@@ -96,7 +96,7 @@ describe('local service public-preview machine RPC client', () => {
                 publicPreview: { enabled: false }, temporaryPreview: { enabled: true, quickTunnel: { enabled: false } } } },
         }) } });
         const binding = { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1' };
-        const nativeExposure = { ...exposure, mode: 'public', rateLimitProfileId: undefined, publicUrl: 'https://temporary.example.test',
+        const nativeExposure = { ...exposure, mode: 'tailnet', rateLimitProfileId: undefined, publicUrl: 'https://temporary.example.test',
             temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } } satisfies LocalServicePublicExposureV1;
         const nativeSnapshot = { ...snapshot, policy: { ...snapshot.policy, enabled: false }, exposures: [nativeExposure] };
         machineRpcWithServerScopeMock
@@ -109,7 +109,7 @@ describe('local service public-preview machine RPC client', () => {
         await expect(client.createLocalServicePublicPreviewExposureViaMachineRpc({ serverId, request: { ...request, mode: 'secret_link' } }))
             .resolves.toEqual({ ok: false, reason: 'feature_disabled' });
         await expect(client.createLocalServicePublicPreviewExposureViaMachineRpc({ serverId,
-            request: { ...request, mode: 'public', temporaryProvider: 'tailscaleServe' } })).resolves.toMatchObject({ ok: true });
+            request: { ...request, mode: 'tailnet', temporaryProvider: 'tailscaleServe' } })).resolves.toMatchObject({ ok: true });
         await expect(client.copyLocalServicePublicPreviewUrlViaMachineRpc({ serverId,
             request: { ...binding, exposureId: nativeExposure.exposureId } })).resolves.toMatchObject({ ok: true });
         expect(machineRpcWithServerScopeMock.mock.calls.map(([call]) => call.method)).toEqual([

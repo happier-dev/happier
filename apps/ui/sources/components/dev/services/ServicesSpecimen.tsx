@@ -154,7 +154,7 @@ const PUBLIC_PREVIEW_SNAPSHOT = {
     refreshState: 'idle',
     policy: {
         enabled: true,
-        allowedModes: ['secret_link', 'authenticated'],
+        allowedModes: ['secret_link', 'people'],
         maxTtlMs: 24 * 60 * 60 * 1000,
         maxConcurrentExposures: 3,
         dnsTlsRequired: true,
@@ -177,17 +177,18 @@ const PUBLIC_PREVIEW_SNAPSHOT = {
 } satisfies LocalServicePublicPreviewSnapshotV1;
 const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), PUBLIC_PREVIEW_SNAPSHOT);
 
-export type ServicesSpecimenTemporaryState = 'choose' | 'occupied' | 'stopped';
+export type ServicesSpecimenTemporaryState = 'choose' | 'occupied' | 'stopped' | 'publicAddress';
 
 /**
  * A Home with no public address (servers-ia lab `siaAddr` e): it shares through a quick tunnel it opens
- * itself, so its share line says so, and the Machine's tailnet is the other way to share.
+ * itself, so its share line says so, and the Machine's tailnet is the other way to share. `publicAddress` is a
+ * Home that already has a public address and a Machine with no tailnet offer.
  */
 function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
     return applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
         ...PUBLIC_PREVIEW_SNAPSHOT,
         policy: { ...PUBLIC_PREVIEW_SNAPSHOT.policy, allowedModes: ['secret_link', 'people'] },
-        temporaryOffers: [
+        temporaryOffers: variant === 'publicAddress' ? [] : [
             { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false,
                 ...(variant === 'occupied'
                     ? { availability: 'unavailable', reasonCode: 'tailscale_root_slot_conflict' }
@@ -197,7 +198,7 @@ function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
             exposureId: 'exposure-web',
             previewId: 'preview-web',
             machineId: MACHINE,
-            mode: 'public',
+            mode: 'tailnet',
             sessionId: SESSION,
             state: 'stopped',
             stopReason: 'connector_exited',
@@ -210,7 +211,7 @@ function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
             exposureId: 'exposure-storybook',
             previewId: 'preview-storybook',
             machineId: MACHINE,
-            mode: 'public',
+            mode: 'tailnet',
             sessionId: STORYBOOK_SESSION,
             state: 'active',
             temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
@@ -229,10 +230,16 @@ const HOME_QUICK_TUNNEL_SHARING: LocalServiceCapabilityDisabledReasons = {
     sharing: { home: true, temporary: true, homeQuickTunnel: true, maxTtlMs: PUBLIC_PREVIEW_SNAPSHOT.policy.maxTtlMs },
 };
 
+const HOME_PUBLIC_ADDRESS_SHARING: LocalServiceCapabilityDisabledReasons = {
+    ...HOME_QUICK_TUNNEL_SHARING,
+    sharing: { home: true, temporary: true, homeQuickTunnel: false, maxTtlMs: PUBLIC_PREVIEW_SNAPSHOT.policy.maxTtlMs },
+};
+
 const TEMPORARY_PREVIEWS = {
     choose: temporaryPreviewState('choose'),
     occupied: temporaryPreviewState('occupied'),
     stopped: temporaryPreviewState('stopped'),
+    publicAddress: temporaryPreviewState('publicAddress'),
 };
 const PUBLIC_PREVIEW_ACTIONS: LocalServicePublicPreviewActions = {
     create: async () => undefined,
@@ -335,7 +342,7 @@ export function ServicesSpecimen(props: Readonly<{ phone: boolean; scan?: 'denie
                                 onForgetDetectedService={onForget}
                                 onCopyServiceUrl={async () => true}
                                 publicPreviewState={props.temporary ? TEMPORARY_PREVIEWS[props.temporary] : PUBLIC_PREVIEW}
-                                {...(props.temporary ? { publicPreviewCapabilityDisabledReasons: HOME_QUICK_TUNNEL_SHARING } : {})}
+                                {...(props.temporary ? { publicPreviewCapabilityDisabledReasons: props.temporary === 'publicAddress' ? HOME_PUBLIC_ADDRESS_SHARING : HOME_QUICK_TUNNEL_SHARING } : {})}
                                 {...(props.remote ? { previewState: PREVIEWS_UNREACHABLE } : {})}
                                 publicPreviewActions={PUBLIC_PREVIEW_ACTIONS}
                                 onRefresh={() => undefined}

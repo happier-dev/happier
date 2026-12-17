@@ -189,6 +189,24 @@ describe('local service public preview actions', () => {
             input: expect.objectContaining({ machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', confirmation: { acknowledged: true } }),
         }));
     });
+    it('sends each share the sheet decides through the one create Action agents use', async () => {
+        const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
+        const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => false });
+        const audience = [{ kind: 'account', accountId: 'account_b' }] as const;
+
+        await actions.create(target, { mode: 'people', ttlMs: 3_600_000, audience });
+        await actions.create(target, { mode: 'tailnet', ttlMs: 86_400_000, temporaryProvider: 'tailscaleServe' });
+        await actions.create(target, { mode: 'secret_link', ttlMs: 86_400_000, audience });
+
+        const binding = { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', confirmation: { acknowledged: true } };
+        expect(runtimeActionExecute.mock.calls.map(([request]) => [request.actionId, request.input])).toEqual([
+            ['localServices.publicPreview.create', { ...binding, mode: 'people', ttlMs: 3_600_000, audience }],
+            ['localServices.publicPreview.create', { ...binding, mode: 'tailnet', ttlMs: 86_400_000, temporaryProvider: 'tailscaleServe' }],
+            // Only a people share names who can open it.
+            ['localServices.publicPreview.create', { ...binding, mode: 'secret_link', ttlMs: 86_400_000 }],
+        ]);
+    });
     it('creates a public preview for daemon-backed local preview targets through the runtime executor', async () => {
         const runtimeActionExecute = vi.fn(async () => ({
             protocolVersion: 1 as const,

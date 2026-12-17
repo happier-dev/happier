@@ -68,9 +68,9 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
         expect(available.snapshot.temporaryOffers).toEqual([
             { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
         ]);
-        const created = await routes.createExposure({ ...binding, temporaryProvider: 'tailscaleServe', mode: 'public', ttlMs: 60_000,
+        const created = await routes.createExposure({ ...binding, temporaryProvider: 'tailscaleServe', mode: 'tailnet', ttlMs: 60_000,
             confirmation: { acknowledged: true } });
-        expect(created.exposure).toMatchObject({ publicUrl: 'https://macbook.fixture.ts.net', state: 'active',
+        expect(created.exposure).toMatchObject({ mode: 'tailnet', publicUrl: 'https://macbook.fixture.ts.net', state: 'active',
             temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } });
         expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ...binding, temporaryProvider: 'tailscaleServe' }), undefined);
         expect(open).toHaveBeenCalledWith('tailscaleServe', expect.objectContaining({ url: 'http://127.0.0.1:39101' }), undefined);

@@ -7,7 +7,11 @@ import type { TranslationKey } from '@/text/i18n';
 import type { LocalServicePublicPreviewState, LocalServiceTemporaryAddressOffer } from './store';
 import { resolveLocalServicePublicPreviewPolicyReasonText } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
-type TemporaryAddressAudience = Pick<LocalServiceTemporaryAddressOffer, 'audience' | 'testOnly'>;
+/**
+ * Who a temporary address reaches. A share's own route is only ever the tailnet; a Deployment's temporary
+ * Domain may also be public, so the labels keep both.
+ */
+type TemporaryAddressAudience = Readonly<{ audience: 'public' | 'tailnet'; testOnly: boolean }>;
 
 const TEMPORARY_PROVIDER_LABEL_KEYS = {
     // A share never takes a Quick Tunnel route of its own (its Home opens one); Deployments Domains still do.

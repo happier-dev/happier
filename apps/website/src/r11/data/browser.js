@@ -101,12 +101,12 @@ const EXT_PANEL = `<div class="br-pair">${EXT_SHEET}<div class="aui br-pair__pop
 const SHARE_SHEET = `<div class="aui br-sheet"><div class="aui-body">
   <div class="br-sheet__h"><b>Share web</b><small>localhost:5173 · Vite on MacBook Pro</small></div>
   <div class="aui-group"><p class="aui-group__t">Who can open it</p>
-    <div class="br-seg br-seg--4"><span>Your devices</span><span>Chosen people</span><span>Secret link</span><span data-on>Public address</span></div></div>
+    <div class="br-seg"><span>People you choose</span><span data-on>Anyone with the link</span></div></div>
   ${auiGroup({
-    desc: 'Every share keeps its sign-in. The tunnel ends when you stop sharing.',
+    desc: 'The tunnel ends when you stop sharing.',
     rows: [
       auiRow({ g: 'globe', title: 'Your Happier Home', sub: 'No public address, so Happier opens a quick tunnel for it', right: auiIcon('check', 15) }),
-      auiRow({ title: 'Lifetime', meta: '1 hour', chev: true }),
+      auiRow({ title: 'Lifetime', meta: 'While it runs', chev: true }),
     ],
   })}
   ${auiGroup({ title: 'Live now', rows: [auiRow({ g: 'globe', title: 'quiet-river.trycloudflare.com', sub: 'Ready · expires in 58 min', right: `${auiBtn('Replace')}${auiBtn('Stop', 'danger')}` })] })}
@@ -378,8 +378,8 @@ export default {
           label: 'Share and browse together',
           icon: 'team',
           title: 'Share a dev server with exactly the right people',
-          text: 'Choose who can open a running dev server: only your devices, people you pick, anyone with a secret link, or anyone with the address when your Home allows it. Every share goes through your Home, and a Home without a public address gets a quick tunnel for it. You see the audience and lifetime first, and Stop or Replace ends it. Teammates in a shared session can also watch or steer its browser; your saved logins stay yours.',
-          pic: { html: SHARE_SHEET, ar: 0.92, w: 470, alt: 'Share web on localhost:5173: Public address selected, shared through your Happier Home with a quick tunnel for one hour, and the live link ready with Replace and Stop.' },
+          text: 'Choose who can open a running dev server: people you pick, anyone with the link, or only devices on your tailnet. Shares go through your Happier Home, and a Home without a public address gets a quick tunnel for it. By default a share lasts while the dev server runs. You see who can open it first, and Stop or Replace ends it. Teammates in a shared session can also watch or steer its browser; your saved logins stay yours.',
+          pic: { html: SHARE_SHEET, ar: 0.92, w: 470, alt: 'Share web on localhost:5173: Anyone with the link selected, shared through your Happier Home with a quick tunnel while it runs, and the live link ready with Replace and Stop.' },
         },
       ],
     },

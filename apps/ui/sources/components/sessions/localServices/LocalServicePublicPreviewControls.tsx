@@ -9,9 +9,10 @@ import { StyleSheet } from 'react-native-unistyles';
 import type {
     LocalServiceLaunchTargetV1} from '@happier-dev/protocol/local/services/launcher/v1';
 import type {
-    LocalServicePublicExposureModeV1,
+    LocalServiceHomeExposureModeV1,
     LocalServicePublicExposureV1,
 } from '@happier-dev/protocol/local/services/public/v1';
+import { DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -26,7 +27,6 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Modal } from '@/modal';
 import {
-    DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS,
     readLocalServicePublicPreviewBinding,
     type LocalServicePublicPreviewActions,
     type LocalServicePublicPreviewActionTarget,
@@ -284,31 +284,29 @@ const LIVE_COUNTDOWN_WINDOW_MS = HOUR_MS;
 /** Under this much time left, the countdown takes the warning tint. */
 const URGENT_COUNTDOWN_WINDOW_MS = 60 * SECOND_MS;
 
-/** The lifetimes offered at create time, narrowed by the server's `maxTtlMs`. */
-const PUBLIC_PREVIEW_TTL_CHOICES_MS: readonly number[] = [
-    10 * MINUTE_MS,
-    HOUR_MS,
-    8 * HOUR_MS,
+/** The shorter limits a person may pick instead of "while it runs", longest first, below the Home's `maxTtlMs`. */
+const PUBLIC_PREVIEW_SHORTER_TTL_CHOICES_MS: readonly number[] = [
     24 * HOUR_MS,
+    8 * HOUR_MS,
+    HOUR_MS,
+    10 * MINUTE_MS,
 ];
 
+/** Who can open a share the Home carries, in the sheet's words. */
 const PUBLIC_PREVIEW_MODE_LABEL_KEYS = {
-    secret_link: 'localServices.publicPreview.secretLinkMode',
     people: 'localServices.publicPreview.peopleMode',
-    public: 'localServices.publicPreview.publicMode',
-} as const satisfies Record<LocalServicePublicExposureModeV1, string>;
+    secret_link: 'localServices.publicPreview.anyoneWithLinkMode',
+} as const satisfies Record<LocalServiceHomeExposureModeV1, string>;
 
 /** An issued link is titled for who can open it: a people share is not a public link. */
-function exposureLinkTitle(mode: LocalServicePublicExposureModeV1): string {
-    switch (mode) {
+function exposureLinkTitle(exposure: LocalServicePublicExposureV1): string {
+    switch (exposure.mode) {
         case 'people': return t('localServices.publicPreview.peopleLinkTitle');
         case 'secret_link': return t('localServices.publicPreview.secretLinkMode');
-        case 'public': return t('localServices.pane.publicLinkTitle');
+        case 'tailnet': return exposure.temporaryRoute
+            ? temporaryAddressAudienceLabel(exposure.temporaryRoute)
+            : t('localServices.publicPreview.temporary.tailnetAudience');
     }
-}
-
-function modeLabel(mode: LocalServicePublicExposureModeV1): string {
-    return t(PUBLIC_PREVIEW_MODE_LABEL_KEYS[mode]);
 }
 
 function ttlChoiceLabel(ttlMs: number): string {
@@ -320,13 +318,19 @@ function ttlChoiceLabel(ttlMs: number): string {
     return t('localServices.publicPreview.ttlOptionMinutes', { count: Math.round(ttlMs / MINUTE_MS) });
 }
 
-function resolveTtlChoices(maxTtlMs: number | undefined): readonly number[] {
-    const withinPolicy = typeof maxTtlMs === 'number'
-        ? PUBLIC_PREVIEW_TTL_CHOICES_MS.filter((choice) => choice <= maxTtlMs)
-        : PUBLIC_PREVIEW_TTL_CHOICES_MS;
-    // A policy tighter than the shortest offer still gets one honest option: its own ceiling.
-    if (withinPolicy.length > 0) return withinPolicy;
-    return [typeof maxTtlMs === 'number' && maxTtlMs > 0 ? maxTtlMs : DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS];
+/**
+ * The lifetimes the sheet offers. The first, and the default, is "while it runs": the Home's maximum, so a
+ * share ends when sharing or the service stops, or at that ceiling at the latest. The shorter limits follow.
+ * A Home with no maximum carries no share of its own; it admits a tailnet share up to the shared default.
+ */
+function resolveTtlChoices(maxTtlMs: number | undefined): readonly LocalServiceExposureTtlChoice[] {
+    const ceiling = typeof maxTtlMs === 'number' && maxTtlMs > 0 ? maxTtlMs : DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1;
+    return [
+        { ttlMs: ceiling, label: t('localServices.publicPreview.whileItRuns'),
+            detail: t('localServices.publicPreview.whileItRunsDetail', { duration: ttlChoiceLabel(ceiling) }) },
+        ...PUBLIC_PREVIEW_SHORTER_TTL_CHOICES_MS.filter((choice) => choice < ceiling)
+            .map((ttlMs) => ({ ttlMs, label: ttlChoiceLabel(ttlMs) })),
+    ];
 }
 
 /** The modes and lifetimes the consequence sheet offers, from the server's policy. */
@@ -341,12 +345,22 @@ function resolvePublicLinkChoices(
     const allowedModes = state.policy?.allowedModes ?? [];
     return {
         modeChoices: homeDisabledSubtitle ? [] : (allowedModes.length > 0 ? allowedModes : (['secret_link'] as const))
-            // The labels name who can open the link; "Secret link" only where the Home also admits one without a secret.
-            .map((mode) => ({ mode, label: modeLabel(mode === 'secret_link' && !allowedModes.includes('public') ? 'public' : mode) })),
+            .map((mode) => ({ mode, label: t(PUBLIC_PREVIEW_MODE_LABEL_KEYS[mode]) })),
         // A temporary-only daemon status has no Home policy. The Home features already carry its configured cap.
-        ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs ?? configuredMaxTtlMs)
-            .map((ttlMs) => ({ ttlMs, label: ttlChoiceLabel(ttlMs) })),
+        ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs ?? configuredMaxTtlMs),
     };
+}
+
+/**
+ * Where the service answers, as the sheet names it (`localhost:3000`): the preview's projected address label, else the
+ * observed endpoint without its scheme or a bare trailing slash.
+ */
+function readServiceAddress(target: LocalServicePublicPreviewActionTarget): string | undefined {
+    const browserTarget = 'id' in target ? target.browserTarget : target;
+    const label = browserTarget?.display?.addressLabel;
+    if (label) return label;
+    const endpointUrl = 'id' in target ? target.endpointUrl : undefined;
+    return endpointUrl?.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '').replace(/\/$/u, '');
 }
 
 /**
@@ -396,8 +410,11 @@ async function requestPublicLink(input: Readonly<{
     }
     // A people share needs its audience chosen, so only a link mode can skip the sheet.
     const linkChoice = input.modeChoices.find((choice) => choice.mode !== 'people');
+    const address = readServiceAddress(target.target);
     const decision = confirmationRequired || !linkChoice ? await showLocalServiceExposureSheet({
         serviceTitle: target.title,
+        ...(address ? { address } : {}),
+        machineId: target.target.machineId,
         modeChoices: input.modeChoices,
         ttlChoices: input.ttlChoices,
         temporaryOffers: input.temporaryOffers,
@@ -663,7 +680,7 @@ function ExposureRow(props: Readonly<{
         <Animated.View style={entrance.style}>
             <View testID={props.testID} style={styles.link}>
                 <View style={styles.linkHeader}>
-                    <Text style={styles.linkLabel}>{temporaryRoute ? temporaryAddressAudienceLabel(temporaryRoute) : exposureLinkTitle(exposure.mode)}</Text>
+                    <Text style={styles.linkLabel}>{exposureLinkTitle(exposure)}</Text>
                     {detail !== null ? <Text
                         testID={`${props.testID}-countdown`}
                         style={[

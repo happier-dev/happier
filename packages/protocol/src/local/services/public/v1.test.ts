@@ -433,4 +433,36 @@ describe('local service public exposure v1 protocol', () => {
       expiresAt: 61_000,
     });
   });
+  it('shares through the Home as people or secret link, and through the sharing Machine only as tailnet', async () => {
+    const mod = await loadPublicModule();
+    const binding = { machineId: 'machine_123', sessionId: 'session_123', previewId: 'preview_123', ttlMs: 60_000,
+      confirmation: { acknowledged: true } };
+    const parse = (request: object) => mod?.DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse({ ...binding, ...request }).success;
+    expect(parse({ mode: 'people', audience: [{ kind: 'account', accountId: 'account_1' }] })).toBe(true);
+    expect(parse({ mode: 'secret_link' })).toBe(true);
+    expect(parse({ mode: 'tailnet', temporaryProvider: 'tailscaleServe' })).toBe(true);
+    // The removed anyone mode is not a share mode, and a tailnet share always names its route.
+    expect(parse({ mode: 'public' })).toBe(false);
+    expect(parse({ mode: 'public', temporaryProvider: 'tailscaleServe' })).toBe(false);
+    expect(parse({ mode: 'tailnet' })).toBe(false);
+    expect(parse({ mode: 'secret_link', temporaryProvider: 'tailscaleServe' })).toBe(false);
+    expect(parse({ mode: 'tailnet', temporaryProvider: 'cloudflareQuick' })).toBe(false);
+    expect(parse({ mode: 'tailnet', temporaryProvider: 'tailscaleServe', rateLimitProfileId: 'default' })).toBe(false);
+
+    // The Home policy and the advertised capability name only what the Home serves.
+    expect(mod?.LocalServicePublicPolicyV1Schema.safeParse({ allowedModes: ['secret_link', 'people'] }).success).toBe(true);
+    expect(mod?.LocalServicePublicPolicyV1Schema.safeParse({ allowedModes: ['tailnet'] }).success).toBe(false);
+    expect(mod?.LocalServicePublicPolicyV1Schema.safeParse({ allowedModes: ['public'] }).success).toBe(false);
+  });
+  it('carries a tailnet exposure with its route and a Home exposure without one', async () => {
+    const mod = await loadPublicModule();
+    const base = { exposureId: 'exposure_123', machineId: 'machine_123', sessionId: 'session_123', previewId: 'preview_123',
+      state: 'active', publicUrl: 'https://macbook.fixture.ts.net/', issuedAt: 1_000, expiresAt: 61_000 };
+    const route = { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false };
+    const parse = (exposure: object) => mod?.LocalServicePublicExposureV1Schema.safeParse({ ...base, ...exposure }).success;
+    expect(parse({ mode: 'tailnet', temporaryRoute: route })).toBe(true);
+    expect(parse({ mode: 'tailnet' })).toBe(false);
+    expect(parse({ mode: 'secret_link', rateLimitProfileId: 'default', temporaryRoute: route })).toBe(false);
+    expect(parse({ mode: 'tailnet', temporaryRoute: { ...route, audience: 'public' } })).toBe(false);
+  });
 });

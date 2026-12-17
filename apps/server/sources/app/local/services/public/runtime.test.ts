@@ -144,8 +144,8 @@ describe("local service public exposure runtime", () => {
             const closed: string[] = [];
             let closedBeforeAudit = false;
             const runtime = createLocalServicePublicRuntime({
-                publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
-                policy: { enabled: true, allowedModes: ['public'], maxTtlMs: ttlMs,
+                publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test', tokenSecret: 'public-secret',
+                policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: ttlMs,
                     dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
                 allowTestDevAuditSink: true, checkRateLimit: () => true,
                 recordAuditEvent(event) {
@@ -155,7 +155,7 @@ describe("local service public exposure runtime", () => {
                     }
                 },
             });
-            const created = runtime.createExposure({ preview, requestedMode: 'public', requestedTtlMs: ttlMs,
+            const created = runtime.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: ttlMs,
                 actorId: 'owner', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
             if (!created.ok) throw new Error(created.reasonCode);
             const id = created.exposure.exposureId;
@@ -205,11 +205,11 @@ describe("local service public exposure runtime", () => {
         const native = { ...preview, sessionId: undefined, owner: { kind: 'user' as const, id: 'starter' }, serviceTarget };
         let exposureIndex = 0;
         const runtime = createLocalServicePublicRuntime({ publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
-            tokenSecret: 'public-secret', policy: { enabled: true, allowedModes: ['secret_link', 'public'], maxTtlMs: 60_000, maxConcurrentExposures: 2,
+            tokenSecret: 'public-secret', policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000, maxConcurrentExposures: 2,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] }, nowMs: () => 1_000,
             generateExposureId: () => `public_${++exposureIndex}`, allowTestDevAuditSink: true,
             recordAuditEvent: () => {}, checkRateLimit: () => true, resolvePreview: () => native });
-        const create = (actorId: string, requestedMode: 'secret_link' | 'public') => {
+        const create = (actorId: string, requestedMode: 'secret_link') => {
             const result = runtime.createExposure({ preview: native, requestedMode, requestedTtlMs: 60_000, actorId,
                 sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
             expect(result).toMatchObject({ ok: true, exposure: { serviceTarget } });
@@ -217,7 +217,7 @@ describe("local service public exposure runtime", () => {
             return result.exposure;
         };
         const first = create('creator_1', 'secret_link');
-        const second = create('creator_2', 'public');
+        const second = create('creator_2', 'secret_link');
         const exchanged = runtime.exchangeAccessToken({ exposureId: first.exposureId,
             rawToken: new URL(first.publicUrl).searchParams.get('publicToken') });
         if (!exchanged.ok) throw new Error(exchanged.reasonCode);
@@ -234,7 +234,10 @@ describe("local service public exposure runtime", () => {
         expect(runtime.resolveExposure(second.exposureId)?.state).toBe('active');
         expect(runtime.validateAccess({ exposureId: first.exposureId, rawToken: exchanged.rawToken, clientKey: 'anonymous' }))
             .toMatchObject({ ok: false, reasonCode: 'exposure_not_found' });
-        expect(runtime.validateAccess({ exposureId: second.exposureId, rawToken: null, clientKey: 'creator_2' })).toEqual({ ok: true, preview: native });
+        const retained = runtime.exchangeAccessToken({ exposureId: second.exposureId,
+            rawToken: new URL(second.publicUrl).searchParams.get('publicToken') });
+        if (!retained.ok) throw new Error(retained.reasonCode);
+        expect(runtime.validateAccess({ exposureId: second.exposureId, rawToken: retained.rawToken, clientKey: 'creator_2' })).toEqual({ ok: true, preview: native });
     });
     it("creates a TTL-bound secret-link exposure with an audit event and access token", async () => {
         const mod = await loadPublicRuntimeModule();
@@ -1430,7 +1433,7 @@ describe("local service public exposure runtime", () => {
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
-                allowedModes: ["public"],
+                allowedModes: ["secret_link"],
                 maxTtlMs: 60_000,
                 dnsTlsRequired: false,
                 auditRequired: true,
@@ -1449,7 +1452,7 @@ describe("local service public exposure runtime", () => {
     function createPublicModeExposure(runtime: ReturnType<typeof createPublicModeRuntime>) {
         return runtime.createExposure({
             preview,
-            requestedMode: "public",
+            requestedMode: "secret_link",
             requestedTtlMs: 60_000,
             actorId: "user_1",
             sessionAuthorized: true,
@@ -1487,7 +1490,7 @@ describe("local service public exposure runtime", () => {
         const runtime = createPublicModeRuntime(mod, {
             policy: {
                 enabled: true,
-                allowedModes: ["public"],
+                allowedModes: ["secret_link"],
                 maxTtlMs: 60_000,
                 dnsTlsRequired: false,
                 auditRequired: true,
@@ -1511,23 +1514,28 @@ describe("local service public exposure runtime", () => {
         const runtime = createPublicModeRuntime(mod, {
             checkRateLimit: createLocalServicePublicRateLimitChecker({ kind: "fixed_window", maxRequests: 1, windowMs: 60_000 }),
         });
-        expect(createPublicModeExposure(runtime).ok).toBe(true);
+        const created = createPublicModeExposure(runtime);
+        if (!created.ok) throw new Error(created.reasonCode);
+        const exchanged = runtime.exchangeAccessToken({ exposureId: "public_preview_1",
+            rawToken: new URL(created.exposure.publicUrl).searchParams.get("publicToken") });
+        if (!exchanged.ok) throw new Error(exchanged.reasonCode);
+        const { rawToken } = exchanged;
 
         expect(runtime.validateAccess({
             exposureId: "public_preview_1",
-            rawToken: null,
+            rawToken,
             clientKey: "noisy_client",
         })).toEqual({ ok: true, preview });
         expect(runtime.validateAccess({
             exposureId: "public_preview_1",
-            rawToken: null,
+            rawToken,
             clientKey: "noisy_client",
         })).toEqual({ ok: false, reasonCode: "rate_limited" });
 
         // The next visitor is unaffected, and the exposure is still active.
         expect(runtime.validateAccess({
             exposureId: "public_preview_1",
-            rawToken: null,
+            rawToken,
             clientKey: "quiet_client",
         })).toEqual({ ok: true, preview });
     });

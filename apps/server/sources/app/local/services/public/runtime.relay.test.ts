@@ -21,7 +21,7 @@ function homeWithoutAddress(observers: Partial<Pick<Parameters<typeof createLoca
     let index = 0;
     return createLocalServicePublicRuntime({
         publicBaseUrl: null, hostOriginBaseDomain: null, tokenSecret: 'fixture-key',
-        policy: { enabled: true, allowedModes: ['secret_link', 'public', 'people'], maxTtlMs: 600_000,
+        policy: { enabled: true, allowedModes: ['secret_link', 'people'], maxTtlMs: 600_000,
             maxConcurrentExposures: 4, dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: ['default'] },
         generateExposureId: () => `share-${++index}`,
         allowTestDevAuditSink: true, recordAuditEvent: () => {}, checkRateLimit: () => true,
@@ -42,7 +42,7 @@ function relay(origin: string) {
     return { value, state, exit: () => endTunnel() };
 }
 
-const create = (runtime: ReturnType<typeof homeWithoutAddress>, mode: 'secret_link' | 'public', tunnel?: LocalServicePublicRelayOrigin) =>
+const create = (runtime: ReturnType<typeof homeWithoutAddress>, mode: 'secret_link', tunnel?: LocalServicePublicRelayOrigin) =>
     runtime.createExposure({ preview, requestedMode: mode, requestedTtlMs: 600_000, actorId: 'owner',
         sessionAuthorized: true, dnsTlsValid: false, rateLimitProfileId: 'default', ...(tunnel ? { relay: tunnel } : {}) });
 
@@ -67,7 +67,7 @@ describe("a share relayed through the Home's quick tunnel", () => {
         const runtime = homeWithoutAddress();
         const first = relay('https://first.trycloudflare.com');
         const second = relay('https://second.trycloudflare.com');
-        const a = create(runtime, 'public', first.value);
+        const a = create(runtime, 'secret_link', first.value);
         const b = create(runtime, 'secret_link', second.value);
         if (!a.ok || !b.ok) throw new Error('create failed');
 
@@ -87,7 +87,7 @@ describe("a share relayed through the Home's quick tunnel", () => {
         const runtime = homeWithoutAddress({ recordAuditEvent: (event) => { audits.push(event); },
             onExposureChanged: (event) => { changes.push(event.change.exposureId); } });
         const tunnel = relay('https://gone.trycloudflare.com');
-        const created = create(runtime, 'public', tunnel.value);
+        const created = create(runtime, 'secret_link', tunnel.value);
         if (!created.ok) throw new Error(created.reasonCode);
         tunnel.exit();
         await tunnel.value.ended;
@@ -106,7 +106,7 @@ describe("a share relayed through the Home's quick tunnel", () => {
         const audits: Array<{ exposureId: string; action: string }> = [];
         const runtime = homeWithoutAddress({ recordAuditEvent: (event) => { audits.push(event); } });
         const tunnel = relay('https://revoked.trycloudflare.com');
-        const created = create(runtime, 'public', tunnel.value);
+        const created = create(runtime, 'secret_link', tunnel.value);
         if (!created.ok) throw new Error(created.reasonCode);
         runtime.revokeExposure(created.exposure.exposureId, { actorId: 'owner' });
         tunnel.exit();

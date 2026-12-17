@@ -1246,7 +1246,7 @@ same supervisor. Only a proof-attested current daemon can register that method;
 ordinary clients and an older installation cannot supply its witness.
 Each fresh registration, access or publication request admits the viewer and starter once.
 Public-exposure HTTP and WebSocket data requests consume that admission only in
-`authenticated` mode. Public and secret-link modes use their own access contract;
+`authenticated` mode. People and secret-link shares use their own access contract;
 an incidental Account Bearer does not trigger a daemon admission. Forbidden
 session-runtime credentials are still refused at the shared auth boundary.
 Forwarding retains the exact-installation socket match without replaying Machine permission

@@ -17,7 +17,9 @@ import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 type Origin = Readonly<{ url: string; signal: AbortSignal; close(): Promise<void>; ttlMs?: number }>;
 type Stop = Readonly<{ reason: NonNullable<Exposure['stopReason']> }>;
 type TemporaryExposure = Exposure & Required<Pick<Exposure, 'temporaryRoute'>>;
-type Handle = Readonly<{ route: Readonly<{ url: string; audience: Offer['audience']; testOnly: boolean }>;
+// The connector owner (cli-common) also describes Cloudflare Quick Tunnel as public; a share's own route is tailnet only.
+type RouteAudience = Offer['audience'] | 'public';
+type Handle = Readonly<{ route: Readonly<{ url: string; audience: RouteAudience; testOnly: boolean }>;
     settled: Promise<Stop>; stop(): Promise<Stop> }>;
 type Unavailable = Readonly<{ kind: 'unavailable'; reason: string }>;
 type TemporaryPreviewRouteObservation = Readonly<{ kind: 'restricted' }>
@@ -27,7 +29,7 @@ export type TemporaryPreviewInput = Readonly<{
     machineId: string;
     signal: AbortSignal;
     isEnabled(provider: Provider): boolean;
-    describe?(provider: Provider): Pick<Offer, 'audience' | 'testOnly'> | null;
+    describe?(provider: Provider): Readonly<{ audience: RouteAudience; testOnly: boolean }> | null;
     inspect(provider: Provider, signal?: AbortSignal): Promise<{ kind: 'available' } | Unavailable>;
     acquire(request: CreateRequest, context?: RpcHandlerContext): Promise<Origin>;
     open(provider: Provider, origin: Origin, signal?: AbortSignal): Promise<{ kind: 'ready'; handle: Handle } | Unavailable>;
@@ -106,9 +108,13 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
             try {
                 const opened = await input.open(provider, origin, context?.signal);
                 if (opened.kind === 'unavailable') throw new RpcError(opened.reason, opened.reason);
-                const issuedAt = now();
                 const { url, audience, testOnly } = opened.handle.route;
-                const exposure: TemporaryExposure = { ...binding, exposureId: randomUUID(), mode: 'public', state: 'active', publicUrl: url,
+                if (audience !== 'tailnet') {
+                    await opened.handle.stop().catch(error => recordFailureCause(error, 'local_service.temporary_preview.stop', undefined));
+                    throw new RpcError('provider_not_temporary', 'provider_not_temporary');
+                }
+                const issuedAt = now();
+                const exposure: TemporaryExposure = { ...binding, exposureId: randomUUID(), mode: 'tailnet', state: 'active', publicUrl: url,
                     issuedAt, expiresAt: Math.min(Number.MAX_SAFE_INTEGER, issuedAt + (origin.ttlMs ?? request.ttlMs)), auditEventIds: [],
                     temporaryRoute: { provider, audience, testOnly } };
                 const entry = { actor: actor(context), exposure, handle: opened.handle, origin };
@@ -137,8 +143,9 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
             return (await Promise.all(LOCAL_SERVICE_SHARE_TEMPORARY_PROVIDERS_V1.filter(input.isEnabled)
                 .map(async provider => {
                     const description = input.describe?.(provider);
-                    if (!description) return null;
-                    const { audience, testOnly } = description;
+                    if (description?.audience !== 'tailnet') return null;
+                    const { testOnly } = description;
+                    const audience = 'tailnet' as const;
                     const result = await input.inspect(provider, signal);
                     return result.kind === 'available' ? { provider, audience, testOnly, availability: 'available' as const }
                         : { provider, audience, testOnly, availability: 'unavailable' as const, reasonCode: result.reason };

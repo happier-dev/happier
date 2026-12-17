@@ -230,7 +230,7 @@ describe('public preview sharing and withdrawal through real routes', () => {
         let nextExposure = 0;
         const runtime = createLocalServicePublicRuntime({
             publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test', tokenSecret: 'fixture-key',
-            policy: { enabled: true, allowedModes: ['secret_link', 'public'], maxTtlMs: 60_000, maxConcurrentExposures: 2,
+            policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000, maxConcurrentExposures: 2,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
             nowMs: options.wallClock ? Date.now : () => now, generateExposureId: () => `share-${++nextExposure}`, auditSinkDurable: true,
             recordAuditEvent() { if (!auditAvailable) throw new Error('audit boundary unavailable'); },
@@ -246,7 +246,7 @@ describe('public preview sharing and withdrawal through real routes', () => {
             ...runtime, resolvePreview: () => fixture.preview, getStatus: runtime.getSnapshot,
             authorizeSessionAccess: ({ userId }) => userId === 'owner', openTunnel: fixture.openTunnel,
         });
-        const create = async (mode: 'secret_link' | 'public' = 'secret_link') => {
+        const create = async (mode: 'secret_link' = 'secret_link') => {
             const response = await app.inject({ method: 'POST', url: '/v1/local-services/public', payload: {
                 machineId: fixture.preview.machineId, sessionId: fixture.preview.sessionId, previewId: fixture.preview.previewId,
                 mode, ttlMs: options.ttlMs ?? 60_000, rateLimitProfileId: 'default', confirmation: { acknowledged: true },

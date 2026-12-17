@@ -1,7 +1,7 @@
 import { parseBooleanEnv } from '../../../config/env';
 import { MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES_ENV_KEY, normalizeMachineTransferServerRoutedMaxBytes } from '@happier-dev/protocol/features/payload/capabilities/machineTransferCapabilities';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { LocalServicePublicExposureModeV1Schema, type LocalServicePublicExposureModeV1, type LocalServicePublicPolicyV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { LocalServiceHomeExposureModeV1Schema, type LocalServiceHomeExposureModeV1, type LocalServicePublicPolicyV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -364,10 +364,10 @@ function parsePortList(raw: string | undefined): readonly number[] {
   return normalizeMachineTunnelAllowedPorts(rawPorts);
 }
 
-function parseLocalServicePublicExposureModes(raw: string | undefined): LocalServicePublicExposureModeV1[] {
-  const modes: LocalServicePublicExposureModeV1[] = [];
+function parseLocalServicePublicExposureModes(raw: string | undefined): LocalServiceHomeExposureModeV1[] {
+  const modes: LocalServiceHomeExposureModeV1[] = [];
   for (const item of parseCsvList(raw)) {
-    const parsed = LocalServicePublicExposureModeV1Schema.safeParse(item);
+    const parsed = LocalServiceHomeExposureModeV1Schema.safeParse(item);
     if (parsed.success && !modes.includes(parsed.data)) {
       modes.push(parsed.data);
     }
