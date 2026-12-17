@@ -44,7 +44,7 @@ function makeRunState(runId: string, startedAtMs: number): ExecutionRunState {
     status: 'succeeded',
     startedAtMs,
     finishedAtMs: startedAtMs + 500,
-  } as ExecutionRunState;
+  };
 }
 
 describe('getExecutionRun fallback O(1) lookup cost contract', () => {
@@ -75,7 +75,7 @@ describe('getExecutionRun fallback O(1) lookup cost contract', () => {
         callId: `call-m-${i}`,
         sidechainId: `side-m-${i}`,
         intent: 'delegate',
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         permissionMode: 'read_only',
         approvalProfileId: null,
         retentionPolicy: 'ephemeral',
@@ -96,7 +96,8 @@ describe('getExecutionRun fallback O(1) lookup cost contract', () => {
     const retainedRes = await getExecutionRun({
       token: 'tok',
       sessionId: 'sess-1',
-      ctx: { encryptionMode: 'plain' },
+      mode: 'plain',
+      ctx: null,
       request: { runId: 'retained-7' },
     });
     expect(retainedRes).toMatchObject({ ok: true, data: { run: { runId: 'retained-7', status: 'succeeded' } } });
@@ -109,7 +110,8 @@ describe('getExecutionRun fallback O(1) lookup cost contract', () => {
     const markerRes = await getExecutionRun({
       token: 'tok',
       sessionId: 'sess-1',
-      ctx: { encryptionMode: 'plain' },
+      mode: 'plain',
+      ctx: null,
       request: { runId: 'marker-only-12' },
     });
     expect(markerRes).toMatchObject({ ok: true, data: { run: { runId: 'marker-only-12', status: 'succeeded' } } });
