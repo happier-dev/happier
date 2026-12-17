@@ -653,7 +653,7 @@ export const en = {
         history: { edited: 'Edit workflow', agent: 'Agent edit', description: 'Edit description', where: 'Change where it runs', target: 'Change how steps run', triggers: 'Edit triggers', example: 'Insert example', document: 'Edit prompt', renameWorkflow: 'Rename workflow', renameStep: 'Rename step', renameLane: 'Rename lane', moveStep: "Move step" },
         undoAction: ({ change }: { change: string }) => `Undo: ${change}`,
         redoAction: ({ change }: { change: string }) => `Redo: ${change}`,
-        removedBlock: ({ block }: { block: string }) => `Removed ${block}`,
+        removedBlock: ({ block }: { block: string }) => `Deleted ${block}`,
         rename: 'Rename',
         stepOrdinal: ({ position }: { position: number }) => `${position}`,
         unnamedStep: ({ position }: { position: number }) => `Step ${position}`,

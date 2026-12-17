@@ -50,6 +50,7 @@ import { Text } from '@/components/ui/text/Text';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
+import { workTextStyle } from '@/components/work/workTextStyle';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { workflowBlockCardSubtitle, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -536,7 +537,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           onLayout={onFrameLayout}
           style={[
             styles.frame,
-            scaled && mapHeight !== null ? { height: mapHeight * zoom } : null,
+            scaled && mapHeight !== null ? [styles.frameScaled, { height: mapHeight * zoom }] : null,
           ]}
         >
           <View
@@ -906,11 +907,12 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
 }>): React.ReactElement | null {
   const { block, edit } = props;
   const actions: readonly WorkflowBlockAction[] = [
-    { id: 'open', label: t('common.open'), onSelect: () => edit.open(block.id) },
-    { id: 'rename', label: t('common.rename'), onSelect: () => edit.rename(block.id) },
-    duplicateWorkflowBlockAction(edit.context, block),
-    ...(edit.copyYaml ? [copyWorkflowBlockYamlAction(edit.copyYaml, block)] : []),
-    removeWorkflowBlockAction(edit.context, block),
+    { id: 'open', label: t('common.open'), icon: 'sliders-horizontal', onSelect: () => edit.open(block.id) },
+    // F2 renames the focused card (the Canvas's own key handler).
+    { id: 'rename', label: t('common.rename'), icon: 'pencil-simple', shortcut: 'F2', onSelect: () => edit.rename(block.id) },
+    { ...duplicateWorkflowBlockAction(edit.context, block), icon: 'copy' },
+    ...(edit.copyYaml ? [{ ...copyWorkflowBlockYamlAction(edit.copyYaml, block), icon: 'file-text' as const }] : []),
+    { ...removeWorkflowBlockAction(edit.context, block), icon: 'trash' },
   ];
   return <WorkflowBlockActionsMenu blockLabel={workflowBlockReferenceLabel(block)} actions={actions} testID={props.testID} />;
 });
@@ -938,7 +940,12 @@ function WorkflowCanvasRename(props: Readonly<{
   testIDPrefix: string;
 }>): React.ReactElement {
   const controlRef = React.useRef<TextInput | null>(null);
-  React.useEffect(() => { controlRef.current?.focus(); }, []);
+  // The name starts selected, so typing replaces it and the card shows it is being edited (lab `canvas-rename`).
+  React.useEffect(() => {
+    const field: (TextInput & Readonly<{ select?: () => void }>) | null = controlRef.current;
+    field?.focus();
+    field?.select?.();
+  }, []);
   const label = workflowBlockReferenceLabel(props.block);
   return <InlineTextField style={styles.renameField} placeholderTone="ink" editor={{
     value: props.block.name ?? '', placeholder: label, controlRef,
@@ -949,7 +956,8 @@ function WorkflowCanvasRename(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  renameField: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary, flex: 1 },
+  // The card label's own step (`mapLabel`), so renaming in place keeps the card's height.
+  renameField: { ...workTextStyle('mapLabel'), color: theme.colors.text.primary, flex: 1 },
   canvas: {
     flex: 1,
     minHeight: 0,
@@ -1013,10 +1021,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The whole canvas: the map stands its steps on one centred spine at the lab's card width, so lanes and a
   // step's own error branch have the room beside it (lab `canvas-authoring`).
-  frame: {
-    overflow: 'hidden',
-    width: '100%',
-  },
+  frame: { width: '100%' },
+  // A zoomed map keeps its unscaled layout box, which must not widen the page; at rest a selected card's ring may pass the edge.
+  frameScaled: { overflow: 'hidden' },
   gripCarried: { opacity: HAPPIER_CARRIED_SOURCE_OPACITY },
   dropOver: {
     borderRadius: theme.borderRadius.sm,

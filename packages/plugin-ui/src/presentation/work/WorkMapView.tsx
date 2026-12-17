@@ -189,6 +189,8 @@ type WorkMapGeometry = Readonly<{
   cardPaddingVertical: number | null;
   cardPaddingRight: number;
   headerMinHeight: number;
+  /** Where a frame's head starts; absent, its glyph centres on the rail that leaves from under it. */
+  headerInset?: number;
   framePadding: number;
 }>;
 
@@ -210,6 +212,8 @@ const EDIT_GEOMETRY: WorkMapGeometry = { ...GEOMETRY.regular, itemGap: 36, stepG
 /** The editable Canvas on its spine: the lab's card height; frames draw their own connections, so no item gap. */
 const SPINE_GEOMETRY: WorkMapGeometry = {
   ...EDIT_GEOMETRY, cardMinHeight: WORK_MAP_SPINE.cardMinHeight, cardCenterY: WORK_MAP_SPINE.cardMinHeight / 2, itemGap: 0,
+  // No rail leaves a frame's head here, so its glyph starts on its cards' edge (lab `.wc-grp .gh`, `.eh`).
+  headerInset: 0,
 };
 const LANE_GAP = 8;
 /** The width of the dashed rule and its word between two alternatives. */
@@ -244,7 +248,8 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
       borderRadius: compact ? theme.radii.control : theme.radii.card,
       borderWidth: CARD_BORDER_WIDTH,
       borderColor: theme.colors.border,
-      backgroundColor: theme.colors.surface,
+      // The app's card ground, so on dark a card stands off the map it lies on (lab `--wc-node`).
+      backgroundColor: theme.palette.sheet,
     },
     // A header's glyph centres on the same line as a card's mark, so the rail leaves from under it.
     headerRow: {
@@ -252,7 +257,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
       alignItems: 'center',
       gap: theme.spacing.small,
       minHeight: g.headerMinHeight,
-      paddingLeft: g.markX - 9,
+      paddingLeft: g.headerInset ?? g.markX - 9,
       paddingRight: theme.spacing.xsmall,
       borderRadius: theme.radii.control,
     },
@@ -278,6 +283,8 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     // A frame caption's glyph slot widens the same way when the ordinal leads it (a Run's group step).
     glyph: { minWidth: GLYPH_MIN_WIDTH, alignItems: 'center', justifyContent: 'center' },
     copy: { flex: 1, minWidth: 0 },
+    // A space's width, as between the number and the name at rest.
+    labelEditorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 4 },
     rowWrap: { flexWrap: 'wrap', alignContent: 'center' },
     subtitle: { marginTop: 1 },
     secondLine: { marginTop: 1, flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small, minWidth: 0 },
@@ -285,7 +292,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     // A card's controls sit in its top corner on the card's own paper, so a long name never shows through them.
     cardControls: {
       position: 'absolute', top: theme.spacing.xsmall, right: theme.spacing.xsmall,
-      borderRadius: theme.radii.control, backgroundColor: theme.colors.surface,
+      borderRadius: theme.radii.control, backgroundColor: theme.palette.sheet,
     },
     // Controls that are always shown (no hover to reveal them) keep their own room.
     cardWithControls: { paddingRight: g.cardPaddingRight + HAPPIER_ICON_BUTTON_SIZE },
@@ -355,7 +362,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
 
 export type WorkMapStyles = Record<
   | 'container' | 'item' | 'card' | 'headerRow' | 'headerRowDetailed' | 'laneCaption' | 'frame'
-  | 'mark' | 'glyph' | 'copy' | 'rowWrap' | 'subtitle' | 'secondLine' | 'secondLineFact' | 'stackedStatus'
+  | 'mark' | 'glyph' | 'copy' | 'labelEditorRow' | 'rowWrap' | 'subtitle' | 'secondLine' | 'secondLineFact' | 'stackedStatus'
   | 'cardControls' | 'cardWithControls' | 'controlledRow' | 'controlledRowPress'
   | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'rowDecorated' | 'cardMuted'
   | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
@@ -1013,11 +1020,13 @@ const SPINE_HAIRLINE = StyleSheet.hairlineWidth;
 function createWorkMapSpineStyles(theme: HappierWorkTheme) {
   const S = WORK_MAP_SPINE;
   const failure = theme.colors.danger.foreground;
+  // The connections carry the flow, so they read stronger than a card's edge (lab `--wc-edge`).
+  const ink = softenHappierWorkColor(theme.colors.text, 0.22) ?? theme.colors.border;
   return {
     map: { alignItems: 'center', gap: 0 } satisfies ViewStyle,
     header: { width: '100%', maxWidth: S.runFrame } satisfies ViewStyle,
-    line: { position: 'absolute', backgroundColor: theme.colors.border } satisfies ViewStyle,
-    elbow: { position: 'absolute', borderColor: theme.colors.border } satisfies ViewStyle,
+    line: { position: 'absolute', backgroundColor: ink } satisfies ViewStyle,
+    elbow: { position: 'absolute', borderColor: ink } satisfies ViewStyle,
     failureLine: { position: 'absolute', backgroundColor: softenHappierWorkColor(failure, 0.7) ?? failure } satisfies ViewStyle,
     frame: { padding: S.framePadding } satisfies ViewStyle,
     besideFrame: { padding: S.besidePadding } satisfies ViewStyle,
@@ -1030,7 +1039,7 @@ function createWorkMapSpineStyles(theme: HappierWorkTheme) {
     besideRow: { flexDirection: 'row', alignItems: 'flex-start' } satisfies ViewStyle,
     empty: {
       height: S.emptyHeight, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radii.card,
-      borderWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border,
+      borderWidth: 1, borderStyle: 'dashed', borderColor: ink,
     } satisfies ViewStyle,
     lanes: { flexDirection: 'row', alignItems: 'stretch', gap: S.laneGap } satisfies ViewStyle,
     laneLabel: { position: 'absolute', top: 0 } satisfies ViewStyle,

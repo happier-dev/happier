@@ -23687,7 +23687,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         history: { edited: 'Modifica workflow', agent: 'Modifica dell’agente', description: 'Modifica descrizione', where: 'Cambia luogo di esecuzione', target: 'Cambia esecuzione dei passi', triggers: 'Modifica trigger', example: 'Inserisci esempio', document: 'Modifica prompt', renameWorkflow: 'Rinomina workflow', renameStep: 'Rinomina passo', renameLane: 'Rinomina ramo', moveStep: "Sposta passaggio" },
         undoAction: ({ change }: { change: string }) => `Annulla: ${change}`,
         redoAction: ({ change }: { change: string }) => `Ripristina: ${change}`,
-        removedBlock: ({ block }) => `${block} rimosso`,
+        removedBlock: ({ block }) => `${block} eliminato`,
         rename: 'Rinomina',
         stepOrdinal: ({ position }) => `${position}`,
         unnamedStep: ({ position }) => `Passaggio ${position}`,

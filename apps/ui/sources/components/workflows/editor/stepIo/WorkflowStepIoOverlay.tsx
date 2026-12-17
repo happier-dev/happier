@@ -331,6 +331,10 @@ export function WorkflowStepIoOverlay(
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
       </View>
+    </>
+  );
+  const headerActions = (
+    <>
       {stepPosition === null ? null : (
         <View style={styles.stepNav}>
           <IconButton
@@ -391,6 +395,7 @@ export function WorkflowStepIoOverlay(
       onClose={props.onClose}
       backLabel={workflowName.length > 0 ? workflowName : t('workflows.page.untitled')}
       header={header}
+      headerActions={headerActions}
       inputPane={inputPane}
       outputPane={outputPane}
       renderStepTab={renderStepTab}
@@ -425,6 +430,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   /** On a phone the step is a page pushed over this one: its Back carries the page's name instead of a Close. */
   backLabel?: string;
   header?: React.ReactNode;
+  /** The subject's own actions: after its heading, or on a pushed page's Back line so a long name keeps its row. */
+  headerActions?: React.ReactNode;
   /** A fixed heading's mark and the kind under its name, where the subject brings no `header` of its own. */
   glyph?: IconName;
   kindLine?: string;
@@ -491,7 +498,10 @@ export function WorkflowStepIoFrame(props: Readonly<{
     <>
     {pushed ? (
       <View style={[styles.backLine, props.compact ? styles.headerCompact : null]}>
-        <StepIoBack label={props.backLabel!} onPress={props.onClose} testID={`${id}-close`} />
+        <View style={styles.backLabel}>
+          <StepIoBack label={props.backLabel!} onPress={props.onClose} testID={`${id}-close`} />
+        </View>
+        {props.headerActions}
       </View>
     ) : null}
     <View style={[styles.header, props.compact ? styles.headerCompact : null]}>
@@ -504,6 +514,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
           </View>
         </>
       )}
+      {pushed ? null : props.headerActions}
       {tabs ? null : (
         <IconButton
           iconName={expanded ? 'arrows-in' : 'arrows-out'}
@@ -746,7 +757,8 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomColor: theme.colors.border.default,
   },
   headerCompact: { paddingHorizontal: theme.space.s12 },
-  backLine: { flexDirection: 'row', alignItems: 'center', paddingTop: theme.space.s8 },
+  backLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingTop: theme.space.s8 },
+  backLabel: { flex: 1, minWidth: 0 },
   title: { flex: 1, minWidth: 0 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
   nameField: { flex: 1, minWidth: 0 },

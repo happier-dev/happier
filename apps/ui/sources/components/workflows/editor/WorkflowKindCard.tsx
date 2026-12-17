@@ -178,6 +178,8 @@ export function WorkflowCardGutterRow(props: Readonly<{
     icon: IconName | null;
     /** The spine from this mark down to the next card's mark or to the first step's. */
     spineTo?: 'card' | 'steps';
+    /** The card inside lies flat on its host (no box), so there is no run-under for the row to cancel. */
+    flat?: boolean;
     children: React.ReactNode;
     testID?: string;
 }>): React.ReactElement {
@@ -185,7 +187,7 @@ export function WorkflowCardGutterRow(props: Readonly<{
     const grid = useWorkflowDocumentGridStyles();
     const alone = React.useContext(WorkflowDocumentGridContext) === 'compact' || props.icon === null;
     return (
-        <View testID={props.testID} style={alone ? grid.cardAlone : grid.blockColumn}>
+        <View testID={props.testID} style={alone ? (props.flat === true ? workflowEditorStyles.cardAlone : grid.cardAlone) : grid.blockColumn}>
             <View style={alone ? undefined : [grid.heading, workflowEditorStyles.cardGutterRow]}>
                 {alone || props.spineTo === undefined ? null : (
                     <View pointerEvents="none" style={[workflowEditorStyles.cardSpine,

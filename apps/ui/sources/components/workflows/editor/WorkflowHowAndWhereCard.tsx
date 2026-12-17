@@ -130,8 +130,11 @@ export function WorkflowHowAndWhereCard(
       | ((kind: WorkflowRunAsTargetKind) => void)
       | undefined;
     authoringFacts: SessionAuthoringControlFacts | undefined;
-    expanded: boolean;
-    onExpandedChange: (expanded: boolean) => void;
+    /** A card that folds; without a handler it stays open and draws no caret. */
+    expanded?: boolean;
+    onExpandedChange?: (expanded: boolean) => void;
+    /** Flat on its panel (the settings drawer): the panel is the edge, so no card box of its own. */
+    flat?: boolean;
     /** Conversation: an existing Session to continue, through the host's Session candidacy owner. */
     existingSessions?: readonly WorkflowExistingSessionOption[];
     sessionOptionsStatus?: React.ComponentProps<typeof WorkflowContinuityControls>['sessionOptionsStatus'];
@@ -278,15 +281,17 @@ export function WorkflowHowAndWhereCard(
   }, [onChange, props.authoringFacts, readDraft, readOnly]);
 
   return (
-    <WorkflowCardGutterRow icon={props.gutter === false ? null : 'laptop'} {...(props.hasSteps === true ? { spineTo: 'steps' as const } : {})}>
+    <WorkflowCardGutterRow icon={props.gutter === false ? null : 'laptop'} {...(props.hasSteps === true ? { spineTo: 'steps' as const } : {})}
+      {...(props.flat === true ? { flat: true } : {})}>
       <WorkflowKindCard
         testID={id}
         title={t('workflows.page.sections.howWhereTitle')}
         summary={summary}
-        disclosure={{
-          expanded: props.expanded,
-          onExpandedChange: props.onExpandedChange,
-        }}
+        {...(props.onExpandedChange === undefined ? {} : {
+          disclosure: { expanded: props.expanded ?? true, onExpandedChange: props.onExpandedChange },
+        })}
+        // Flat, it is the settings panel's page: the panel's title names it, so no title or summary repeats here.
+        {...(props.flat === true ? { flat: true, header: false } : {})}
       >
         <View ref={whereGroupRef} collapsable={false} style={styles.group} testID={`${id}-where`}>
           <Text style={styles.groupTitle}>

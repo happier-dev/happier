@@ -23673,7 +23673,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         history: { edited: 'Editar workflow', agent: 'Alteração do agente', description: 'Editar descrição', where: 'Alterar local de execução', target: 'Alterar execução das etapas', triggers: 'Editar gatilhos', example: 'Inserir exemplo', document: 'Editar prompt', renameWorkflow: 'Renomear workflow', renameStep: 'Renomear etapa', renameLane: 'Renomear ramo', moveStep: "Mover etapa" },
         undoAction: ({ change }: { change: string }) => `Desfazer: ${change}`,
         redoAction: ({ change }: { change: string }) => `Refazer: ${change}`,
-        removedBlock: ({ block }) => `${block} removido`,
+        removedBlock: ({ block }) => `${block} excluído`,
         rename: 'Renomear',
         stepOrdinal: ({ position }) => `${position}`,
         unnamedStep: ({ position }) => `Etapa ${position}`,

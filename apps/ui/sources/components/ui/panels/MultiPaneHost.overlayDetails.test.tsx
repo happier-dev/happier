@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
+import { StyleSheet, View } from 'react-native';
 import { MultiPaneHost } from './MultiPaneHost';
+import { PaneMainTopAnchor } from './paneMainComposerAnchor';
 import { renderScreen } from '@/dev/testkit';
 import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -72,6 +74,49 @@ describe('MultiPaneHost (presentation under an overlay)', () => {
         expect(rightBoundary.props.inert).toBeUndefined();
         const mainUnderlay = screen.tree.findByProps({ testID: 'multi-pane-main-underlay' });
         expect(mainUnderlay.props.pointerEvents).toBe('none');
+    });
+});
+
+describe('MultiPaneHost (details over the page)', () => {
+    // The page's top band reports 64 px; every other node fills the 800 px column from its top.
+    const nodeMock = (element: Readonly<{ props: Record<string, unknown> }>) => {
+        const children = React.Children.toArray(element.props?.children as React.ReactNode);
+        const isBand = children.some((child) => React.isValidElement(child) && (child.props as { testID?: string }).testID === 'top-band');
+        return {
+            style: {},
+            getAnimations: () => [],
+            animate: () => ({ cancel: () => undefined, onfinish: null }),
+            measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 900, isBand ? 64 : 800),
+        };
+    };
+    const detailsColumnTop = async (overPage: boolean) => {
+        const screen = await renderScreen(<MultiPaneHost
+                main={<PaneMainTopAnchor><View testID="top-band" /></PaneMainTopAnchor>}
+                rightPane={null}
+                detailsPane={<Details />}
+                layout={{ main: 'docked', kind: 'twoPane', right: 'docked', details: 'overlay' }}
+                rightDockWidthPx={360}
+                detailsDockWidthPx={520}
+                detailsOverPage={overPage}
+                onCloseRight={() => {}}
+                onCloseDetails={() => {}}
+                onCommitRightDockWidthPx={() => {}}
+                onCommitDetailsDockWidthPx={() => {}}
+            />, { createNodeMock: nodeMock });
+        const band = screen.tree.findByProps({ testID: 'top-band' }).parent!;
+        await act(async () => { band.props.onLayout?.(); });
+        // The details column is the overlay's nearest ancestor that places itself.
+        let column = screen.tree.findByProps({ testID: 'multi-pane-details-overlay' }).parent;
+        while (column && StyleSheet.flatten(column.props.style)?.position !== 'absolute') column = column.parent;
+        return StyleSheet.flatten(column?.props.style)?.top;
+    };
+
+    it('starts a drawer over the page under the page\'s top band, so its header stays in view', async () => {
+        expect(await detailsColumnTop(true)).toBe(64);
+    });
+
+    it('keeps a modal details overlay at the top of the window', async () => {
+        expect(await detailsColumnTop(false)).toBe(0);
     });
 });
 

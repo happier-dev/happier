@@ -21,6 +21,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
+import { WorkflowStepIoPromptBox } from './stepIo/WorkflowStepIoPromptBox';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 /**
@@ -99,6 +100,29 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
     const hasOptions = editable && props.onOpenOptions !== undefined;
     const openOptions = React.useCallback((anchorRef: React.RefObject<View | null>) => latestRef.current.onOpenOptions?.(anchorRef), []);
 
+    const composer = (
+        <ScopedAuthoringComposer
+            ref={composerRef}
+            inputAccessibilityLabel={displayName}
+            // The Step page's prompt box is the edge there, as it is for an Agent step.
+            {...(props.heading === false ? { panelPresentation: 'embedded' as const } : {})}
+            hostActionBarLayout="wrap"
+            custody={custody}
+            scope={props.composerScope}
+            document={block.document}
+            onChangeDocument={editable ? handleChangeDocument : undefined}
+            attachmentsEnabled
+            placeholder={t('workflows.page.blocks.waitPlaceholder')}
+            editable={editable}
+            // A workflow step's prompt is written, not spoken to: dictation without the Voice
+            // planet, as every step composer (07 S-o).
+            voiceAffordance="dictation"
+            onFocus={handleFocus}
+            editing={props.editing !== false}
+            {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
+        />
+    );
+
     return (
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
             {props.heading === false ? null : <WorkflowBlockHeading
@@ -118,26 +142,8 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
                 actionsTestID={`${rowPrefix}-actions`}
             />}
             {props.slots?.occurrenceSelector ?? null}
-            <View testID={`${rowPrefix}-prompt`} style={workflowEditorStyles.promptFrame}>
-                <ScopedAuthoringComposer
-                    ref={composerRef}
-                    inputAccessibilityLabel={displayName}
-                    hostActionBarLayout="wrap"
-                    custody={custody}
-                    scope={props.composerScope}
-                    document={block.document}
-                    onChangeDocument={editable ? handleChangeDocument : undefined}
-                    attachmentsEnabled
-                    placeholder={t('workflows.page.blocks.waitPlaceholder')}
-                    editable={editable}
-                    // A workflow step's prompt is written, not spoken to: dictation without the Voice
-                    // planet, as every step composer (07 S-o).
-                    voiceAffordance="dictation"
-                    onFocus={handleFocus}
-                    editing={props.editing !== false}
-                    {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
-                />
-            </View>
+            {props.heading === false ? <WorkflowStepIoPromptBox testID={`${rowPrefix}-prompt`}>{composer}</WorkflowStepIoPromptBox>
+                : <View testID={`${rowPrefix}-prompt`} style={workflowEditorStyles.promptFrame}>{composer}</View>}
             {props.slots?.reviewedCard ?? null}
             <View style={workflowEditorStyles.metaRow}>
                 {props.slots?.settled === true ? null

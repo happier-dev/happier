@@ -23563,7 +23563,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         history: { edited: '编辑工作流', agent: '智能体修改', description: '编辑描述', where: '更改运行位置', target: '更改步骤运行方式', triggers: '编辑触发器', example: '插入示例', document: '编辑提示词', renameWorkflow: '重命名工作流', renameStep: '重命名步骤', renameLane: '重命名分支', moveStep: "移动步骤" },
         undoAction: ({ change }: { change: string }) => `撤销：${change}`,
         redoAction: ({ change }: { change: string }) => `重做：${change}`,
-        removedBlock: ({ block }) => `已移除 ${block}`,
+        removedBlock: ({ block }) => `已删除 ${block}`,
         rename: '重命名',
         stepOrdinal: ({ position }) => `${position}`,
         unnamedStep: ({ position }) => `步骤 ${position}`,

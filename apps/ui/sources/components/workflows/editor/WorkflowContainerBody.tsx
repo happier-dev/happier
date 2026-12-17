@@ -10,7 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { InlineTextField, type InlineTextEditor } from '@/components/ui/text/InlineTextField';
 
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from './WorkflowBlockActionsMenu';
-import { useWorkflowDocumentGridStyles, workflowEditorStyles } from './workflowEditorStyles';
+import { useWorkflowDocumentGridStyles, WorkflowDocumentGridContext, workflowEditorStyles } from './workflowEditorStyles';
 
 /** A container's body (lab `.uwe-cb`): its lanes one ordinal column in (half a column on a phone), each forking off its spine. */
 export function WorkflowContainerBody(props: Readonly<{
@@ -199,9 +199,12 @@ const endListStyles = StyleSheet.create((theme) => ({
         paddingRight: theme.space.s12,
         gap: theme.space.s8,
     },
+    // The compact grid's cards take their column's whole width, so the frame keeps its own room on both sides.
+    frameCompact: { paddingLeft: theme.space.s12 },
     failure: {
-        backgroundColor: theme.colors.state.danger.background,
-        borderColor: theme.colors.state.danger.border,
+        // A failure path's ground at a whisper (lab `.wl-end.fails`); the edge paints the tint over it once more.
+        backgroundColor: theme.colors.state.danger.tint,
+        borderColor: theme.colors.state.danger.tint,
     },
     always: {
         backgroundColor: theme.colors.surface.inset,
@@ -213,6 +216,9 @@ const endListStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s8,
         paddingLeft: theme.space.s12,
     },
+    headCompact: { paddingLeft: 0 },
+    copy: { flex: 1, minWidth: 0, flexDirection: 'row', gap: theme.space.s8 },
+    copyCompact: { flexDirection: 'column', gap: 0 },
     title: {
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
@@ -224,6 +230,7 @@ const endListStyles = StyleSheet.create((theme) => ({
         marginLeft: 'auto',
         textAlign: 'right',
     },
+    noteCompact: { marginLeft: 0, textAlign: 'left' },
 }));
 
 /**
@@ -239,13 +246,17 @@ export function WorkflowEndListFrame(props: Readonly<{
     children: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const compact = React.useContext(WorkflowDocumentGridContext) === 'compact';
     return (
-        <View testID={props.testID} style={[endListStyles.frame, props.tone === 'failure' ? endListStyles.failure : endListStyles.always]}>
-            <View style={endListStyles.head}>
+        <View testID={props.testID} style={[endListStyles.frame, compact ? endListStyles.frameCompact : null,
+            props.tone === 'failure' ? endListStyles.failure : endListStyles.always]}>
+            <View style={[endListStyles.head, compact ? endListStyles.headCompact : null]}>
                 <Icon name={props.icon} size={ICON_SIZE.xs}
                     color={props.tone === 'failure' ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />
-                <Text accessibilityRole="header" style={endListStyles.title}>{props.title}</Text>
-                <Text style={endListStyles.note}>{props.note}</Text>
+                <View style={[endListStyles.copy, compact ? endListStyles.copyCompact : null]}>
+                    <Text accessibilityRole="header" style={endListStyles.title}>{props.title}</Text>
+                    <Text style={[endListStyles.note, compact ? endListStyles.noteCompact : null]}>{props.note}</Text>
+                </View>
             </View>
             {props.children}
         </View>

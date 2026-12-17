@@ -57,7 +57,8 @@ export function removeWorkflowBlockAction(
 ): WorkflowBlockAction {
   return {
     id: 'remove',
-    label: t('workflows.editor.remove'),
+    // The step and everything in it go (Undo brings them back), as the lab's card menu says.
+    label: t('common.delete'),
     destructive: true,
     onSelect: () => {
       // Focus moves to a surviving meaningful control before the block disappears, so assistive

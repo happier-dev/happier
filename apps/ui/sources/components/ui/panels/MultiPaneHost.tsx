@@ -468,6 +468,8 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     onDragWidthPx={props.onDragDetailsDockWidthPx}
                     onResetWidthPx={props.onResetDetailsDockWidthPx}
                     overlayRightInsetPx={rightDocked && !rightOnCanvas ? rightDockWidthPx : 0}
+                    // Over the page, the drawer starts under the page's top band, so its header stays in view.
+                    {...(props.detailsOverPage === true ? { mainTopInsetPx } : {})}
                     overlayZIndex={overlayZIndexBase + 1}
                     overlayFocusRef={detailsModalBoundary.setOverlayFocusRef}
                     overlayProps={detailsModalOverlayProps}
@@ -632,7 +634,7 @@ function PaneColumn(props: Readonly<{
     /** An overlay that fills its whole region is the page: page material, square edges, no rim (`overlayFillsRegion`). */
     fillsRegion?: boolean;
     mainBottomInsetPx?: number;
-    /** `main`: starts under the column's top chrome (its header and page tabs). */
+    /** `main`, or details over the page: starts under the column's top chrome (its header and page tabs). */
     mainTopInsetPx?: number;
     mainZIndex?: number;
     modalActive: boolean;
@@ -750,7 +752,7 @@ function PaneColumn(props: Readonly<{
                 }),
             } : {
                 position: 'absolute',
-                top: 0,
+                top: props.mainTopInsetPx ?? 0,
                 ...(props.mirrored ? { left: props.overlayRightInsetPx } : { right: props.overlayRightInsetPx }),
                 bottom: 0,
                 zIndex: overlay ? props.overlayZIndex : -1,

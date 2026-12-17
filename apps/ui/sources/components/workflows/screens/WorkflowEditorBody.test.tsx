@@ -4959,7 +4959,11 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         const action = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find((entry) => entry.id === 'workflow-settings')!;
         await act(async () => { action.onSelect(); });
         expect(companion()?.pane.props.testID).toBe('workflow-editor-settings-pane');
+        // Beside the List, settings dock and the steps make room.
+        expect(companion()?.overPage).toBeUndefined();
         expect(screen.findByTestId('workflow-editor-settings-drawer-how-where')).not.toBeNull();
+        // The panel is the settings page: its sections lie flat on it, with no caret that folds nothing (io-wfset).
+        expect(screen.findHostByTestId('workflow-editor-settings-drawer-how-where-toggle')).toBeNull();
         let handled = false;
         await act(async () => { handled = dispatchEscapeToLayerStack({ key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} }); });
         expect(handled).toBe(true);
@@ -4986,6 +4990,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         const drawer = 'workflow-editor-settings-drawer';
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-inputs');
         expect(revealed.at(-1)).toBe(`${drawer}-how-where-asks`);
+        // Over the Canvas, settings float and the map keeps its layout under them (lab io-wfset).
+        expect(screen.findByType(AppPaneScopeHost).props.destinationDetails?.overPage).toBe(true);
         // Roles sit under More settings, which opens to show them.
         expect(screen.findHostByTestId(`${drawer}-more-settings-roles`)).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-roles');

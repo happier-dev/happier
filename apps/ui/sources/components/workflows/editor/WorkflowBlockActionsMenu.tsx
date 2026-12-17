@@ -5,7 +5,7 @@ import { HAPPIER_ICON_BUTTON_SIZE } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 /**
@@ -22,6 +22,10 @@ export type WorkflowBlockAction = Readonly<{
     /** Preserve an existing action selector when its control moves into the menu. */
     testID?: string;
     destructive?: boolean;
+    /** The row's mark, where a menu draws every row with one (the Canvas card's ⋯, lab `canvas-rename-menu`). */
+    icon?: IconName;
+    /** The key that runs this action where the menu opens. */
+    shortcut?: string;
     onSelect: () => void;
 }>;
 
@@ -84,6 +88,7 @@ function WorkflowBlockActionsDropdown(props: Readonly<{
     initiallyOpen: boolean;
 }>): React.ReactElement {
     const [open, setOpen] = React.useState(props.initiallyOpen);
+    const { theme } = useUnistyles();
 
     return (
         <DropdownMenu
@@ -93,8 +98,14 @@ function WorkflowBlockActionsDropdown(props: Readonly<{
                 id: action.id,
                 title: action.label,
                 destructive: action.destructive,
+                // A destructive action stands after a hairline, apart from the ones that keep the block.
+                category: action.destructive === true ? 'destructive' : 'block',
+                ...(action.icon === undefined ? {} : { icon: <Icon name={action.icon} size={ICON_SIZE.sm}
+                    color={action.destructive === true ? theme.colors.state.danger.foreground : theme.colors.text.secondary} /> }),
+                ...(action.shortcut === undefined ? {} : { shortcut: action.shortcut }),
                 testID: action.testID ?? (props.testID === undefined ? undefined : `${props.testID}-${action.id}`),
             }))}
+            separateCategories
             onSelect={(id) => props.actions.find((action) => action.id === id)?.onSelect()}
             placement="auto"
             matchTriggerWidth={false}

@@ -164,6 +164,7 @@ describe('Work map edit mode', () => {
           accessibilityLabelForNode={(node) => node.label}
           onOpen={onOpen}
           renderSlot={() => null}
+          presentNode={(node) => (node.nodeId === 'fetch' ? { ordinal: '7' } : {})}
           renderLabel={(node) =>
             node.nodeId === 'fetch' ? <TextInput testID="rename-field" /> : undefined
           }
@@ -183,6 +184,8 @@ describe('Work map edit mode', () => {
       expect(document.activeElement).toBe(field);
       expect(onOpen).not.toHaveBeenCalled();
       expect(card.textContent).not.toContain('Fetch the board');
+      // The step keeps its number while its name is edited.
+      expect(card.textContent).toContain('7');
       expect(card.getAttribute('role')).not.toBe('button');
       expect(
         mounted.container

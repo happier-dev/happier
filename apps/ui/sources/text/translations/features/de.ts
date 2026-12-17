@@ -23189,7 +23189,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         history: { edited: 'Workflow bearbeiten', agent: 'Agentenänderung', description: 'Beschreibung bearbeiten', where: 'Ausführungsort ändern', target: 'Schrittausführung ändern', triggers: 'Trigger bearbeiten', example: 'Beispiel einfügen', document: 'Prompt bearbeiten', renameWorkflow: 'Workflow umbenennen', renameStep: 'Schritt umbenennen', renameLane: 'Spur umbenennen', moveStep: "Schritt verschieben" },
         undoAction: ({ change }: { change: string }) => `Rückgängig: ${change}`,
         redoAction: ({ change }: { change: string }) => `Wiederholen: ${change}`,
-        removedBlock: ({ block }) => `${block} entfernt`,
+        removedBlock: ({ block }) => `${block} gelöscht`,
         rename: 'Umbenennen',
         stepOrdinal: ({ position }) => `${position}`,
         unnamedStep: ({ position }) => `Schritt ${position}`,

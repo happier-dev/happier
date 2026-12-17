@@ -225,6 +225,27 @@ describe('workflow canvas authoring', () => {
     expect(canvas.onBlockRemoved).toHaveBeenCalledWith(expect.objectContaining({ block: expect.objectContaining({ id: 'fetch' }) }));
   });
 
+  it('draws a card\'s ⋯ as the lab does: a mark on every row, F2 beside Rename, and Delete set apart at the end (canvas-rename-menu)', async () => {
+    const canvas = await renderCanvas(null);
+    await canvas.screen.pressByTestIdAsync('canvas-node-fetch-actions');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = await vi.waitFor(async () => {
+      await act(async () => {});
+      const found = canvas.screen.root.findAll((node) => node.type === DropdownMenu)
+        .find((node) => node.props.items.some((item: { testID?: string }) => item.testID === 'canvas-node-fetch-actions-remove'));
+      expect(found).toBeDefined();
+      return found!;
+    });
+    const items = menu.props.items as readonly Readonly<{ id: string; title: string; icon?: unknown; shortcut?: string; category?: string }>[];
+    expect(items.every((item) => item.icon != null)).toBe(true);
+    expect(items.find((item) => item.id === 'rename')?.shortcut).toBe('F2');
+    expect(items.at(-1)).toMatchObject({ id: 'remove', title: 'common.delete' });
+    // Delete stands in its own section after a hairline; the other rows share one.
+    expect(menu.props.separateCategories).toBe(true);
+    expect(new Set(items.slice(0, -1).map((item) => item.category)).size).toBe(1);
+    expect(items.at(-1)?.category).not.toBe(items[0]?.category);
+  });
+
   it('ends the Starts card with Inputs, Defaults and Roles, each opening Workflow settings (C08)', async () => {
     const canvas = await renderCanvas(null);
     for (const part of ['inputs', 'defaults', 'roles']) {

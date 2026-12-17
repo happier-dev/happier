@@ -92,7 +92,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
     compact, inLane, compressed, copyRoom, leading, subtitle } = props;
   const selected = useMapNodeSelected(props.selection, node.nodeId);
   const resolveMaterialColor = useHappierMaterialColorResolver();
-  const surfaceColor = resolveMaterialColor(theme.colors.surface, theme.colors.border);
+  const surfaceColor = resolveMaterialColor(theme.palette.sheet, theme.colors.border);
   const appearance = presentation.appearance ?? 'card';
   // The producer's leading is read at its drawn width (an ordinal before an Agent mark is wider than
   // one mark), so whether the name still has its readable width beside it is decided from the real slot.
@@ -132,6 +132,10 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   const tone = presentation.tone ?? 'neutral';
   const role = labelRole(appearance, compact);
   const editingLabel = props.labelEditor !== undefined;
+  const ordinal = presentation.ordinal === undefined ? null : (
+    <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={role}
+      style={{ color: theme.colors.secondaryText }}>{presentation.ordinal}</Text>
+  );
   return (
     <Pressable
       testID={`${testIDPrefix}-node-${node.nodeId}`}
@@ -180,7 +184,10 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         </View>
       ) : null}
       <View style={[styles.copy, wrapRow ? { minWidth: copyMinWidth } : null]}>
-        {editingLabel ? props.labelEditor : <Text
+        {editingLabel ? (
+          // The number stays while the name is edited, so the name doesn't move under the caret.
+          <View style={styles.labelEditorRow}>{ordinal}{props.labelEditor}</View>
+        ) : <Text
           testID={`${testIDPrefix}-node-${node.nodeId}-label`}
           role={role}
           strong={selected}
@@ -191,11 +198,8 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           // `overflow-wrap: break-word`), rather than being clipped (QA-LAYOUT V1).
           style={{ color: props.labelColor ?? (appearance === 'lane' ? theme.colors.secondaryText : theme.colors.text), overflow: 'hidden' }}
         >
-          {presentation.ordinal === undefined ? null : (
-            <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={role}
-              style={{ color: theme.colors.secondaryText }}>{presentation.ordinal}</Text>
-          )}
-          {presentation.ordinal === undefined ? null : ' '}
+          {ordinal}
+          {ordinal === null ? null : ' '}
           {node.label}
           {node.labelDetail === undefined || props.detailBelow ? null : (
             <Text role={detailRole(compact)} style={{ color: theme.colors.secondaryText }}>{` \u00b7 ${node.labelDetail}`}</Text>

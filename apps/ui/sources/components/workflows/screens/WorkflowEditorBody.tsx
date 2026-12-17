@@ -139,6 +139,8 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import type { WorkflowSettingsPart, WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
+import { PaneMainTopAnchor } from '@/components/ui/panels/paneMainComposerAnchor';
+import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../editor/WorkflowStepDataEditor';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TABS_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
 
 /**
@@ -346,6 +348,12 @@ const styles = StyleSheet.create((theme) => ({
     },
     flowBody: {
         padding: theme.space.s12,
+    },
+    settingsDrawerList: {
+        paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx - HAPPIER_PAGE_METRICS.cardPaddingPx,
+    },
+    settingsDrawerBody: {
+        paddingVertical: theme.space.s4,
     },
     /** The seeded composer at the foot of the Agent tab, where the Session's own composer will sit. */
 }));
@@ -1694,7 +1702,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                         <WorkflowEditorBlockList {...blockListProps} onlyBlockId={blockId} />
                     </WorkflowDocumentGridContext.Provider>
                 )}
-                renderOptionsCard={() => <WorkflowHowAndWhereCard {...howAndWhereCardProps} gutter={false} expanded onExpandedChange={() => {}} />}
+                renderOptionsCard={() => <WorkflowHowAndWhereCard {...howAndWhereCardProps} gutter={false} />}
                 testIDPrefix={testIDPrefix}
             />
         </WorkflowDocumentGridContext.Provider>
@@ -1995,11 +2003,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // or sheet is a narrow column at every width, so it lays out on the compact grid with no page-spine gutter
     // (lab `io-wfset`): inputs as rows, not a five-column table squeezed to ellipses.
     const settingsDrawerBody = shownCompanion !== 'settings' ? null : (
-        <ItemList>
-            <View style={styles.flowBody}>
+        // The panel's text edge, shared with its header in the pane and on a phone's sheet: the flat card keeps its own
+        // padding, so the list gives the rest (one edge, not the page inset plus the sheet's gutter).
+        <ItemList containerStyle={styles.settingsDrawerList}>
+            <View style={styles.settingsDrawerBody}>
                 <WorkflowDocumentGridContext.Provider value="compact">
-                    <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
-                        gutter={false} expanded onExpandedChange={noopExpanded} reveal={settingsReveal} />
+                    {/* As the step panel's rows: beside their labels in a pane, under them on a phone's sheet. */}
+                    <WorkflowKindCardLabelTrack.Provider value={compactLayout ? WORKFLOW_STACKED_LABEL_TRACK : null}>
+                        <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
+                            gutter={false} flat reveal={settingsReveal} />
+                    </WorkflowKindCardLabelTrack.Provider>
                 </WorkflowDocumentGridContext.Provider>
             </View>
         </ItemList>
@@ -2073,7 +2086,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // view tabs scroll with the document (the lab's phone page).
     const page = (
         <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={compactLayout ? undefined : measureBandShell}>
-            {toolBand ? <View onLayout={measureBand}>{identity}</View> : null}
+            {toolBand ? <PaneMainTopAnchor><View onLayout={measureBand}>{identity}</View></PaneMainTopAnchor> : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />
             {desktopCanvasFullBleed ? (
@@ -2140,6 +2153,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ),
         onClose: closeSettings,
         companion: true,
+        // Over the Canvas the panel floats and the map keeps its width under it (lab io-wfset); beside the List it docks.
+        ...(desktopCanvasFullBleed ? { overPage: true as const } : {}),
     };
 
     return (
@@ -2160,9 +2175,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {settingsPopoverNode}
             {compactLayout && shownCompanion === 'settings' ? (
                 <Popover open anchorRef={liveEventsAnchorRef} boundaryRef={null} placement="auto-vertical" phonePresentation="sheet"
-                    sheetMaterial="solid" accessibilityLabel={t('workflows.run.stepIo.workflowSettings')} onRequestClose={closeSettings}
+                    // The sheet draws the panel's own head, as beside the editor, so title and rows share one edge.
+                    sheetHeader="none" sheetMaterial="solid" accessibilityLabel={t('workflows.run.stepIo.workflowSettings')} onRequestClose={closeSettings}
                     portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}>
-                    {({ maxHeight }) => <View testID={`${testIDPrefix}-settings-drawer`} style={{ maxHeight }}>{settingsDrawerBody}</View>}
+                    {({ maxHeight }) => <View testID={`${testIDPrefix}-settings-drawer`} style={{ maxHeight }}>
+                        <PaneHeader testID={`${testIDPrefix}-settings-drawer-header`} title={t('workflows.run.stepIo.workflowSettings')} onClose={closeSettings} />
+                        {settingsDrawerBody}
+                    </View>}
                 </Popover>
             ) : null}
             {compactLayout && shownCompanion === 'events' ? (
@@ -2181,5 +2200,3 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         </View>
     );
 }
-
-function noopExpanded(): void {}

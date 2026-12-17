@@ -1074,6 +1074,10 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     bindingLine: {
         alignItems: 'flex-start',
     },
+    /** The label beside a binding's line starts inside the line's padding, as its field box does. */
+    bindingLineLabel: {
+        marginTop: theme.space.s4,
+    },
     /** A consumer-drawn literal field on a binding's line: it takes the line's free width. */
     inlineLiteral: {
         flexGrow: 1,

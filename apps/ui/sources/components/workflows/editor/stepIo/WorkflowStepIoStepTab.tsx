@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import {
   findWorkflowBlock,
@@ -9,11 +9,8 @@ import {
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { happierRaisedEdgeStyle } from '@happier-dev/plugin-ui/presentation';
-
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { fieldBoxShapeStyle, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -49,6 +46,7 @@ import {
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
 import { resolveWorkflowPromptReferenceStates } from '../workflowPromptSuggestions';
+import { WorkflowStepIoPromptBox } from './WorkflowStepIoPromptBox';
 
 const readDraft = (draft: WorkflowEditorDraft) => draft;
 
@@ -128,15 +126,12 @@ function StepTabBody(
     () => draftStore.get(),
     [draftStore],
   );
-  const { theme } = useUnistyles();
-  const box = resolveFieldBoxColors(theme);
   const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled" testID={`${testIDPrefix}-step`}>
       <View style={styles.promptSection}>
         <Text style={styles.sectionLabel}>{t('workflows.run.stepIo.prompt')}</Text>
-        {/* No card stands around the prompt here, so the shared field box is its edge (lab io-inspector). */}
-        <View style={[fieldBoxShapeStyle, styles.promptBox, { borderColor: box.borderColor, backgroundColor: box.backgroundColor }, happierRaisedEdgeStyle(box.edge)]}>
+        <WorkflowStepIoPromptBox>
           <WorkflowStepPrompt
             step={step}
             readDraft={readCurrentDraft}
@@ -162,7 +157,7 @@ function StepTabBody(
               : { onCommitDocument: props.onCommitChange })}
             onFocusPrompt={noop}
           />
-        </View>
+        </WorkflowStepIoPromptBox>
       </View>
       <View style={styles.fieldsSection}>
         <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
@@ -337,7 +332,6 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
-  promptBox: { paddingVertical: theme.space.s12 },
   sectionLabel: {
     ...Typography.variant('body', 'medium'),
     color: theme.colors.text.secondary,

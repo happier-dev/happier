@@ -23583,7 +23583,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         history: { edited: '編輯工作流程', agent: '代理修改', description: '編輯描述', where: '變更執行位置', target: '變更步驟執行方式', triggers: '編輯觸發器', example: '插入範例', document: '編輯提示詞', renameWorkflow: '重新命名工作流程', renameStep: '重新命名步驟', renameLane: '重新命名分支', moveStep: "移動步驟" },
         undoAction: ({ change }: { change: string }) => `復原：${change}`,
         redoAction: ({ change }: { change: string }) => `重做：${change}`,
-        removedBlock: ({ block }) => `已移除 ${block}`,
+        removedBlock: ({ block }) => `已刪除 ${block}`,
         rename: '重新命名',
         stepOrdinal: ({ position }) => `${position}`,
         unnamedStep: ({ position }) => `步驟 ${position}`,

@@ -291,11 +291,15 @@ export function WorkflowBindingRow(props: Readonly<{
             </View>
         );
     }
+    // Every editor but a text or an object field's starts with a value's field box on its binding line.
+    const drawsBindingLine = (unsetEditor !== null || (editing && binding !== undefined && props.renderEditor !== undefined))
+        && binding?.kind !== 'text' && binding?.kind !== 'object';
     const pair = (
         <WorkflowFieldPair
             label={props.label}
             trackKey={props.testID}
             valueRef={valueRef}
+            labelAlign={drawsBindingLine ? 'bindingLine' : 'center'}
             marker={props.required === true && (binding === undefined || (binding.kind === 'literal' && isBlankWorkflowLiteral(binding.value))) ? (
                 <Text testID={`${props.testID}-required`} style={workflowEditorStyles.actionFieldMarker}>{t('workflows.page.blocks.required')}</Text>
             ) : null}
@@ -346,9 +350,10 @@ export function WorkflowFieldPair(props: Readonly<{
     valueRef?: React.Ref<View>;
     /**
      * `control`: the value is a field box with lines beneath it (a Machine's outcome), so the label reads level with the
-     * box's first line rather than centred on the whole value (WF-ACCEPT-1118 item 9). Default: centred on the value.
+     * box's first line rather than centred on the whole value (WF-ACCEPT-1118 item 9). `bindingLine`: that box stands on a
+     * binding's line, inside the line's own padding. Default: centred on the value.
      */
-    labelAlign?: 'center' | 'control';
+    labelAlign?: 'center' | 'control' | 'bindingLine';
     /**
      * What the row's choice means, as quiet copy under the control in the value column, never inside the label, so the
      * label stays level with its control's first line (lab wc Round 7d).
@@ -368,7 +373,8 @@ export function WorkflowFieldPair(props: Readonly<{
                 style={[workflowEditorStyles.actionFieldLabelColumn, stacked
                     ? { flexBasis: '100%' }
                     : { width: track?.width ?? (ACTION_FIELD_LABEL_COLUMN_PX * metricScale) },
-                    props.labelAlign === 'control' && !stacked ? CONTROL_LABEL_ALIGN : null]}
+                    stacked ? null : props.labelAlign === 'control' ? CONTROL_LABEL_ALIGN
+                        : props.labelAlign === 'bindingLine' ? [CONTROL_LABEL_ALIGN, workflowEditorStyles.bindingLineLabel] : null]}
                 onLayout={track === null || track.width !== null || stacked ? undefined
                     : (event) => track.report(props.trackKey, event.nativeEvent.layout.width)}
             >
