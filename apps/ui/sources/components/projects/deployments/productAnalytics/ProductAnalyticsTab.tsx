@@ -77,6 +77,11 @@ type ProductSelection = Readonly<{
 }>;
 type FunnelSelection = Readonly<{ product: ProductSelection; funnelId: string | null }>;
 type ReadFailure = Readonly<{ code: string; detail?: string }>;
+
+function projectProductReadFailure(error: unknown): ReadFailure {
+  const diagnosed = telemetryCaptureFailure(error);
+  return { code: diagnosed.code, detail: formatActionFailureDetails(diagnosed) };
+}
 type ProductRead<Selection, Value> = Readonly<{ selection: Selection }> & (
   | Readonly<{ kind: 'ready'; value: Value; observationInterrupted?: true }>
   | Readonly<{ kind: 'failed'; failure: ReadFailure }>
@@ -239,9 +244,7 @@ export function ProductAnalyticsTab(
       setOverviewResult({ selection, kind: 'ready', value: { ...next, query } });
     } catch (error) {
       if (!signal.aborted) {
-        const diagnosed = telemetryCaptureFailure(error);
-        const detail = formatActionFailureDetails(diagnosed);
-        const failure = detail ? { code: diagnosed.code, detail } : { code: diagnosed.code };
+        const failure = projectProductReadFailure(error);
         setOverviewResult((current) => current?.selection === selection && current.kind === 'ready'
           ? current : { selection, kind: 'failed', failure });
       }
@@ -257,7 +260,7 @@ export function ProductAnalyticsTab(
       setFunnelResult({ selection: funnelSelection, kind: 'ready', value: next });
     } catch (error) {
       if (!signal.aborted) {
-        const failure = { code: telemetryCaptureFailure(error).code };
+        const failure = projectProductReadFailure(error);
         setFunnelResult((current) => current?.selection === funnelSelection && current.kind === 'ready'
           ? current : { selection: funnelSelection, kind: 'failed', failure });
       }

@@ -895,13 +895,26 @@ describe('ProductAnalyticsView', () => {
     expect(calls).not.toContain(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
   });
 
-  it('passes a typed read failure through to the page', async () => {
-    const screen = await renderScreen(
-      view({ data: null, failure: { code: 'analytics_store_unavailable', detail: 'phase=deployment.artifact.missing' } }),
-    );
-    expect(screen.findAll(node => node.props.testID === `${TEST_ID}.unavailable`
-      && node.props.diagnosticCode === 'analytics_store_unavailable'
-      && node.props.diagnosticDetail === 'phase=deployment.artifact.missing')).not.toHaveLength(0);
+  it('keeps the initial Funnel refusal phase in Product Analytics technical details', async () => {
+    const code = 'deployment_content_unavailable';
+    const phase = 'deployment.artifact.missing';
+    const { reads } = productReads({
+      beforeRead: async (actionId) => {
+        if (actionId !== database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) return;
+        throw new HappyError(code, false, {
+          code,
+          effectAttempted: false,
+          failureCause: { phase, errorClass: 'TypeError', errorCode: code, httpStatus: null },
+        });
+      },
+    });
+    const screen = await renderScreen(productTab(reads));
+    const card = 'project-deployments.telemetry.product.unavailable';
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}-details-toggle`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${card}-details-toggle`);
+    const disclosed = textIn(screen.findByTestId(`${card}-details-code`));
+    expect(disclosed).toContain(code);
+    expect(disclosed).toContain(phase);
   });
 
   it.each(['shared', 'shared with cleanup failure', 'sink failed', 'sharing unavailable', 'canceled'] as const)('reports the native export outcome when %s', async (outcome) => {
