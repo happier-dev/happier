@@ -539,6 +539,18 @@ test('name and ended-lane discovery reads only the report surfaces, never deep s
   assert.ok(elapsed < 1000, `post took ${Math.round(elapsed)} ms`);
 });
 
+test('role-tagged broadcasts require a scope and are not individual action lanes', async t => {
+  const { board, entryFile } = await fixture(t);
+  const publish = async (target, kind, body) => {
+    await fs.writeFile(entryFile, `### 2026-11-02 12:00 UTC — Writer → ${target} — ${kind} — subject\n${body}\n`);
+    await run(process.execPath, [writer, board, entryFile]);
+  };
+  await assert.rejects(publish('Other, ALL leads (info)', 'URGENT', 'missing scope'), /affects:/);
+  await publish('ALL leads (act)', 'HOLD', 'affects: nl3');
+  await publish('Other, ALL leads (info)', 'CLAIM', 'ordinary copy');
+  await assert.rejects(publish('ALL leads (act)', 'ASK', 'affects: all'), /Address ALL leads/);
+});
+
 test('an ALL leads post must say what it affects', async (t) => {
   const { board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);

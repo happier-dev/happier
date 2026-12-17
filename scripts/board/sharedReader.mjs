@@ -3,9 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { acquireLock, waitForLockRelease } from './fileLock.mjs';
 import { boardVersion, boardWriterLockPath, readBoardPrepend } from './boardPublication.mjs';
-import { isAllLeads, parseBoardHeading, readBoardHeadingChunks } from './postBoardEntry.mjs';
+import { isBoardBroadcast, parseBoardHeading, readBoardHeadingChunks } from './postBoardEntry.mjs';
 
-const headerFor = stat => Buffer.from(JSON.stringify([2, boardVersion(stat)]) + '\n');
+const headerFor = stat => Buffer.from(JSON.stringify([3, boardVersion(stat)]) + '\n');
 
 async function statBoard(board) {
   try { return await fs.stat(board, { bigint: true }); }
@@ -20,8 +20,8 @@ function routingSnapshot() {
   const rows = [];
   let bytes = 0;
   return {
-    add({ heading, entries, affects }) {
-      if (entries.some(isAllLeads)) broadcasts.push(bytes);
+    add({ heading, entries, affects, kind }) {
+      if (isBoardBroadcast({ entries, kind })) broadcasts.push(bytes);
       for (const { names } of entries) {
         for (const name of names) (byName[name] ??= []).push(bytes);
       }

@@ -13,7 +13,7 @@ export const ARCHIVED_BOARD_PATH = '.project/reviews/2026-10-02-lane12-replan/HA
 const CHARTER_PATH = path.join(path.dirname(BOARD_PATH), 'CHARTER.md');
 const ACTIVE_LEADS_PATH = path.join(path.dirname(BOARD_PATH), 'ACTIVE-LEADS.md');
 const LIVE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
-const actionAddressee = entry => entry.role === 'act';
+const actionAddressee = entry => entry.role === 'act' && !isAllLeads(entry);
 const liveNameKey = name => name.trim().toLowerCase();
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 /** The canonical board in the checkout that holds this script. */
@@ -69,7 +69,7 @@ function createBoardParser(continuation, includeBody) {
         if (parsed) {
           entry = { heading: line, ...parsed };
           if (includeBody) entry.body = [];
-          if (entry.entries.some(isAllLeads)) leadingLines = [];
+          if (isBoardBroadcast(entry)) leadingLines = [];
         }
         return previous;
       }
@@ -163,7 +163,9 @@ export function addresseeEntries(to) {
   });
 }
 
-export const isAllLeads = (entry) => entry.raw.toLowerCase() === 'all leads';
+export const isAllLeads = entry => (entry.role ? entry.base : entry.raw).toLowerCase() === 'all leads';
+export const isBoardBroadcast = ({ entries, kind }) =>
+  ['RULING', 'URGENT', 'HOLD'].includes(kind) && entries.some(isAllLeads);
 const nameKey = (name) => name.replace(/\s*\([^()]*\)$/, '').replace(/\/.*$/, '').trim().toLowerCase();
 
 function editDistance(a, b) {
@@ -363,14 +365,16 @@ function validateEntry(entry) {
     if (type === 'INFO' && (sender !== 'P03-COMMIT-CHECKS' || /\(act\)/iu.test(addressees))) {
       throw new Error('INFO is reserved for rolling check verdicts without action addressees.');
     }
-    const allLeads = addressees.split(',').some((name) => name.trim().toLowerCase() === 'all leads');
-    if (allLeads && !['RULING', 'URGENT', 'HOLD'].includes(type)) {
+    const entries = addresseeEntries(addressees);
+    const broadcast = isBoardBroadcast({ entries, kind: type });
+    // An informational copy on an ordinary lane post does not broadcast.
+    if (!broadcast && entries.some(entry => isAllLeads(entry) && entry.role !== 'info')) {
       throw new Error('Address ALL leads only with RULING, URGENT or HOLD; name the intended lane for other posts.');
     }
     // P03 ruling 2026-11-20 09:30Z: watchers sleep through broadcasts about hosts and resources they do not use.
     const text = entry.toString('utf8');
     const leadingLines = text.slice(text.indexOf(heading) + heading.length).split(/\r?\n/, 4);
-    if (allLeads && !readBoardAffects(leadingLines)?.trim()) {
+    if (broadcast && !readBoardAffects(leadingLines)?.trim()) {
       throw new Error('Under an ALL leads heading add the line "affects: <host|resource>[, ...]" (or "affects: all" when every lead must act).');
     }
   }

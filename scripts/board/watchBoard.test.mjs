@@ -295,6 +295,21 @@ test('wakes on exact addressee names, qualified base names, list members and ALL
   assert.deepEqual(await start(t, f, [], 10000, true, ['LANE (fresh)']).done, [lines[5], lines[6]]);
 });
 
+test('role-tagged broadcasts reach ordinary and action-only watchers with the correct resource scope', async t => {
+  const f = await fixture(t);
+  const urgent = heading('ALL leads (info)', 'URGENT', 'disk floor');
+  const hold = heading('Other (info), All Leads (act)', 'HOLD', 'nl3 maintenance');
+  const foreign = heading('ALL leads (info)', 'RULING', 'nl1 only');
+  const direct = heading('Programme', 'ASK', 'also addressed');
+  await fs.writeFile(f.board, [
+    urgent, 'affects: all', hold, 'affects: nl3', foreign, 'affects: nl1',
+    heading('ALL leads (East, West)', 'URGENT'), heading('ALL leads (info)', 'CLAIM'), direct, '',
+  ].join('\n'));
+  assert.deepEqual(await start(t, f, ['--affects', 'nl3']).done, [urgent, hold, foreign, direct]);
+  const other = { ...f, seen: path.join(f.root, 'actions.jsonl') };
+  assert.deepEqual(await start(t, other, ['--action-only', '--affects', 'nl3']).done, [urgent, hold, direct]);
+});
+
 test('a tagged broadcast wakes only watchers whose --affects matches; untagged broadcasts and named posts still wake', async (t) => {
   const f = await fixture(t);
   const foreign = heading('ALL leads', 'RULING', 'nl1 is slow');
