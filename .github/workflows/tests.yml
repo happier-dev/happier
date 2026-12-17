@@ -3384,6 +3384,7 @@ jobs:
             -sdk iphonesimulator -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/native-derived-data" \
+            -showBuildTimingSummary \
             build CODE_SIGNING_ALLOWED=NO
 
       - name: Save iOS native build inputs
