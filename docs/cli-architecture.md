@@ -1956,9 +1956,9 @@ exact borrowed descriptor remains, Stop retries release through the existing
 terminal disposition owner and leaves the user's shell open. Release requires
 confirmed exit of any recorded native client process before publishing retirement
 and removing the descriptor. A cleanup failure keeps Stop available for retry
-and yields an incomplete result. A failed process census leaves a retained launcher
-running so its descendants can still be found on retry. Retrying an already
-published retirement keeps its original observation.
+and yields an incomplete result. A failed process census or newly observed child
+leaves a retained launcher running so its descendants can still be found on retry.
+Retrying an already published retirement keeps its original observation.
 Runner absence requires a dead `hostPid` and a conclusive absence result from
 `classifySessionRunnerLockPresence`. A resumed runner claims that lock before
 it connects or rewrites `hostPid`, so metadata can still name the departed

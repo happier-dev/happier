@@ -37,6 +37,23 @@ describe('killProcessTree', () => {
     }
   });
 
+  it.each([false, true])('preserves the retained root when a later census finds a new descendant (first census has children: %s)', async (initialChild) => {
+    const pid = 123_456_789;
+    const first = initialChild ? [{ pid: pid + 1, ppid: pid }] : [];
+    let enumerations = 0;
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      await expect(terminateProcessTree({ pid, processInstanceFingerprint: `start:${pid}` }, {
+        graceMs: 1,
+        readProcessInstanceFingerprint: target => `start:${target}`,
+      }, async () => ++enumerations === 1 ? first : [...first, { pid: pid + 2, ppid: pid }]))
+        .rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
+      expect(signal.mock.calls.filter(([, sent]) => sent !== 0)).toEqual([]);
+    } finally {
+      signal.mockRestore();
+    }
+  });
+
   it.each([1, 2])('reports incomplete cleanup if a retained client exits during census %i with a live child', async (exitDuringCensus) => {
     const pid = 123_456_789;
     const childPid = pid + 1;

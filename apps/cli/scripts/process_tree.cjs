@@ -191,7 +191,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
       if (!stillOwned(pid)) {
         discoveryFailed = descendants.length > 0;
         descendants = [];
-      } else if (descendants.length > 0) {
+      } else {
         for (const childPid of descendants) {
           const fingerprint = readFingerprint?.(childPid);
           if (fingerprint) expectedFingerprints.set(childPid, fingerprint);
@@ -199,6 +199,11 @@ async function killProcessTree(proc, opts, enumerate = psList) {
         }
         const retainedDescendants = new Set(await resolveDescendantPids(pid, enumerate));
         const rootStillOwned = stillOwned(pid);
+        // Any still-live generation that was not witnessed by the first
+        // census needs another attempt while the root can still prove its ancestry.
+        for (const childPid of retainedDescendants) {
+          if (rootStillOwned && isAlive(childPid) && !stillOwned(childPid)) discoveryFailed = true;
+        }
         descendants = descendants.filter(childPid => {
           if (!expectedFingerprints.has(childPid)) return false;
           if (rootStillOwned && retainedDescendants.has(childPid)) return true;
