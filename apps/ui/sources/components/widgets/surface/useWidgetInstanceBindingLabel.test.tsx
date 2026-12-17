@@ -49,9 +49,17 @@ it('redacts private Session pin labels on sharing push without changing the bind
 it('names machine pins from the exact Home inventory and updates their live display name', async () => {
   const previous = storage.getState();
   const machine = createMachineFixture({ id: 'shared-id', metadata: { ...createMachineFixture().metadata!, displayName: 'My workstation' } });
+  let unrelatedActiveRowsRead = 0;
+  const activeMachines = {
+    get unrelated() {
+      unrelatedActiveRowsRead += 1;
+      return { ...machine, id: 'unrelated' };
+    },
+  };
   try {
-    storage.setState({ machines: {}, machineListByServerId: { home: [machine], other: [{ ...machine,
+    storage.setState({ machines: activeMachines, machineListByServerId: { home: [machine], other: [{ ...machine,
       metadata: { ...machine.metadata!, displayName: 'Another Home workstation' } }] }, machineListStatusByServerId: { home: 'idle', other: 'idle' } });
+    unrelatedActiveRowsRead = 0;
     const candidate = { inputs: { fields: [{ path: 'machine', title: 'Machine', widget: 'select' as const,
       inputType: { hostType: 'machine' as const } }] } };
     const hook = await renderHook(() => useWidgetInstanceBindingLabel({ bindings: {
@@ -62,6 +70,7 @@ it('names machine pins from the exact Home inventory and updates their live disp
       home: [{ ...machine, metadata: { ...machine.metadata!, displayName: 'Renamed workstation' } }] } }));
     expect(hook.getCurrent()).toBe('Renamed workstation');
     await hook.unmount();
+    expect(unrelatedActiveRowsRead).toBe(0);
   } finally { storage.setState(previous, true); }
 });
 

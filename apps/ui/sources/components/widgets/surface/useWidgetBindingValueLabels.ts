@@ -12,7 +12,7 @@ import { resolveWorkspaceDisplayPresentation } from '@/sync/domains/workspaces/w
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -89,9 +89,7 @@ export function useWidgetBindingValueLabels(
     }, [entries]);
     const machineNames = useStorage(useShallow(state => entries.map(entry => {
         if (!entry.machine) return null;
-        const machine = resolveExactServerScopedMachine({ ...entry.machine,
-            activeServerId: getActiveServerSnapshot().serverId, activeMachines: Object.values(state.machines),
-            machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId });
+        const machine = resolveServerScopedMachine(state, entry.machine.serverId, entry.machine.machineId);
         // The Home's list disambiguates near-identical names; the frame says the same name as that list.
         const inventory = state.machineListByServerId?.[entry.machine.serverId ?? getActiveServerSnapshot().serverId ?? ''] ?? undefined;
         return machine ? getMachineDisplayName(machine, inventory) : null;
