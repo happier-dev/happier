@@ -1756,7 +1756,30 @@ function projectWorkflowRunRows(
         const summary = summaryByKey.get(key);
         return resolveWorkflowRunParentSessionId(summary);
     });
-    return pruneOrphanHeaders(nested, headerOptions);
+    const pruned = pruneOrphanHeaders(nested, headerOptions);
+    if (runs.length === 0 || headerOptions?.keepSessionsHeader === false) return pruned;
+
+    // The primary band spans its Project and Folder groups. Base its title on the
+    // rows actually placed there, so a separate Session-only Home keeps its label.
+    let hasSessions = false;
+    let hasRuns = false;
+    const mixedHeadings = new Set<number>();
+    for (let index = pruned.length - 1; index >= 0; index -= 1) {
+        const item = pruned[index]!;
+        if (item.type === 'session') {
+            if (item.reportsDepth === undefined || item.reportsDepth === 0) hasSessions = true;
+        } else if (item.type === 'workflow_run') {
+            hasRuns = true;
+        } else if (item.headerKind === 'server' || isPrimarySessionListSectionHeader(item)) {
+            if (item.headerKind === 'sessions' && hasRuns) {
+                if (hasSessions) mixedHeadings.add(index);
+                else pruned[index] = { ...item, title: t('sessionsList.filtersShowRuns') };
+            }
+            hasSessions = false;
+            hasRuns = false;
+        }
+    }
+    return mixedHeadings.size === 0 ? pruned : pruned.filter((_item, index) => !mixedHeadings.has(index));
 }
 
 function matchesSessionListStorageFilter(entry: SessionMembership | undefined, storageFilter?: SessionListStorageFilter): boolean {

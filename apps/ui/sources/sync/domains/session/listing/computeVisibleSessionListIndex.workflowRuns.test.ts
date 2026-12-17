@@ -656,7 +656,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(rows.filter((item) => item.type === 'header').map((item) => item.type === 'header' ? item.title : null)).toEqual(['repo']);
     });
 
-    it('Runs-only drops the single-section "Sessions" label, which Sessions and Both keep', () => {
+    it('drops the Sessions heading when its projected band also contains a Run', () => {
         const sessionsHeader: SessionListIndexItem = { type: 'header', headerKind: 'sessions', title: 'Sessions', groupKey: 'sessions' };
         const headerKinds = (show: readonly ('sessions' | 'runs')[]) => computeVisibleSessionListIndex({
             source: [sessionsHeader, ...source],
@@ -666,8 +666,35 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             workflowRuns: [{ serverId: 'home', summary: summary('manual', 'user') }],
         })!.filter((item) => item.type === 'header').map((item) => item.type === 'header' ? item.headerKind : null);
         expect(headerKinds(['runs'])).toEqual(['project']);
-        expect(headerKinds(['sessions', 'runs'])).toEqual(['sessions', 'project']);
+        expect(headerKinds(['sessions', 'runs'])).toEqual(['project']);
         expect(headerKinds(['sessions'])).toEqual(['sessions', 'project']);
+    });
+
+    it('keeps the Sessions heading in a separate Home while its neighbor contains a filed Run', () => {
+        const definitionId = '10000000-0000-4000-8000-000000000001';
+        const folder = section('Delivery');
+        const homeRows = (serverId: string): SessionListIndexItem[] => [
+            { type: 'header', headerKind: 'server', title: serverId, serverId, groupKey: serverId },
+            { type: 'header', headerKind: 'sessions', title: 'Sessions', serverId, groupKey: `sessions:${serverId}` },
+            { type: 'header', headerKind: 'project', title: serverId, serverId, groupKey: `project:${serverId}` },
+            ...(serverId === 'home' ? [folder] : []),
+            { type: 'session', sessionId: 'lead', serverId, groupKey: serverId === 'home' ? folder.groupKey : `project:${serverId}`,
+                groupKind: serverId === 'home' ? 'folder' : 'project' },
+        ];
+        const rows = computeVisibleSessionListIndex({
+            source: [...homeRows('home'), ...homeRows('other-home')],
+            viewerAccountIdByServerId: new Map([['home', 'account-1'], ['other-home', 'account-2']]),
+            resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' },
+            workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home', 'other-home'] }),
+            workflowRuns: [{ serverId: 'home', summary: { ...summary('manual', 'user'), sourceArtifactId: definitionId } }],
+            workflowFolderAssignments: { serverId: 'home', assignments: { [definitionId]: folder.folderId } },
+        })!;
+        expect(rows).toContainEqual(expect.objectContaining({ type: 'workflow_run', folderId: folder.folderId }));
+        expect(rows).toContainEqual(expect.objectContaining({ type: 'session', serverId: 'home' }));
+        expect(rows).toContainEqual(expect.objectContaining({ type: 'session', serverId: 'other-home' }));
+        expect(rows.filter(item => item.type === 'header' && item.headerKind === 'sessions'))
+            .toEqual([expect.objectContaining({ serverId: 'other-home' })]);
     });
 
     it('Sessions-only removes Runs and their step Sessions rather than leaving the steps at top level', () => {
