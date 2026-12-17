@@ -22,6 +22,12 @@ export function StorePetKind(props: KindProps<'pet'>): React.ReactNode {
 export function StoreDesignSystemKind(props: KindProps<'designSystem'>): React.ReactNode {
     return props.children(storeKinds.designSystem.useList(props.input, props.demand));
 }
+export function StoreDesignTemplateKind(props: KindProps<'designTemplate'>): React.ReactNode {
+    return props.children(storeKinds.designTemplate.useList(props.input, props.demand));
+}
+export function StoreWorkflowKind(props: KindProps<'workflow'>): React.ReactNode {
+    return props.children(storeKinds.workflow.useList(props.input, props.demand));
+}
 export function StoreAssetKind(props: KindProps<'asset'>): React.ReactNode {
     return props.children(storeKinds.asset.useList(props.input, props.demand));
 }
@@ -57,6 +63,8 @@ export function StoreKindScreen(props: StoreKindScreenProps): React.ReactNode {
         case 'theme': return <StoreThemeKind {...props} />;
         case 'pet': return <StorePetKind {...props} />;
         case 'designSystem': return <StoreDesignSystemKind {...props} />;
+        case 'designTemplate': return <StoreDesignTemplateKind {...props} />;
+        case 'workflow': return <StoreWorkflowKind {...props} />;
         case 'asset': return <StoreAssetKind {...props} />;
         case 'starter': return <StoreStarterKind {...props} />;
         case 'browserExtension': return <StoreBrowserExtensionKind {...props} />;

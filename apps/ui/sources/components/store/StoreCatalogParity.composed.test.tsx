@@ -10,7 +10,7 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import type { RegistryKindV1, RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import type { IModal } from '@/modal';
 
@@ -90,12 +90,13 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
 });
 
 async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate',
-    handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string) {
+    handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
+    alsoKinds: readonly RegistryKindV1[] = []) {
     const serverUrl = `https://store-parity-${suffix}.test`;
     const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const source: RegistrySourceV1 = { id: sourceId, title: 'Catalog', url: sourceUrl,
-        format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind], enabled: true, addedAt: 1 };
+        format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind, ...alsoKinds], enabled: true, addedAt: 1 };
     const serverIdentityId = `srv_store_parity_${suffix}`;
     const { upsertServerProfile, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     await upsertServerProfile({ serverUrl, name: 'Store' });
@@ -432,6 +433,9 @@ it('shows every picture of only the selected asset pack version on the shared li
     const named = (label: string) => screen.findAll(node => node.props.testID === 'store.asset.gallery.picture'
         && node.props.accessibilityLabel === label).length > 0;
     expect(['Wave', 'Hello again', 'New wave'].map(named)).toEqual([true, true, false]);
+    const { MediaPicture } = await import('@/components/ui/media/MediaPicture');
+    const mark = screen.findAllByType(MediaPicture).find(picture => picture.props.testID === 'store.asset.mark');
+    expect(mark?.props.uri).toBe(`data:image/png;base64,${png}`);
     await waitForHomeGovernance(() => expect(reads).toEqual([
         '/v1/community-index/listings/hello/versions/2',
         '/v1/community-index/listings/hello/engagement',
@@ -1105,6 +1109,14 @@ async function renderStarterPage(suffix: string) {
     const { readFileSync } = await import('node:fs');
     answer('/catalog.json', { body: JSON.parse(readFileSync(new URL('../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8')) });
     const { StoreKindPage } = await import('./StoreKindPage');
+    const page = await renderStoreRoute({ view: 'kind', kind: 'starter' }, <StoreKindPage kind="starter" presented />);
+    await waitForHomeGovernance(() => expect(page.screen.getTextContent()).toContain('Expo blank'));
+    await flushHookEffects();
+    return page;
+}
+
+/** A Store page on its route, whose search the test moves the way the route's `q` moves. */
+async function renderStoreRoute(params: Readonly<Record<string, string>>, page: React.ReactElement) {
     const { StoreMachineSelectionProvider } = await import('@/components/settings/plugins/model/useStoreMachineScope');
     const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -1114,20 +1126,67 @@ async function renderStarterPage(suffix: string) {
     function Host() {
         const [query, setQuery] = React.useState('');
         route.search = setQuery;
-        return <DestinationInstanceHost tabId="starters" ref={{ kind: 'plugins', params: { view: 'kind', kind: 'starter', ...(query ? { q: query } : {}) } }}
+        return <DestinationInstanceHost tabId="store" ref={{ kind: 'plugins', params: { ...params, ...(query ? { q: query } : {}) } }}
             pathname="/plugins" focused visible navigation={navigation}>
             <AppPaneProvider>
                 <StoreMachineSelectionProvider presented accountScope={storage.getState().settingsScope}>
-                    <StoreKindPage kind="starter" presented />
+                    {page}
                 </StoreMachineSelectionProvider>
             </AppPaneProvider>
         </DestinationInstanceHost>;
     }
     const screen = await renderScreen(<Host />);
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Expo blank'));
-    await flushHookEffects();
     return { screen, search: async (query: string) => { await act(async () => route.search(query)); await flushHookEffects(); } };
 }
+
+it('lists a catalog’s Workflows and Designs & templates on their own Browse pages and in Search', async () => {
+    // The built-in catalogs are down, as Happier Community can be: the Account's own catalog still lists.
+    const { answer, sourceId } = await setup('made-kinds', 'workflow', async () => new Response(null, { status: 503 }), undefined, ['designTemplate']);
+    const workflow = { sourceId, kind: 'workflow', itemId: 'launch-checklist', version: '1', title: 'Launch checklist' } as const;
+    const template = { sourceId, kind: 'designTemplate', itemId: 'launch-page', version: '1', title: 'Launch page' } as const;
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [{ summary: workflow }, { summary: template }] } });
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const { StoreSearchPage } = await import('./StoreSearchPage');
+
+    const search = await renderStoreRoute({ view: 'search', q: 'Launch' }, <StoreSearchPage presented />);
+    await waitForHomeGovernance(() => {
+        expect(search.screen.getTextContent()).toContain('Launch checklist');
+        expect(search.screen.getTextContent()).toContain('Launch page');
+    });
+    await search.screen.unmount();
+
+    const workflows = await renderStoreRoute({ view: 'kind', kind: 'workflow' }, <StoreKindPage kind="workflow" presented />);
+    await waitForHomeGovernance(() => expect(workflows.screen.getTextContent()).toContain('Launch checklist'));
+    expect(workflows.screen.getTextContent()).not.toContain('Launch page');
+    await workflows.screen.unmount();
+
+    const templates = await renderStoreRoute({ view: 'kind', kind: 'designTemplate' }, <StoreKindPage kind="designTemplate" presented />);
+    await waitForHomeGovernance(() => expect(templates.screen.getTextContent()).toContain('Launch page'));
+    expect(templates.screen.getTextContent()).not.toContain('Launch checklist');
+});
+
+it('brings back every kind of a catalog that was down with one Retry in Search', async () => {
+    const { answer, sourceId } = await setup('kinds-retry', 'workflow', async () => new Response(null, { status: 503 }), undefined, ['designTemplate']);
+    answer('/v1/community-index/catalog.json', { body: { broken: true } });
+    const { StoreSearchPage } = await import('./StoreSearchPage');
+    const { screen } = await renderStoreRoute({ view: 'search', q: 'Kestrel' }, <StoreSearchPage presented />);
+    const outages = () => screen.findAllByType(RegistrySourcesUnavailable).flatMap(line => line.props.failures).filter(failure => failure.key === sourceId);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.kind.search.failure.retry')).toBeTruthy();
+        expect(outages()).toHaveLength(1);
+    });
+    const summary = { sourceId, version: '1' };
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [
+        { summary: { ...summary, kind: 'designTemplate', itemId: 'kestrel-tokens', title: 'Kestrel tokens' } },
+        { summary: { ...summary, kind: 'workflow', itemId: 'kestrel-review', title: 'Kestrel review' } },
+    ] } });
+    await screen.pressByTestIdAsync('store.kind.search.failure.retry');
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain('Kestrel tokens');
+        expect(screen.getTextContent()).toContain('Kestrel review');
+    });
+    expect(outages()).toHaveLength(0);
+});
 
 it('reads the Account’s catalogs once for a cold kind page’s search and filter fields, beside its own kind’s chips', async () => {
     const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');

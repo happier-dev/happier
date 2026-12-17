@@ -95,7 +95,6 @@ function asStoreKind(kind: RegistryKindV1): StoreKind | null {
 }
 
 function listingKindWord(kind: RegistryKindV1): string {
-  if (kind === 'designTemplate' || kind === 'workflow') return storeKindWord(kind);
   const storeKind = asStoreKind(kind);
   return storeKind ? storeKindWord(storeKind) : kind;
 }
@@ -103,7 +102,7 @@ function listingKindWord(kind: RegistryKindV1): string {
 function ListingMark(props: Readonly<{ listing: MyListing; size: number }>) {
   const { theme } = useUnistyles();
   const { kind } = props.listing;
-  const storeKind = kind === 'designTemplate' || kind === 'workflow' ? kind : asStoreKind(kind);
+  const storeKind = asStoreKind(kind);
   if (storeKind)
     return (
       <StoreItemMark

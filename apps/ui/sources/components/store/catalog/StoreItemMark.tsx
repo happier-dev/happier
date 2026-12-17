@@ -3,7 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
-import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import type { RegistryAssetPackPayloadV1, Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/media/HappierBrandMark';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 
+import { StorePackPicture } from '../StoreAssetPackGallery';
 import type { StoreKind } from './storeKinds';
 
 /** Each kind's glyph for Store navigation, Discover kind tiles and non-plugin items without artwork. */
@@ -70,6 +71,8 @@ export type StoreMarkFacts = Readonly<{
   title: string;
   /** Artwork its listing admitted (a registry item's icon). */
   brand?: HostCatalogMark | null;
+  /** A selected pack already carries its members in the exact listing payload. */
+  packArtwork?: RegistryAssetPackPayloadV1['items'][number];
   providerContributionKey?: string | null;
   providerIcon?: React.ComponentProps<typeof ProviderIcon>['icon'];
   agentId?: AgentId | null;
@@ -127,6 +130,7 @@ export function storeItemHasArtwork(facts: StoreMarkFacts): boolean {
     Boolean(facts.providerContributionKey) ||
     Boolean(facts.agentId) ||
     hasArtwork(facts.brand) ||
+    Boolean(facts.packArtwork) ||
     hasBundledPluginBrandMark(
       facts.bundledPluginId ?? null,
       facts.title,
@@ -172,6 +176,8 @@ export function StoreItemMark(
   // repeated on every row says nothing about which app it is (DR4 D9). An App with no catalog origin keeps its glyph.
   if (art || facts.kind === 'plugin' || (facts.kind === 'app' && facts.listing === true))
     return <HappierBrandMark brand={art ?? { displayName: facts.title }} pixelSize={size} externallyLabelled />;
+  if (facts.packArtwork)
+    return <StorePackPicture asset={facts.packArtwork} size={{ width: size, height: size }} testID="store.asset.mark" />;
   if (facts.kind === 'skill')
     return <SkillKindGlyph size={glyphSize(size)} />;
   return (

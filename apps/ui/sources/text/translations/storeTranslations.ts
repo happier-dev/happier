@@ -37,6 +37,8 @@ export type StoreTranslation = Readonly<{
     software: Pick<KindCopy, 'title'>;
     starter: KindCopy;
     designSystem: KindCopy;
+    designTemplate: KindCopy;
+    workflow: KindCopy;
     asset: KindCopy;
   }>;
   kindWord: Readonly<{
@@ -157,6 +159,8 @@ const en: StoreTranslation = {
   becauseRepository: ({ repository }) => `Uses ${repository}`,
   kinds: {
     designSystem: { title: "Design systems", description: "Browse design systems from your registries.", search: "Search design systems" },
+    designTemplate: { title: "Designs & templates", description: "Browse design templates from your registries.", search: "Search designs and templates" },
+    workflow: { title: "Workflows", description: "Browse workflows from your registries.", search: "Search workflows" },
     asset: { title: "Asset packs", description: "Browse reusable artwork from your registries.", search: "Search asset packs" },
     app: storeAppTranslations.en,
     browserExtension: storeBrowserExtensionTranslations.en,
@@ -307,6 +311,8 @@ const ca: StoreTranslation = {
   becauseRepository: ({ repository }) => `Fa servir ${repository}`,
   kinds: {
     designSystem: { title: "Sistemes de disseny", description: "Explora els sistemes de disseny dels teus registres.", search: "Cerca sistemes de disseny" },
+    designTemplate: { title: "Dissenys i plantilles", description: "Explora les plantilles de disseny dels teus registres.", search: "Cerca dissenys i plantilles" },
+    workflow: { title: "Fluxos de treball", description: "Explora els fluxos de treball dels teus registres.", search: "Cerca fluxos de treball" },
     asset: { title: "Paquets de recursos gràfics", description: "Explora els recursos gràfics dels teus registres.", search: "Cerca paquets de recursos gràfics" },
     app: storeAppTranslations.ca,
     browserExtension: storeBrowserExtensionTranslations.ca,
@@ -455,6 +461,8 @@ const de: StoreTranslation = {
   becauseRepository: ({ repository }) => `Verwendet ${repository}`,
   kinds: {
     designSystem: { title: "Designsysteme", description: "Durchsuche Designsysteme aus deinen Registrys.", search: "Designsysteme suchen" },
+    designTemplate: { title: "Designs & Vorlagen", description: "Durchsuche Designvorlagen aus deinen Registrys.", search: "Designs und Vorlagen suchen" },
+    workflow: { title: "Workflows", description: "Durchsuche Workflows aus deinen Registrys.", search: "Workflows suchen" },
     asset: { title: "Grafikpakete", description: "Durchsuche wiederverwendbare Grafiken aus deinen Registrys.", search: "Grafikpakete suchen" },
     app: storeAppTranslations.de,
     browserExtension: storeBrowserExtensionTranslations.de,
@@ -602,6 +610,8 @@ const es: StoreTranslation = {
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
     designSystem: { title: "Sistemas de diseño", description: "Explora sistemas de diseño de tus registros.", search: "Buscar sistemas de diseño" },
+    designTemplate: { title: "Diseños y plantillas", description: "Explora plantillas de diseño de tus registros.", search: "Buscar diseños y plantillas" },
+    workflow: { title: "Flujos de trabajo", description: "Explora flujos de trabajo de tus registros.", search: "Buscar flujos de trabajo" },
     asset: { title: "Paquetes de recursos gráficos", description: "Explora recursos gráficos reutilizables de tus registros.", search: "Buscar paquetes de recursos gráficos" },
     app: storeAppTranslations.es,
     browserExtension: storeBrowserExtensionTranslations.es,
@@ -749,6 +759,8 @@ const fr: StoreTranslation = {
   becauseRepository: ({ repository }) => `Utilise ${repository}`,
   kinds: {
     designSystem: { title: "Systèmes de design", description: "Parcourez les systèmes de design de vos registres.", search: "Rechercher des systèmes de design" },
+    designTemplate: { title: "Designs et modèles", description: "Parcourez les modèles de design de vos registres.", search: "Rechercher des designs et modèles" },
+    workflow: { title: "Workflows", description: "Parcourez les workflows de vos registres.", search: "Rechercher des workflows" },
     asset: { title: "Packs de ressources graphiques", description: "Parcourez les ressources graphiques réutilisables de vos registres.", search: "Rechercher des packs de ressources graphiques" },
     app: storeAppTranslations.fr,
     browserExtension: storeBrowserExtensionTranslations.fr,
@@ -897,6 +909,8 @@ const it: StoreTranslation = {
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
     designSystem: { title: "Sistemi di design", description: "Sfoglia i sistemi di design dei tuoi registri.", search: "Cerca sistemi di design" },
+    designTemplate: { title: "Design e modelli", description: "Sfoglia i modelli di design dei tuoi registri.", search: "Cerca design e modelli" },
+    workflow: { title: "Workflow", description: "Sfoglia i workflow dei tuoi registri.", search: "Cerca workflow" },
     asset: { title: "Pacchetti di risorse grafiche", description: "Sfoglia le risorse grafiche riutilizzabili dei tuoi registri.", search: "Cerca pacchetti di risorse grafiche" },
     app: storeAppTranslations.it,
     browserExtension: storeBrowserExtensionTranslations.it,
@@ -1044,6 +1058,8 @@ const ja: StoreTranslation = {
   becauseRepository: ({ repository }) => `使用中 ${repository}`,
   kinds: {
     designSystem: { title: "デザインシステム", description: "レジストリのデザインシステムを閲覧できます。", search: "デザインシステムを検索" },
+    designTemplate: { title: "デザインとテンプレート", description: "レジストリのデザインテンプレートを閲覧できます。", search: "デザインとテンプレートを検索" },
+    workflow: { title: "ワークフロー", description: "レジストリのワークフローを閲覧できます。", search: "ワークフローを検索" },
     asset: { title: "素材パック", description: "レジストリの再利用可能な素材を閲覧できます。", search: "素材パックを検索" },
     app: storeAppTranslations.ja,
     browserExtension: storeBrowserExtensionTranslations.ja,
@@ -1190,6 +1206,8 @@ const pl: StoreTranslation = {
   becauseRepository: ({ repository }) => `Korzysta z ${repository}`,
   kinds: {
     designSystem: { title: "Systemy projektowe", description: "Przeglądaj systemy projektowe ze swoich rejestrów.", search: "Szukaj systemów projektowych" },
+    designTemplate: { title: "Projekty i szablony", description: "Przeglądaj szablony projektów ze swoich rejestrów.", search: "Szukaj projektów i szablonów" },
+    workflow: { title: "Przepływy pracy", description: "Przeglądaj przepływy pracy ze swoich rejestrów.", search: "Szukaj przepływów pracy" },
     asset: { title: "Pakiety zasobów graficznych", description: "Przeglądaj zasoby graficzne wielokrotnego użytku ze swoich rejestrów.", search: "Szukaj pakietów zasobów graficznych" },
     app: storeAppTranslations.pl,
     browserExtension: storeBrowserExtensionTranslations.pl,
@@ -1337,6 +1355,8 @@ const pt: StoreTranslation = {
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
     designSystem: { title: "Sistemas de design", description: "Explore sistemas de design dos seus registros.", search: "Buscar sistemas de design" },
+    designTemplate: { title: "Designs e modelos", description: "Explore modelos de design dos seus registros.", search: "Buscar designs e modelos" },
+    workflow: { title: "Fluxos de trabalho", description: "Explore fluxos de trabalho dos seus registros.", search: "Buscar fluxos de trabalho" },
     asset: { title: "Pacotes de recursos gráficos", description: "Explore recursos gráficos reutilizáveis dos seus registros.", search: "Buscar pacotes de recursos gráficos" },
     app: storeAppTranslations.pt,
     browserExtension: storeBrowserExtensionTranslations.pt,
@@ -1485,6 +1505,8 @@ const ru: StoreTranslation = {
   becauseRepository: ({ repository }) => `Использует ${repository}`,
   kinds: {
     designSystem: { title: "Дизайн-системы", description: "Просматривайте дизайн-системы из реестров.", search: "Поиск дизайн-систем" },
+    designTemplate: { title: "Дизайны и шаблоны", description: "Просматривайте шаблоны дизайна из реестров.", search: "Поиск дизайнов и шаблонов" },
+    workflow: { title: "Рабочие процессы", description: "Просматривайте рабочие процессы из реестров.", search: "Поиск рабочих процессов" },
     asset: { title: "Наборы графики", description: "Просматривайте графику для повторного использования из своих реестров.", search: "Поиск наборов графики" },
     app: storeAppTranslations.ru,
     browserExtension: storeBrowserExtensionTranslations.ru,
@@ -1632,6 +1654,8 @@ const zhHans: StoreTranslation = {
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
     designSystem: { title: "设计系统", description: "浏览注册表中的设计系统。", search: "搜索设计系统" },
+    designTemplate: { title: "设计与模板", description: "浏览注册表中的设计模板。", search: "搜索设计与模板" },
+    workflow: { title: "工作流", description: "浏览注册表中的工作流。", search: "搜索工作流" },
     asset: { title: "素材包", description: "浏览注册表中可重复使用的素材。", search: "搜索素材包" },
     app: storeAppTranslations.zhHans,
     browserExtension: storeBrowserExtensionTranslations.zhHans,
@@ -1777,6 +1801,8 @@ const zhHant: StoreTranslation = {
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
     designSystem: { title: "設計系統", description: "瀏覽登錄中的設計系統。", search: "搜尋設計系統" },
+    designTemplate: { title: "設計與範本", description: "瀏覽登錄中的設計範本。", search: "搜尋設計與範本" },
+    workflow: { title: "工作流程", description: "瀏覽登錄中的工作流程。", search: "搜尋工作流程" },
     asset: { title: "素材套件", description: "瀏覽登錄中可重複使用的素材。", search: "搜尋素材套件" },
     app: storeAppTranslations.zhHant,
     browserExtension: storeBrowserExtensionTranslations.zhHant,

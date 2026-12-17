@@ -22,6 +22,8 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
         case 'bot': return { title: t('botTemplates.storeTitle'), description: t('botTemplates.storeDescription'), search: t('botTemplates.storeSearch') };
         case 'app': return { title: t('capabilities.store.kinds.app.title'), description: t('capabilities.store.kinds.app.description'), search: t('capabilities.store.kinds.app.search') };
         case 'designSystem': return { title: t('capabilities.store.kinds.designSystem.title'), description: t('capabilities.store.kinds.designSystem.description'), search: t('capabilities.store.kinds.designSystem.search') };
+        case 'designTemplate': return { title: t('capabilities.store.kinds.designTemplate.title'), description: t('capabilities.store.kinds.designTemplate.description'), search: t('capabilities.store.kinds.designTemplate.search') };
+        case 'workflow': return { title: t('capabilities.store.kinds.workflow.title'), description: t('capabilities.store.kinds.workflow.description'), search: t('capabilities.store.kinds.workflow.search') };
         case 'asset': return { title: t('capabilities.store.kinds.asset.title'), description: t('capabilities.store.kinds.asset.description'), search: t('capabilities.store.kinds.asset.search') };
         case 'starter': return { title: t('capabilities.store.kinds.starter.title'), description: t('capabilities.store.kinds.starter.description'), search: t('capabilities.store.kinds.starter.search') };
         case 'browserExtension': return { title: t('capabilities.store.kinds.browserExtension.title'), description: t('capabilities.store.kinds.browserExtension.description'), search: t('capabilities.store.kinds.browserExtension.search') };
@@ -35,7 +37,7 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
 }
 
 /** The kind of an individual listing, such as “MCP server”. */
-export function storeKindWord(kind: StoreKind | 'designTemplate' | 'workflow' | Wave2CommunityArtifactKindV1): string {
+export function storeKindWord(kind: StoreKind | Wave2CommunityArtifactKindV1): string {
     if (kind in WAVE2_KIND_WORDS) return WAVE2_KIND_WORDS[kind as Wave2CommunityArtifactKindV1];
     if (kind === 'designTemplate' || kind === 'workflow') return t(`capabilities.store.community.mine.kinds.${kind}`);
     if (kind === 'theme') return t('settingsAppearance.theme');

@@ -102,6 +102,12 @@ function useMcpList(input: StoreListInput, demand: StoreDemand): RegistryList {
 function useDesignSystemList(input: StoreListInput, demand: StoreDemand): RegistryList {
     return useRegistryItems({ kind: 'designSystem', query: input.query, sourceIds: input.sourceIds }, demand.presented);
 }
+function useDesignTemplateList(input: StoreListInput, demand: StoreDemand): RegistryList {
+    return useRegistryItems({ kind: 'designTemplate', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+}
+function useWorkflowList(input: StoreListInput, demand: StoreDemand): RegistryList {
+    return useRegistryItems({ kind: 'workflow', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+}
 function useAssetList(input: StoreListInput, demand: StoreDemand): RegistryList {
     return useRegistryItems({ kind: 'asset', query: input.query, sourceIds: input.sourceIds }, demand.presented);
 }
@@ -217,7 +223,12 @@ export const storeKinds = {
     // Software second: what a Machine runs sits beside the Apps it hosts (S40-R02).
     software: { summary: softwareSummary, useList: useSoftwareList, useInstalled: useInstalledSoftware,
         openListing: StoreSoftwareKindListing, primaryAction: openStoreListingPrimaryAction },
+    // Designs, systems and Workflows open through the artifact listing owner.
+    designTemplate: { summary: registrySummary, useList: useDesignTemplateList, useInstalled: undefined,
+        openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
     designSystem: { summary: registrySummary, useList: useDesignSystemList, useInstalled: undefined,
+        openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
+    workflow: { summary: registrySummary, useList: useWorkflowList, useInstalled: undefined,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
     asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },

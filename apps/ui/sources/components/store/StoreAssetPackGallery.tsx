@@ -26,16 +26,25 @@ export function StoreAssetPackGallery({ pack }: Readonly<{ pack: RegistryAssetPa
 }
 
 const PackItem = React.memo(function PackItem({ asset }: Readonly<{ asset: RegistryAssetPackPayloadV1['items'][number] }>) {
-    const svg = asset.mediaType === 'image/svg+xml';
-    const svgText = React.useMemo(() => svg && Platform.OS !== 'web'
-        ? sharedUtf8Decoder.decode(decodeBase64(asset.contentBase64)) : null, [asset.contentBase64, svg]);
     return <View style={styles.item}>
-        <MediaPicture kind={svg ? 'svg' : 'image'} fit="contain" size={PICTURE}
-            uri={`data:${asset.mediaType};base64,${asset.contentBase64}`} svgText={svgText}
-            accessibilityLabel={asset.label} testID="store.asset.gallery.picture" />
+        <StorePackPicture asset={asset} size={PICTURE} accessibilityLabel={asset.label} testID="store.asset.gallery.picture" />
         <Text variant="meta" numberOfLines={1} style={styles.label} accessible={false} aria-hidden>{asset.label}</Text>
     </View>;
 });
+
+export function StorePackPicture({ asset, size, accessibilityLabel, testID }: Readonly<{
+    asset: RegistryAssetPackPayloadV1['items'][number];
+    size: typeof PICTURE;
+    accessibilityLabel?: string;
+    testID: string;
+}>) {
+    const svg = asset.mediaType === 'image/svg+xml';
+    const svgText = React.useMemo(() => svg && Platform.OS !== 'web'
+        ? sharedUtf8Decoder.decode(decodeBase64(asset.contentBase64)) : null, [asset.contentBase64, svg]);
+    return <MediaPicture kind={svg ? 'svg' : 'image'} fit="contain" size={size}
+        uri={`data:${asset.mediaType};base64,${asset.contentBase64}`} svgText={svgText}
+        accessibilityLabel={accessibilityLabel} testID={testID} />;
+}
 
 const styles = StyleSheet.create(theme => ({
     gallery: { gap: theme.space.s16, padding: theme.space.s16, borderRadius: theme.borderRadius.lg,

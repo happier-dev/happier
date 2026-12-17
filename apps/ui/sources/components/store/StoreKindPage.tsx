@@ -182,7 +182,9 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     [props.curation, props.curationRead.sourceFailures]);
   // Only the page's own kind has a list; the others stay undefined and cost nothing.
   const browserExtension = useVisibleKindList(state.lists.browserExtension, visible, editorial);
+  const designTemplate = useVisibleKindList(state.lists.designTemplate, visible, null);
   const designSystem = useVisibleKindList(state.lists.designSystem, visible, null);
+  const workflow = useVisibleKindList(state.lists.workflow, visible, null);
   const asset = useVisibleKindList(state.lists.asset, visible, null);
   const starter = useVisibleKindList(state.lists.starter, visible, editorial);
   const app = useVisibleKindList(state.lists.app, visible, editorial);
@@ -228,9 +230,11 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
           showEmptyState={readWebStoreExtensionId(state.query) === null} />
         : <Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle}
           showEmptyState={readWebStoreExtensionId(state.query) === null} />}</>);
+    case 'designTemplate':
     case 'designSystem':
+    case 'workflow':
     case 'asset': {
-      const list = props.kind === 'asset' ? asset : designSystem;
+      const list = { designTemplate, designSystem, workflow, asset }[props.kind];
       if (list) return frame(<RegistryDirectory kind={props.kind} list={list} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     }
@@ -811,7 +815,7 @@ export function useSourceTitle(): (sourceId: string) => string {
 
 function RegistryDirectory(
   props: Readonly<{
-    kind: 'app' | 'starter' | 'browserExtension' | 'mcpServer' | 'skill' | 'designSystem' | 'asset';
+    kind: 'app' | 'starter' | 'browserExtension' | 'mcpServer' | 'skill' | 'designTemplate' | 'designSystem' | 'workflow' | 'asset';
     /** The row + verb when it is not Add (Starters: Start a project). */
     addLabel?: string;
     list: RegistryList;
@@ -832,7 +836,8 @@ function RegistryDirectory(
   const curated = React.useMemo(() => ({ items: props.list.items, curation: props.list.curation, sources,
     ...(props.browsing ? { curatedKind: props.kind } : {}) }), [props.list.items, props.list.curation, sources, props.browsing, props.kind]);
   const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded,
-    props.kind === 'designSystem' || props.kind === 'asset' ? undefined : add);
+    // What people make opens its listing to be used there; only installable kinds take a + here.
+    props.kind === 'designTemplate' || props.kind === 'designSystem' || props.kind === 'workflow' || props.kind === 'asset' ? undefined : add);
   const preview = useSourceSectionPreview(rows, groups, props.list, props.browsing ? props.onSeeSource : undefined);
   const groupAction = React.useCallback((groupKey: string): CollectionGroupAction | null => {
     const category = !props.query.trim() ? groups.find(group => group.key === groupKey)?.category : undefined;
@@ -1227,8 +1232,20 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const sourceFailures = (props.list.sourceFailures ?? []).filter(failure => props.kind !== 'search' || failure.status?.state !== 'needs_machine');
   const readFailures = props.list.error && !props.list.loading && sourceFailures.length === 0 && props.list.refresh
     ? [{ sourceId: null, status: props.list.status ?? null, onRetry: props.list.refresh }] : [];
-  const failures = [...sourceFailures, ...readFailures].filter((failure, index, all) =>
-    all.findIndex((other) => other.sourceId === failure.sourceId) === index);
+  // One line per catalog, with one Retry for every failed kind represented by it.
+  type FailedRead = (typeof sourceFailures)[number] | (typeof readFailures)[number];
+  const readsBySource = new Map<string | null, [FailedRead, ...FailedRead[]]>();
+  for (const read of [...sourceFailures, ...readFailures]) {
+    const reads = readsBySource.get(read.sourceId);
+    if (reads) reads.push(read);
+    else readsBySource.set(read.sourceId, [read]);
+  }
+  const failures = Array.from(readsBySource.values(), (reads) => ({
+    ...reads[0],
+    onRetry: async () => {
+      await Promise.all(reads.map(read => read.onRetry()));
+    },
+  }));
   const empty = !props.list.loading && rows.length === 0;
   const section = props.emptyState !== undefined;
   return (

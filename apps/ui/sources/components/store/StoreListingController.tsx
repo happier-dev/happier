@@ -236,7 +236,8 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <>
             <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
-                mark={<StoreItemMark facts={{ kind, title: item.summary.title }} size={40} />}
+                mark={<StoreItemMark facts={{ kind, title: item.summary.title, brand: item.payload.kind === 'asset' ? admitRegistrySummaryMark(item.summary).brandMark : undefined,
+                    packArtwork: item.payload.kind === 'asset' ? item.payload.items[0] : undefined }} size={40} />}
                 facts={{}} testID={`store.${kind}.header`}
                 details={<StoreListingByline summary={item.summary} follow={engagement.follow} showLikes={!likeInFooter} />}
                 {...(reportTarget ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
