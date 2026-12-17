@@ -176,6 +176,7 @@ const clearNewSessionDraftMock = vi.hoisted(() => vi.fn());
 const loadNewSessionDraftMock = vi.hoisted(() => vi.fn(() => JSON.parse(JSON.stringify(persistedDraft))));
 const persistedDraftRevisionState = vi.hoisted(() => ({ value: 1 }));
 const useRealDraftRepository = vi.hoisted(() => ({ value: false }));
+const useRealDraftAutoPersist = vi.hoisted(() => ({ value: false }));
 const runTeamActionMock = vi.hoisted(() => vi.fn(async () => ({
     kind: 'failed' as const,
     failure: { kind: 'unreachable' as const, retryable: true, code: null },
@@ -780,11 +781,16 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionCapabilitiesPrefetch', () 
     useNewSessionCapabilitiesPrefetch: () => {},
 }));
 
-vi.mock('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist', () => ({
-    useNewSessionDraftAutoPersist: ({ persistDraftNow }: { persistDraftNow: () => void }) => {
-        persistDraftNowRef.current = persistDraftNow;
-    },
-}));
+vi.mock('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist')>();
+    return {
+        ...actual,
+        useNewSessionDraftAutoPersist: (params: Parameters<typeof actual.useNewSessionDraftAutoPersist>[0]) => {
+            persistDraftNowRef.current = params.persistDraftNow;
+            if (useRealDraftAutoPersist.value) actual.useNewSessionDraftAutoPersist(params);
+        },
+    };
+});
 
 vi.mock('@/components/sessions/new/hooks/useCreateNewSession', () => ({
     useCreateNewSession: (args: Record<string, unknown>) => {
@@ -909,6 +915,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     beforeEach(async () => {
         enabledAgentIdsState.value = ['codex', 'claude'];
         useRealDraftRepository.value = false;
+        useRealDraftAutoPersist.value = false;
         resetAcpCatalogEngineForTests();
         resetAcpCatalogSnapshotsForTests();
         resetProfileCatalogEngineForTests();
@@ -1441,8 +1448,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
     });
 
-    it('keeps an automation added in the composer when its host remounts, and forgets one that was removed', async () => {
+    it('autosaves a schedule-only Composer edit and restores Create when the draft reopens', async () => {
         useRealDraftRepository.value = true;
+        useRealDraftAutoPersist.value = true;
         featureFlags.automationsEnabled = true;
         const adapter = await vi.importActual<typeof import('@/components/sessions/composer/newSessionDraftRepositoryAdapter')>(
             '@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -1450,8 +1458,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         if (!scope) throw new Error('Expected the automation fixture Account scope');
         // Home and the phone page are two hosts of one draft: crossing the phone width unmounts one and mounts the other.
         const draftId = 'pc-c1-automation-remount';
+        const savedPrompt = 'Check Thursday backups';
         adapter.writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
-            input: persistedDraft.input, selectedMachineId: persistedDraft.selectedMachineId,
+            input: savedPrompt, selectedMachineId: persistedDraft.selectedMachineId,
             selectedPath: persistedDraft.selectedPath, selectedProfileId: null, selectedSecretId: null,
             agentType: 'claude', permissionMode: 'yolo', acpSessionModeId: persistedDraft.acpSessionModeId,
             updatedAt: persistedDraft.updatedAt,
@@ -1470,31 +1479,45 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                 || !popover.props.newSessionAutomation?.replaceTriggers) throw new Error('Expected the Automations popover');
             return { ...popover.props.newSessionAutomation, replaceTriggers: popover.props.newSessionAutomation.replaceTriggers };
         };
-        const weekdays = { clientId: 'weekdays-9', definition: { kind: 'schedule' as const, enabled: true,
-            schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } };
+        const thursday = { clientId: 'thursday-1417', definition: { kind: 'schedule' as const, enabled: true,
+            schedule: { kind: 'cron' as const, scheduleExpr: '17 14 * * 4', everyMs: null, timezone: 'Europe/Zurich' } } };
+        const { resolveNewSessionDraftAutoPersistDelayMs } = await import('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist');
+        const settleAutosave = async () => {
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(resolveNewSessionDraftAutoPersistDelayMs({ platformOS: 'web' }));
+            });
+        };
 
-        const desktop = await mount();
-        await act(async () => { controls().replaceTriggers([weekdays]); });
-        expect(composer().automationSubmit).toBeDefined();
-        await act(async () => { persistDraftNowRef.current?.(); });
-        const savedId = adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId;
-        expect(savedId).toBeTruthy();
-        await desktop.unmount();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const desktop = await mount();
+            await settleAutosave();
+            expect(composer().promptStore?.getPrompt()).toBe(savedPrompt);
+            expect(composer().automationSubmit).toBeUndefined();
 
-        const phone = await mount();
-        expect(controls().triggers).toEqual([weekdays]);
-        // Send still reads Create automation, for the same definition identity.
-        expect(composer().automationSubmit).toBeDefined();
-        await act(async () => { persistDraftNowRef.current?.(); });
-        expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(savedId);
-        await act(async () => { controls().replaceTriggers([]); });
-        await act(async () => { persistDraftNowRef.current?.(); });
-        await phone.unmount();
+            await act(async () => { controls().replaceTriggers([thursday]); });
+            expect(composer().automationSubmit).toBeDefined();
+            await settleAutosave();
+            await desktop.unmount();
 
-        const cleared = await mount();
-        expect(controls().triggers).toEqual([]);
-        expect(composer().automationSubmit).toBeUndefined();
-        await cleared.unmount();
+            const phone = await mount();
+            expect(composer().promptStore?.getPrompt()).toBe(savedPrompt);
+            expect(controls().triggers).toEqual([thursday]);
+            expect(composer().automationSubmit).toBeDefined();
+            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(thursday.clientId);
+
+            await settleAutosave();
+            await act(async () => { controls().replaceTriggers([]); });
+            await settleAutosave();
+            await phone.unmount();
+
+            const cleared = await mount();
+            expect(controls().triggers).toEqual([]);
+            expect(composer().automationSubmit).toBeUndefined();
+            await cleared.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('keeps real repository keystrokes in the composer leaf and reads live launch text', async () => {

@@ -5004,6 +5004,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getLength: () => promptStore.getPrompt().length,
         subscribe: promptStore.subscribe,
     }), [promptStore]);
+    // Automation edits need autosave without changing the identity of a Session start.
+    const automationDraftChangeKey = React.useMemo(() => stableJsonStringify(automationDraft), [automationDraft]);
 
     const {
         openProfileEdit,
@@ -5024,7 +5026,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftPersistenceEnabled,
         draftPersistenceGenerationRef,
         draftText: draftTextSource,
-        draftChangeKey: launchIntentSignature,
+        draftChangeKey: `${launchIntentSignature}\u0000${automationDraftChangeKey}`,
     });
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
