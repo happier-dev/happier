@@ -70,7 +70,8 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 const navigate = vi.hoisted(() => vi.fn());
-vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock());
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 // Bot faces paint through a platform adapter; the web one paints into a host canvas (none in this renderer).
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { navigate } }).module);
@@ -139,6 +140,10 @@ async function describeRosterState(screen: RenderScreenResult) {
 describe('Bots roster', () => {
   beforeAll(loadSyncSingletonForTests);
   beforeEach(async () => {
+    // jsdom's Canvas accepts values made by its own ImageData constructor.
+    const context = document.createElement('canvas').getContext('2d');
+    if (!context) throw new Error('The Bot roster DOM fixture requires a 2D canvas');
+    vi.stubGlobal('ImageData', context.createImageData(1, 1).constructor);
     webLocks = installWebLockManagerMock();
     persistedOrder = null;
     askFirst = false;
