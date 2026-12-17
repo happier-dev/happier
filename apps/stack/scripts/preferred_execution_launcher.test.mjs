@@ -1111,6 +1111,41 @@ test('native worker grants use the original arrival before running the payload',
   }
 });
 
+test('native Stack runtime dispatch requests the emitted workspace only once before payload', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
+  const controller = await isolatedRoutingController(fixture);
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => 'fixture pressure slot was not released');
+  const checkout = resolve(worker.launcher, '../../../..');
+  const trace = join(fixture.root, 'preparation-requests.jsonl');
+  const testPath = 'apps/stack/consumer.test.mjs';
+  await writeFile(join(checkout, testPath), "console.log('consumer ran');\n");
+  // Observe the two worker process boundaries while running their real scripts.
+  for (const stage of ['remote_dependency_bootstrap', 'remote_validation_preparation']) {
+    const path = join(checkout, 'apps/stack/scripts/utils/dev_targets', stage + '.mjs');
+    const original = await readFile(path, 'utf8');
+    await writeFile(path, `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(trace)}, JSON.stringify([${JSON.stringify(stage)}, process.argv.slice(2)]) + '\\n');
+${original}`);
+  }
+  const result = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved',
+    '--', 'node', '--test', testPath], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /consumer ran/);
+  const requests = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(requests.map(([stage, args]) => [
+    stage,
+    args.find(arg => arg.startsWith('--component-relative-dir=')),
+    args.includes('--workspace-preparation-follows'),
+  ]), [
+    ['remote_dependency_bootstrap', '--component-relative-dir=apps/stack', true],
+    ['remote_validation_preparation', '--component-relative-dir=apps/stack', false],
+  ]);
+});
+
 test('native remote preparation keeps one arrival across two package grants and the payload', {
   skip: process.platform !== 'linux', timeout: 60_000,
 }, async t => {

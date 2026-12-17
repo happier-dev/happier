@@ -2163,15 +2163,16 @@ export function buildRemoteExecCommand(
     const cacheEnv = `env ${posixQuote(`HAPPIER_STACK_PM_CACHE_BASE_DIR=${String(target.cliHomeDir).replace(/[\\/]+$/, '')}/cache`)}`;
     // P03 ORCH 2026-11-17: preparation steps are admitted at the rank of the run they prepare.
     const preparesEnv = admissionClass ? ` ${posixQuote(`HAPPIER_ADMISSION_PREPARES_CLASS=${admissionClass}`)}` : '';
+    const workspacePreparationFollows = preparation?.componentRelativeDir != null;
     if (preparation?.bootstrap) {
       const prefix = `${String(target.cliHomeDir).replace(/[\\/]+$/, '')}/cache/pnpm-toolchain`;
       body.push(`export npm_config_prefix=${posixQuote(prefix)}`, `export PATH=${posixQuote(`${prefix}/bin`)}:"$PATH"`);
       const diskOwner = posix.join(target.executorRepoDir ?? repoDir, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
       body.push(`${cacheEnv} node ${posixQuote(diskOwner)} --admit --cold-dependencies --class=dependency-install ${posixQuote(`--repo=${repoDir}`)} >/dev/null`);
-      body.push(`${cacheEnv}${preparesEnv} node ./apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --execution-placement=remote ${posixQuote(`--validation-kind=${preparation.validationKind}`)} ${posixQuote(`--component-relative-dir=${preparation.bootstrapComponentRelativeDir ?? '.'}`)} ${posixQuote(`--default-build-mode=${defaultBuildMode}`)}`);
+      body.push(`${cacheEnv}${preparesEnv} node ./apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --execution-placement=remote ${posixQuote(`--validation-kind=${preparation.validationKind}`)} ${posixQuote(`--component-relative-dir=${preparation.bootstrapComponentRelativeDir ?? '.'}`)} ${posixQuote(`--default-build-mode=${defaultBuildMode}`)}${workspacePreparationFollows ? ' --workspace-preparation-follows' : ''}`);
     }
     const preparationArgs = [];
-    if (preparation?.componentRelativeDir != null) {
+    if (workspacePreparationFollows) {
       requireRemoteRelativeWorkingDirectory(target, preparation.componentRelativeDir);
       preparationArgs.push(`--component-relative-dir=${preparation.componentRelativeDir}`,
         `--validation-kind=${preparation.validationKind}`,

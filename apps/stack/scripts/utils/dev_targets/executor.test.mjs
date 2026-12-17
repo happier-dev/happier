@@ -702,6 +702,34 @@ test('JavaScript dispatch keeps preparation before admission within one cancella
   assert.match(request, /remote_dependency_bootstrap\.mjs[\s\S]*remote_validation_preparation\.mjs[\s\S]*--heavyweight-admission[\s\S]*vitest/);
 });
 
+for (const platform of ['posix', 'windows']) test('Stack runtime dispatch prepares one emitted closure on ' + platform, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'stack-runtime-preparation-' });
+  const trace = fixture.path('requests');
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content:
+    '#!/bin/sh\nfor arg in "$@"; do last=$arg; done\nprintf "%s\\n" "$last" >> "$TRACE"\n' });
+  for (const skipped of [false, true]) {
+    writeFileSync(trace, '');
+    const result = await runDevTargetCommand({
+      target: platform === 'windows' ? { ...target, platform, repoDir: 'C:/repo', cliHomeDir: 'C:/home' } : target,
+      stackBaseDir: fixture.root, syncAlreadyVerified: true, provenance: 'skip',
+      ...(skipped ? { workspacePreparation: 'skip' } : {}),
+      commandArgs: ['node', '--test', 'apps/stack/consumer.test.mjs'],
+      env: { ...process.env, TRACE: trace, PATH: `${binDir}:${process.env.PATH}` },
+    });
+    assert.equal(result.code, 0);
+    const command = readFileSync(trace, 'utf8').trim().split('\n').map(request => platform === 'windows'
+      ? Buffer.from(request.split(' ').at(-1), 'base64').toString('utf16le') : request).join('\n');
+    const stages = [...command.matchAll(/remote_(dependency_bootstrap|validation_preparation)\.mjs([^;\r\n]*)/g)];
+    assert.deepEqual(stages.map(([, stage, argv]) => [
+      stage,
+      /--component-relative-dir=([^'"\s;]+)/.exec(argv)?.[1],
+      argv.includes('--workspace-preparation-follows'),
+    ]), skipped
+      ? [['dependency_bootstrap', 'apps/stack', false]]
+      : [['dependency_bootstrap', 'apps/stack', true], ['validation_preparation', 'apps/stack', false]]);
+  }
+});
+
 test('Windows source-test dispatch preserves preparation and explicit command mode through both existing transports', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-executor-windows-source-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

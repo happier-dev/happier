@@ -99,6 +99,7 @@ export async function bootstrapRemoteDependencies({
   repoDir = resolve(process.cwd()),
   validationKind = 'runtime',
   toolsOnly = false,
+  workspacePreparationFollows = false,
   componentRelativeDir = '.',
   executionPlacement = 'local',
   defaultBuildMode = validationKind === 'runtime' ? 'source-dev' : 'strict',
@@ -205,9 +206,9 @@ export async function bootstrapRemoteDependencies({
   );
   const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
   await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps', 'server'), repoDir, { env });
-  // The launcher needs its dependency owner, while only Stack commands consume
-  // Stack's emitted workspace closure. Other components prepare their own outputs.
-  if (/^apps\/stack(?:\/|$)/u.test(componentPath)) {
+  // Standalone Stack commands need the emitted workspace closure from bootstrap.
+  // A paired workspace preparation will emit it before dispatch.
+  if (!workspacePreparationFollows && /^apps\/stack(?:\/|$)/u.test(componentPath)) {
     if (typeof ensureWorkspacePackagesBuiltForComponent !== 'function') {
       throw new Error('Remote Happier workspace dependency owner does not expose component workspace preparation');
     }
@@ -295,6 +296,7 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
     await bootstrapRemoteDependencies({
       ...(repo ? { repoDir: resolve(repo.slice('--repo-dir='.length)) } : {}),
       toolsOnly: process.argv.includes('--tools-only'),
+      workspacePreparationFollows: process.argv.includes('--workspace-preparation-follows'),
       validationKind: kind?.slice('--validation-kind='.length) ?? 'runtime',
       componentRelativeDir: component?.slice('--component-relative-dir='.length) ?? '.',
       executionPlacement: placement?.slice('--execution-placement='.length) ?? 'local',

@@ -608,6 +608,7 @@ run_local() {
   mark_public_typecheck_dispatch
   local_prepare_command=0
   local_test_lender=
+  local_bootstrap_script=
   local_preparation_script=
   if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
     local_prepare_command=1
@@ -700,13 +701,20 @@ run_local() {
     elif sibling_basis_needs_bootstrap; then
       local_bootstrap_script="$local_preparation_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
       [ -f "$local_bootstrap_script" ] || local_bootstrap_script="$script_dir/../scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
-      node "$local_bootstrap_script" \
-        "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
-        "--repo-dir=$local_preparation_repo" --execution-placement=local || exit $?
     fi
     if [ -n "$local_preparation_tools" ] && [ "$policy_commandClass" = targeted-validation ]; then
       local_preparation_script="$local_preparation_tools/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"
       [ -f "$local_preparation_script" ] || local_preparation_script="$script_dir/../scripts/utils/dev_targets/remote_validation_preparation.mjs"
+    fi
+    if [ -n "$local_bootstrap_script" ]; then
+      local_bootstrap_followup=
+      if [ -n "$local_preparation_script" ] && [ -z "$command_repo_root" ]; then
+        local_bootstrap_followup=--workspace-preparation-follows
+      fi
+      node "$local_bootstrap_script" \
+        "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
+        "--repo-dir=$local_preparation_repo" --execution-placement=local \
+        ${local_bootstrap_followup:+"$local_bootstrap_followup"} || exit $?
     fi
     if [ -z "$local_test_lender" ]; then
       if [ -n "$local_preparation_script" ]; then run_local_command prepare || exit $?; fi
@@ -2990,7 +2998,11 @@ if [ "$requires_remote_dependencies" -eq 1 ]; then
   # The executor resolves pre-install workspace imports for Yarn predecessors.
   if [ "$yarn_predecessor" = 1 ]; then bootstrap_repo=$remote_executor_repo; fi
   remote_dependency_setup="$remote_dependency_setup cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); node \"\$(if [ -f $(quote_remote "$bootstrap_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs") ]; then printf '%s' $(quote_remote "$bootstrap_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"); fi)\" --execution-placement=remote $(quote_remote "--validation-kind=$remote_validation_kind") $(quote_remote "--component-relative-dir=$preparation_component_relative_dir") $(quote_remote "--repo-dir=$remote_repo") $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
-  if [ -n "$command_repo_root" ]; then remote_dependency_setup="${remote_dependency_setup%;} --tools-only;"; fi
+  if [ -n "$command_repo_root" ]; then
+    remote_dependency_setup="${remote_dependency_setup%;} --tools-only;"
+  elif [ "$requires_remote_workspace_preparation" -eq 1 ]; then
+    remote_dependency_setup="${remote_dependency_setup%;} --workspace-preparation-follows;"
+  fi
   if [ "$explicit_tty" != 1 ]; then
     remote_dependency_setup="${remote_dependency_setup%;} $(quote_remote "--pre-dispatch-failure-id=$execution_id");"
   fi

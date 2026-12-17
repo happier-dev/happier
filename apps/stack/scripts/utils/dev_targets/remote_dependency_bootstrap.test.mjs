@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspectDependencyRefresh, resolveDependencyRefreshLockPath, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
@@ -782,18 +782,30 @@ test('runtime worker bootstrap emits package prerequisites by default while expl
     await writeFile(join(repoDir, 'packages/cli-common/dist', domain, 'index.js'), 'export {};\n');
   }
   await mkdir(join(repoDir, 'node_modules'), { recursive: true });
-  // The tiny real compiler fixture runs on a hosted-CI executor; its resource
-  // boundary is external to the runtime/bootstrap behavior under test.
-  const env = { ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '' };
+  // This pnpm workspace has its own fixture install. The exact runner can
+  // borrow dependencies for the test process, but that lender is not the
+  // installation or publication owner for the nested workspace.
+  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_REPO_DIR: repoDir,
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', CI: '1' };
+  delete env.HAPPIER_ROUTED_VALIDATION_BORROWED;
+  delete env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
   delete env[WORKSPACE_BUILD_MODE_ENV];
   delete env.npm_lifecycle_event;
-  const bootstrap = extra => bootstrapRemoteDependencies({ repoDir, componentRelativeDir: 'apps/stack', env: { ...env, ...extra } });
+  const emitted = join(packageDir, 'dist/index.js');
+  const bootstrap = ({ workspacePreparationFollows = false, ...extra } = {}) => bootstrapRemoteDependencies({
+    repoDir, componentRelativeDir: 'apps/stack', workspacePreparationFollows, env: { ...env, ...extra },
+  });
+  await bootstrap({ workspacePreparationFollows: true });
+  await assert.rejects(readFile(emitted, 'utf8'), { code: 'ENOENT' },
+    'paired dependency bootstrap leaves cold Stack outputs for workspace preparation');
   await bootstrap();
-  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /value = 1/);
+  assert.match(await readFile(emitted, 'utf8'), /value = 1/);
   await writeFile(join(packageDir, 'src/index.ts'), 'export const value: string = 2;\n');
+  await bootstrap({ workspacePreparationFollows: true });
+  assert.match(await readFile(emitted, 'utf8'), /value = 1/,
+    'paired dependency bootstrap leaves warm Stack outputs for workspace preparation');
   await prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir: 'apps/stack', env });
-  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /value = 2/);
+  assert.match(await readFile(emitted, 'utf8'), /value = 2/);
   const reader = await prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir: 'apps/stack',
     validationKind: 'typecheck', env });
   assert.deepEqual(reader.built, []);

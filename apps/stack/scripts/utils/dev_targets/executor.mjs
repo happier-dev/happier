@@ -396,6 +396,7 @@ export async function runDevTargetDependencyBootstrap(
     validationKind = 'runtime',
     defaultBuildMode = 'strict',
     componentRelativeDir = '.',
+    workspacePreparationFollows = false,
     syncAlreadyVerified = false,
     flush = false,
     silent,
@@ -415,6 +416,7 @@ export async function runDevTargetDependencyBootstrap(
       `--validation-kind=${validationKind}`,
       `--component-relative-dir=${componentRelativeDir}`,
       `--default-build-mode=${env.HAPPIER_WORKSPACE_BUILD_MODE ?? defaultBuildMode}`,
+      ...(workspacePreparationFollows ? ['--workspace-preparation-follows'] : []),
     ],
     environment: {
       HAPPIER_STACK_PM_CACHE_BASE_DIR: `${String(target.cliHomeDir).replace(/[\\/]+$/, '')}/cache`,
@@ -543,6 +545,7 @@ export async function runDevTargetCommand(
       validationKind,
       defaultBuildMode,
       componentRelativeDir: commandPolicy.component,
+      workspacePreparationFollows: preparationRequired,
       syncAlreadyVerified: true,
       env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: defaultBuildMode },
     });
