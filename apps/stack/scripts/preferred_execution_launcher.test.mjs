@@ -87,6 +87,9 @@ case "$hstack_frame_last" in
 esac
 case "$hstack_frame_last" in
   *HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1*|*HAPPIER_REMOTE_EXEC_SCRIPT_FILE=*)
+    # The login shell receives one quoted command. Put the script inside it,
+    # where custody expects bash -c's operand, before quoting that command again.
+    hstack_frame_last=$(printf '%s' "$hstack_frame_last" | sed "1s/^exec bash -lc '//;\\$s/'\\$//;s/'\\"'\\"'/'/g")
     case "$hstack_frame_last" in
       *HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1*) hstack_frame_marker='HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1 ' ;;
       *) hstack_frame_file=$(printf '%s' "$hstack_frame_last" | sed -n "s/.*HAPPIER_REMOTE_EXEC_SCRIPT_FILE='\\([^']*\\)' .*/\\1/p")
@@ -103,7 +106,9 @@ case "$hstack_frame_last" in
       [ "$hstack_frame_index" -eq "$hstack_frame_count" ] || set -- "$@" "$hstack_frame_argument"
     done
     shift "$hstack_frame_count"
-    exec "$0" "$@" "\${hstack_frame_last%%"$hstack_frame_marker"*}\${hstack_frame_last#*"$hstack_frame_marker"} '\${hstack_frame_script%x}'" ;;
+    hstack_frame_command="\${hstack_frame_last%%"$hstack_frame_marker"*}\${hstack_frame_last#*"$hstack_frame_marker"} '\${hstack_frame_script%x}'"
+    hstack_frame_login=$(printf '%s' "$hstack_frame_command" | sed "s/'/'\\"'\\"'/g")
+    exec "$0" "$@" "exec bash -lc '$hstack_frame_login'" ;;
 esac
 `;
 
