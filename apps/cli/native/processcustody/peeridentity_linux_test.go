@@ -24,10 +24,14 @@ var helperBinaryPath string
 var dialerBinaryPath string
 
 func TestMain(m *testing.M) {
+	os.Exit(runPeerIdentitySuite(m))
+}
+
+func runPeerIdentitySuite(m *testing.M) int {
 	tempDir, err := os.MkdirTemp("", "processcustody-peeridentity-*")
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 	defer os.RemoveAll(tempDir)
 	binaryPath := filepath.Join(tempDir, "happier-process-custody")
@@ -36,7 +40,7 @@ func TestMain(m *testing.M) {
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 	helperBinaryPath = binaryPath
 	dialerPath := filepath.Join(tempDir, "dialunix")
@@ -45,10 +49,10 @@ func TestMain(m *testing.M) {
 	dialerBuild.Stderr = os.Stderr
 	if err := dialerBuild.Run(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 	dialerBinaryPath = dialerPath
-	os.Exit(m.Run())
+	return m.Run()
 }
 
 type peerIdentityOutput struct {
