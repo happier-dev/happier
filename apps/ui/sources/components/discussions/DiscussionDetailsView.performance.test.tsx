@@ -1054,11 +1054,13 @@ it('keeps unaffected mounted message rows quiet when one message arrives in a 30
         return counts;
     }, {});
     const cold = routesSince(starts);
-    const mounted = [...counters.entries()];
+    const mounted = [...counters.entries()].filter(([id]) => id.startsWith('session-discussion-message-group-'));
+    expect(mounted.length).toBeGreaterThan(0);
     for (const [, counter] of mounted) counter.reset();
     fixture.messages.push(newMessage(301));
     await act(async () => { await repository.refreshMessages('committed-thread'); });
     await flushHookEffects();
+    expect(repository.getSnapshot().threads['committed-thread']?.messages.at(-1)?.seq).toBe(301);
     const counts = mounted.reduce((sum, [, counter]) => ({ renders: sum.renders + counter.read().renders,
         commits: sum.commits + counter.read().commits }), { renders: 0, commits: 0 });
     const changedRows = mounted.filter(([, counter]) => counter.read().renders > 0).map(([id]) => id);
@@ -1487,9 +1489,10 @@ it('retries an unavailable roster through the mounted acquisition owner, not thr
 
 it('advances a visible message age without rerendering its message body', async () => {
     const { serverId, fixture } = await prepareLongDiscussion();
-    const now = Date.now();
+    // The shared age clock aligns minute labels to wall-clock boundaries.
+    const now = Math.ceil(Date.now() / 60_000) * 60_000;
     fixture.messages[0] = { ...fixture.messages[0]!, createdAt: now - 61_000 };
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ now, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
         <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
     </SurfaceStateSizeProvider></AppPaneProvider>);

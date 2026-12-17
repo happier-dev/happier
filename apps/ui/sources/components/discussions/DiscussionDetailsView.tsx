@@ -242,6 +242,7 @@ const styles = StyleSheet.create((theme) => ({
 const VIEWABILITY = Object.freeze({ itemVisiblePercentThreshold: 1 });
 const NO_MESSAGE_IDS: readonly string[] = Object.freeze([]);
 const NO_CONTEXT_ITEMS: readonly ReturnType<typeof createDiscussionPassageBadge>[] = Object.freeze([]);
+const DiscussionReactorResolverContext = React.createContext<((accountId: string) => MessageReactorPresentation) | null>(null);
 const NO_VIEWERS: readonly SessionHumanPresenceViewer[] = Object.freeze([]);
 const PRESENCE_FACE_LIMIT = 3;
 /** Retained last-known presence is quieter than live presence (the facepile's own de-emphasis). */
@@ -1641,7 +1642,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             clockEnabled={presenceEligible}
             attachmentReader={attachmentReader}
             onMutateReaction={discussion.archivedAt === null ? mutateMessageReaction : undefined}
-            resolveReactor={resolveReactor}
         />;
     };
     const participantsPopover = (
@@ -1781,7 +1781,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 <SurfaceStateCard testID="session-discussion-notice" size="line" kind={lifecycleFailure ? 'error' : 'warning'} title={operationNotice} />
             </View> : null}
             {draft.conflict ? <SessionDraftConflictResolution scope={props.scope} address={draftAddress} conflict={draft.conflict} /> : null}</>}
-        content={<View style={styles.messages}>
+        content={<DiscussionReactorResolverContext.Provider value={resolveReactor}>
+            <View style={styles.messages}>
                 {threadReadFailed ? <View style={[styles.stateLine, threadColumn, styles.readFailure]}>
                     <SurfaceStateCard testID="session-discussion-thread-state" {...threadReadFailureCard(thread, retryAction)} />
                 </View> : <TranscriptListShell<DiscussionTimelineItem<DiscussionDisplayMessage>>
@@ -1828,7 +1829,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 <View pointerEvents="box-none" style={styles.selectionToolbar}>
                 <TranscriptSelectionToolbar selectableMessagesInOrder={selectableMessages} bulkCopyFormat={transcriptBulkCopyFormat} roleLabels={selectionRoleLabels} sendToSessionEnabled={discussion.capabilities.sendToSession && props.source?.canSendToSession === true} onSendToSession={sendSelectionToComposer} formatSelection={formatSelectionText} selectionUnavailableText={t('session.collaboration.discussion.contentUnavailable')} additionalActions={selectionActions} />
             </View>
-            </View>}
+            </View>
+        </DiscussionReactorResolverContext.Provider>}
         banners={<>
             {selectionHandoffRetry ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
                 testID="session-discussion-selection-handoff-error"
@@ -1933,6 +1935,12 @@ const DiscussionPresenceFaces = React.memo((props: Readonly<{ serverId: string; 
     </View>;
 });
 
+function DiscussionReactorList(props: Omit<React.ComponentProps<typeof MessageReactorListPopover>, 'resolveActor'>) {
+    // Account labels can change while this list is open. Subscribe here so rows with closed lists stay quiet.
+    const resolveActor = React.useContext(DiscussionReactorResolverContext);
+    return resolveActor ? <MessageReactorListPopover {...props} resolveActor={resolveActor} /> : null;
+}
+
 /**
  * One message in a conversation. A leaf with its own selection subscription, so selecting one row
  * re-renders that row alone.
@@ -1982,7 +1990,6 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     attachmentReader: DiscussionAttachmentReader;
     /** Adds or removes the viewer's reaction; absent where this thread takes no reactions (archived). */
     onMutateReaction?: (messageId: string, change: MessageReactionChange) => Promise<Readonly<{ kind: string }>>;
-    resolveReactor?: (accountId: string) => MessageReactorPresentation;
 }>) => {
     const { message, pendingMutation } = props;
     const transcriptTextStyle = useTranscriptMarkdownTextStyle();
@@ -2188,9 +2195,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 onClose={() => setQuickReactOpen(false)} onPick={pickReaction} onMore={() => setReactPickerOpen(true)} /> : null}
             {reactable && reactPickerOpen ? <MessageReactionPickerPopover testID={`session-discussion-react-picker-${message.id}`} open
                 anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} onClose={() => setReactPickerOpen(false)} onPick={pickReaction} /> : null}
-            {reactorsTab && props.resolveReactor && reactionPills.length > 0 ? <MessageReactorListPopover
+            {reactorsTab && reactionPills.length > 0 ? <DiscussionReactorList
                 testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills}
-                initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveActor={props.resolveReactor}
+                initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId}
                 onToggle={pickReaction} onClose={() => setReactorsTab(null)} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
