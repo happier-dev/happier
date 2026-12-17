@@ -503,7 +503,7 @@ describe('DeclarativePluginSurface document source feedback', () => {
         declarativeInventory: { actions: [], destinations: [], settings: [], uiQueries: [] },
         root: { kind: 'text', path: 'root', order: 0, text: 'Last value 3' },
     });
-    const render = (state: 'loading' | 'refreshing' | 'stale') => renderScreen(
+    const render = (state: 'loading' | 'refreshing' | 'stale' | 'unavailable' | 'failedRetry', onRetry = vi.fn()) => renderScreen(
         <DeclarativePluginSurface
             pluginId="acme.counter"
             model={textModel}
@@ -514,7 +514,10 @@ describe('DeclarativePluginSurface document source feedback', () => {
             openSurface={openSurface}
             openSurfaceAvailable={false}
             accountLifetime={createAccountLifetime()}
-            documentSourcePresentation={{ presentation: resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true }) }}
+            documentSourcePresentation={{
+                presentation: resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true }),
+                action: { label: 'Retry', onPress: onRetry },
+            }}
         />,
     );
 
@@ -527,15 +530,21 @@ describe('DeclarativePluginSurface document source feedback', () => {
         expect(stale.findByTestId('plugin-declarative-document-source-status:stale')).toBeTruthy();
     });
 
-    it('draws a first document that is still loading as a quiet line, and only a failed source in the alert voice', async () => {
+    it('keeps loading and unavailable quiet, with one recovery, and uses an alert for a failed document', async () => {
         const alerts = (screen: Awaited<ReturnType<typeof render>>) => screen.tree.root
             .findAll((node) => node.props.accessibilityRole === 'alert').length;
         const loading = await render('loading');
         expect(loading.getTextContent()).toContain('Last value 3');
         expect(loading.findByTestId('plugin-declarative-document-source-status:loading')).toBeTruthy();
         expect(alerts(loading)).toBe(0);
-        const stale = await render('stale');
-        expect(alerts(stale)).toBeGreaterThan(0);
+        const onRetry = vi.fn();
+        const unavailable = await render('unavailable', onRetry);
+        expect(alerts(unavailable)).toBe(0);
+        expect(unavailable.getTextContent()).toContain('Last value 3');
+        await unavailable.pressByTestIdAsync('plugin-declarative-document-source-retry');
+        expect(onRetry).toHaveBeenCalledOnce();
+        const failed = await render('failedRetry');
+        expect(alerts(failed)).toBeGreaterThan(0);
     });
 });
 

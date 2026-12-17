@@ -220,8 +220,10 @@ const FRESH_RING_FADE_MS = 600;
 /** The room a rendered viewport holds right now, read from the DOM (web only); null until it has one. */
 /** A plugin's widget often names its plugin ("New in PRs & Issues"): the header says it once. */
 function sourceRepeatsTitle(source: WidgetFrameProps['source'], title: WidgetFrameProps['title']): boolean {
-    return typeof source === 'string' && typeof title === 'string'
-        && title.toLocaleLowerCase().includes(source.trim().toLocaleLowerCase());
+    if (typeof source !== 'string' || typeof title !== 'string') return false;
+    const sourceName = source.trim().toLocaleLowerCase();
+    const titleName = title.trim().toLocaleLowerCase();
+    return titleName.includes(sourceName) || sourceName === `${titleName}s`;
 }
 
 function readViewportRoom(node: unknown): WidgetBodyPresentation['geometry'] | null {
@@ -522,7 +524,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             facts={props.facts}
             frameStyle={props.frameStyle}
             placement={props.placement}
-            {...(props.anatomy ? { anatomy: props.anatomy } : {})}
+            anatomy={props.anatomy ?? (props.placement === 'board' && phone && headerAction !== null ? 'row' : undefined)}
             cardStyle={styles.card}
             gradient={resolveThemeSurfaceFinish(theme, 'card')}
             renderMaterialSurface={renderThemeMaterialSurface}

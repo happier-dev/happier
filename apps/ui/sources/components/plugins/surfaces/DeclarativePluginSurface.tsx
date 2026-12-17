@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -1546,11 +1546,8 @@ export function DeclarativePluginSurface(props: Readonly<{
     const documentSourceNotice = documentSourceState === 'refreshing'
         ? null
         : props.documentSourcePresentation?.presentation.contentNotice ?? null;
-    const documentSourceFailed = documentSourceState === 'stale'
-        || documentSourceState === 'offline'
-        || documentSourceState === 'unavailable'
-        || documentSourceState === 'failedRetry';
-    const documentSourceAction = documentSourceFailed ? props.documentSourcePresentation?.action : undefined;
+    const documentSourceAction = props.documentSourcePresentation?.action;
+    const recovery = documentSourceAction && { ...documentSourceAction, testID: 'plugin-declarative-document-source-retry' };
     const body = (
         <>
             {settingsError ? (
@@ -1569,37 +1566,23 @@ export function DeclarativePluginSurface(props: Readonly<{
             ) : null}
             {documentSourceNotice ? (
                 <View testID={`plugin-declarative-document-source-status:${documentSourceState}`}>
-                    {documentSourceFailed ? (
-                        <HappierValidationMessage
-                            testID="plugin-declarative-document-source-error"
-                            message={`${documentSourceNotice.title}. ${documentSourceNotice.reason}`}
-                            accessibilityLiveRegion="polite"
-                            theme={presentationTheme}
+                    {documentSourceState === 'failedRetry' || documentSourceState === 'unavailable' ? (
+                        <SurfaceStateCard
+                            testID={documentSourceState === 'failedRetry' ? 'plugin-declarative-document-source-error' : undefined}
+                            kind={documentSourceState === 'failedRetry' ? 'error' : 'unavailable'}
+                            accessibilitySemantics={documentSourceState === 'failedRetry' ? 'alert' : 'status'}
+                            size="line"
+                            title={documentSourceNotice.title}
+                            reason={documentSourceNotice.reason}
+                            action={recovery}
                         />
                     ) : (
-                        // Loading is not a failure: the shared retained-content line says it, in the layout and quiet.
-                        <SurfaceFreshnessLine reason={documentSourceNotice.reason} busy />
+                        <SurfaceFreshnessLine
+                            reason={documentSourceNotice.reason}
+                            busy={documentSourceState === 'loading'}
+                            action={documentSourceState === 'loading' ? undefined : recovery}
+                        />
                     )}
-                    {documentSourceAction ? (
-                        <HappierPressable
-                            testID="plugin-declarative-document-source-retry"
-                            accessibilityRole="button"
-                            accessibilityLabel={documentSourceAction.label}
-                            onPress={documentSourceAction.onPress}
-                            style={(state) => ({
-                                ...DECLARATIVE_BUTTON_GEOMETRY,
-                                alignSelf: 'flex-start',
-                                paddingHorizontal: presentationTheme.spacing.medium,
-                                borderRadius: presentationTheme.radii.control,
-                                backgroundColor: presentationTheme.colors.accent,
-                                opacity: state.disabled ? 0.5 : state.pressed ? motionTokens.press.opacitySubtle : 1,
-                            })}
-                        >
-                            <HappierText style={{ color: presentationTheme.colors.onAccent }}>
-                                {documentSourceAction.label}
-                            </HappierText>
-                        </HappierPressable>
-                    ) : null}
                 </View>
             ) : null}
             {renderNode(root)}

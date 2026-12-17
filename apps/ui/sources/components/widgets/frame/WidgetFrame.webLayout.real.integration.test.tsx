@@ -70,6 +70,37 @@ it.each([390, 1440])('right-aligns the Machine action in the title row at %i px'
     }
 });
 
+it('gives a narrow Board title the row when a named Machine takes too much space', async () => {
+    const width = 390;
+    const height = 844;
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
+    const { WidgetFrameHeaderAction } = await import('./widgetFrameHeaderBinding');
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const cardWidth = 322;
+    try {
+        await act(async () => root.render(<View style={{ width: cardWidth }}><WidgetFrame testID="board-view" placement="board" frameStyle="card"
+            title="Analytics view" body={{ kind: 'content', children: (
+                <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{ id: 'run-on', label: 'Run on',
+                    valueLabel: 'Studio Mac for Product Analytics', testID: 'board-machine-chip',
+                    options: [{ id: 'studio', label: 'Studio Mac for Product Analytics' }], onChange: () => {},
+                }} />}</WidgetFrameHeaderAction>
+            ) }} /></View>));
+        const layout = await measureWebLayout(container, { viewport: { width, height }, settle: replay => act(replay) });
+        expect(layout.rect('board-view').width).toBe(cardWidth);
+        const title = layout.rect('board-view.title');
+        const chip = layout.rect('board-machine-chip');
+        expect(chip.top).toBeGreaterThanOrEqual(title.bottom);
+        expect(chip.receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        dimensions.mockRestore();
+    }
+});
+
 // Owner ruling 12-14 (A, USAGE-DESIGN-ACCEPT-335-1213): a phone frame holds no caption line. A caption arrives when its
 // body mounts; one that fits sits on the title line and moves nothing, one that wraps grows the frame once, then.
 it.each(['light', 'dark'] as const)('holds no phone caption line: a fitting caption adds no room, a wrapping one grows its frame once in %s', async appearance => {

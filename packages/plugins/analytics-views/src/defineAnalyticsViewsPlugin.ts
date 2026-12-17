@@ -29,7 +29,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
         ui: {
             renderers: [{
                 id: renderer, kind: 'declarative',
-                root: { kind: 'text', text: 'The saved view appears here once it loads.' },
+                root: { kind: 'stack', children: [] },
                 documentSource: { kind: 'resource', resourceId: ANALYTICS_VIEW_DOCUMENT_ID },
             }, {
                 id: ANALYTICS_VIEW_DETAIL_RENDERER_ID, kind: 'reactNative', artifact: ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID,

@@ -475,6 +475,16 @@ describe('WidgetFrame', () => {
         expect(screen.getTextContent()).toContain('PRs, Issues & Tasks');
     });
 
+    it('omits a repeated plugin name and retains a distinct source beside the same title', async () => {
+        const screen = await renderScreen(<>
+            <WidgetFrame testID="repeated" frameStyle="card" placement="board" title="Analytics view" source="Analytics Views" />
+            <WidgetFrame testID="distinct" frameStyle="card" placement="board" title="Analytics view" source="Product Analytics" />
+        </>);
+        expect(screen.findByTestId('repeated.title')).toBeTruthy();
+        expect(screen.findByTestId('repeated.source')).toBeNull();
+        expect(screen.findByTestId('distinct.source')).toBeTruthy();
+    });
+
     it('titles a plugin body\'s frame by what it shows, in place of the widget\'s generic name, and the generic name again once it stops', async () => {
         const { WidgetFrameBodyIdentityContext, WidgetFrameBodyMetaContext } = await import('./widgetFrameBodyCaption');
         const { useWidgetFrameHeaderBinding } = await import('./widgetFrameHeaderBinding');
