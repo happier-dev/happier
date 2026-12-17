@@ -1839,15 +1839,14 @@ export function createAccountArtifactStore(params: Readonly<{
       })(args),
     publicLinks: (() => {
       const reviewLinkMaterial = createReviewLinkMaterialRegistry();
-      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal;
-        allowDirectLinkDelivery?: boolean }>,
+      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
         onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
         resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1) => {
         const result = await createArtifactPublicLinkActionsV1({
           randomBytes: getRandomBytes,
           rememberIssuedPublicLink: reviewLinkMaterial.remember,
           ...(onPublicLinkIssued ? { onPublicLinkIssued } : {}),
-          requirePrivateDelivery: args.allowDirectLinkDelivery !== true,
+          requirePrivateDelivery: true,
           resolveReviewLinkMaterial: resolveReviewLinkMaterialWithFallback(resolveReviewLinkMaterial, reviewLinkMaterial),
           shareableServerUrl: resolveServerHttpBaseUrl(),
           resolveOwnerSealRecipient: signal => readOwnerSealRecipient(signal, authorizationHeaders),

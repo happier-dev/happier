@@ -1663,7 +1663,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     }
   });
 
-  it('lists, revokes and creates owner public links without a mounted delivery consumer', async () => {
+  it('lists and revokes owner public links while creation requires private delivery', async () => {
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
       useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
     http.get.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption') ? { mode: 'plain', updatedAt: 1 }
@@ -1672,7 +1672,6 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         body: encodePlainArtifactStoredContent({ body: 'note' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
     http.delete.mockResolvedValue({ status: 200, data: { success: true } });
-    http.post.mockResolvedValue({ status: 200, data: { publicShare, viewerOrigin: 'https://public.example.test' } });
     const executor = createActionExecutor(deps());
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
     await expect(executor.execute('artifact.public_link.list', { artifactId },
@@ -1680,7 +1679,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     await expect(executor.execute('artifact.public_link.revoke', { artifactId, shareId: 'share-1' },
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.revoke' } })).resolves.toMatchObject({ ok: true, result: { revoked: true } });
     await expect(executor.execute('artifact.public_link.create', { artifactId },
-      { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.create' } })).resolves.toMatchObject({ ok: true, result: { publicShare, url: expect.stringMatching(/^https:\/\/public.example.test\/s\/[^#]+#k=.+$/) } });
+      { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.create' } })).resolves.toMatchObject({
+      ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false,
+    });
+    expect(http.post).not.toHaveBeenCalled();
   });
   it.each([
     { actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, entry: 'host', decision: 'approve' },

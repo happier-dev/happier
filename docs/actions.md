@@ -6104,8 +6104,8 @@ Standalone link creation retains the existing present-user authority; scoped
 automation creates a link through that reviewed release child.
 In 0.3 development, public-link placement is selected by the Action spec from
 the caller and surface. Only an absent or host caller on the CLI or UI person
-surface uses Account placement; a person invoking the CLI receives the link in
-their terminal without requiring an App. All other callers and surfaces,
+surface uses Account placement. People can receive a link in an interactive
+terminal without opening the App. All other callers and surfaces,
 including standalone MCP agents with waived approval, use the answering
 client's existing approval and reverse-dispatch path. The issuing App receives
 the capability once through `onPublicLinkIssued` and opens its issued-link Share
@@ -6116,9 +6116,10 @@ remain bound to the answering client; list, revoke and audit retain their
 Account owners. No capability is persisted for later recovery by Share. An
 interactive terminal can show the newly created link after the person confirms
 it. A CLI JSON invocation that still needs approval yields `approval_required`.
-When private delivery is required and unavailable, the Action refuses before
-requesting publication from Home. If Home created the link and private delivery failed, the Action reports creation and
-provides the share identity for revocation in the Artifact’s Share sheet.
+Artifact link creation requires a private presenter. If none is available, the
+Action refuses before requesting publication from Home. If Home creates the
+link and delivery then fails, the Action reports the created share and provides
+its identity for revocation in the Artifact’s Share sheet.
 
 `artifact.public_link.join` consumes a fragment from its transient host port,
 checks the returned recipient against the host's captured Account/key, and
