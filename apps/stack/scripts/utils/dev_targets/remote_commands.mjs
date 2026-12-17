@@ -14,7 +14,7 @@ import { decodeJwtPayloadUnsafe } from '../auth/decode_jwt_payload_unsafe.mjs';
 import { REQUIRED_MANAGED_LIMA_GUEST_TOOLCHAIN } from '../managed_lima/guest_toolchain.mjs';
 import { DEFAULT_LOAD_PROBE_TTL_MS } from './config.mjs';
 import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
-import { collectWorkspacePackageJsonPaths } from '../proc/workspace_package_manifests.mjs';
+import { collectWorkspacePackageJsonPaths, isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
 import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
 import { readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../../../packages/cli-common/workspaceChildBuildEnv.mjs';
@@ -794,7 +794,11 @@ export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRe
     preparationScope: 'host-native',
     requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', policy.requiredTools),
   });
-  if (browserJourney) return { ...hostPreparation(), sourceTest: true };
+  if (browserJourney) {
+    // The Yarn predecessor uses the same config name without registering
+    // the source runtime. Its testkit imports emitted workspace packages.
+    return { ...hostPreparation(), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)) };
+  }
   if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
   const sourceEnv = { ...env, ...facts.commandEnvironment };
   const coreSlow = config === `${root}/vitest.core.slow.config.ts`;
@@ -968,8 +972,8 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
   if (sessionPreparation.preparationScope) {
     policy.preparationScope = sessionPreparation.preparationScope;
     policy.requiredTools = sessionPreparation.requiredTools;
-    if (sessionPreparation.sourceTest) Object.assign(policy, {
-      kind: 'source-test', runnerKnown: '1', preparationBuildMode: 'qa-runtime',
+    if (sessionPreparation.sourceTest !== undefined) Object.assign(policy, {
+      kind: sessionPreparation.sourceTest ? 'source-test' : 'runtime', runnerKnown: '1', preparationBuildMode: 'qa-runtime',
     });
   }
   if (['node', 'nodejs'].includes(facts.command) && facts.nativeTest === '1' && facts.nativeTestPaths.length) {

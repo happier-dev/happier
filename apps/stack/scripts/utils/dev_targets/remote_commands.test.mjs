@@ -5665,6 +5665,30 @@ test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime o
   assert.equal(other.kind, 'runtime');
 });
 
+test('Playwright journeys without source registration prepare the linked checkout’s workspace packages', async t => {
+  const { root: repoRoot } = await createTempFixture(t, { prefix: 'historical-playwright-' });
+  const cwd = join(repoRoot, 'packages/tests');
+  mkdirSync(cwd, { recursive: true });
+  const entry = 'scripts/run-playwright-with-heartbeat.mjs';
+  const config = 'playwright.ui.config.mjs';
+  const spec = 'suites/ui-e2e/notification.spec.ts';
+  writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({
+    private: true, packageManager: 'yarn@1.22.22', workspaces: ['packages/*'],
+  }));
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({
+    name: '@happier-dev/tests', dependencies: { 'privacy-kit': '^0.0.25' },
+    scripts: { 'test:ui:e2e': 'node ' + entry + ' --config ' + config },
+  }));
+  writeFileSync(join(cwd, config), "import { defineConfig } from '@playwright/test';\nexport default defineConfig({});\n");
+  for (const command of [['node', entry, '--config', config, spec], ['yarn', 'test:ui:e2e', spec]]) {
+    const policy = await commandPolicy.resolvePackageCommandPolicy(command, { repoRoot, cwd, env: {} });
+    assert.equal(policy.kind, 'runtime', command.join(' '));
+    assert.equal(policy.component, 'packages/tests');
+    assert.equal(policy.commandClass, 'targeted-validation');
+    assert.equal(policy.browserRunner, '1');
+  }
+});
+
 test('AUTO prepares host Session helpers for package Playwright journeys', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const cwd = join(repoRoot, 'packages/tests');
