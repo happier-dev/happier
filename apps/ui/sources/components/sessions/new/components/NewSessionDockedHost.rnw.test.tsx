@@ -137,6 +137,14 @@ it.each([1440, 390])('preserves the RN Web Session under the dock at %i px', asy
 
         await React.act(async () => open.click());
         await vi.waitFor(() => expect(dockInput()?.contains(document.activeElement)).toBe(true));
+        // The open dock stays in front while the person works on the page, whose Escape is its own.
+        await React.act(async () => pageInput.focus());
+        await React.act(async () => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        expect(host.querySelector('[data-testid="new-session-docked-retained"]')?.hasAttribute('inert')).toBe(false);
+        await React.act(async () => open.click());
+        await vi.waitFor(() => expect(dockInput()?.contains(document.activeElement)).toBe(true));
         await React.act(async () => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         });

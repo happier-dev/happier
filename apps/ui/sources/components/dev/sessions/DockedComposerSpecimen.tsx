@@ -13,13 +13,18 @@ import { NewSessionDraftComposerActions } from '@/components/sessions/drafts/New
 import {
   DockedBackdrop,
   DockedHostActions,
+  DockedWindowSurface,
   useDockedCardTop,
 } from '@/components/sessions/new/components/NewSessionDockedHost';
+import { NewSessionDockMoveFrame } from '@/components/sessions/new/components/NewSessionDockMoveFrame';
+import type { NewSessionDockMove } from '@/components/sessions/new/components/newSessionDockMove';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { TurnView } from '@/components/sessions/transcript/turns/TurnView';
 import { buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useDemoMessages } from '@/hooks/session/useDemoMessages';
+import { OverlayCapsuleButton } from '@/components/ui/overlays/OverlayCapsuleButton';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { Item } from '@/components/ui/lists/Item';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -31,7 +36,8 @@ import { t } from '@/text';
 /**
  * Dev-only: the docked new-session composer (a plain draft and a Bot draft) over a busy page, through its real owners:
  * the dock's band and card seat (`DockedBackdrop`, `useDockedCardTop`), the draft and dock actions, the Bot header and
- * `AgentInput` with an attachment chip. No Account reads or writes; every action is inert.
+ * `AgentInput` with an attachment chip. The dock moves, and folds to its pill as the retained real one does. No Account
+ * reads or writes; every other action is inert.
  * `?kind=bot|session&page=home|transcript&theme=light|dark`.
  */
 export function DockedComposerSpecimen(
@@ -68,7 +74,11 @@ const ATTACHMENTS = [
 ];
 
 function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
+  const [move, setMove] = React.useState<NewSessionDockMove | null>(null);
+  const [lifted, setLifted] = React.useState(false);
+  const [folded, setFolded] = React.useState(false);
+  const [dockHeight, setDockHeight] = React.useState(0);
   const phone = isMobileLayoutWidth(width);
   const maxWidth = useLayoutMaxWidth('conversation');
   const dockWidth = phone
@@ -99,45 +109,75 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
         onStartAnother={noop}
         onDelete={noDelete}
       />
-      <DockedHostActions phone={phone} onFold={noop} onClose={noop} />
+      <DockedHostActions phone={phone} onFold={() => setFolded(true)} onClose={noop} />
     </>
   );
   const bot = props.kind === 'bot';
   return (
-    <View pointerEvents="box-none" style={styles.seat}>
-      <View
-        ref={dockRef}
-        onLayout={measureCardTop}
-        style={[{ width: dockWidth }, phone ? styles.phoneDock : null]}
-      >
-        <DockedBackdrop
-          shown
-          progress={progress}
-          cardTop={cardTop}
-          reach={{ right: phone ? 0 : sideRoom, bottom: DOCK_BOTTOM_GAP }}
-        />
-        {bot ? (
-          <NewBotDraftHeader botCreation={botCreation} actions={actions} />
-        ) : null}
-        <AgentInput
-          value={prompt}
-          onChangeText={setPrompt}
-          onSend={noop}
-          panelHostRef={panelRef}
-          placeholder={
-            bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
-          }
-          attachmentRowItems={ATTACHMENTS}
-          statusTrailingActions={bot ? undefined : actions}
-          collapseEmptyStatusRow={bot}
-          autocompleteKinds={[]}
-          autocompleteSuggestions={noSuggestions}
-          voiceAffordance="none"
-          messageHistory="none"
-          contentPaddingHorizontal={0}
-        />
+    <>
+      <View pointerEvents="box-none" style={[styles.seat, folded ? styles.folded : null]}>
+        <RetainedPanelSurface testID="docked-specimen-surface" activePointerEvents="box-none" isActive={!folded} suspendWhenHidden>
+          <View pointerEvents="box-none" style={styles.seatRow}>
+            <NewSessionDockMoveFrame
+              enabled={!phone}
+              offset={move}
+              onMove={setMove}
+              onLifted={setLifted}
+              cardRef={panelRef}
+              seat={{ x: (width - dockWidth) / 2, y: height - DOCK_BOTTOM_GAP - dockHeight, width: dockWidth, height: dockHeight }}
+              available={{ x: 0, y: 0, width, height }}
+            >
+              <View
+                ref={dockRef}
+                testID="docked-specimen-dock"
+                onLayout={(event) => {
+                  setDockHeight(event.nativeEvent.layout.height);
+                  measureCardTop();
+                }}
+                style={[{ width: dockWidth }, phone ? styles.phoneDock : null]}
+              >
+                {move || lifted ? (
+                  <DockedWindowSurface />
+                ) : (
+                  <DockedBackdrop
+                    shown
+                    progress={progress}
+                    cardTop={cardTop}
+                    reach={{ right: phone ? 0 : sideRoom, bottom: DOCK_BOTTOM_GAP }}
+                  />
+                )}
+                {bot ? (
+                  <NewBotDraftHeader botCreation={botCreation} actions={actions} />
+                ) : null}
+                <AgentInput
+                  value={prompt}
+                  onChangeText={setPrompt}
+                  onSend={noop}
+                  panelHostRef={panelRef}
+                  placeholder={
+                    bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
+                  }
+                  attachmentRowItems={ATTACHMENTS}
+                  statusTrailingActions={bot ? undefined : actions}
+                  collapseEmptyStatusRow={bot}
+                  autocompleteKinds={[]}
+                  autocompleteSuggestions={noSuggestions}
+                  voiceAffordance="none"
+                  messageHistory="none"
+                  contentPaddingHorizontal={0}
+                />
+              </View>
+            </NewSessionDockMoveFrame>
+          </View>
+        </RetainedPanelSurface>
       </View>
-    </View>
+      {folded ? (
+        <View pointerEvents="box-none" style={styles.seat}>
+          <OverlayCapsuleButton testID="docked-specimen-pill" icon="caret-up" label="Release captain"
+            accessibilityLabel="Release captain" onPress={() => setFolded(false)} />
+        </View>
+      ) : null}
+    </>
   );
 }
 
@@ -298,5 +338,7 @@ const styles = StyleSheet.create((theme) => ({
     bottom: DOCK_BOTTOM_GAP,
     alignItems: 'center',
   },
+  seatRow: { width: '100%', alignItems: 'center' },
+  folded: { display: 'none' },
   phoneDock: { paddingHorizontal: COMPOSER_CONTENT_HORIZONTAL_INSET },
 }));

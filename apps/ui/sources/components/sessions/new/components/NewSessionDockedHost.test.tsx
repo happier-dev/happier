@@ -59,6 +59,7 @@ const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const {
   interceptNewSessionEntry,
   NewSessionShellHostProvider,
+  useNewSessionDockBlocksComposerFocus,
   useNewSessionShellHost,
   useOpenNewSession,
 } = await import('../navigation/newSessionEntry');
@@ -100,6 +101,7 @@ function Entry() {
       {React.createElement('DockState', {
         visible: shell?.visible,
         draftId: shell?.host.params.draftId,
+        blocksPageComposer: useNewSessionDockBlocksComposerFocus(),
       })}
     </>
   );
@@ -672,7 +674,8 @@ describe('web shell Docked composer', () => {
 
     boundary.pathname = '/teams/team-willow/sign-in';
     await screen.update(<Journey />);
-    expect(state().visible).toBe(false);
+    // A desktop keeps the draft open in front of every page; a phone keeps it on its own screen.
+    expect(state().visible).toBe(width === 1440);
 
     boundary.pathname = destination.pathname;
     boundary.params = Object.fromEntries(destination.searchParams);
@@ -732,7 +735,42 @@ describe('web shell Docked composer', () => {
     }
   });
 
-  it('stays with the screen that opened it: another screen hides it and its draft comes back on return', async () => {
+  // Owner 2026-12-17: on a desktop the open draft stays in front of every page until the person folds or closes it.
+  it('stays open in front of every page on a desktop, and leaves the composer commands to the page it did not open on', async () => {
+    boundary.width = 1440;
+    boundary.pathname = '/actions';
+    const { screen, input, state } = await openDockedDraft('Desktop draft');
+    const draftId = state().draftId;
+    const firstInput = input();
+    const retained = () => screen.findAllHostsByTestId('new-session-docked-retained')[0];
+    const blocksPage = () => screen.tree.root.findByType('DockState' as never).props.blocksPageComposer;
+    expect(blocksPage()).toBe(true);
+    for (const pathname of ['/session/s-other', '/settings/appearance', '/plugins/happier.triage/triage/e,pr,4']) {
+      boundary.pathname = pathname;
+      await screen.update(<Journey />);
+      await act(async () => {});
+      expect(state().visible, pathname).toBe(true);
+      expect(retained()?.props.pointerEvents, pathname).not.toBe('none');
+      expect(input(), pathname).toBe(firstInput);
+      expect(input()!.props.value).toBe('Desktop draft');
+      // The page's own composer keeps its focus and keys; the draft takes them back when it is used.
+      expect(blocksPage(), pathname).toBe(false);
+    }
+    // Its own pickers are pages about this very draft: the card never covers the choice it asked for.
+    boundary.pathname = '/new/pick/machine';
+    await screen.update(<Journey />);
+    await act(async () => {});
+    expect(state().visible).toBe(false);
+    boundary.pathname = '/settings/appearance';
+    await screen.update(<Journey />);
+    await act(async () => {});
+    expect(state().visible).toBe(true);
+    expect(state().draftId).toBe(draftId);
+    await act(async () => screen.unmount());
+  });
+
+  // A phone's card spans the window and has no fold, so there another screen still hides it.
+  it('stays with the screen that opened it on a phone: another screen hides it and its draft comes back on return', async () => {
     boundary.width = 390;
     boundary.pathname = '/actions';
     const { screen, input, state } = await openDockedDraft('Phone draft');

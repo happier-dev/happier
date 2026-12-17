@@ -19,8 +19,10 @@ export type NewSessionShellHost = Readonly<{
     enabled: boolean;
     host: NewSessionEmbeddedHost;
     /**
-     * Open and on the screen that opened it. The dock belongs to that screen: another screen hides it (its draft
-     * and fold are kept) and returning shows it again. `open` from another screen moves it there.
+     * Open and drawn. On a desktop the dock stays in front of every page until the person folds or closes it (owner
+     * 2026-12-17). A phone's card spans the window and cannot fold, so there it belongs to the screen that opened
+     * it: another screen hides it, its draft kept, and returning shows it again. The draft's own pages (`/new`, its
+     * pickers) never draw it over themselves.
      */
     visible: boolean;
     /**
@@ -38,6 +40,8 @@ export type NewSessionShellHost = Readonly<{
     /** The expanded dock owns input until its exit starts. */
     interactive: boolean;
     beginLeaving: () => void;
+    /** The draft is in use on the page shown now, so it takes the composer commands there. */
+    claimScreen: () => void;
     focusRequest: number;
     /**
      * The control that opened the dock, for this open only: the dock seats in the page pane that holds it. Entries
@@ -52,6 +56,9 @@ export type NewSessionShellHost = Readonly<{
 
 const ShellHostContext = React.createContext<NewSessionShellHost | null>(null);
 const DockInteractiveContext = React.createContext(false);
+const DockOwnsComposerCommandsContext = React.createContext(false);
+/** The draft's own pages: the docked `/new` redirect and the pickers its composer opens as routes. */
+const isDraftRoute = (pathname: string) => pathname === '/new' || pathname.startsWith('/new/');
 // The imperative seed/Action adapters share the mounted shell's entry owner.
 // This is one UI entry port, retired with its provider, never a draft or focus registry.
 let shellEntry: ((href: Href, origin?: unknown) => boolean) | null = null;
@@ -89,6 +96,8 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const pathnameRef = React.useRef(pathname);
     pathnameRef.current = pathname;
     const [screen, setScreen] = React.useState<string | null>(null);
+    const claimScreen = React.useCallback(() => setScreen(pathnameRef.current), []);
+    const isMobileLayout = useIsMobileLayoutWidth();
     const enabled = mode === 'docked';
     const close = React.useCallback(() => {
         setVisible(false);
@@ -149,14 +158,15 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const retained = composerMounted && visible;
     // The docked /new entry is a redirect. Seat its composer on the page the redirect reveals.
     const enteringFromRoute = retained && screen === '/new';
-    const shown = retained && pathname !== '/new' && (screen === pathname || enteringFromRoute);
+    const onItsScreen = screen === pathname || enteringFromRoute;
+    const shown = retained && !isDraftRoute(pathname) && (onItsScreen || !isMobileLayout);
     React.useLayoutEffect(() => {
         if (enteringFromRoute && pathname !== '/new') setScreen(pathname);
     }, [enteringFromRoute, pathname]);
     const interactive = shown && !collapsed && !leaving;
     const value = React.useMemo<NewSessionShellHost>(() => ({ enabled, host, visible: shown, retained, composerMounted, collapsed,
-        interactive, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost }),
-        [host, enabled, shown, retained, composerMounted, collapsed, interactive, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost] as const);
+        interactive, beginLeaving, claimScreen, focusRequest, origin, open, close, collapse, returnToHost }),
+        [host, enabled, shown, retained, composerMounted, collapsed, interactive, beginLeaving, claimScreen, focusRequest, origin, open, close, collapse, returnToHost] as const);
     React.useLayoutEffect(() => {
         setOpenedScopeKey(null);
         close();
@@ -174,18 +184,23 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         return () => { if (shellEntry === entry) shellEntry = null; };
     }, [enabled, open]);
     return <ShellHostContext.Provider value={value}>
-        <DockInteractiveContext.Provider value={interactive}>{props.children}</DockInteractiveContext.Provider>
+        <DockInteractiveContext.Provider value={interactive}>
+            <DockOwnsComposerCommandsContext.Provider value={interactive && onItsScreen}>{props.children}</DockOwnsComposerCommandsContext.Provider>
+        </DockInteractiveContext.Provider>
     </ShellHostContext.Provider>;
 }
 
 export function useNewSessionShellHost(): NewSessionShellHost | null { return React.useContext(ShellHostContext); }
 
-/** The dock owns composer commands while its card is interactive. Dialogs open above it. */
+/**
+ * The dock owns composer commands on the screen it was opened or last used on. A page the person moved to since keeps
+ * its own composer's focus and keys, with the draft still open in front of it. Dialogs open above the dock.
+ */
 export function useNewSessionDockBlocksComposerFocus(): boolean {
-    const interactive = React.useContext(DockInteractiveContext);
+    const ownsCommands = React.useContext(DockOwnsComposerCommandsContext);
     const inModal = useIsInsideModalBoundary();
     const inDock = useNewSessionEmbeddedHost()?.kind === 'docked';
-    return interactive && !inModal && !inDock;
+    return ownsCommands && !inModal && !inDock;
 }
 
 /** The phone dock covers the page's faces. The desktop dock leaves them in view. */

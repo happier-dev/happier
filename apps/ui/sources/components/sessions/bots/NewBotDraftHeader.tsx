@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import { View, type LayoutChangeEvent } from 'react-native';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { useComposerTextValue } from '@/components/sessions/agentInput/composerTextStore';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import type { NewSessionBotCreationModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -15,7 +16,7 @@ import {
 import { motionTokens } from '@/components/ui/motion';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { PAGE_HEADER_MARK_SLOT_SIZE_PX } from '@/components/ui/layout/PageHeaderMarkSlot';
-import { HAPPIER_PAGE_TEXT, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_TEXT, HappierPressable, HappierShellTitleRowContext } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { t } from '@/text';
 
@@ -29,6 +30,7 @@ import { SessionBotFace } from './face/SessionBotFace';
  * The Bots glyph stands in only for a draft that carries no face seed.
  */
 const BOT_DRAFT_GLYPH_SIZE_PX = HAPPIER_PAGE_TEXT.pageTitle.lineHeight;
+const PURPOSE_LINE_HEIGHT_PX = HAPPIER_PAGE_TEXT.pageDescription.lineHeight;
 
 /**
  * The New bot draft's identity (lab `b-new A/N`, D30): the page title IS the name field. Empty shows
@@ -36,13 +38,14 @@ const BOT_DRAFT_GLYPH_SIZE_PX = HAPPIER_PAGE_TEXT.pageTitle.lineHeight;
  * the name is being edited the purpose line becomes the naming hint. It subscribes to the name store
  * itself, so typing re-renders this header and nothing above it.
  *
- * The composer's own actions (Start another, Delete draft, fold, close) end the name line, right-aligned, so
- * the name, purpose and card stack with no status row between them (owner 2026-12-15).
+ * The composer's own actions (Start another, Delete draft, fold, close) end the purpose line, right over the card
+ * they act on (owner 2026-12-17). Where the purpose cannot keep to one line beside them they end the name line
+ * instead. Either way the name, purpose and card stack with no status row between them (owner 2026-12-15).
  */
 export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
   props: Readonly<{
     botCreation: NewSessionBotCreationModel;
-    /** The composer's trailing actions, drawn at the end of the name line. */
+    /** The composer's trailing actions, drawn at the end of the purpose line, or of the name line when narrow. */
     actions?: React.ReactNode;
   }>,
 ) {
@@ -62,6 +65,8 @@ export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
   // The sentence the page opens with never animates in; only a swap does.
   const swapped = React.useRef(false);
   if (naming) swapped.current = true;
+  const actionsLine = useActionsBesidePurpose();
+  const besidePurpose = props.actions != null && actionsLine.fits;
   const onSessionNameChange = props.botCreation.onSessionNameChange;
   const titleEditor = React.useMemo(
     () => ({
@@ -78,37 +83,44 @@ export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
     [name, onSessionNameChange, handleNameFocus, handleNameCommit],
   );
   return (
-    <View testID="new-bot-draft-header" style={stylesheet.root}>
+    // It heads the composer, as a title row heads a pane: no page top above its name.
+    <HappierShellTitleRowContext.Provider value>
+    <View testID="new-bot-draft-header">
       <PageHeader
         title={name.trim() || t('bots.name.placeholder')}
         alwaysShowTitle
         titleEditor={titleEditor}
-        // The composer's actions stay on its name line on every width, never in a phone's navigation bar.
-        actions={props.actions ?? undefined}
+        // The composer's actions stay with its name on every width, never in a phone's navigation bar.
+        actions={besidePurpose ? undefined : props.actions ?? undefined}
         actionsPlacement="page"
-        // The purpose line and the naming hint crossfade (lab `b-new` Motion, `durationMs.base`): the
-        // leaving line fades where it stood while the new one arrives. The first render and reduced
-        // motion place the sentence at once.
+        // The purpose line and the naming hint swap in place, the new one fading in (lab `b-new` Motion,
+        // `durationMs.base`). The first render and reduced motion place the sentence at once. The leaving line has no
+        // exit animation: on web Reanimated plays it by moving the line's text into a clone, and a dock that only
+        // hides (folded, another page) runs it too, so the line came back empty.
         description={
-          <Animated.View
-            key={naming ? 'hint' : 'purpose'}
-            entering={
-              reducedMotion || !swapped.current
-                ? undefined
-                : FadeIn.duration(motionTokens.durationMs.base)
-            }
-            exiting={
-              reducedMotion
-                ? undefined
-                : FadeOut.duration(motionTokens.durationMs.base)
-            }
-          >
-            {renderPageHeaderText({
-              role: 'pageDescription',
-              header: false,
-              text: naming ? t('bots.name.hint') : t('bots.create.description'),
-            })}
-          </Animated.View>
+          <View style={stylesheet.purposeLine} onLayout={actionsLine.onRowLayout}>
+            <Animated.View
+              key={naming ? 'hint' : 'purpose'}
+              style={stylesheet.purpose}
+              onLayout={besidePurpose ? actionsLine.onPurposeLayout : undefined}
+              entering={
+                reducedMotion || !swapped.current
+                  ? undefined
+                  : FadeIn.duration(motionTokens.durationMs.base)
+              }
+            >
+              {renderPageHeaderText({
+                role: 'pageDescription',
+                header: false,
+                text: naming ? t('bots.name.hint') : t('bots.create.description'),
+              })}
+            </Animated.View>
+            {besidePurpose ? (
+              <View testID="new-bot-draft-purpose-actions" style={stylesheet.purposeActions}>
+                {props.actions}
+              </View>
+            ) : null}
+          </View>
         }
         titleLeading={
           <View testID="new-bot-draft-mark" style={stylesheet.mark}>
@@ -130,8 +142,36 @@ export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
         }
       />
     </View>
+    </HappierShellTitleRowContext.Provider>
   );
 });
+
+/**
+ * Whether the actions can end the purpose line. They start there on a desktop width and leave it once the sentence
+ * wraps beside them; the width it wrapped at is remembered, so only a wider line tries again.
+ */
+function useActionsBesidePurpose() {
+  const narrowWindow = useIsMobileLayoutWidth();
+  const [row, setRow] = React.useState<number | null>(null);
+  const [wrapsAt, setWrapsAt] = React.useState(0);
+  const rowRef = React.useRef<number | null>(null);
+  const onRowLayout = React.useCallback((event: LayoutChangeEvent) => {
+    rowRef.current = event.nativeEvent.layout.width;
+    setRow(rowRef.current);
+  }, []);
+  const onPurposeLayout = React.useCallback((event: LayoutChangeEvent) => {
+    const width = rowRef.current;
+    // Text scaling grows the one line too, but never to the height of two.
+    if (width !== null && event.nativeEvent.layout.height >= PURPOSE_LINE_HEIGHT_PX * 1.75) {
+      setWrapsAt((current) => Math.max(current, width));
+    }
+  }, []);
+  return {
+    fits: !narrowWindow && (row === null || row > wrapsAt),
+    onRowLayout,
+    onPurposeLayout,
+  };
+}
 
 type DraftFaceProps = Readonly<{
   face: SessionBotFaceV1;
@@ -182,8 +222,19 @@ const stylesheet = StyleSheet.create((theme) => ({
   mark: {
     position: 'relative',
   },
-  root: {
-    // The card follows the purpose line closely: it is the same composer, not the next page section.
-    paddingBottom: theme.space.s8,
+  purposeLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    columnGap: theme.space.s16,
+  },
+  purpose: { flexShrink: 1, minWidth: 0 },
+  // The controls are taller than the sentence: they centre on its line without making it any taller.
+  purposeActions: {
+    height: PURPOSE_LINE_HEIGHT_PX,
+    marginLeft: 'auto',
+    flexShrink: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
   },
 }));
