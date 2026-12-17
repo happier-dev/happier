@@ -141,9 +141,9 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
                     <Text style={styles.title} numberOfLines={1}>
                         {t('keepOrLetGo.footLeavingTitle', { count: view.count })}
                     </Text>
-                    <Text style={styles.detail} numberOfLines={1}>
+                    {view.soonestLeavesAt === null ? null : <Text style={styles.detail} numberOfLines={1}>
                         {t('keepOrLetGo.footLeavingDetail', { date: formatLeavingDate(view.soonestLeavesAt, nowMs) })}
-                    </Text>
+                    </Text>}
                 </View>
                 <RoundButton
                     size="small"

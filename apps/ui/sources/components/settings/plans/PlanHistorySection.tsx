@@ -273,7 +273,9 @@ function HistoryChip(props: Readonly<{ isMember: boolean; keptForLabel: string |
         return (
             <StatusPill
                 variant="neutral"
-                label={t('planSurface.leavingOn', { count: view.count, date: formatLeavingDate(view.soonestLeavesAt, Date.now()) })}
+                label={view.soonestLeavesAt === null
+                    ? t('keepOrLetGo.footLeavingTitle', { count: view.count })
+                    : t('planSurface.leavingOn', { count: view.count, date: formatLeavingDate(view.soonestLeavesAt, Date.now()) })}
                 labelVariant="phrase"
                 testID="plan-history-leaving"
             />

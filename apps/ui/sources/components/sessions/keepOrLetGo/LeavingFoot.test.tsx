@@ -15,6 +15,7 @@ import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/
 import { localSettingsParse } from '@/sync/domains/settings/localSettings';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import {
     getLeavingSessionsEntry,
     refreshLeavingSessions,
@@ -150,6 +151,32 @@ describe('LeavingFoot', () => {
         });
         expect(remounted.findByTestId('leaving-foot')).not.toBeNull();
         expect(remounted.getTextContent()).toContain('3 sessions leaving');
+    });
+
+    it('keeps the Home total when the whole first page gets pinned', async () => {
+        const head = Array.from({ length: 200 }, (_, index) => leavingRow(`head-${index}`, 3));
+        const newestLeavesAt = NOW + 5 * DAY_MS;
+        leavingResponse = () => Response.json({ rule: RULE, count: 201, newestLeavesAt, sessions: head, nextCursor: 'tail' });
+        const serverId = getActiveServerSnapshot().serverId;
+        const screen = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
+        await flush();
+        expect(screen.getTextContent()).toContain('201 sessions leaving');
+
+        const previousPins = storage.getState().sessionOrganizationPinsBySessionKey;
+        try {
+            await act(async () => storage.setState({ sessionOrganizationPinsBySessionKey: {
+                ...previousPins,
+                ...Object.fromEntries(head.map(({ id }) => [buildSessionOrganizationServerKey(serverId, id), {
+                    sessionId: id, listPinned: true, railPinned: false, sortKey: id, pinnedAt: NOW,
+                }])),
+            } }));
+            expect(reads.leaving).toBe(1);
+            expect(screen.getTextContent()).toContain('1 session leaving');
+            expect(screen.findByTestId('leaving-foot-review')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            storage.setState({ sessionOrganizationPinsBySessionKey: previousPins });
+        }
     });
 
     it('retires leaving rows on logout even if an old response arrives after a new read', async () => {

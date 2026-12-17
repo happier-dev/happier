@@ -30,7 +30,7 @@ export type LeavingSessionsView = Readonly<{
     leavesAtById: ReadonlyMap<string, number>;
     /** Server count less the sessions pinned since the read. */
     count: number;
-    soonestLeavesAt: number;
+    soonestLeavesAt: number | null;
     newestLeavesAt: number;
 }>;
 
@@ -63,7 +63,9 @@ export function projectLeavingSessionsView(
     if (!data) return null;
     const pinnedIds = new Set(pinnedKey.split('\n').filter(Boolean));
     const sessions = pinnedIds.size === 0 ? data.sessions : data.sessions.filter((session) => !pinnedIds.has(session.id));
-    if (sessions.length === 0) return null;
+    const count = Math.max(sessions.length, data.count - (data.sessions.length - sessions.length));
+    const newestLeavesAt = data.newestLeavesAt ?? sessions.at(-1)?.leavesAt;
+    if (count === 0 || newestLeavesAt === undefined) return null;
     return {
         serverId,
         rule: data.rule,
@@ -71,9 +73,9 @@ export function projectLeavingSessionsView(
         leavesAtById: sessions === data.sessions
             ? data.leavesAtById
             : new Map(sessions.map((session) => [session.id, session.leavesAt])),
-        count: Math.max(sessions.length, data.count - (data.sessions.length - sessions.length)),
-        soonestLeavesAt: sessions[0]!.leavesAt,
-        newestLeavesAt: sessions[sessions.length - 1]!.leavesAt,
+        count,
+        soonestLeavesAt: data.sessions.length >= data.count ? sessions[0]?.leavesAt ?? null : null,
+        newestLeavesAt,
     };
 }
 
