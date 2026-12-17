@@ -771,6 +771,23 @@ else {
     }
     await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'scan', true);
   });
+  it('G1 refuses a second edit to the same tracked CodeRabbit file at unchanged HEAD', async () => {
+    const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
+      cwd: machine.workspaceDir, source: { kind: 'workingTree', area: 'both' },
+    }));
+    if (!captured.success) throw new Error(captured.errorCode);
+    const gitOutput = (args: string[]) => execFileSync('git', args, { cwd: machine.workspaceDir, encoding: 'utf8' }).trimEnd();
+    const before = gitOutput(['status', '--porcelain']);
+    expect(before).toBe(' M README.md');
+
+    await writeFile(join(machine.workspaceDir, 'README.md'), 'Different contents in the same tracked change.\n');
+    expect(gitOutput(['rev-parse', 'HEAD'])).toBe(captured.comparison.endpoints.before);
+    expect(gitOutput(['status', '--porcelain'])).toBe(before);
+    expect(await startNativeReview('coderabbit', { comparisonId: captured.comparison.id }))
+      .toMatchObject({ run: { status: 'failed', error: { code: 'coderabbit_scope_unsupported' } } });
+    expect(await readFile(codeRabbitAuditPath, 'utf8')).toBe('');
+  });
+
   it('D1 DeepSec admits live captured files and refuses dirty committed or moved HEAD subjects through public Actions', async () => {
     const installed = await act('plugins.install', { path: join(repoRootDir(), 'packages/plugins/review-deepsec'), dev: true });
     expect(installed, JSON.stringify(installed)).toMatchObject({ ok: true });
