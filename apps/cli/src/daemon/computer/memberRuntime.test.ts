@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi, afterEach, onTestFinished } from 'vitest';
 import type { ApiMachineClient } from '@/api/apiMachine';
+import { logger } from '@/ui/logger';
 import { buildAgentIsolationProvisioningSteps, deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { createAgentIsolationMemberPreparationBoundary, runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
@@ -37,7 +38,11 @@ describe('member desktop launch custody', () => {
   afterEach(() => { nativeOs.home = undefined; nativeOs.readinessFailure = false; nativeOs.readinessProbes = 0;
     vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-  it.skipIf(process.platform !== 'linux').each([false, true])('uses admitted native member binding without readiness probes and never lends the owner display (probe would refuse: %s)', async readinessFailure => {
+  it.skipIf(process.platform !== 'linux').each([
+    { name: 'uses admitted native member binding without readiness probes and never lends the owner display (probe would refuse: false)', readinessFailure: false, initializeRefusal: false },
+    { name: 'uses admitted native member binding without readiness probes and never lends the owner display (probe would refuse: true)', readinessFailure: true, initializeRefusal: false },
+    { name: 'reports failed member desktop cleanup while preserving the initialization refusal', readinessFailure: false, initializeRefusal: true },
+  ])('$name', async ({ readinessFailure, initializeRefusal }) => {
     const identity = { kind: 'isolated', separationRequired: true, requester: {
       serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation',
     } } satisfies HostRequesterExecutionIdentity;
@@ -72,7 +77,9 @@ describe('member desktop launch custody', () => {
     let selectedMaterial: AgentLaunchOperationMaterialization | undefined;
     const machine: HostAgentIsolationLaunchContext = {
       managedHappierBinaryPath: preparation.effects.installedCli,
-      read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }),
+      read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: initializeRefusal
+        ? { kind: 'effective', platform: 'linux' }
+        : { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }),
       readMember: input => preparation.members.read(input),
       async prepareMember(input) {
         const result = await preparation.members.prepare(input);
@@ -85,6 +92,37 @@ describe('member desktop launch custody', () => {
       return prepareRequesterNativeOperation(input, { machine, homeServerIdentityId: 'home', machineId: 'machine',
         installationId: 'installation', reloadController: createPluginReloadController() });
     };
+    if (initializeRefusal) {
+      vi.mocked(spawn).mockClear();
+      const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+      const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      const frameModule = new URL('../agentIsolation/agentLaunchFrame.ts', import.meta.url).href;
+      const childScript = String.raw`
+        import { createInterface } from 'node:readline';
+        const { readAgentLaunchFrame } = await import(${JSON.stringify(frameModule)});
+        await readAgentLaunchFrame(process.stdin);
+        const requests = createInterface({ input: process.stdin });
+        requests.once('line', line => {
+          const { id, kind } = JSON.parse(line);
+          if (kind !== 'initialize') throw new Error('Expected member desktop initialization');
+          process.stdout.write(JSON.stringify({ id, ok: false, code: 'computer_display_unavailable',
+            message: 'Fixture display refused initialization' }) + '\n');
+        });
+      `;
+      // Substitute the child process at the native launch boundary. Keep the
+      // real channel, protocol reader and process settlement on the parent side.
+      vi.mocked(spawn).mockImplementationOnce((_command, _args, options) => realSpawn(process.execPath,
+        ['--conditions=happier-source', '--import', 'tsx/esm', '--input-type=module', '-e', childScript],
+        { ...options, cwd: process.cwd(), env: { PATH: process.env.PATH, TSX_TSCONFIG_PATH: process.env.TSX_TSCONFIG_PATH } }));
+      const disposeNative = vi.fn(async () => { throw new Error('fixture cleanup details must stay private'); });
+      await expect(prepareMemberComputerRuntime({ identity, placement: 'member', async prepareNativeOperation(input) {
+        const native = await prepareNativeOperation(input);
+        return { ...native, dispose: disposeNative };
+      } })).rejects.toMatchObject({ code: 'computer_display_unavailable', message: 'Fixture display refused initialization' });
+      expect(disposeNative).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ phase: 'computer.member.initialize.cleanup' }));
+      return;
+    }
     for (let index = 0; index < 4; index++) {
       const native = await prepareNativeOperation({ requesterIdentity: identity,
         readMaterial: () => ({ materializationKey: `admitted-${index}`, environment: {}, selectedMaterials: [] }),

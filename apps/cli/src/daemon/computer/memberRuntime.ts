@@ -10,6 +10,7 @@ import { authorizeResolvedProjectExecLaunchForHost, spawnAuthorizedHostExecLaunc
   type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { SupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { buildHappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
+import { computerNativeFailure } from './failure';
 import type { ManagedComputerDriver } from './driver/managedComputerDriver';
 import type { ComputerDesktopConnection } from './desktop';
 import type { ComputerProviderIdV1 } from '@happier-dev/protocol/computer/v1';
@@ -99,8 +100,13 @@ export async function prepareMemberComputerRuntime(input: Readonly<{
     const connection = await channel.initialize(native?.materialTarget.runtimeHome);
     return { connection, createDriver: channel.createDriver, dispose: channel.dispose };
   } catch (error) {
-    if (channel) await channel.dispose();
-    else { processHandle?.child.stdin.end(); await dispose(); }
+    try {
+      if (channel) await channel.dispose();
+      else { processHandle?.child.stdin.end(); await dispose(); }
+    } catch (cleanupError) {
+      try { computerNativeFailure(cleanupError, 'computer.member.initialize.cleanup'); }
+      catch { /* Diagnostics must preserve the initialization failure. */ }
+    }
     throw error;
   }
 }
