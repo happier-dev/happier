@@ -24,6 +24,9 @@ import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCus
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 type PrepareArm = NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>;
+type CustodyReadAccount = Parameters<typeof readHostedWorkflowCustody>[0] & {
+    assertCurrent: LazyActionAccountContext['assertCurrent'];
+};
 
 function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hosted_escrow_unavailable'
     | 'automation_hosted_escrow_not_supported' | 'storage_unavailable', cause?: unknown): never {
@@ -36,13 +39,20 @@ function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hoste
  * asked for or sent. The Home's word alone is not enough: both must hold. The Home checks its own setting
  * again when it stores the arm.
  */
-async function requireHeldByHappierAllowed(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
+async function requireHeldByHappierAllowed(
+    account: CustodyReadAccount,
+    signal: AbortSignal | undefined,
+): Promise<void> {
     const choice = await readHostedWorkflowCustody(account, signal)
         .catch(error => rejectCustodyRead(account, signal, error));
     if (choice !== 'on') refuse('automation_hosted_escrow_not_enabled');
 }
 
-function rejectCustodyRead(account: LazyActionAccountContext, signal: AbortSignal | undefined, error: unknown): never {
+function rejectCustodyRead(
+    account: Pick<CustodyReadAccount, 'assertCurrent'>,
+    signal: AbortSignal | undefined,
+    error: unknown,
+): never {
     signal?.throwIfAborted();
     account.assertCurrent();
     // A refusal the Home already typed (signed out, for one) keeps its own code.
