@@ -12,6 +12,7 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
   rewriteProviderConnectionsCatalogSavedSecretRefsV1,
   type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -34,7 +35,8 @@ export function projectProviderCatalogReadFailure(error: unknown, signal?: Abort
   Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'unavailable' }> {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   return { status: 'unavailable', reason: signal?.aborted ? 'cancelled'
-    : code === 'scope-retired' || code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'account-mode-mismatch' ? code
+    : code === 'not_authenticated' || code === 'unauthorized' ? 'unauthorized'
+    : code === 'scope-retired' || code === 'forbidden' || code === 'unsupported' || code === 'account-mode-mismatch' ? code
     : isRetryableAccountEncryptionCurrentnessError(error) ? 'unreachable'
     : code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable' ? 'encryption-material-unavailable'
     : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable' };
@@ -124,9 +126,12 @@ function createCapturedStore(input: Readonly<{
       // Only the transaction owner's confirmed rollback permits retry recovery.
       throw createProviderErrorV1('provider_catalog_unavailable');
     }
+    if (response.status === 401) {
+      throw createAuthenticationHttpStatusError(response.status, 'Happier server sign-in is required', response.data);
+    }
     if (response.status < 200 || response.status >= 300 && response.status !== 409) throw Object.assign(
-      new Error('Provider Account transport unavailable'), { code: response.status === 401 ? 'unauthorized'
-        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable' });
+      new Error('Provider Account transport unavailable'), { code: response.status === 403 ? 'forbidden'
+        : response.status === 404 ? 'unsupported' : 'unreachable' });
     return response.data as unknown;
   };
   const readRow = () => observePhase('row', async () => ProviderConnectionsRowReadResponseV1Schema.parse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)));

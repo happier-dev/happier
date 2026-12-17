@@ -34,6 +34,26 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
+it.each([{}, { connectionId: 'pc_saved' }])('keeps the Home sign-in refusal on Account Provider Describe (%j)', async input => {
+  const credentials = { token: 'expired-provider-fixture', encryption: null };
+  const serverHttpBaseUrl = 'https://provider-home.invalid';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
+    isCurrent: async () => true });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    expect(url).toBe(`${serverHttpBaseUrl}/v1/account/entity-rows/provider-connections`);
+    return { status: 401, data: { error: 'invalid_token' } };
+  });
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+
+  await expect(executor.execute('providers.connections.describe', input, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+  })).resolves.toMatchObject({ ok: false, errorCode: 'not_authenticated',
+    failureCause: { errorCode: 'not_authenticated', httpStatus: 401 } });
+});
+
 it.each(['available', 'census-unavailable'] as const)('authors a bundled Provider with the signed requester census: %s', async availability => {
   const credentials = { token: 'provider-requester', encryption: null };
   const base = 'https://provider-requester-home.invalid';
