@@ -13,8 +13,10 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useAllMachines, useAllSessions, useAutomations } from '@/sync/store/hooks';
+import { useAllMachines, useAllSessions, useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -292,18 +294,29 @@ function ApiTokenTargetFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) 
     );
 }
 
-function selectMachineDisplayNameById(machines: readonly Machine[]): Readonly<Record<string, string | null>> {
-    return Object.fromEntries(machines.map((machine) => [machine.id, getMachineDisplayName(machine) ?? null]));
-}
-
 /** Mounted only for a restricted grant, so an unrestricted token's page never subscribes to every session. */
 function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machines: readonly string[]; iconColor: string }>) {
-    // Rows show names only; select them so live resource publications cannot re-render this page.
-    const machineNameById: Readonly<Record<string, string | null>> = useAllMachines(selectMachineDisplayNameById);
     const allSessions = useAllSessions();
     const scope = useActiveServerAccountScope();
     const isSessionVisible = useSessionRecordingVisibility();
     const sessionById = new Map(allSessions.map((session) => [session.id, session]));
+    const visibleSessionIds = new Set(props.sessions.filter((sessionId) =>
+        isSessionVisible({ sessionId, serverId: scope?.serverId })));
+    const machineIds = new Set(props.machines);
+    for (const id of visibleSessionIds) {
+        const session = sessionById.get(id);
+        const machineId = session?.metadata?.machineId;
+        if (machineId) machineIds.add(machineId);
+    }
+    const targets = Array.from(machineIds, (machineId) => ({ serverId: scope?.serverId, machineId }));
+    const machineNameById = useServerScopedMachineRecordSelection(targets, (state) => {
+        const names: Record<string, string> = {};
+        for (const { serverId, machineId } of targets) {
+            const machine = resolveServerScopedMachine(state, serverId, machineId);
+            if (machine && isMachineVisibleForSelection(machine)) names[machineId] = getMachineDisplayName(machine);
+        }
+        return names;
+    }, true);
     return (
         <>
             {props.machines.map((machineId) => (
@@ -317,7 +330,7 @@ function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machi
                 />
             ))}
             {props.sessions.map((sessionId) => {
-                const visible = isSessionVisible({ sessionId, serverId: scope?.serverId });
+                const visible = visibleSessionIds.has(sessionId);
                 const session = visible ? sessionById.get(sessionId) : undefined;
                 const machineId = session?.metadata?.machineId;
                 return (

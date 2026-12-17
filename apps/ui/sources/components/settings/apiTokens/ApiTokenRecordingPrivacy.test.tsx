@@ -98,3 +98,40 @@ describe('API token target recording privacy', () => {
         expect(screen.getTextContent()).toContain('Confidential acquisition');
     });
 });
+
+it('updates only for Machine names used by the restricted token detail', async () => {
+    const token = apiTokenReadWireFixture({ tokenId, label: 'Website integration',
+        displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null,
+        expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+        grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['granted-machine'] } },
+        parentTokenId: null, activeChildCount: 0, embedConfig: null });
+    const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token] });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { ApiTokenSettingsScope } = await import('./collection/ApiTokenSettingsScope');
+    const { ApiTokenDetailScreen } = await import('./ApiTokenDetailScreen');
+    const granted = createMachineFixture({ id: 'granted-machine', metadata: {
+        ...createMachineFixture().metadata!, displayName: 'Granted workstation',
+    } });
+    const other = createMachineFixture({ id: 'other-machine', metadata: {
+        ...createMachineFixture().metadata!, displayName: 'Other workstation',
+    } });
+    await React.act(async () => storage.getState().applyMachines([granted, other]));
+    let commits = 0;
+    const screen = await renderScreen(<React.Profiler id="detail" onRender={() => { commits += 1; }}>
+        <ApiTokenSettingsScope controller={harness.controller}><ApiTokenDetailScreen /></ApiTokenSettingsScope>
+    </React.Profiler>);
+    await React.act(async () => { await harness.controller.refresh(); });
+    expect(screen.getTextContent()).toContain('Granted workstation');
+
+    async function rename(machine: typeof granted, displayName: string) {
+        await React.act(async () => storage.getState().applyMachines([{
+            ...machine, metadataVersion: machine.metadataVersion + 1,
+            metadata: { ...machine.metadata!, displayName },
+        }]));
+    }
+    const before = commits;
+    await rename(other, 'Renamed unrelated workstation');
+    expect(commits - before).toBe(0);
+    await rename(granted, 'Renamed granted workstation');
+    expect(screen.getTextContent()).toContain('Renamed granted workstation');
+});
