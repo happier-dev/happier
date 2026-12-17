@@ -41,7 +41,8 @@ describe('native Workspace Sync handoff', () => {
       ensureRelationship: async () => { throw refusal; }, flushRelationship: nativeEffect,
       terminateRelationshipRuntime: async () => undefined, commitRelationshipTarget: nativeEffect,
     });
-    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, relationshipOwner: owner, localMachineId: 'source' });
+    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, relationshipOwner: owner,
+      localMachineId: 'source', bootstrap: nativeEffect });
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const input: PrepareWorkspaceSyncHandoffInput = { operationId: 'refused-release', accountServerId: 'home', sourceMachineId: 'source',
       sourceRootPath, targetMachineId: 'target', targetRootPath: destination, action: { kind: 'create_relationship',

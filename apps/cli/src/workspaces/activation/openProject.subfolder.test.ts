@@ -223,7 +223,9 @@ describe('openProject with a subfolder the repository lacks', () => {
       let qualifiedId: string | undefined;
       let publishedBeforeDispatch = false;
       const opened = await openProject(request, { ...runtime, machineId: 'target',
-        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync }),
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => {
+          throw new Error('Remote Project Open must bootstrap on the Source route');
+        } }),
         callWorkspaceSource: async ({ machineId, operationId: sentOperation, request: sentRequest }) => {
           expect(machineId).toBe('source');
           expect(sentOperation).toBe(operationId);
