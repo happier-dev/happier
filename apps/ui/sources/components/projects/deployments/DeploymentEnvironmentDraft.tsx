@@ -2908,12 +2908,11 @@ function SteppedRailpackBuildFields(props: Omit<
   const recognizedRead = useRecognizedApplications(lifetime, checkout, hint === null);
   const recognized = hint ?? recognizedRead.read;
   const { hints } = resolveDeploymentRailpackHints(recognized, fields.value.root);
-  const [edited, setEdited] = React.useState<Readonly<{ start?: boolean; port?: boolean }>>({});
+  const [portEdited, setPortEdited] = React.useState(false);
   const [moreBuildSettingsOpen, setMoreBuildSettingsOpen] = React.useState(false);
   const moreOpen = moreBuildSettingsOpen || fields.invalidField === 'root' || fields.invalidField === 'framework';
   const asFound = fields.value.root.trim() === '' && fields.value.framework.trim() === '' && !builderCustomized;
-  const startValue = edited.start || fields.value.start !== '' ? fields.value.start : (hints.start ?? '');
-  const portValue = edited.port || fields.value.port !== '' ? fields.value.port : (hints.port != null ? String(hints.port) : '');
+  const portValue = portEdited || fields.value.port !== '' ? fields.value.port : (hints.port != null ? String(hints.port) : '');
 
   return (
     <View style={styles.railpackBuildGroup}>
@@ -2929,12 +2928,9 @@ function SteppedRailpackBuildFields(props: Omit<
             <FieldTextInput
               testID="project-deployments.draft.railpack.start"
               accessibilityLabel={t('projects.deployments.preparation.railpack.start')}
-              value={startValue}
+              value={fields.value.start}
               placeholder={hints.start ?? t('projects.deployments.preparation.railpack.decidesAtBuild')}
-              onChangeText={text => {
-                setEdited(current => (current.start ? current : { ...current, start: true }));
-                fields.onChange(current => ({ ...current, start: text }));
-              }}
+              onChangeText={text => fields.onChange(current => ({ ...current, start: text }))}
               editable={!fields.disabled}
               monospace
               autoCapitalize="none"
@@ -2954,7 +2950,7 @@ function SteppedRailpackBuildFields(props: Omit<
               value={portValue}
               placeholder={hints.port != null ? String(hints.port) : t('projects.deployments.preparation.railpack.decidesAtBuild')}
               onChangeText={text => {
-                setEdited(current => (current.port ? current : { ...current, port: true }));
+                setPortEdited(true);
                 fields.onChange(current => ({ ...current, port: text }));
               }}
               editable={!fields.disabled}

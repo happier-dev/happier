@@ -2252,8 +2252,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(hasTestId(codeRows[1]!, 'project-deployments.draft.railpack.start')).toBe(true);
       expect(hasTestId(codeRows[1]!, 'project-deployments.draft.railpack.port')).toBe(true);
 
-      // Prefilled direct inputs + quiet framework caption, without redundant Repository row.
-      expect(field(screen, 'project-deployments.draft.railpack.start').props.value).toBe('pnpm start');
+      // The recognized command is a hint. A typed command is the override.
+      const railpackStart = field(screen, 'project-deployments.draft.railpack.start');
+      expect(railpackStart.props.placeholder).toBe('pnpm start');
+      expect(railpackStart.props.value).toBe('');
       expect(field(screen, 'project-deployments.draft.railpack.port').props.value).toBe('3000');
       expect(screen.findByTestId('project-deployments.draft.railpack.foundCaption')?.props.children).toBe('Railpack found Next.js 15');
       expect(screen.getTextContent()).not.toContain('fathom/storefront');

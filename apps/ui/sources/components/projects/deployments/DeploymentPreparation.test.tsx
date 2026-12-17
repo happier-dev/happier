@@ -224,16 +224,22 @@ describe('deployment preparation entry', () => {
       } else {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('preparation-ready-branch'));
       }
-      await waitForHomeGovernance(() => {
-        if (stepped) {
-          expect(screen.findAll(node => node.props.testID === 'project-deployments.draft.railpack.start'
-            && node.props.value === 'start'), screen.getTextContent()).not.toHaveLength(0);
-        } else {
-          expect(screen.findAll(node => node.props.testID === 'project-deployments.draft.railpack.start.row'
-            && typeof node.props.subtitle === 'string' && node.props.subtitle.startsWith('start ·')),
-            screen.getTextContent()).not.toHaveLength(0);
-        }
-      });
+      const startId = 'project-deployments.draft.railpack.start';
+      const startField = () => screen.findAll(node => node.props.testID === startId
+        && typeof node.props.value === 'string')[0];
+      if (stepped) {
+        await waitForHomeGovernance(() => expect(startField()?.props.placeholder).toContain('start'));
+      } else {
+        await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === `${startId}.row`
+          && typeof node.props.subtitle === 'string' && node.props.subtitle.includes('start')),
+          screen.getTextContent()).not.toHaveLength(0));
+        await screen.pressByTestIdAsync(`${startId}.change`);
+      }
+      expect(startField(), 'the detected script is a hint, and the command override starts empty')
+        .toBeDefined();
+      expect(startField()!.props.value, 'the detected script stays outside the command override').toBe('');
+      await act(async () => screen.changeTextByTestId(startId, 'npm run serve'));
+      expect(startField()!.props.value).toBe('npm run serve');
       expect(inspected).toEqual([expect.objectContaining({
         workspace: expect.objectContaining({ workspaceId: 'checkout', machineId: 'workspace-machine', rootPath: '/app' }),
         read: { kind: 'applications' },
