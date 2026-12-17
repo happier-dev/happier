@@ -21,7 +21,7 @@ import {
 } from './operationError.js';
 import { ScmRequestBaseSchema } from './requestBase.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
-import { ScmComparisonFileSchema, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
+import { ScmComparisonFileSchema, ScmComparisonSchema, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
 import { FilesystemPreparedExportSchema } from '../actions/filesystemActionFamily.js';
 import { ScmCommitOidSchema, ScmCommitExpectedRefSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema } from './commitPublication.js';
 import { ScmRepositoryOperationKindSchema } from './operationState.js';
@@ -198,6 +198,7 @@ export type ScmBackendDescribeResponse = z.infer<typeof ScmBackendDescribeRespon
 export * from './changeCounting.js';
 export const ScmStatusSnapshotRequestSchema = lazyZodSchema(() => z.extend(ScmRequestBaseSchema, {
   includeWorktreeStatus: z.optional(z.boolean()),
+  worktreeComparison: z.optional(z.strictObject({ v: z.literal(1), id: ScmComparisonSchema.shape.id })),
   operationStateVersion: z.optional(z.literal(1)),
   // Delivery follows consumption. Absent: the full changed-file list (Git/Review while presented).
   // 'summary': counts and line totals only (composer, headers). 'facts': root, branch, worktrees
@@ -261,6 +262,7 @@ export const ScmStatusSnapshotResponseSchema = lazyZodSchema(() => z.object({
   success: z.boolean(),
   // Answer to `knownListRevision`: the held full list is still current, so no snapshot is sent.
   unchanged: z.optional(z.literal(true)),
+  worktreeComparisonMatches: z.optional(z.boolean()),
   snapshot: z.optional(ScmWorkingSnapshotSchema),
   freshness: z.optional(VcsLocalStateFreshnessSchema),
   refreshPolicy: z.optional(ProviderRefreshPolicySchema),

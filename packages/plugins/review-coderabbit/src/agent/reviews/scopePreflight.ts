@@ -64,12 +64,15 @@ export async function preflightCodeRabbitReviewScope(params: Readonly<{
     const unsupported = { ok: false as const,
       error: 'CodeRabbit requires the captured comparison to match this checkout HEAD and base or whole working-tree scope. Choose another review engine for a different checkout or partial working-tree scope.' };
     if (!params.actions) return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
+    const comparison = scope.comparison;
+    const workingTree = comparison?.source.kind === 'workingTree';
+    if (workingTree && ((comparison.source.area ?? 'both') !== 'both'
+      || !comparison.endpoints.before || !comparison.endpoints.after)) return unsupported;
     let status: PluginActionResultById['scm.status.snapshot'] | ActionApprovalRequestCreatedResult;
     try {
-      status = await params.actions.execute('scm.status.snapshot', { cwd, detail: 'facts', includeWorktreeStatus: false },
+      status = await params.actions.execute('scm.status.snapshot', { cwd, detail: 'facts', includeWorktreeStatus: false,
+        ...(workingTree ? { worktreeComparison: { v: 1, id: comparison.id } } : {}) },
         params.signal ? { signal: params.signal } : undefined);
-    } catch {
-      return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
     } finally {
       params.signal?.throwIfAborted();
     }
@@ -77,14 +80,13 @@ export async function preflightCodeRabbitReviewScope(params: Readonly<{
       || status.snapshot.repo.mode !== '.git' || !status.snapshot.branch.headOid) {
       return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
     }
-    if (status.snapshot.repo.rootPath !== scope.repositoryRoot) return unsupported;
-    const headOid = status.snapshot.branch.headOid;
-    const comparison = scope.comparison;
-    if (comparison?.source.kind === 'workingTree') {
-      if ((comparison.source.area ?? 'both') !== 'both' || comparison.endpoints.before !== headOid) return unsupported;
+    if (workingTree) {
+      if (status.worktreeComparisonMatches !== true) return unsupported;
       changeType = 'uncommitted';
       base = null;
     } else {
+      if (status.snapshot.repo.rootPath !== scope.repositoryRoot) return unsupported;
+      const headOid = status.snapshot.branch.headOid;
       if (comparison && comparison.source.kind !== 'branch' && comparison.source.kind !== 'commit'
         && comparison.source.kind !== 'revisionRange' && comparison.source.kind !== 'pullRequest') return unsupported;
       const before = comparison?.endpoints.before ?? scope.revisionRange?.baseOid;

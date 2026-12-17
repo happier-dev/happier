@@ -4857,6 +4857,18 @@ observed in VALIDATE92's older daemon; it does not establish 0.2 capture support
 Older development clients can still read small legacy replies; oversized
 legacy reads fail within the existing reply budget with a client-update reason.
 
+In unreleased 0.3, CodeRabbit sends an optional closed
+`worktreeComparison: { v: 1, id }` with its existing SCM status Action. The
+request uses the admitted comparison ID and the SCM owner compares it to the
+checkout's current repository, HEAD, index and final tree. The reply returns
+the optional `worktreeComparisonMatches` result. CodeRabbit launches a
+captured whole-working-tree review only on a positive result, so omission by
+an older daemon yields the ordinary unsupported-scope recovery. The daemon
+computes this result for the request without serving it from the status
+cache. The checkpoint owner computes the final tree in its temporary index
+without publishing a checkpoint commit or ref. The status shape for callers
+that omit this check is unchanged.
+
 Captured `scm.diff.file` reads omit the legacy required top-level `path` and
 instead use the closed `captured: { comparisonId, source, path, sessionId? }`
 selector. An old daemon therefore refuses the request instead of silently

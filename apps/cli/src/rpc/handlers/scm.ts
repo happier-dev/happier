@@ -608,7 +608,16 @@ export function registerScmHandlers(
             invalidateStatusSnapshotCache();
         }
     };
+    const executeStatusSnapshot = async (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> =>
+        await executeScmActionOperation({
+            actionId: 'scm.status.snapshot',
+            input: { ...request, detail: request.detail === 'facts' ? 'facts' : undefined, entriesPage: undefined },
+            ...routeBase,
+            rpcCompatibility: true,
+        }) as ScmStatusSnapshotResponse;
     const runStatusSnapshot = (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> => {
+        // A preflight binds one launch to the checkout at this request.
+        if (request.worktreeComparison) return executeStatusSnapshot(request);
         const key = statusSnapshotKey(request);
         const cached = statusSnapshotCache.get(key);
         if (cached && cached.expiresAtMs > Date.now()) {
@@ -617,13 +626,7 @@ export function registerScmHandlers(
         const existing = statusSnapshotInFlight.get(key);
         if (existing) return existing;
         const cacheGeneration = statusSnapshotCacheGeneration;
-        const promise = executeScmActionOperation({
-            actionId: 'scm.status.snapshot',
-            input: { ...request, detail: request.detail === 'facts' ? 'facts' : undefined, entriesPage: undefined },
-            ...routeBase,
-            rpcCompatibility: true,
-        }).then((result) => {
-            const response = result as ScmStatusSnapshotResponse;
+        const promise = executeStatusSnapshot(request).then((response) => {
             // Compute the full change summary once with the cached domain result, then
             // project only the entries demanded by each response.
             const value: ScmStatusSnapshotResponse = request.detail !== 'facts' && response.snapshot && response.snapshot.entries.length > 0 ? {

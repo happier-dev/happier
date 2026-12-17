@@ -9,6 +9,7 @@ import {
     aliasGitRepositoryCheckpoint,
     captureGitRepositoryCheckpoint,
     diffGitRepositoryCheckpoints,
+    readGitRepositoryCheckpointTree,
 } from './gitRepositoryCheckpointOperations';
 import { tryResolveDirectLocalGitCheckpointContext } from './gitCheckpointIndexCache';
 import type { CheckpointRollbackOrchestrationDependencies } from './rollback/types';
@@ -62,6 +63,8 @@ async function runWithGitCheckpointRuntime<T>(context: GitCheckpointBackendConte
 export const gitCheckpointAdapter = {
     capture: async (...args: Parameters<typeof captureGitRepositoryCheckpoint>) =>
         await runWithGitCheckpointRuntime(args[0].context, async () => await captureGitRepositoryCheckpoint(...args)),
+    readTree: async (context: GitCheckpointBackendContext) =>
+        await runWithGitCheckpointRuntime(context, async () => await readGitRepositoryCheckpointTree(context)),
     alias: async (...args: Parameters<typeof aliasGitRepositoryCheckpoint>) =>
         await runWithGitCheckpointRuntime(args[0].context, async () => await aliasGitRepositoryCheckpoint(...args)),
     diff: async (...args: Parameters<typeof diffGitRepositoryCheckpoints>) =>

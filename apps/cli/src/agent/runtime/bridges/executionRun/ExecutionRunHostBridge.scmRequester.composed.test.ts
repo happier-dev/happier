@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterAll, expect, it, vi } from 'vitest';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -23,6 +25,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { runWithRealGitScmRuntime } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 
@@ -76,19 +79,23 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
     registerScmHandlers(rpc, repository.rootPath, { machineId: 'machine', registry: createTestGitScmBackendRegistry() });
     let response: unknown;
     let failure: unknown;
-    const responseReady = Promise.withResolvers<void>();
     const plugin = definePlugin({ id: 'test.scm-requester', version: '0.0.0', displayName: 'SCM requester boundary',
       entrypoints: { daemon: './daemon.mjs' }, agents: { reviewer: {
         declaration: { title: 'SCM requester', runtime: { kind: 'custom' }, primary: 'executionRuns',
           capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } },
-        factory: () => ({ executionRuns: { open: async (_request, context: AgentExecutionRunRuntimeContextV1) => {
-          try {
-            response = await context.services.actions.execute('scm.status.snapshot', { cwd: repository.rootPath,
-              includeWorktreeStatus: false });
-          } catch (error) { failure = error; throw error; }
-          responseReady.resolve();
-          return { async send() { return { status: 'admitted' as const }; }, async stop() { return { status: 'requested' as const }; },
-            watch: () => ({ dispose() {} }), async dispose() {} };
+        factory: () => ({ executionRuns: { open: (request, context: AgentExecutionRunRuntimeContextV1) => {
+          if (request.kind !== 'create') throw new Error('Expected a new finite Run');
+          return createFiniteExecutionRunHostRuntime({ request, signal: context.signal,
+            unsupportedSendDiagnostic: { code: 'fixture_single_shot', severity: 'error' },
+            mapFailure: error => ({ code: 'fixture_execution_failed', severity: 'error', message: String(error) }),
+            async execute({ signal }) {
+              try {
+                response = await context.services.actions.execute('scm.status.snapshot', { cwd: repository.rootPath,
+                  includeWorktreeStatus: false }, { signal });
+              } catch (error) { failure = error; throw error; }
+              return { status: 'complete' };
+            },
+          });
         } } }),
       } } });
     vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home read'));
@@ -131,14 +138,15 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
       bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: repository.rootPath, machineId: 'machine',
         happyHomeDir: directory, runtimeAccountId: 'owner', resolveAccountSettings: async () => ({}),
         sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
+      const requester = { serverId: 'home', accountId: actorAccountId, machineId: 'machine',
+        installationId: machineAdmission.installationId };
       const started = await bridge.start({ sessionId: null, intent: 'agent',
         backendTarget: { kind: 'agent', identity: { pluginId: plugin.manifest.id, localId: 'reviewer' } },
         instructions: 'Read checkout facts', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-        runClass: 'bounded', ioMode: 'request_response', requesterWorkAttributionV1: {
-          serverId: 'home', accountId: actorAccountId, machineId: 'machine', installationId: machineAdmission.installationId },
+        runClass: 'bounded', ioMode: 'request_response', requesterWorkAttributionV1: requester,
         projectLaunchContext: { ingress, isCurrent: () => true, resolveRuntime: async () => null },
       });
-      await Promise.race([responseReady.promise, bridge.waitForTerminal(started.runId)]);
+      await bridge.waitForTerminal(started.runId);
       if (control === 'owner' || control === 'root-owner') {
         expect(response, JSON.stringify(bridge.getPublic(started.runId))).toMatchObject({ success: true,
           snapshot: { repo: { isRepo: true, rootPath: repository.rootPath } } });
@@ -147,6 +155,18 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
         expect(response).toBeUndefined();
         expect(failure).toMatchObject({ code: control === 'root-unverified' ? 'not_authenticated' : 'RPC_FORBIDDEN' });
         expect(verifiedActors).toEqual(guest && !rootOnly ? ['guest'] : []);
+        if (control === 'guest') {
+          const requestId = readPluginErrorRequestIdV1(failure);
+          expect(requestId).toEqual(expect.stringMatching(/\S/u));
+          const executor = createExecutionRunRpcActionExecutor({ manager: bridge, context: { sessionId: null, cwd: repository.rootPath },
+            isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+              maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+          await expect(executor.execute(EXECUTION_RUN_GET_ACTION_ID_V1, { sessionId: null, runId: started.runId }, {
+            surface: 'rpc', authority: 'present_user', requesterWorkAttributionV1: requester,
+          })).resolves.toMatchObject({ ok: true, result: { run: { status: 'failed', error: {
+            code: 'RPC_FORBIDDEN', failureCause: { phase: 'dispatch', errorClass: 'RpcError', errorCode: 'RPC_FORBIDDEN', requestId },
+          } } } });
+        }
       }
     } finally {
       await bridge?.dispose(); await fixture.dispose(); vi.restoreAllMocks();

@@ -36,7 +36,7 @@ import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { resolveCwd, describeScmGitIdentity } from '@/scm/runtime';
 import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
-import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparisonId } from '@/scm/comparisons/captureScmComparison';
 import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -389,9 +389,15 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 request,
                 ...routeBase,
                 onNonRepository: async ({ cwd }) => createNonRepositoryScmSnapshotResponse({ workingDirectory: params.workingDirectory, cwd }),
-                runWithBackend: async ({ context, selection }) => selection.backend.statusSnapshot
-                    ? await selection.backend.statusSnapshot({ context, request })
-                    : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' },
+                runWithBackend: async ({ context, selection }) => {
+                    if (!selection.backend.statusSnapshot) {
+                        return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
+                    }
+                    const status = await selection.backend.statusSnapshot({ context, request });
+                    if (!status.success || !request.worktreeComparison || context.detection.mode !== '.git') return status;
+                    const id = await readCurrentWholeWorkingTreeComparisonId({ cwd: context.cwd, registry: params.registry });
+                    return { ...status, worktreeComparisonMatches: id === request.worktreeComparison.id };
+                },
             });
         }
         case 'scm.worktrees.enrichment': {

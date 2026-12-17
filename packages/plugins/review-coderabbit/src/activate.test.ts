@@ -1,6 +1,6 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
 import { describe, expect, it, vi } from 'vitest';
@@ -40,7 +40,7 @@ function request(options: Record<string, unknown> = {}, scope: Record<string, un
   };
 }
 
-async function runFixture(params: { assertSingleShot?: boolean; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; cancelPreflight?: 'reject' | 'result'; raw?: string; changeType?: 'committed' | 'uncommitted'; checkout?: PluginActionResultById['scm.status.snapshot'] }) {
+async function runFixture(params: { assertSingleShot?: boolean; scmFailure?: PluginError; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; cancelPreflight?: 'reject' | 'result'; raw?: string; changeType?: 'committed' | 'uncommitted'; checkout?: PluginActionResultById['scm.status.snapshot'] }) {
   const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
   const factory = activation.registration('agents', 'coderabbit')?.factory;
   if (!factory) throw new Error('Expected CodeRabbit factory');
@@ -80,7 +80,10 @@ async function runFixture(params: { assertSingleShot?: boolean; cleanupFailure?:
     surface: 'agent', signal: new AbortController().signal, agent: { id: 'coderabbit' },
     // SCM Actions cross the host transport boundary; the adapter's scope decision stays real.
     services: { availability: () => ({ status: 'available' }), actions: { execute: vi.fn(async (_action: 'scm.status.snapshot', _input: unknown, options?: { signal?: AbortSignal }) => {
-      if (!params.cancelPreflight) return params.checkout ?? checkoutSnapshot('live-head');
+      if (params.scmFailure) throw params.scmFailure;
+      if (!params.cancelPreflight) return params.checkout ?? { ...checkoutSnapshot('live-head'),
+        ...(_input && typeof _input === 'object' && 'worktreeComparison' in _input
+          ? { worktreeComparisonMatches: (_input.worktreeComparison as { id: string }).id === 'captured-current' } : {}) };
       enterPreflight();
       return new Promise<PluginActionResultById['scm.status.snapshot']>((resolve, reject) => {
         const aborted = () => params.cancelPreflight === 'reject' ? reject(options?.signal?.reason) : resolve({ success: false });
@@ -119,6 +122,18 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   it('completes one review and refuses follow-up input', async () => {
     const result = await runFixture({ records: [complete], assertSingleShot: true });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete' });
+  });
+  it('retains the host SCM refusal through native review preflight', async () => {
+    const failure = new PluginError({ code: 'permission_denied', message: 'The selected Role does not permit checkout reads.',
+      details: { requestId: 'coderabbit-preflight-request' } });
+    const result = await runFixture({ records: [], scmFailure: failure, scope: {
+      comparison: { id: 'captured-current', source: { kind: 'workingTree', area: 'both' },
+        endpoints: { before: 'live-head', after: 'captured-worktree' } },
+    } });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: {
+      code: failure.code, message: failure.message, details: failure.details,
+    } });
+    expect(result.spawn).not.toHaveBeenCalled();
   });
   it('preserves native findings when process cleanup fails', async () => {
     const result = await runFixture({ cleanupFailure: true, records: [finding, { ...complete, findings: 1 }] });

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -908,6 +909,32 @@ else {
       .toMatchObject({ run: { status: 'failed', error: { code: 'coderabbit_scope_unsupported' } } });
     expect((await readFile(codeRabbitAuditPath, 'utf8')).trim().split('\n')).toHaveLength(5);
   });
+  it('G1 refuses a widened CodeRabbit working tree at unchanged HEAD through public Review Start', async () => {
+    const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
+      cwd: machine.workspaceDir, source: { kind: 'workingTree', area: 'both' },
+    }));
+    if (!captured.success) throw new Error(captured.errorCode);
+    const selection = { comparisonId: captured.comparison.id };
+    const gitOutput = (args: string[]) => execFileSync('git', args, { cwd: machine.workspaceDir, encoding: 'utf8' }).trim();
+    const comparisonRefs = () => gitOutput(['for-each-ref', '--format=%(refname)', 'refs/happier/comparisons']);
+    const checkpointCommits = () => gitOutput(['cat-file', '--batch-all-objects', '--batch-check=%(objectname) %(objecttype)'])
+      .split('\n').filter(line => line.endsWith(' commit')).sort();
+    const retainedRefs = comparisonRefs();
+    const existingCommits = checkpointCommits();
+    expect(await startNativeReview('coderabbit', selection))
+      .toMatchObject({ run: { status: 'succeeded' }, reviewFindings: { reviewOutcome: 'complete' } });
+
+    await writeFile(join(machine.workspaceDir, 'outside-captured-working-tree.ts'), 'export const secondDefect = true;\n');
+    expect(gitOutput(['rev-parse', 'HEAD'])).toBe(captured.comparison.endpoints.before);
+    expect(await startNativeReview('coderabbit', selection))
+      .toMatchObject({ run: { status: 'failed', error: { code: 'coderabbit_scope_unsupported' } } });
+
+    const launches = (await readFile(codeRabbitAuditPath, 'utf8')).trim().split('\n');
+    expect(launches).toHaveLength(1);
+    expect(comparisonRefs()).toBe(retainedRefs);
+    expect(checkpointCommits()).toEqual(existingCommits);
+  });
+
   it('F1 retains zero-finding, failed and cancelled Workflow Reviews through the ordinary Review reader', async () => {
     const outcomes = ['completed', 'failed', 'cancelled'] as const;
     const reviewIds = new Set<string>();

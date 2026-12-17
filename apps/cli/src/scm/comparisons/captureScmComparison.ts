@@ -515,6 +515,40 @@ export async function captureScmPendingTree(cwd: string): Promise<string> {
   finally { await disposeOwnedRepositoryCheckpointRef({ cwd: context.detection.rootPath, checkpointRef, expectedOid: captured.commitSha }); }
 }
 
+async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: () => Promise<ScmCommitTargetCaptureResponse>) {
+  const capturedTarget = await captureTarget();
+  if (capturedTarget.success) {
+    const { headOid, ref, baseTreeOid } = capturedTarget.target;
+    return { before: headOid ?? baseTreeOid, commitTarget: { headOid, ref } };
+  }
+  // Read-only evidence remains available without a commit-capable backend.
+  const head = await runGitCheckpointCommand({ cwd: rootPath, args: ['rev-parse', '--verify', 'HEAD^{commit}'] });
+  return { before: head.success ? head.stdout.trim() : await emptyTree(rootPath), commitTarget: undefined };
+}
+
+async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string> {
+  const index = await runGitCheckpointCommand({ cwd: rootPath, args: ['write-tree'] });
+  if (!index.success || !index.stdout.trim()) throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
+  return index.stdout.trim();
+}
+
+/** Observe the full working-tree identity without enumerating diffs or retaining a comparison. */
+export async function readCurrentWholeWorkingTreeComparisonId(input: Readonly<{
+  cwd: string; registry?: ScmBackendRegistry;
+}>): Promise<string | undefined> {
+  const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
+  const rootPath = context?.detection.rootPath;
+  if (!context || !rootPath) return undefined;
+  const { before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () =>
+    captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry }));
+  if (commitTarget?.headOid === null) return undefined;
+  const indexOid = await readWorkingTreeComparisonIndex(rootPath);
+  const pending = await gitCheckpointAdapter.readTree(context);
+  if (!pending.success) throw new Error(pending.error);
+  return buildScmComparisonIdentity({ source: { kind: 'workingTree' }, repositoryRootPath: rootPath,
+    beforeOid: before, afterOid: pending.treeSha, indexOid });
+}
+
 export async function captureScmComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
   const selected = readScmComparisonOperations();
   if (selected) return selected.capture(input);
@@ -638,19 +672,10 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         before = parentOids[0] ?? await emptyTree(rootPath);
       }
     } else {
-      const capturedTarget = input.captureCommitTarget
-        ? await input.captureCommitTarget(rootPath)
-        : await captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry });
-      if (capturedTarget.success) commitTarget = { headOid: capturedTarget.target.headOid, ref: capturedTarget.target.ref };
-      if (capturedTarget.success) before = capturedTarget.target.headOid ?? capturedTarget.target.baseTreeOid;
-      else {
-        // Read-only evidence remains available without a commit-capable backend.
-        const head = await runGitCheckpointCommand({ cwd: rootPath, args: ['rev-parse', '--verify', 'HEAD^{commit}'] });
-        before = head.success ? head.stdout.trim() : await emptyTree(rootPath);
-      }
-      const index = await runGitCheckpointCommand({ cwd: rootPath, args: ['write-tree'] });
-      if (!index.success || !index.stdout.trim()) throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
-      indexOid = index.stdout.trim();
+      ({ before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () => input.captureCommitTarget
+        ? input.captureCommitTarget(rootPath)
+        : captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry })));
+      indexOid = await readWorkingTreeComparisonIndex(rootPath);
       const area = source.area ?? 'both';
       after = area === 'included' ? indexOid : await snapshot();
       if (area === 'pending') before = indexOid;
