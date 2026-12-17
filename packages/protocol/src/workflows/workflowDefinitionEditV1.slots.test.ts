@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canMoveWorkflowBlockToSlot,
   createWorkflowBlock,
   getWorkflowBlockList,
   insertWorkflowBlock,
@@ -37,6 +38,21 @@ const ids = (
 ) => getWorkflowBlockList(draft, list)?.map((block) => block.id);
 
 describe('workflow block slots', () => {
+  it('previews exactly the moves that change the draft', () => {
+    const draft = fixture();
+    const [first, , , condition] = draft.blocks;
+    const slots = [
+      { list: { kind: 'root' as const }, index: 0 },
+      { list: { kind: 'root' as const }, index: 2 },
+      { list: { kind: 'ifOtherwise' as const, ifId: condition!.id }, index: 0 },
+      { list: { kind: 'root' as const }, index: 99 },
+    ];
+    for (const id of [first!.id, condition!.id, 'missing']) {
+      for (const slot of slots) {
+        expect(canMoveWorkflowBlockToSlot(draft, id, slot)).toBe(moveWorkflowBlockToSlot(draft, id, slot) !== draft);
+      }
+    }
+  });
   it('adds the first handler to a step whose failure disposition is the implicit Stop', () => {
     const base = fixture();
     const owner = base.blocks[0]!;

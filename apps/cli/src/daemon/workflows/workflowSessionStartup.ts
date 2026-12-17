@@ -19,7 +19,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { PermissionMode } from '@/api/types';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';

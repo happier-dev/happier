@@ -23141,6 +23141,7 @@ const workflowValueReferenceTranslations = { ja: {
         workspaceFolder: 'フォルダー',
         unavailableValue: '値を利用できません', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? 'セッションのコンテキスト' : turns === 1 ? '直近1ターンのセッション' : `直近${turns}ターンのセッション`,
         tokensUsed: '使用トークン数', goalTokenBudget: '目標のトークン予算',
+        failedStep: '失敗したステップ', failureErrorCode: 'エラーコード', failureCause: "エラーの詳細",
         trailingCount: ({ source, value }: { source: string; value: string }) => `${value}に一致する連続した${source}`,
         stopCondition: '停止条件を満たした', stopConditionArm: ({ arm }: { arm: number }) => `停止条件${arm}を満たした`,
         roundLimit: ({ rounds }: { rounds: number }) => `ラウンド上限に到達 · ${rounds}ラウンド`, decision: '判定',

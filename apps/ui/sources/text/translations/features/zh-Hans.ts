@@ -23081,6 +23081,7 @@ const workflowValueReferenceTranslations = { zh: {
         workspaceFolder: '文件夹',
         unavailableValue: '值不可用', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? '会话上下文' : turns === 1 ? '最近一轮会话' : `最近${turns}轮会话`,
         tokensUsed: '已用令牌', goalTokenBudget: '目标令牌预算',
+        failedStep: '失败的步骤', failureErrorCode: '错误代码', failureCause: "错误详情",
         trailingCount: ({ source, value }: { source: string; value: string }) => `连续匹配${value}的${source}`,
         stopCondition: '已满足停止条件', stopConditionArm: ({ arm }: { arm: number }) => `已满足停止条件${arm}`,
         roundLimit: ({ rounds }: { rounds: number }) => `已达轮数上限 · ${rounds}轮`, decision: '决定',

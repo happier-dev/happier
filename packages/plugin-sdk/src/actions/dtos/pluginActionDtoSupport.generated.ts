@@ -830,6 +830,9 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
     kind: "session_context_field";
     field: "goal.tokenBudget" | "usage.tokensUsed";
 }> | Readonly<{
+    kind: "step_failure";
+    field: "cause" | "errorCode";
+}> | Readonly<{
     kind: "trigger_event";
     event: WorkflowTriggerEventIdentityV1<true>;
     path: (number | string)[];
@@ -908,6 +911,9 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
 }> | Readonly<{
     kind: "session_context_field";
     field: "goal.tokenBudget" | "usage.tokensUsed";
+}> | Readonly<{
+    kind: "step_failure";
+    field: "cause" | "errorCode";
 }> | Readonly<{
     kind: "trigger_event";
     event: WorkflowTriggerEventIdentityV1;

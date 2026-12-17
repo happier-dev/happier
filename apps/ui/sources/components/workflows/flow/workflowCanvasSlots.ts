@@ -1,195 +1,16 @@
 import type { HappierWorkMapSlot } from '@happier-dev/plugin-ui/presentation';
 import {
   getWorkflowBlockList,
-  workflowListOwnerId,
+  getWorkflowDraftBlockIndex,
   type WorkflowBlockListRef,
   type WorkflowBlockSlot,
   type WorkflowDefinitionDraftV1,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
-import type {
-  WorkflowFlowNode,
-  WorkflowFlowProjection,
-} from './workflowFlowProjection';
+import type { WorkflowFlowNode, WorkflowFlowProjection } from './workflowFlowProjection';
 
-export type WorkflowCanvasDraftIndex = Readonly<{
-  blocksById: ReadonlyMap<string, WorkflowBlock>;
-  placeByBlockId: ReadonlyMap<
-    string,
-    Readonly<{ list: WorkflowBlockListRef; index: number }>
-  >;
-  parentBlockIdByBlockId: ReadonlyMap<string, string | null>;
-  hasPositionalBranches: boolean;
-}>;
 
-const draftIndexCache = new WeakMap<
-  WorkflowDefinitionDraftV1,
-  WorkflowCanvasDraftIndex
->();
-
-/** Single-pass index of block locations and containment per draft object identity. */
-export function getWorkflowCanvasDraftIndex(
-  draft: WorkflowDefinitionDraftV1,
-): WorkflowCanvasDraftIndex {
-  const cached = draftIndexCache.get(draft);
-  if (cached !== undefined) return cached;
-
-  const blocksById = new Map<string, WorkflowBlock>();
-  const placeByBlockId = new Map<
-    string,
-    Readonly<{ list: WorkflowBlockListRef; index: number }>
-  >();
-  const parentBlockIdByBlockId = new Map<string, string | null>();
-  let hasPositionalBranches = false;
-
-  const visitList = (
-    blocks: readonly WorkflowBlock[],
-    listRef: WorkflowBlockListRef,
-    parentBlockId: string | null,
-  ): void => {
-    for (let i = 0; i < blocks.length; i += 1) {
-      const block = blocks[i]!;
-      blocksById.set(block.id, block);
-      placeByBlockId.set(block.id, { list: listRef, index: i });
-      parentBlockIdByBlockId.set(block.id, parentBlockId);
-      if (block.runWhen === 'failure' || block.runWhen === 'always') {
-        hasPositionalBranches = true;
-      }
-      switch (block.kind) {
-        case 'parallel':
-          for (const branch of block.branches) {
-            visitList(
-              branch.blocks,
-              {
-                kind: 'parallelBranch',
-                parallelId: block.id,
-                branchId: branch.id,
-              },
-              block.id,
-            );
-          }
-          break;
-        case 'loop':
-          visitList(
-            block.body,
-            { kind: 'loopBody', loopId: block.id },
-            block.id,
-          );
-          if (block.repetition.kind === 'evaluate') {
-            const evaluator = block.repetition.evaluator;
-            blocksById.set(evaluator.id, evaluator);
-            parentBlockIdByBlockId.set(evaluator.id, block.id);
-            if (
-              evaluator.runWhen === 'failure' ||
-              evaluator.runWhen === 'always'
-            ) {
-              hasPositionalBranches = true;
-            }
-            if (evaluator.onFailure?.steps) {
-              visitList(
-                evaluator.onFailure.steps,
-                { kind: 'stepFailure', stepId: evaluator.id },
-                evaluator.id,
-              );
-            }
-          }
-          break;
-        case 'if':
-          visitList(block.then, { kind: 'ifThen', ifId: block.id }, block.id);
-          visitList(
-            block.otherwise,
-            { kind: 'ifOtherwise', ifId: block.id },
-            block.id,
-          );
-          break;
-        case 'group':
-          visitList(
-            block.body,
-            { kind: 'groupBody', groupId: block.id },
-            block.id,
-          );
-          if (block.always) {
-            visitList(
-              block.always,
-              { kind: 'groupAlways', groupId: block.id },
-              block.id,
-            );
-          }
-          break;
-        case 'step':
-        case 'action':
-        case 'workflow':
-        case 'wait':
-        case 'code':
-          if (block.onFailure?.steps) {
-            visitList(
-              block.onFailure.steps,
-              { kind: 'stepFailure', stepId: block.id },
-              block.id,
-            );
-          }
-          break;
-        case 'finish':
-          break;
-      }
-    }
-  };
-
-  visitList(draft.blocks, { kind: 'root' }, null);
-  if (draft.onRunFailure) {
-    visitList(draft.onRunFailure, { kind: 'onRunFailure' }, null);
-  }
-  if (draft.alwaysAtEnd) {
-    visitList(draft.alwaysAtEnd, { kind: 'alwaysAtEnd' }, null);
-  }
-
-  const index: WorkflowCanvasDraftIndex = {
-    blocksById,
-    placeByBlockId,
-    parentBlockIdByBlockId,
-    hasPositionalBranches,
-  };
-  draftIndexCache.set(draft, index);
-  return index;
-}
-
-/**
- * Exact O(1)-amortized check matching `moveWorkflowBlockToSlot` admissibility without cloning or
- * rebuilding the draft on every slot render or pointer move frame.
- */
-export function canMoveWorkflowBlockToSlot(
-  draft: WorkflowDefinitionDraftV1,
-  blockId: string,
-  slot: WorkflowBlockSlot,
-): boolean {
-  const index = getWorkflowCanvasDraftIndex(draft);
-  if (index.hasPositionalBranches) return false;
-  if (!index.blocksById.has(blockId) || !index.placeByBlockId.has(blockId)) {
-    return false;
-  }
-  const destination = getWorkflowBlockList(draft, slot.list, id => index.blocksById.get(id));
-  if (
-    destination === null ||
-    !Number.isSafeInteger(slot.index) ||
-    slot.index < 0 ||
-    slot.index > destination.length
-  ) {
-    return false;
-  }
-  let ownerId: string | null | undefined = workflowListOwnerId(slot.list);
-  while (ownerId !== undefined && ownerId !== null) {
-    if (ownerId === blockId) return false;
-    ownerId = index.parentBlockIdByBlockId.get(ownerId) ?? null;
-  }
-  if (
-    destination[slot.index]?.id === blockId ||
-    destination[slot.index - 1]?.id === blockId
-  ) {
-    return false;
-  }
-  return true;
-}
+type WorkflowCanvasDraftIndex = ReturnType<typeof getWorkflowDraftBlockIndex>;
 
 /**
  * The authored block list a canvas node holds, when the draft can take a block there: a group's
@@ -272,7 +93,7 @@ export function resolveWorkflowCanvasSlot(
   projection: WorkflowFlowProjection,
   slot: HappierWorkMapSlot,
 ): WorkflowBlockSlot | null {
-  const draftIndex = getWorkflowCanvasDraftIndex(draft);
+  const draftIndex = getWorkflowDraftBlockIndex(draft);
   const parent =
     slot.parentNodeId === null
       ? null

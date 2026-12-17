@@ -148,7 +148,14 @@ export const WorkflowTriggerEventReferenceV1Schema = lazyZodSchema(() => z.stric
   path: WorkflowResultPathSchema,
 }));
 
+export const WORKFLOW_STEP_FAILURE_FIELDS = ['errorCode', 'cause'] as const;
+export type WorkflowStepFailureReferenceV1 = Readonly<{
+  kind: 'step_failure';
+  field: (typeof WORKFLOW_STEP_FAILURE_FIELDS)[number];
+}>;
+
 export type WorkflowValueReference =
+  | WorkflowStepFailureReferenceV1
   | WorkflowTriggerEventReferenceV1
   | Readonly<{ kind: 'literal'; value: JsonValue }>
   | Readonly<{ kind: 'input'; name: string; path?: (string | number)[] }>
@@ -184,6 +191,7 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
   WorkflowTriggerEventReferenceV1Schema,
+  z.strictObject({ kind: z.literal('step_failure'), field: z.enum(WORKFLOW_STEP_FAILURE_FIELDS) }),
   WorkflowAuthoredResultReferenceSchema,
   WorkflowAuthoredWorkspaceReferenceSchema,
   WorkflowLoopTrailingCountReferenceSchema,

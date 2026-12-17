@@ -613,6 +613,89 @@ describe('workflow coordinator', () => {
     });
   });
 
+  it.each([
+    { scenario: 'code only', failureCause: undefined },
+    { scenario: 'structured cause',
+      failureCause: { phase: 'workflow.step.prepare', errorClass: 'Error', errorCode: 'command_failed', httpStatus: 409 } },
+  ] as const)('reads the exact failed occurrence cause inside the step handler after reclaim ($scenario)', async ({ failureCause }) => {
+    const cause = { kind: 'step_failure', field: 'errorCode' };
+    const reported = failureCause ?? { errorCode: 'command_failed' };
+    const handler = {
+      ...step('explain'),
+      input: [{ kind: 'step_failure', field: 'cause' }],
+      onlyWhen: { kind: 'compare', operator: 'eq', left: cause, right: { kind: 'literal', value: 'command_failed' } },
+    };
+    const source = definition([step('update'), step('publish')]);
+    const validation = validateWorkflowDefinition({
+      ...source, blocks: [{ ...source.blocks[0], onFailure: { then: 'continue', steps: [handler] } }, source.blocks[1]],
+    });
+    expect(validation.issues).toEqual([]);
+    const outside = validateWorkflowDefinition({ ...source, blocks: [handler] });
+    expect(outside.issues).toContainEqual(expect.objectContaining({ code: 'invalid_reference_scope', blockId: 'explain' }));
+
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    let interrupted = false;
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current, input }) => {
+      if (current.id === 'explain') expect(input.values).toEqual([reported]);
+      if (current.id === 'explain' && !interrupted) {
+        interrupted = true;
+        throw new WorkflowRuntimeInterruption();
+      }
+      executed.push(current.id);
+      return current.id === 'update'
+        ? { kind: 'failed', code: 'command_failed', ...(failureCause === undefined ? {} : { failureCause }) }
+        : { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'step-handler-cause', definition: validation.normalizedDefinition!, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'succeeded', completedWithFailures: true });
+    expect(executed).toEqual(['update', 'explain', 'publish']);
+  });
+
+  it('keeps the failed step cause during Cancel cleanup after a paused handler', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const cause = { kind: 'step_failure' as const, field: 'errorCode' as const };
+    const workflow = definition([{ ...step('update'), onFailure: { then: 'continue' as const, steps: [
+      { kind: 'group' as const, id: 'handler-group', body: [step('paused')],
+        always: [{ ...step('cleanup'), input: [cause] }] },
+    ] } }]);
+    expect(validateWorkflowDefinition(workflow).issues).toEqual([]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current, input }) => {
+      executed.push(current.id);
+      if (current.id === 'update') return { kind: 'failed', code: 'command_failed' };
+      if (current.id === 'paused') throw new WorkflowControlBoundary('paused');
+      expect(input.values).toEqual(['command_failed']);
+      return { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'handler-cancel-cause', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
+    await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toMatchObject({ state: 'cancelled' });
+    expect(executed).toEqual(['update', 'paused', 'cleanup']);
+    expect(store.list().find(row => row.blockId === 'cleanup')).toMatchObject({ lifecycle: 'completed' });
+  });
+
+  it('gives the handler the failure code when the failed step input could not resolve', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const workflow = {
+      ...definition([{ ...step('update'), input: [{ kind: 'input' as const, name: 'details' }],
+        onFailure: { then: 'continue' as const, steps: [{ ...step('explain'),
+          input: [{ kind: 'step_failure' as const, field: 'errorCode' as const }] }] } }]),
+      inputs: [{ name: 'details', valueType: 'string' as const, required: false }],
+    };
+    expect(validateWorkflowDefinition(workflow).issues).toEqual([]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current, input }) => {
+      executed.push(current.id);
+      expect(input.values).toEqual(['missing_reference']);
+      return { kind: 'completed', result: current.id };
+    } });
+    await expect(coordinator.run({ runId: 'input-failure-cause', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toEqual({ state: 'succeeded', completedWithFailures: true });
+    expect(executed).toEqual(['explain']);
+  });
+
   it('settles a failed group after Always, keeps the primary cause, and runs both end handlers', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];

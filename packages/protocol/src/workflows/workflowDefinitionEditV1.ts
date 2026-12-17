@@ -71,8 +71,7 @@ export function countWorkflowStepsV1(blocks: readonly WorkflowBlock[]): number {
 type WorkflowDraftLists = Pick<WorkflowDefinitionDraftV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'>;
 
 function hasPositionalWorkflowBranches(draft: WorkflowDraftLists): boolean {
-  return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))
-    .some(block => block.runWhen === 'failure' || block.runWhen === 'always');
+  return getWorkflowDraftBlockIndex(draft).hasPositionalBranches;
 }
 
 export function findWorkflowBlock(draft: WorkflowDraftLists, blockId: string): WorkflowBlock | null {
@@ -82,52 +81,84 @@ export function findWorkflowBlock(draft: WorkflowDraftLists, blockId: string): W
   return null;
 }
 
-/** The list a block belongs to, so Add and Move know their scope. */
-export function findWorkflowBlockListRef(
-  draft: WorkflowDraftLists,
-  blockId: string,
-): WorkflowBlockListRef | null {
-  const search = (list: readonly WorkflowBlock[], ref: WorkflowBlockListRef): WorkflowBlockListRef | null => {
-    for (const block of list) {
-      if (block.id === blockId) return ref;
-      let found: WorkflowBlockListRef | null = null;
-      switch (block.kind) {
-        case 'parallel':
-          for (const branch of block.branches) {
-            found ??= search(branch.blocks, { kind: 'parallelBranch', parallelId: block.id, branchId: branch.id });
-          }
-          break;
-        case 'loop':
-          found = search(block.body, { kind: 'loopBody', loopId: block.id });
-          if (!found && block.repetition.kind === 'evaluate' && block.repetition.evaluator.onFailure?.steps) {
-            found = search(block.repetition.evaluator.onFailure.steps, { kind: 'stepFailure', stepId: block.repetition.evaluator.id });
-          }
-          break;
-        case 'if':
-          found = search(block.then, { kind: 'ifThen', ifId: block.id })
-            ?? search(block.otherwise, { kind: 'ifOtherwise', ifId: block.id });
-          break;
-        case 'group':
-          found = search(block.body, { kind: 'groupBody', groupId: block.id })
-            ?? search(block.always ?? [], { kind: 'groupAlways', groupId: block.id });
-          break;
-        case 'step':
-        case 'action':
-        case 'workflow':
-        case 'wait':
-        case 'code':
-          if (block.onFailure?.steps) found = search(block.onFailure.steps, { kind: 'stepFailure', stepId: block.id });
-          break;
-        case 'finish':
-          break;
-      }
-      if (found !== null) return found;
+type WorkflowDraftBlockIndex = Readonly<{
+  blocksById: ReadonlyMap<string, WorkflowBlock>;
+  placeByBlockId: ReadonlyMap<string, WorkflowBlockSlot>;
+  parentBlockIdByBlockId: ReadonlyMap<string, string>;
+  hasPositionalBranches: boolean;
+}>;
+
+const draftBlockIndexes = new WeakMap<WorkflowDraftLists, WorkflowDraftBlockIndex>();
+
+/** Authored placement serves both Canvas slot previews and committed structural edits. */
+export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowDraftBlockIndex {
+  const cached = draftBlockIndexes.get(draft);
+  if (cached) return cached;
+
+  const blocksById = new Map<string, WorkflowBlock>();
+  const placeByBlockId = new Map<string, WorkflowBlockSlot>();
+  const parentBlockIdByBlockId = new Map<string, string>();
+  let hasPositionalBranches = false;
+  const visitBlock = (block: WorkflowBlock, parentId: string | undefined, place?: WorkflowBlockSlot): void => {
+    if (block.runWhen === 'failure' || block.runWhen === 'always') hasPositionalBranches = true;
+    if (!blocksById.has(block.id)) {
+      blocksById.set(block.id, block);
+      if (parentId !== undefined) parentBlockIdByBlockId.set(block.id, parentId);
     }
-    return null;
+    if (place && !placeByBlockId.has(block.id)) placeByBlockId.set(block.id, place);
+    switch (block.kind) {
+      case 'parallel':
+        for (const branch of block.branches) {
+          visitList(branch.blocks, { kind: 'parallelBranch', parallelId: block.id, branchId: branch.id }, block.id);
+        }
+        break;
+      case 'loop':
+        visitList(block.body, { kind: 'loopBody', loopId: block.id }, block.id);
+        if (block.repetition.kind === 'evaluate') visitBlock(block.repetition.evaluator, block.id);
+        break;
+      case 'if':
+        visitList(block.then, { kind: 'ifThen', ifId: block.id }, block.id);
+        visitList(block.otherwise, { kind: 'ifOtherwise', ifId: block.id }, block.id);
+        break;
+      case 'group':
+        visitList(block.body, { kind: 'groupBody', groupId: block.id }, block.id);
+        if (block.always) visitList(block.always, { kind: 'groupAlways', groupId: block.id }, block.id);
+        break;
+      case 'step':
+      case 'action':
+      case 'workflow':
+      case 'wait':
+      case 'code':
+        if (block.onFailure?.steps) visitList(block.onFailure.steps, { kind: 'stepFailure', stepId: block.id }, block.id);
+        break;
+      case 'finish':
+        break;
+    }
   };
-  return search(draft.blocks, { kind: 'root' })
-    ?? search(draft.onRunFailure ?? [], { kind: 'onRunFailure' })
-    ?? search(draft.alwaysAtEnd ?? [], { kind: 'alwaysAtEnd' });
+  const visitList = (blocks: readonly WorkflowBlock[], list: WorkflowBlockListRef, parentId?: string): void => {
+    blocks.forEach((block, index) => visitBlock(block, parentId, { list, index }));
+  };
+  visitList(draft.blocks, { kind: 'root' });
+  if (draft.onRunFailure) visitList(draft.onRunFailure, { kind: 'onRunFailure' });
+  if (draft.alwaysAtEnd) visitList(draft.alwaysAtEnd, { kind: 'alwaysAtEnd' });
+
+  const index = { blocksById, placeByBlockId, parentBlockIdByBlockId, hasPositionalBranches };
+  draftBlockIndexes.set(draft, index);
+  return index;
+}
+
+export function findWorkflowStepFailureOwnerId(draft: WorkflowDraftLists, blockId: string): string | undefined {
+  const index = getWorkflowDraftBlockIndex(draft);
+  for (let ancestor: string | undefined = blockId; ancestor !== undefined; ancestor = index.parentBlockIdByBlockId.get(ancestor)) {
+    const list = index.placeByBlockId.get(ancestor)?.list;
+    if (list?.kind === 'stepFailure') return list.stepId;
+  }
+  return undefined;
+}
+
+/** The list a block belongs to, so Add and Move know its scope. */
+export function findWorkflowBlockListRef(draft: WorkflowDraftLists, blockId: string): WorkflowBlockListRef | null {
+  return getWorkflowDraftBlockIndex(draft).placeByBlockId.get(blockId)?.list ?? null;
 }
 
 export function workflowListOwnerId(ref: WorkflowBlockListRef): string | undefined {
@@ -756,28 +787,39 @@ function insertPreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   });
 }
 
-/**
- * Drag-into-slot: moves a block to a slot of any list, keeping its id (so every reference and the
- * workflow's report survive). A slot beside the block itself, or one inside the block, changes nothing.
- */
+function prepareWorkflowBlockMove(draft: WorkflowDraftLists, blockId: string, slot: WorkflowBlockSlot): Readonly<{
+  block: WorkflowBlock;
+  index: number;
+}> | null {
+  const draftIndex = getWorkflowDraftBlockIndex(draft);
+  if (draftIndex.hasPositionalBranches || !draftIndex.placeByBlockId.has(blockId)) return null;
+  const block = draftIndex.blocksById.get(blockId);
+  const destination = getWorkflowBlockList(draft, slot.list, id => draftIndex.blocksById.get(id));
+  if (!block || !destination || !Number.isSafeInteger(slot.index) || slot.index < 0 || slot.index > destination.length) return null;
+
+  // A container cannot move into one of its own lists.
+  for (let ownerId = workflowListOwnerId(slot.list); ownerId !== undefined; ownerId = draftIndex.parentBlockIdByBlockId.get(ownerId)) {
+    if (ownerId === blockId) return null;
+  }
+  if (destination[slot.index]?.id === blockId || destination[slot.index - 1]?.id === blockId) return null;
+  const source = draftIndex.placeByBlockId.get(blockId)!;
+  const inDestination = destination[source.index]?.id === blockId;
+  return { block, index: inDestination && source.index < slot.index ? slot.index - 1 : slot.index };
+}
+
+/** Previews the same move the edit owner can apply, without writing the draft. */
+export function canMoveWorkflowBlockToSlot(draft: WorkflowDraftLists, blockId: string, slot: WorkflowBlockSlot): boolean {
+  return prepareWorkflowBlockMove(draft, blockId, slot) !== null;
+}
+
+/** Move the existing ID to an authored slot so its references and the report survive. */
 export function moveWorkflowBlockToSlot<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft,
   blockId: string,
   slot: WorkflowBlockSlot,
 ): TDraft {
-  if (hasPositionalWorkflowBranches(draft)) return draft;
-  const block = findWorkflowBlock(draft, blockId);
-  const from = findWorkflowBlockListRef(draft, blockId);
-  const destination = getWorkflowBlockList(draft, slot.list);
-  if (block === null || from === null || destination === null
-    || !Number.isSafeInteger(slot.index) || slot.index < 0 || slot.index > destination.length) return draft;
-  // A container cannot move into one of its own lists.
-  const ownerId = workflowListOwnerId(slot.list);
-  if (ownerId !== undefined && (ownerId === blockId || findWorkflowBlock({ blocks: [block] }, ownerId) !== null)) return draft;
-  const fromIndex = destination.findIndex((entry) => entry.id === blockId);
-  if (fromIndex >= 0 && (slot.index === fromIndex || slot.index === fromIndex + 1)) return draft;
-  const index = fromIndex >= 0 && fromIndex < slot.index ? slot.index - 1 : slot.index;
-  return insertPreparedWorkflowBlock(detachWorkflowBlock(draft, blockId), { list: slot.list, block, index });
+  const move = prepareWorkflowBlockMove(draft, blockId, slot);
+  return move === null ? draft : insertPreparedWorkflowBlock(detachWorkflowBlock(draft, blockId), { list: slot.list, ...move });
 }
 
 /**

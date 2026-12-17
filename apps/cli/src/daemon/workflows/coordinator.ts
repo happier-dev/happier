@@ -407,6 +407,7 @@ type Frame = WorkflowScopeFrame & {
   parent?: Frame;
   collectedFailures: boolean;
   readsPriorOutcomes?: boolean;
+  stepFailure?: WorkflowValueResolutionRuntime['stepFailure'];
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{ index: number; position: number; count: number; stopReason: WorkflowJsonValue | null }>;
 };
@@ -514,6 +515,7 @@ function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iter
     scope: parent.scope,
     collectedFailures: false,
     ...(parent.readsPriorOutcomes ? { readsPriorOutcomes: true } : {}),
+    ...(parent.stepFailure ? { stepFailure: parent.stepFailure } : {}),
     ...(overrides.item !== undefined
       ? { item: overrides.item }
       : parent.item !== undefined
@@ -648,6 +650,7 @@ function createResolutionRuntime(
   return captureWorkflowDiscussionContext({
     inputs,
     triggerEventValues: frame.resultContext.triggerEventValues,
+    ...(frame.stepFailure ? { stepFailure: frame.stepFailure } : {}),
     ...sessionContext,
     ...(frame.item ? { item: frame.item } : {}),
     ...(frame.iteration ? { iteration: frame.iteration } : {}),
@@ -1750,7 +1753,7 @@ function createCancelCleanupContext(context: ExecutionContext): ExecutionContext
 async function executeWorkflowHandlers(params: Readonly<{
   body: () => Promise<void>;
   context: ExecutionContext;
-  onFailure?: () => Promise<void>;
+  onFailure?: (failure: WorkflowLeafFailure) => Promise<void>;
   always?: (handlerContext: ExecutionContext) => Promise<void>;
   recover?: boolean;
 }>): Promise<boolean> {
@@ -1789,7 +1792,7 @@ async function executeWorkflowHandlers(params: Readonly<{
   };
   if (params.onFailure && failure) {
     try {
-      recovered = await settleHandler(params.onFailure, params.context) && params.recover === true;
+      recovered = await settleHandler(() => params.onFailure!(failure!), params.context) && params.recover === true;
       if (recovered) failure = undefined;
     } catch (error) {
       if (!isWorkflowCancellationBoundary(error) || !params.always
@@ -1910,7 +1913,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
       }
       if ('onFailure' in block && block.onFailure?.steps?.length) {
         const handlers = block.onFailure.steps;
-        await visit(handlers, 0, handlers.length, { ...nested, blocks: handlers, readsPriorOutcomes: true }, context);
+        await visit(handlers, 0, handlers.length, { ...stepFailureHandlerFrame(frame, row, handlers), readsPriorOutcomes: true }, context);
       }
     }
   };
@@ -1924,6 +1927,13 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
 
   await visitWorkflow(frame, context);
   return originalFailure ?? cleanupFailure;
+}
+
+function stepFailureHandlerFrame(
+  parent: Frame, failed: WorkflowCoordinatorInvocation, blocks: readonly WorkflowBlock[], fallbackCode?: string,
+): Frame {
+  return { ...childFrame(parent), scope: failed.path.scope, blocks, structuralKey: failed.key,
+    stepFailure: { reason: failed.reason ?? fallbackCode, failureCause: failed.failureCause } };
 }
 
 async function executeLeafWithFailureHandler(
@@ -1946,12 +1956,12 @@ async function executeLeafWithFailureHandler(
   }
   const recovered = await executeWorkflowHandlers({
     body: settleInput, context, recover: handler.then === 'continue',
-    onFailure: async () => {
+    onFailure: async (failure) => {
       if (!handler.steps?.length) return;
       const failed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope,
         memberOrdinal, ...(parentKey ? { parentKey } : {}) });
       if (!failed) throw new WorkflowRuntimeInterruption();
-      const handlerFrame: Frame = { ...childFrame(frame), scope, blocks: handler.steps, structuralKey: failed.key };
+      const handlerFrame = stepFailureHandlerFrame(frame, failed, handler.steps, failure.code);
       await executeWorkflowHandlerBlocks(handler.steps, 0, handler.steps.length, handlerFrame, context, failed.key);
     },
   });

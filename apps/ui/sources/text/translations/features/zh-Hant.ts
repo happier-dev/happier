@@ -23101,6 +23101,7 @@ const workflowValueReferenceTranslations = { 'zh-Hant': {
         workspaceFolder: '資料夾',
         unavailableValue: '值無法使用', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? '工作階段上下文' : turns === 1 ? '最近一回合工作階段' : `最近${turns}回合工作階段`,
         tokensUsed: '已用權杖', goalTokenBudget: '目標權杖預算',
+        failedStep: '失敗的步驟', failureErrorCode: '錯誤代碼', failureCause: "錯誤詳細資料",
         trailingCount: ({ source, value }: { source: string; value: string }) => `連續符合${value}的${source}`,
         stopCondition: '已滿足停止條件', stopConditionArm: ({ arm }: { arm: number }) => `已滿足停止條件${arm}`,
         roundLimit: ({ rounds }: { rounds: number }) => `已達回合上限 · ${rounds}回合`, decision: '決定',

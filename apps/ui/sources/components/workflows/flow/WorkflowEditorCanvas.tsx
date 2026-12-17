@@ -14,7 +14,7 @@ import {
   HAPPIER_CARRIED_SOURCE_OPACITY,
   type HappierWorkMapSlot,
 } from '@happier-dev/plugin-ui/presentation';
-import { applyWorkflowDefinitionEditsV1, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { applyWorkflowDefinitionEditsV1, canMoveWorkflowBlockToSlot, getWorkflowDraftBlockIndex, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   walkWorkflowBlocks,
   workflowDefinitionInvocationBlocksV1,
@@ -75,8 +75,6 @@ import {
   type WorkflowEditorReadable,
 } from '../editor/workflowEditorDraftStore';
 import {
-  canMoveWorkflowBlockToSlot,
-  getWorkflowCanvasDraftIndex,
   resolveWorkflowCanvasNodeList,
   resolveWorkflowCanvasSlot,
 } from './workflowCanvasSlots';
@@ -800,7 +798,7 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
       if (item.kind !== 'workflow-block' || item.draftId !== carry.draftId) {
         return refused('workflow_block_other_draft', t('entityDragDrop.reasons.generic'));
       }
-      const block = getWorkflowCanvasDraftIndex(props.draftStore.get()).blocksById.get(
+      const block = getWorkflowDraftBlockIndex(props.draftStore.get()).blocksById.get(
         item.blockId,
       );
       if (block === undefined) return refused('workflow_block_gone', t('entityDragDrop.reasons.gone'));

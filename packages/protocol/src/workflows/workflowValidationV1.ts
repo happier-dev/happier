@@ -40,7 +40,7 @@ import {
   type WorkflowValueReference,
 } from './workflowReferenceV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
-import { createWorkflowResultFieldLocator, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
+import { createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import { readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
@@ -396,6 +396,7 @@ type ScopeLevel = Readonly<{
 }>;
 
 type WalkState = {
+  readonly definition: WorkflowDefinitionV1;
   readonly triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   readonly issues: WorkflowValidationIssue[];
   readonly seenIds: Map<string, string>;
@@ -486,6 +487,12 @@ function validateValueReference(
     return;
   }
   switch (reference.kind) {
+    case 'step_failure':
+      if (blockId === undefined || findWorkflowStepFailureOwnerId(state.definition, blockId) === undefined) {
+        state.issues.push(issue('invalid_reference_scope', path,
+          'The failed step cause is available only in that step’s error branch.', blockId));
+      }
+      return;
     case 'metric_series_range':
       if (!options?.allowMetricSeriesRange) state.issues.push(issue('invalid_reference_scope', path,
         'Metric series ranges are available only in Action input bindings.', blockId));
@@ -1390,6 +1397,7 @@ export function validateWorkflowDefinition(
 function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[]): WorkflowValidationIssue[] {
   const invocationBlocks = workflowDefinitionInvocationBlocksV1(definition);
   const state: WalkState = {
+    definition,
     triggerEvents,
     issues: [],
     seenIds: new Map<string, string>(),

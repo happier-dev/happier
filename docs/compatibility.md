@@ -18861,3 +18861,11 @@ Older continuations and scratch workspaces open without a starter goal. The
 user's original message keeps its existing field and exact contents. Use
 matching 0.3 development Action readers and executors because previous Action
 schemas reject unknown fields.
+
+## Step failure references (unreleased 0.3)
+
+A step-owned error branch can reference the exact failed invocation’s error
+code or typed cause through `kind: 'step_failure'`. The reference resolves
+from existing private progress on recovery. Definitions and snapshots without
+the reference keep their existing shape. Earlier strict development readers
+reject the new arm, so update the authoring and execution readers together.

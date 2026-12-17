@@ -22707,6 +22707,7 @@ const workflowValueReferenceTranslations = { de: {
         workspaceFolder: 'Ordner',
         unavailableValue: 'Wert nicht verfügbar', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? 'Sitzungskontext' : turns === 1 ? 'Letzte Sitzungsrunde' : `Letzte ${turns} Sitzungsrunden`,
         tokensUsed: 'Verwendete Tokens', goalTokenBudget: 'Tokenbudget des Ziels',
+        failedStep: 'Fehlgeschlagener Schritt', failureErrorCode: 'Fehlercode', failureCause: "Fehlerdetails",
         trailingCount: ({ source, value }: { source: string; value: string }) => `Aufeinanderfolgende ${source} mit ${value}`,
         stopCondition: 'Stoppbedingung erfüllt', stopConditionArm: ({ arm }: { arm: number }) => `Stoppbedingung ${arm} erfüllt`,
         roundLimit: ({ rounds }: { rounds: number }) => `Rundenlimit erreicht · ${rounds} Runden`, decision: 'Entscheidung',

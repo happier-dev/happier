@@ -1055,6 +1055,7 @@ export default {
         { id: 'failures', label: 'Failure recovery', icon: 'pulse', title: 'Investigate, retry a step, or re-run with another agent.', text: 'When a step fails, inspect the exact error, retry cleanly, or hand the failed step to a different coding agent with clear status reporting.',
           points: [
             'Pinpoint the exact failing lane, missing typed field, or command error in one view',
+            'In 0.3 development, pass the failed step’s error code or typed cause into its recovery steps',
             'Retry just the failed step, run again, or hand it to a different coding agent',
             'Open the failed run in the editor, fix the step, and re-run from it while earlier steps keep their results',
             'In 0.3 development, inspect the selected Run in Step I/O and pin an earlier output for Test step',

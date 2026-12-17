@@ -12,6 +12,23 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id, name: id,
     document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 
 describe('workflow prompt reference scope', () => {
+    it('offers the failed step cause within its nested handler and nowhere outside', () => {
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'failure-values', name: 'Respond', blocks: [
+            { ...step('update'), onFailure: { then: 'continue', steps: [
+                { kind: 'group', id: 'group', body: [step('explain')] },
+            ] } },
+            step('publish'),
+        ] }), onRunFailure: [step('final-explanation')] };
+        const failureOptions = (blockId: string) => listWorkflowConditionValueOptions(draft, blockId)
+            .filter(option => option.reference.kind === 'step_failure').map(option => option.reference);
+        expect(failureOptions('explain')).toEqual([
+            { kind: 'step_failure', field: 'errorCode' }, { kind: 'step_failure', field: 'cause' },
+        ]);
+        expect(failureOptions('update')).toEqual([]);
+        expect(failureOptions('publish')).toEqual([]);
+        expect(failureOptions('final-explanation')).toEqual([]);
+    });
+
     it('offers only declared Event scalar leaves and keeps qualified Event identities distinct', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'event-values', name: 'Notify', blocks: [step('notify')] });
         const event = { pluginId: 'example.events', localId: 'run' };

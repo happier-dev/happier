@@ -1,4 +1,5 @@
-import type { ActionExecutor, ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
+import type { ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
+import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { resolveGithubPostSummaryTargetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1';
 import {
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
@@ -40,7 +41,7 @@ export async function postWorkflowRunSummaryToAuthorizedSource(input: Readonly<{
   enabled: boolean;
   occurrence: WorkflowPostSummaryEventOccurrence | undefined;
   finalResult: JsonValue | undefined;
-  actionExecutor: Pick<ActionExecutor, 'execute'>;
+  actionExecutor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
   context: ActionExecutorContext;
 }>): Promise<WorkflowPostSummaryOutcome> {
   if (!input.enabled) return { kind: 'skipped', reason: 'disabled' };

@@ -23285,6 +23285,7 @@ const workflowValueReferenceTranslations = { fr: {
         workspaceFolder: 'Dossier',
         unavailableValue: 'Valeur indisponible', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? 'Contexte de la session' : turns === 1 ? 'Dernier tour de session' : `${turns} derniers tours de session`,
         tokensUsed: 'Jetons utilisés', goalTokenBudget: 'Budget de jetons de l’objectif',
+        failedStep: 'Étape en échec', failureErrorCode: 'Code d’erreur', failureCause: "Détails de l’erreur",
         trailingCount: ({ source, value }: { source: string; value: string }) => `${source} consécutifs correspondant à ${value}`,
         stopCondition: 'Condition d’arrêt remplie', stopConditionArm: ({ arm }: { arm: number }) => `Condition d’arrêt ${arm} remplie`,
         roundLimit: ({ rounds }: { rounds: number }) => `Limite atteinte · ${rounds} tours`, decision: 'Décision',

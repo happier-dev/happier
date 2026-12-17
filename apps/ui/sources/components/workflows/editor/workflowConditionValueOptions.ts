@@ -1,5 +1,5 @@
-import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -20,7 +20,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import type { WorkflowConditionValueFacts } from '../presentation/workflowConditionRules';
-import { formatWorkflowFieldLabel, formatWorkflowReferenceScopeLabel, formatWorkflowResultFieldType, formatWorkflowTriggerEventLabel, formatWorkflowWorkspaceFieldLabel, workflowResultFieldText } from '../presentation/workflowValuePresentation';
+import { formatWorkflowFieldLabel, formatWorkflowReferenceScopeLabel, formatWorkflowResultFieldType, formatWorkflowStepFailureField, formatWorkflowTriggerEventLabel, formatWorkflowWorkspaceFieldLabel, workflowResultFieldText } from '../presentation/workflowValuePresentation';
 
 export type WorkflowConditionValueOption = Readonly<{
   id: string;
@@ -187,6 +187,8 @@ export function resolveWorkflowConditionValueFacts(
           : undefined;
       return field === undefined ? UNKNOWN : factsForField(field);
     }
+    case 'step_failure':
+      return reference.field === 'errorCode' ? TEXT : UNKNOWN;
     case 'workspace':
       return TEXT;
     case 'trigger_event': {
@@ -244,6 +246,7 @@ export function listWorkflowConditionValueOptions(
   const inputs: WorkflowConditionValueOption[] = [];
   const events: WorkflowConditionValueOption[] = [];
   const results: WorkflowConditionValueOption[] = [];
+  const failure: WorkflowConditionValueOption[] = [];
   const loop: WorkflowConditionValueOption[] = [];
   const workspace: WorkflowConditionValueOption[] = [];
   const unavailable: WorkflowConditionValueOption[] = [];
@@ -383,6 +386,12 @@ export function listWorkflowConditionValueOptions(
         && option.reference.path.length > 0 ? [option] : [];
     });
   }
+  if (findWorkflowStepFailureOwnerId(draft, consumerBlockId) !== undefined) {
+    const group = t('workflows.input.failedStep');
+    for (const field of WORKFLOW_STEP_FAILURE_FIELDS) {
+      push(failure, group, group, formatWorkflowStepFailureField(field), { kind: 'step_failure', field });
+    }
+  }
   const scope = resolveWorkflowReferenceScopeFacts(
     draft,
     consumerBlockId,
@@ -427,7 +436,7 @@ export function listWorkflowConditionValueOptions(
       { kind: 'workspace', producer: source, field: 'checkoutRootPath' },
     );
   }
-  return [...inputs, ...events, ...results, ...loop, ...workspace, ...unavailable];
+  return [...inputs, ...events, ...results, ...failure, ...loop, ...workspace, ...unavailable];
 }
 
 /** An option's name in the one list: a result names its step ("Check the fix · Reply"); anything else its own title. */

@@ -23244,6 +23244,7 @@ const workflowValueReferenceTranslations = { ru: {
         workspaceFolder: 'Папка',
         unavailableValue: 'Значение недоступно', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? 'Контекст сессии' : turns === 1 ? 'Последний ход сессии' : `Последние ходы сессии: ${turns}`,
         tokensUsed: 'Использовано токенов', goalTokenBudget: 'Бюджет токенов цели',
+        failedStep: 'Шаг с ошибкой', failureErrorCode: 'Код ошибки', failureCause: "Сведения об ошибке",
         trailingCount: ({ source, value }: { source: string; value: string }) => `Последовательные ${source}, совпадающие с ${value}`,
         stopCondition: 'Условие остановки выполнено', stopConditionArm: ({ arm }: { arm: number }) => `Условие остановки ${arm} выполнено`,
         roundLimit: ({ rounds }: { rounds: number }) => `Достигнут предел · раундов: ${rounds}`, decision: 'Решение',

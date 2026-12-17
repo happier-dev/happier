@@ -1,6 +1,7 @@
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesUnavailableV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
@@ -128,6 +129,7 @@ export function bindAutomationWorkflowInputs(params: Readonly<{
 export type WorkflowValueResolutionRuntime = Readonly<{
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
   metricSeriesAnchorMs?: number;
+  stepFailure?: Readonly<{ reason?: string; failureCause?: ActionFailureCauseV1 }>;
   triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{
@@ -274,6 +276,14 @@ export async function resolveWorkflowValueReference(
     case 'loop_trailing_count': {
       if (!runtime.resolveLoopTrailingCount) throw new WorkflowInputResolutionError('invalid_reference_scope');
       return await runtime.resolveLoopTrailingCount(reference);
+    }
+    case 'step_failure': {
+      const failure = runtime.stepFailure;
+      if (!failure) throw new WorkflowInputResolutionError('invalid_reference_scope');
+      const errorCode = failure.failureCause?.errorCode ?? failure.reason;
+      if (reference.field === 'cause' && failure.failureCause) return failure.failureCause;
+      if (errorCode === undefined) throw new WorkflowInputResolutionError('missing_reference');
+      return reference.field === 'cause' ? { errorCode } : errorCode;
     }
     case 'item': {
       if (!runtime.item) throw new WorkflowInputResolutionError('invalid_reference_scope');

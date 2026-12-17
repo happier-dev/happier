@@ -294,7 +294,10 @@ opted-in steps, and attach per-step, Group **Always**, or Workflow end cleanup
 handlers. A failure handler never erases the primary failed step, and
 cancellation, an uncertain outcome, or a step waiting for your input is not a
 definitive failure. (Frozen historical Runs recorded before this model keep
-their exact recorded `runWhen` coordinates.)
+their exact recorded `runWhen` coordinates.) Within a step’s failure handler,
+**Insert → Failed step** offers the failed occurrence’s error code and typed
+cause. Use the error code in a condition, or pass the cause as a JSON input
+when calling another Workflow.
 
 In 0.3 development, use a connection’s **+** on the Canvas to add a **Group**.
 Add your work inside it, then use **+** on the Group’s **Always** branch for

@@ -1,7 +1,7 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowReferenceScope, WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowReferenceScope, WorkflowStepFailureReferenceV1, WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { WorkflowResultField, WorkflowResultFieldType, WorkflowResultListItemType } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
@@ -91,6 +91,8 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
                 source: withPath(t('workflows.input.previousResult', { block: producerLabel(reference.producer) }), reference.path),
                 value: formatWorkflowLiteralValue(reference.equals),
             });
+        case 'step_failure':
+            return `${t('workflows.input.failedStep')} · ${formatWorkflowStepFailureField(reference.field)}`;
         case 'workspace':
             return `${t('workflows.workspace.title')} · ${producerLabel(reference.producer)} · ${formatWorkflowWorkspaceFieldLabel(reference.field)}`;
         case 'item':
@@ -104,6 +106,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
         default:
             return t('workflows.input.unavailableValue');
     }
+}
+
+export function formatWorkflowStepFailureField(field: WorkflowStepFailureReferenceV1['field']): string {
+    return t(field === 'errorCode' ? 'workflows.input.failureErrorCode' : 'workflows.input.failureCause');
 }
 
 /**
