@@ -92,7 +92,7 @@ export async function readOrdinaryRequesterSessionAccountCustodyForHost(
   return Object.freeze({ ...custody, async readAccountSettings(signal?: AbortSignal) {
     if (!await custody.isCurrent()) return null;
     const snapshot = await readSettingsForOrdinaryCustody(custody, signal);
-    return snapshot.source === 'network' && await custody.isCurrent() ? snapshot.rawSettings : null;
+    return snapshot.source === 'network' && await custody.isCurrent() ? snapshot.rawSettings ?? null : null;
   } });
 }
 

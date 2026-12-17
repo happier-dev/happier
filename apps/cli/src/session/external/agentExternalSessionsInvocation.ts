@@ -1481,15 +1481,16 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             async resolveNativeImportSource(request: Parameters<NonNullable<BoundedAgentExternalSessionsContribution['resolveNativeImportSource']>>[0]) {
                 const identity = readIdentity(request);
                 if (!identity || !identity.linkData) return invalidRequest();
+                const { remoteSessionId, linkData } = identity;
                 return await historyOperation(request, context => resolveNativeImportSource.call(params.contribution, {
                     ...context,
-                    remoteSessionId: identity.remoteSessionId,
-                    linkData: identity.linkData,
+                    remoteSessionId,
+                    linkData,
                 }), candidate => {
                     if (candidate === null || typeof candidate !== 'object') return null;
                     const path = Reflect.get(candidate, 'path');
                     const resultId = Reflect.get(candidate, 'remoteSessionId');
-                    return typeof path === 'string' && isCanonicalAbsoluteObservationFilePath(path) && resultId === identity.remoteSessionId
+                    return typeof path === 'string' && isCanonicalAbsoluteObservationFilePath(path) && resultId === remoteSessionId
                         ? Object.freeze({ path, remoteSessionId: identity.remoteSessionId })
                         : null;
                 });

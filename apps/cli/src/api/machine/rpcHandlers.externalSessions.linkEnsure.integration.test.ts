@@ -19,7 +19,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionListResponseSchema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { ExternalSessionLinkEnsureResponseSchema, ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -84,6 +84,11 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
 
   const sessionsByTag = new Map<string, SessionRecordFixture>();
   const sessionsById = new Map<string, SessionRecordFixture>();
+  const requireSession = (id: string) => {
+    const session = sessionsById.get(id);
+    if (!session) throw new Error('Expected the linked Session record');
+    return session;
+  };
 
   beforeAll(async () => {
     vendorDirectory = await realpath(await createTempDir('happier-native-import-vendor-'));
@@ -325,8 +330,8 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
 
         session.metadata = body.sharedMetadata.ciphertext;
         session.metadataVersion += 1;
-        session.ownerMetadata = body.ownerMetadata;
-        session.agentState = body.agentState?.ciphertext ?? null;
+        session.ownerMetadata = V2SessionRecordSchema.shape.ownerMetadata.parse(body.ownerMetadata);
+        session.agentState = V2SessionRecordSchema.shape.agentState.parse(body.agentState?.ciphertext ?? null);
         session.agentStateVersion += 1;
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
@@ -639,7 +644,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
       expect(await readdir(journalRoot)).toEqual(journals);
 
       const metadata = tryDecryptSessionOwnerMetadataView({
-        credentials, accountEncryptionMode: 'e2ee', rawSession: sessionsById.get(convertedId),
+        credentials, accountEncryptionMode: 'e2ee', rawSession: requireSession(convertedId),
       });
       expect(metadata).toMatchObject({ forkV1: { parentSessionId: source.sessionId, strategy: 'external_native_import' } });
       const link = resolveLinkedExternalSessionMetadataV1(metadata, 'stored');
@@ -750,7 +755,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
 
     expect(res.ok).toBe(true);
 
-    const createdSession = sessionsById.get(res.sessionId);
+    const createdSession = requireSession(res.sessionId);
     const creds = await readCredentialsMock();
     const meta = tryDecryptSessionOwnerMetadataView({
       credentials: creds!,
@@ -853,7 +858,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
     expect(first.created).toBe(true);
     expect(second.created).toBe(false);
 
-    const updatedSession = sessionsById.get(first.sessionId);
+    const updatedSession = requireSession(first.sessionId);
     const creds = await readCredentialsMock();
     const meta = tryDecryptSessionOwnerMetadataView({
       credentials: creds!,
@@ -910,7 +915,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
     expect(first.sessionId).toBe(second.sessionId);
     expect(second.created).toBe(false);
 
-    const updatedSession = sessionsById.get(first.sessionId);
+    const updatedSession = requireSession(first.sessionId);
     const creds = await readCredentialsMock();
     const meta = tryDecryptSessionOwnerMetadataView({
       credentials: creds!,
@@ -957,7 +962,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
     expect(first.ok).toBe(true);
     expect(first.created).toBe(true);
 
-    const firstSession = sessionsById.get(first.sessionId);
+    const firstSession = requireSession(first.sessionId);
     const creds = await readCredentialsMock();
     const firstMeta = tryDecryptSessionOwnerMetadataView({
       credentials: creds!,
@@ -986,7 +991,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
     expect(second.sessionId).toBe(first.sessionId);
     expect(second.created).toBe(false);
 
-    const updatedSession = sessionsById.get(first.sessionId);
+    const updatedSession = requireSession(first.sessionId);
     const updatedMeta = tryDecryptSessionOwnerMetadataView({
       credentials: creds!,
       accountEncryptionMode: 'e2ee',
