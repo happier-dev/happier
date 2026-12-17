@@ -671,7 +671,9 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     const desktopDarwin = placement === 'darwin' && selected.some(({ id }) => id.startsWith('desktop:finalize-'));
     const placementCredentials = {
       desktop_darwin: desktopDarwin,
-      needs_yarn: desktopDarwin || selected.some(({ id }) => id.startsWith('mobile:') || signingDependencyProfile(id)),
+      // The detached iOS coordinator dispatches hosted workers. Only those workers install dependencies.
+      needs_yarn: desktopDarwin || selected.some(({ id }) =>
+        (id.startsWith('mobile:') && placement !== 'dev-ios') || signingDependencyProfile(id)),
       docker_hub: publishesDocker || has('docker:hosted-ui'),
       shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
       sentry_source_maps: has('ui-web:publish') || has('mobile:publish-ota'),

@@ -902,11 +902,16 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       if (id === 'cli:sign-darwin') assert.equal(signingDependencyProfile(id), 'binary');
     }
   });
-  await t.test('release-notes publication skips Yarn and prepared OTA or binary publication keeps it', async () => {
+  await t.test('release notes and the detached iOS coordinator skip Yarn while mobile submission and publication keep it', async () => {
     const job = workflow.jobs.release_node_linux_release_shared;
-    for (const [id, needsYarn] of [['release-notes:publish', false], ['mobile:publish-ota', true], ['cli:publish', true]]) {
+    for (const [id, needsYarn] of [
+      ['release-notes:publish', false], ['mobile:dev-ios', false],
+      ['mobile:submit-ios', true], ['mobile:publish-ota', true], ['cli:publish', true],
+    ]) {
+      const dev = id === 'mobile:dev-ios';
       const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
-        repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha, ciRunId: '21',
+        repository, environment: dev ? 'dev' : 'production', profile: dev ? 'integrated' : 'hotfix',
+        sourceSha: sha, controlSha: sha, ciRunId: '21',
         operationId: 'rel_shared_setup_fixture', versions: { cli: '1.2.3', mobile: '1.2.3' },
       }, () => undefined);
       const steps = await admitPlacement(inputs);
