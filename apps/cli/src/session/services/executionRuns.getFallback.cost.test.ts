@@ -75,7 +75,7 @@ describe('getExecutionRun fallback O(1) lookup cost contract', () => {
         callId: `call-m-${i}`,
         sidechainId: `side-m-${i}`,
         intent: 'delegate',
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        backendTarget: { kind: 'backend', backendId: 'claude' },
         permissionMode: 'read_only',
         approvalProfileId: null,
         retentionPolicy: 'ephemeral',
