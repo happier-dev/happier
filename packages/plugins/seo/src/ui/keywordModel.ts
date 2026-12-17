@@ -5,6 +5,8 @@
  */
 import type { Site } from '../sites.js';
 
+export const normalizeKeyword = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+
 export type SeoKeywordSource =
   | 'manual'
   | 'gsc'

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef } from '@happier-dev/seo-protocol/v1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import {
   renderSurface as renderSeoSurface,
@@ -92,6 +93,111 @@ async function selectSiteAction(page: MountedSeo, name: string) {
 }
 
 describe('the site surface', () => {
+  it('runs competitor research only after approval and adds one term without rewriting the Site mapping', async () => {
+    const site = {
+      ...SITES[0]!,
+      keywordAttachments: [{ listId: 'launch', targets: [{ termId: 'plan', targetUrl: 'https://fathom.dev/pricing' }] }],
+    };
+    type StoredList = ReturnType<typeof keywordLists.schema.parse>;
+    const original = { id: 'plan', keyword: 'pricing plan', priority: 2, source: 'manual' } as const;
+    let list: StoredList = { id: 'launch', name: 'Launch', terms: [original] };
+    let revision = 1;
+    const writeList = vi.fn(async (value: StoredList, { expectedRevision }: { expectedRevision: number }) => {
+      expect(expectedRevision).toBe(revision);
+      list = value;
+      return { rowId: list.id, revision: ++revision, value: list };
+    });
+    const writeSite = vi.fn();
+    const services = { storage: { account: { collection: (definition: { id: string }) =>
+      definition.id === sites.id
+        ? { async get(id: string) { return id === site.id ? { rowId: id, revision: 1, value: site } : null; }, put: writeSite }
+        : { async get(id: string) { return id === list.id ? { rowId: id, revision, value: list } : null; }, put: writeList },
+    } } } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const boundary = handlers(false, []);
+    const credentialRef = { service: { pluginId: 'happier.seo.dataforseo', localId: 'dataforseo' }, accountId: 'research' };
+    const getPaidResults = vi.fn(async () => json({
+      keywords: [{ keyword: 'usage-based pricing', searchVolume: 40, cpc: null, competition: null, difficulty: null }],
+    }));
+    const admissions = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    function open() {
+      return mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+        ...boundary,
+        async openConnectedAccounts({ request }) {
+          expect(request).toMatchObject({ service: credentialRef.service });
+          return { kind: 'selected', account: credentialRef };
+        },
+        async executeAction(call) {
+          const { action, input } = call;
+          if (action === 'action.spec.get') return json({ id: input && (input as { id?: string }).id, title: 'Find competitor keyword gaps' });
+          if (typeof action === 'object' && action !== null && 'localId' in action) {
+            if (action.pluginId === credentialRef.service.pluginId) {
+              expect(action.localId).toBe('keywords/gap');
+              expect(input).toMatchObject({
+                credentialRef, domain: 'https://fathom.dev/', comparisonDomain: 'other.example',
+                locationCode: 2826, languageCode: 'en',
+              });
+              if (!admissions()) throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
+              return getPaidResults();
+            }
+            if (action.localId === SEO_ACTION_IDS.keywordsList || action.localId === SEO_ACTION_IDS.keywordsSave) {
+              return owner.invokeAction(action.localId, input as JsonValue, { surface: 'ui' });
+            }
+          }
+          return boundary.executeAction(call);
+        },
+      });
+    }
+    async function openKeywords() {
+      mounted = await open();
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+      await settle(mounted, 'pricing plan');
+      expect(mounted.text()).toContain('pricing plan');
+    }
+    try {
+      await openKeywords();
+      expect(admissions).not.toHaveBeenCalled();
+      expect(getPaidResults).not.toHaveBeenCalled();
+      await mounted!.pressByName('Competitor keyword gap');
+      await mounted!.pressByName('Choose DataForSEO account');
+      expect(mounted!.text()).toContain('Account selected');
+      await act(async () => {
+        for (const [label, value] of [['Competitor domain', 'other.example'], ['Location code', '2826'], ['Language code', 'en']]) {
+          const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+            `input[aria-label="${label}"], textarea[aria-label="${label}"]`,
+          );
+          expect(field, label).not.toBeNull();
+          const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, value);
+          field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        }
+      });
+      expect(getPaidResults).not.toHaveBeenCalled();
+      await mounted!.pressByName('Run keyword gap');
+      await vi.waitFor(() => expect(admissions).toHaveBeenCalledTimes(1));
+      expect(getPaidResults).not.toHaveBeenCalled();
+      expect(writeList).not.toHaveBeenCalled();
+      await mounted!.pressByName('Run keyword gap');
+      await settle(mounted!, 'usage-based pricing');
+      expect(getPaidResults).toHaveBeenCalledTimes(1);
+      await mounted!.pressByName('Add usage-based pricing to Launch');
+      await vi.waitFor(() => expect(writeList).toHaveBeenCalledTimes(1));
+      expect(list.terms).toMatchObject([original, { keyword: 'usage-based pricing', source: 'dataforseo' }]);
+      expect(writeSite).not.toHaveBeenCalled();
+      await mounted!.dispose();
+      await openKeywords();
+      expect(mounted!.text()).toContain('usage-based pricing');
+      await expect(owner.invokeAction(SEO_ACTION_IDS.keywordsList, { siteId: site.id }, { surface: 'ui' })).resolves.toMatchObject({
+        items: [{ id: 'launch', terms: [{ ...original, targetUrl: 'https://fathom.dev/pricing' },
+          { keyword: 'usage-based pricing', targetUrl: null }] }],
+      });
+      expect(admissions).toHaveBeenCalledTimes(2);
+      expect(getPaidResults).toHaveBeenCalledTimes(1);
+      expect(writeList).toHaveBeenCalledTimes(1);
+      expect(writeSite).not.toHaveBeenCalled();
+    } finally { await owner.dispose(); }
+  });
+
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
     const boundary = handlers(false, []);
     const deployCrawlId = 'crawl-142';
@@ -165,6 +271,67 @@ describe('the site surface', () => {
     await tab('Crawled pages');
     await settle(mounted, 'Crawled only');
     expect(mounted.text()).toContain('Crawled only');
+  });
+
+  it('reviews paid backlink redirect suggestions without changing the Site or deployment', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const credentialRef = { service: dataForSeoAccountRef, accountId: 'research' };
+    const admissions = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const paidSearch = vi.fn(async () => json({
+      redirectEvidenceError: null,
+      redirects: [
+        { source: 'https://fathom.dev/broken-product', destination: 'https://fathom.dev/current-product',
+          statusCode: 301, referringUrls: ['https://referrer.example/review'] },
+        { source: 'https://fathom.dev/old-reference', destination: null, statusCode: 301,
+          referringUrls: ['https://referrer.example/archive'] },
+      ],
+    }));
+    const executed = vi.fn(boundary.executeAction);
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+      ...boundary,
+      async openConnectedAccounts({ request }) {
+        expect(request).toMatchObject({ service: credentialRef.service });
+        return { kind: 'selected', account: credentialRef };
+      },
+      async executeAction(call) {
+        const { action, input } = call;
+        if (typeof action === 'object' && action !== null && 'localId' in action && action.localId === SEO_ACTION_IDS.keywordsList) {
+          return json({ items: [], nextCursor: null });
+        }
+        if (typeof action === 'object' && action !== null && 'pluginId' in action && action.pluginId === credentialRef.service.pluginId) {
+          expect(action).toEqual(dataForSeoBrokenBacklinksRef);
+          expect(input).toEqual({ credentialRef, target: site.baseUrl, siteId: site.id });
+          if (!admissions()) throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
+          return paidSearch();
+        }
+        return executed(call);
+      },
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+    await settle(mounted!, 'No list attached to this site yet.');
+    expect(mounted!.text()).toContain('No list attached to this site yet.');
+    expect(admissions).not.toHaveBeenCalled();
+    await mounted!.pressByName('Broken backlinks');
+    await mounted!.pressByName('Choose DataForSEO account');
+    await mounted!.pressByName('Find broken backlinks');
+    await vi.waitFor(() => expect(admissions).toHaveBeenCalledOnce());
+    expect(paidSearch).not.toHaveBeenCalled();
+    await mounted!.pressByName('Find broken backlinks');
+    await settle(mounted!, 'https://fathom.dev/current-product');
+    const text = mounted!.text();
+    expect(text).toContain('https://fathom.dev/broken-product');
+    expect(text).toContain('https://fathom.dev/old-reference');
+    expect(text).toContain('301');
+    expect(text).toContain('No destination suggested');
+    expect(text).toContain('https://referrer.example/review');
+    expect(admissions).toHaveBeenCalledTimes(2);
+    expect(paidSearch).toHaveBeenCalledOnce();
+    expect(executed.mock.calls.filter(([call]) => {
+      const { action } = call;
+      return typeof action === 'object' && action !== null && 'localId' in action &&
+        (action.localId.includes('/save') || action.localId.includes('/publish') || action.localId.includes('/deploy'));
+    })).toHaveLength(0);
   });
 
   it('uses the bound Search Console account and walks every diff page', async () => {

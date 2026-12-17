@@ -89,7 +89,7 @@ export async function saveKeywords(
         const existingIds = new Set(current.map(item => item.id));
         const inserted = input.terms
             .filter(item => !existingIds.has(item.id) && !existingIds.has(prefix + item.id))
-            .map(item => ({ ...item, id: prefix + item.id, source: 'agent' as const }));
+            .map(item => ({ ...item, id: prefix + item.id }));
         const insertedTermIds = inserted.map(item => item.id);
         if (!inserted.length) return { list: before.value, insertedTermIds };
         const row = await store.put({ ...before.value, terms: [...current, ...inserted] },

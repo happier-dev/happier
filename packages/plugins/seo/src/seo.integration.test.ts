@@ -723,6 +723,29 @@ it('reuses Account keywords with a site-specific optional target and consumes ob
     await expect(action('keywords/remove', { listId: saved.list.id })).resolves.toMatchObject({ removed: true });
 });
 
+it('saves a DataForSEO term to the current list without replacing Site targets or neighboring terms', async () => {
+    const { site, action } = await hostFixture(fixtureOrigin);
+    const original = { id: 'mapped', keyword: 'retained phrase', priority: 2, source: 'manual' };
+    const { list: { id: listId } } = await action(SEO_ACTION_IDS.keywordsSave, {
+        name: 'Research', terms: [original], siteId: site.id,
+        targets: [{ termId: original.id, targetUrl: '/retained' }],
+    }) as { list: { id: string } };
+    const operationId = '00000000-0000-4000-8000-000000000033';
+    const append = {
+        listId, operation: { kind: 'append', id: operationId },
+        terms: [{ id: 'gap-term', keyword: 'competitor phrase', priority: 2, source: 'dataforseo' }],
+    };
+    const first = await action(SEO_ACTION_IDS.keywordsSave, append) as { insertedTermIds: string[] };
+    expect(first.insertedTermIds).toHaveLength(1);
+    await expect(action(SEO_ACTION_IDS.keywordsSave, append)).resolves.toMatchObject({ insertedTermIds: [] });
+    await expect(action(SEO_ACTION_IDS.keywordsList, { siteId: site.id })).resolves.toMatchObject({
+        items: [{ id: listId, terms: [
+            { ...original, targetUrl: fixtureOrigin + '/retained' },
+            { id: first.insertedTermIds[0], keyword: 'competitor phrase', source: 'dataforseo', targetUrl: null },
+        ] }],
+    });
+});
+
 it('undoes only terms inserted by the selected AI addition against the latest keyword list', async () => {
     const { action } = await hostFixture(fixtureOrigin);
     const original = { id: 'existing', keyword: 'original', priority: 1, source: 'manual' };

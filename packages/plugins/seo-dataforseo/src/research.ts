@@ -73,7 +73,7 @@ export async function brokenBacklinks(input: { target: string; limit?: number; s
         }
     }
     return { redirectEvidenceError: evidenceCode, redirects: [...groups].map(([source, urls]) => ({
-        source, destination: suggestions.get(source) ?? null, statusCode: 301, referringUrls: [...urls],
+        source, destination: suggestions.get(source) ?? null, statusCode: 301 as const, referringUrls: [...urls],
     })) };
 }
 

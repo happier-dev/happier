@@ -21,8 +21,11 @@ import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
+import { KeywordGapSheet } from './KeywordGapSheet.js';
+import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
 import {
   libraryRows,
+  normalizeKeyword,
   siteKeywordRows,
   type SeoKeywordList,
 } from './keywordModel.js';
@@ -238,7 +241,6 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   );
 }
 
-const normalizeKeyword = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
 /** Match the straight quotes emitted by the keyword cannibalization owner. */
 const CANNIBAL_KEYWORD = /"([^"]+)"/;
 
@@ -258,6 +260,7 @@ export function SeoSiteKeywordsSurface(
 ) {
   const { site } = props;
   const host = usePluginHostApi();
+  const [research, setResearch] = React.useState<'gap' | 'backlinks' | null>(null);
   const [read, retry] = useSeoRead(
     (signal) =>
       host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id } as never, {
@@ -339,22 +342,30 @@ export function SeoSiteKeywordsSurface(
   );
 
   return (
-    <SeoSiteKeywords
-      rows={siteKeywordRows(lists, site.baseUrl)}
-      lists={lists.map((list) => list.name)}
-      positions={positions}
-      cannibalized={cannibalized}
-      onAttach={() =>
-        props.onAgent({
-          skill: 'seo-growth',
-          title: `Attach keywords to ${site.displayName}`,
-          prompt: `Use the seo-growth skill to attach a keyword list from the Account library to ${site.displayName} with seo_keywords_save, setting each term's target page for this site only.`,
-        })
-      }
-      onOpenLibrary={() =>
-        void host.openSurface(growthView, { view: 'keywords' }).catch(() => undefined)
-      }
-      onInspect={props.onInspect}
-    />
+    <Stack gap="medium">
+      <Button title="Competitor keyword gap" variant="secondary" onPress={() => setResearch('gap')} />
+      <Button title="Broken backlinks" variant="secondary" onPress={() => setResearch('backlinks')} />
+      {research === 'gap' ? <KeywordGapSheet key={site.id} domain={site.baseUrl} lists={lists}
+        onClose={() => setResearch(null)} onSaved={retry} /> : null}
+      {research === 'backlinks' ? <BrokenBacklinksSheet key={site.id} site={site}
+        onClose={() => setResearch(null)} /> : null}
+      <SeoSiteKeywords
+        rows={siteKeywordRows(lists, site.baseUrl)}
+        lists={lists.map((list) => list.name)}
+        positions={positions}
+        cannibalized={cannibalized}
+        onAttach={() =>
+          props.onAgent({
+            skill: 'seo-growth',
+            title: `Attach keywords to ${site.displayName}`,
+            prompt: `Use the seo-growth skill to attach a keyword list from the Account library to ${site.displayName} with seo_keywords_save, setting each term's target page for this site only.`,
+          })
+        }
+        onOpenLibrary={() =>
+          void host.openSurface(growthView, { view: 'keywords' }).catch(() => undefined)
+        }
+        onInspect={props.onInspect}
+      />
+    </Stack>
   );
 }

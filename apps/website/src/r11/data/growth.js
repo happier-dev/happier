@@ -899,7 +899,7 @@ export default {
         ],
         [
           'Can I use Growth for a site that is not deployed through Happier?',
-          'Yes. You can add any site URL, run manual or scheduled crawls, audit pages, and sync Search Console history even if you deploy elsewhere. You can also connect optional DataForSEO credentials for keyword volume and backlink checks.',
+          'Yes. You can add any site URL, run manual or scheduled crawls, audit pages, and sync Search Console history even if you deploy elsewhere. Optional DataForSEO credentials enable keyword volume and backlink checks. From the Site’s Keywords tab, approve a paid competitor comparison and add suggested terms to an attached list without another paid request. You can also approve a broken-backlink check and review suggested 301 destinations before changing your site.',
         ],
       ],
     },

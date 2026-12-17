@@ -1,8 +1,9 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isFiniteNumber, isObjectRecord } from '@happier-dev/plugin-sdk/validation';
+import { dataForSeoAccountRef } from '@happier-dev/seo-protocol/v1';
 
 export const DATAFORSEO_ORIGIN = 'https://api.dataforseo.com';
-export const DATAFORSEO_ACCOUNT = 'dataforseo';
+export const DATAFORSEO_ACCOUNT = dataForSeoAccountRef.localId;
 export const DATAFORSEO_PURPOSE = 'dataforseo-read';
 export const DATAFORSEO_NETWORK = 'dataforseo-api';
 const DATAFORSEO_UTF8_ENCODER = new TextEncoder();

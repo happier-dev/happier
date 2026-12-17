@@ -1,8 +1,12 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
+import {
+    dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
+    dataForSeoCredentialRef as credentialRef, dataForSeoKeywordGapInput,
+    dataForSeoKeywordResults as keywordResults, dataForSeoLocalSearch as localSearch, seoChecksProtocol,
+} from '@happier-dev/seo-protocol/v1';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { DATAFORSEO_ACTION_IDS as ids, DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
-import { DATAFORSEO_ACCOUNT, DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';
+import { DATAFORSEO_ACTION_IDS as ids } from './dataForSeoActionIds.js';
+import { DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';
 import { createDataForSeoClient, readBacklinks, readIdeas, readKeywordMetrics, readSerp } from './reads.js';
 
 import { brokenBacklinks, keywordGap, measureMentions } from './research.js';
@@ -11,23 +15,8 @@ const text = defineProtocolString({ minLength: 1 });
 const count = defineProtocolNumber({ integer: true, minimum: 0 });
 const positive = defineProtocolNumber({ integer: true, minimum: 1 });
 const numeric = defineProtocolNumber();
-const metric = defineProtocolUnion([numeric, defineProtocolLiteral(null)]);
 const closed = { policy: 'closed' } as const;
-const credentialRef = defineProtocolObject({
-    service: defineProtocolObject({
-        pluginId: defineProtocolLiteral(DATAFORSEO_PLUGIN_ID),
-        localId: defineProtocolLiteral(DATAFORSEO_ACCOUNT),
-    }, closed),
-    accountId: text,
-}, closed);
-const localSearch = { credentialRef, locationCode: positive, languageCode: text };
-const keywordResults = defineProtocolObject({
-    keywords: defineProtocolArray(defineProtocolObject({
-        keyword: text, searchVolume: metric, cpc: metric, competition: metric, difficulty: metric,
-    }, closed)),
-}, closed);
 const options = { ...localSearch, limit: positive.optional() };
-const brokenBacklinksInput = defineProtocolObject({ credentialRef, target: text, limit: positive.optional(), siteId: text.optional() }, closed);
 const aiVisibilityInput = defineProtocolObject({ ...localSearch, domain: text, queries: defineProtocolArray(text, { minItems: 2 }),
     platform: defineProtocolUnion([defineProtocolLiteral('google'), defineProtocolLiteral('chat_gpt')]),
 }, closed);
@@ -95,14 +84,14 @@ export const dataForSeoActions = {
     [ids.keywordGap]: {
         ...paid, title: 'Find competitor keyword gaps',
         confirmation: { title: 'Run paid keyword gap research', body: 'Run one billable domain comparison on the selected account.' },
-        inputSchema: defineProtocolObject({ ...options, domain: text, comparisonDomain: text }, closed),
+        inputSchema: dataForSeoKeywordGapInput,
         resultSchema: keywordResults, run: readFor(keywordGap),
     },
     [ids.brokenBacklinks]: {
         ...paid, title: 'Find broken backlinks and suggest 301 redirects',
         confirmation: { title: 'Run paid backlink research', body: 'Read one billable backlink result page on the selected account.' },
-        inputSchema: brokenBacklinksInput,
-        run(input: ReturnType<typeof brokenBacklinksInput.parse>, context: PluginAccountActionContext) {
+        inputSchema: dataForSeoBrokenBacklinksInput, resultSchema: dataForSeoBrokenBacklinksResult,
+        run(input: ReturnType<typeof dataForSeoBrokenBacklinksInput.parse>, context: PluginAccountActionContext) {
             return brokenBacklinks(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context);
         },
     },

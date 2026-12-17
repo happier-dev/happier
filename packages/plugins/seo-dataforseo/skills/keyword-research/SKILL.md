@@ -10,3 +10,7 @@ description: Use Search Console and DataForSEO to prioritize search opportunitie
 5. Present a short ranked list with the existing or proposed landing page, evidence, and one concrete next step. Label which observations came from Search Console, which came from DataForSEO, and which are your judgment. Keep missing metrics distinct from zero.
 
 Live requests can consume the connected account's DataForSEO balance. Batch keyword metrics and reserve individual SERP and backlink reads for candidates where those results matter. If the connector is unavailable, use Search Console and mark the enrichment as unavailable.
+
+For a competitor keyword gap, use the selected Site's domain and the competitor's domain with the audience's location and language. The Site's Keywords tab asks for approval before comparing domains. Its Add button saves the selected term to an attached keyword list without another paid request and preserves the list's existing Site target pages.
+
+Use Broken backlinks on the Site's Keywords tab to review missing destination URLs after approving one paid result page. Keep referring pages distinct from the broken destination. A proposed 301 uses the Site's retained crawl evidence. If that evidence has no suitable live page, leave the destination unresolved. Review the suggestions before requesting any separate Site or deployment change.

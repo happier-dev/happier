@@ -4,7 +4,36 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defin
 const text = defineProtocolString({ minLength: 1 });
 export const SEO_PLUGIN_ID = 'happier.seo';
 export const seoRedirectSuggestionsRef = { pluginId: SEO_PLUGIN_ID, localId: 'redirects/suggest' } as const;
-export const dataForSeoKeywordIdeasRef = { pluginId: 'happier.seo.dataforseo', localId: 'keywords/ideas' } as const;
+export const dataForSeoAccountRef = { pluginId: 'happier.seo.dataforseo', localId: 'dataforseo' } as const;
+export const dataForSeoKeywordIdeasRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/ideas' } as const;
+export const dataForSeoKeywordGapRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/gap' } as const;
+export const dataForSeoBrokenBacklinksRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'backlinks/broken' } as const;
+const closed = { policy: 'closed' } as const;
+const positive = defineProtocolNumber({ integer: true, minimum: 1 });
+export const dataForSeoCredentialRef = defineProtocolObject({
+    service: defineProtocolObject({
+        pluginId: defineProtocolLiteral(dataForSeoAccountRef.pluginId),
+        localId: defineProtocolLiteral(dataForSeoAccountRef.localId),
+    }, closed),
+    accountId: text,
+}, closed);
+export const dataForSeoLocalSearch = { credentialRef: dataForSeoCredentialRef, locationCode: positive, languageCode: text };
+export const dataForSeoKeywordGapInput = defineProtocolObject({
+    ...dataForSeoLocalSearch,
+    domain: text, comparisonDomain: text, limit: positive.optional(),
+}, closed);
+
+export const dataForSeoBrokenBacklinksInput = defineProtocolObject({
+    credentialRef: dataForSeoCredentialRef, target: text, limit: positive.optional(), siteId: text.optional(),
+}, closed);
+const optionalText = defineProtocolUnion([text, defineProtocolLiteral(null)]);
+export const dataForSeoBrokenBacklinksResult = defineProtocolObject({
+    redirectEvidenceError: optionalText,
+    redirects: defineProtocolArray(defineProtocolObject({
+        source: text, destination: optionalText, statusCode: defineProtocolLiteral(301),
+        referringUrls: defineProtocolArray(text),
+    }, closed)),
+}, closed);
 
 export const redirectSuggestionResult = defineProtocolObject({ suggestions: defineProtocolArray(defineProtocolObject({
     source: text, destination: defineProtocolUnion([text, defineProtocolLiteral(null)]),
@@ -16,6 +45,11 @@ export const seoFinding = defineProtocolObject({
     message: text, urls: defineProtocolArray(text),
 }, { policy: 'closed' });
 const metric = defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]);
+export const dataForSeoKeywordResults = defineProtocolObject({
+    keywords: defineProtocolArray(defineProtocolObject({
+        keyword: text, searchVolume: metric, cpc: metric, competition: metric, difficulty: metric,
+    }, closed)),
+}, closed);
 export const keywordMetric = defineProtocolObject({ volume: metric, difficulty: metric }, { policy: 'closed' });
 export type KeywordMetric = ReturnType<typeof keywordMetric.parse>;
 export const seoChecksProtocol = defineContributionProtocol({
