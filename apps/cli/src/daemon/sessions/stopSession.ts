@@ -7,6 +7,7 @@ import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
   removeTerminalAttachmentInfo,
+  type BorrowedTerminalAttachmentInfo,
   type BoundTerminalAttachmentInfo,
   type ExactTerminalAttachmentInfo,
   type LegacyTerminalAttachmentInfo,
@@ -218,7 +219,7 @@ export function createStopSession(params: Readonly<{
   }>) => Promise<StopSessionResult | null>;
   proveStrandedBorrowedRunnerExit?: (input: Readonly<{
     sessionId: string;
-    attachmentInfo: Extract<TerminalAttachmentInfo, { version: 3 }>;
+    attachmentInfo: BorrowedTerminalAttachmentInfo;
   }>) => Promise<boolean>;
   expectedTerminalAttachmentId?: string;
   /** Marker fallback must positively prove plain topology when no attachment descriptor exists. */
@@ -311,7 +312,7 @@ export function createStopSession(params: Readonly<{
         logWarning(`[DAEMON RUN] Terminal attachment retired but provider artifacts could not be cleaned for session ${normalizedSessionId}`, error);
       });
     };
-    const retireBorrowedAttachment = async (attachment: Extract<TerminalAttachmentInfo, { version: 3 }>): Promise<StopSessionResult> => {
+    const retireBorrowedAttachment = async (attachment: BorrowedTerminalAttachmentInfo): Promise<StopSessionResult> => {
       const retirementStartedAtMs = Date.now();
       const disposition = await executeTerminalHostDisposition({
         happyHomeDir: configuration.happyHomeDir,

@@ -503,7 +503,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       ...(happySessionId.length > 0 || input.reportNativeSpawn
         ? {
             diagnostics: {
-              ...(happySessionId.length > 0 ? { sessionId: happySessionId } : {}),
+              sessionId: happySessionId,
               logsDir: join(configuration.logsDir, 'terminal-runner'),
               sessionExitDir: join(configuration.logsDir, 'session-exit'),
             },
