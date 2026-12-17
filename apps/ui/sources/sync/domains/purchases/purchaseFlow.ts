@@ -217,24 +217,27 @@ export async function openPlanCheckout(params: Readonly<{
     interval: PlanPriceV1['interval'];
     accountId: string;
 }>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
-    const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
-    if (!canPurchasePlanHere(params.plan, params.interval)) return 'unavailable';
     if (supportsHostedCheckout()) {
+        const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
         return openCheckout({
             checkoutUrl: price?.checkoutUrl,
             product: `plan:${params.plan.id}:${params.interval}`,
         }, transport);
     }
     const store = readNativePurchaseStore();
-    if (!price || !store) return 'unavailable';
+    if (!store || !supportsNativeStorePurchases()) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
-    // The store sells outside the Home's checkout admission, so a new purchase needs this press's own successful read
-    // of the plan's availability (plan B); a failed read or a plan no longer offered stops before the store.
-    const offered = (await readCurrentAccountPlan())?.offers?.plans.find((candidate) => candidate.id === params.plan.id);
-    if (!scope.shouldContinue() || !offered) return 'unavailable';
+    // The Home's fresh offer decides what the store can sell. The native store quotes its own price.
+    const current = await readCurrentAccountPlan();
+    if (!scope.shouldContinue() || readNativeStoreBillingReference(current) !== 'account') return 'unavailable';
+    const offered = current?.offers?.plans.find((candidate) => candidate.id === params.plan.id);
+    if (!offered) return 'unavailable';
     if (offered.full === true) return 'plan_capacity_reached';
+    const price = offered.prices.find((candidate) => candidate.interval === params.interval);
+    if (!price) return 'unavailable';
     const productId = readPlanStoreProductId(price, store);
+    if (!productId && !price.storeOfferingId) return 'unavailable';
     if (params.interval === 'month') {
         try {
             const offer = await postNativeReferralOffer({ planId: params.plan.id, store });

@@ -213,6 +213,40 @@ describe('purchaseFlow', () => {
         }
     });
 
+    it('uses the Play product from the refreshed Home offer when it changes after the plan was displayed', async () => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'android';
+        const scope = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
+        const plan = {
+            id: 'plus', name: 'Plus', limits: planBody.limits,
+            prices: [{ interval: 'month' as const, amountMinor: 599, currency: 'usd',
+                storeOfferingId: 'old-offering', storeProductIds: { appStore: 'dev.happier.app.plus.monthly', playStore: 'old:monthly' } }],
+        };
+        billingReference = 'account';
+        plans = [plan];
+        const option = { id: 'monthly:friend', productId: 'new', isBasePlan: false };
+        storeSdk.getProducts.mockResolvedValue([{ subscriptionOptions: [option] }]);
+        storeSdk.purchaseSubscriptionOption.mockClear().mockResolvedValue({ customerInfo: {
+            activeSubscriptions: ['new:monthly'], managementURL: null, entitlements: { all: {} },
+            originalAppUserId: 'acct-1', requestDate: '2026-01-01T00:00:00Z',
+        } });
+        try {
+            await refreshAccountPlan();
+            const displayed = getAccountPlanEntry().data?.offers?.plans[0];
+            if (!displayed) throw new Error('Missing Account plan offers');
+            plans = [{ ...plan, prices: [{ ...plan.prices[0], storeOfferingId: 'new-offering',
+                storeProductIds: { appStore: 'dev.happier.app.plus.monthly', playStore: 'new:monthly' } }] }];
+            referral = () => Response.json({ kind: 'play_offer', productId: 'new:monthly', basePlanId: 'monthly', offerId: 'friend' });
+
+            await expect(openPlanCheckout({ plan: displayed, interval: 'month', accountId: 'acct-1' }))
+                .resolves.toEqual({ storePurchaseCompleted: true });
+            expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(option);
+        } finally {
+            scope.dispose();
+            Platform.OS = originalPlatform;
+        }
+    });
+
     it('sends an existing web payer to their portal without starting a native purchase', async () => {
         const platform = Platform.OS;
         Platform.OS = 'ios';
