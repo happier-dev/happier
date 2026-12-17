@@ -3387,8 +3387,9 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionOpen: async ({ sessionId, serverId, presentation, intent, resumeRequest, approvedNewDirectoryCreation, actionRequestId, tabId, destination, signal }, context) => {
       if (presentation === 'overlay') {
         const present = captureMountedDesktopOverlayPresentation();
-        if (!present || !serverId || !context.runtimeAccountId) return { ok: false, errorCode: 'unavailable', error: 'desktop_overlay_unavailable' };
-        return await present({ sessionId, serverId, accountId: context.runtimeAccountId });
+        const accountId = context?.runtimeAccountId;
+        if (!present || !serverId || !accountId) return { ok: false, errorCode: 'unavailable', error: 'desktop_overlay_unavailable' };
+        return await present({ sessionId, serverId, accountId });
       }
       if (presentation === 'main' && serverId && isDesktopHost()) {
         // The desktop window owner returns a Session window first, or forwards from one to main.
