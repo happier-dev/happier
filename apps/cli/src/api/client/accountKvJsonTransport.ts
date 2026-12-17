@@ -12,7 +12,7 @@ import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryption';
-import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
@@ -80,6 +80,22 @@ export async function readCliAccountPredecessorHistory(
     // Custody that doesn't match this Account has no history to borrow; transport and sign-in failures keep their cause.
     if (error instanceof AccountKvJsonTransportError && error.code === 'account_storage_currentness_unavailable') return null;
     throw error;
+  }
+}
+
+/**
+ * Runs one read operation with its lazy recovery-history lease: nothing is read until a record current custody
+ * cannot open asks for it, at most one read happens, and the lease ends with the operation. Nothing it opens writes.
+ */
+export async function withCliReadRecoveryHistory<T>(
+  params: Parameters<typeof readCliAccountPredecessorHistory>[0],
+  use: (history: Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>) => Promise<T>,
+): Promise<T> {
+  const history = createRecoverySelectedResealHistoryReader(() => readCliAccountPredecessorHistory(params));
+  try {
+    return await use(history);
+  } finally {
+    history.dispose();
   }
 }
 

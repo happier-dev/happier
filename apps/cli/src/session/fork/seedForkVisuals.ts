@@ -1,4 +1,5 @@
 import type { StoredCredentials } from '@/persistence';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionForkVisualCopyV1Schema, SessionForkVisualOriginV1Schema, resolveForkedTranscriptSessionBoardItemReferenceV1, resolvePublishedTranscriptSessionBoardItemReferenceV1, type SessionForkVisualCopyV1 } from '@happier-dev/protocol/sessions/board';
 import { SessionSurfaceItemV1StoredSchema } from '@happier-dev/protocol/sessions/board/item';
@@ -8,7 +9,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { applyReducedMessages, createRawMessageNormalizationSequenceState, createReducer, normalizeRawMessageInSequence, reducer, type OrderedTranscript } from '@happier-dev/session-core';
 import { configuration } from '@/configuration';
 import { fetchSessionById, importHistoricalSessionTranscript, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { openSessionMessageContent, resolveExactSessionOrCredentialCryptoContext, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, openSessionMessageContent, resolveExactSessionOrCredentialCryptoContext, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { createSessionBoardActionDeps } from '@/session/board/sessionBoardActionDeps';
@@ -40,6 +41,8 @@ type SeedParams = Readonly<{
     sourceRawSession?: RawSessionRecord;
     sourceMetadata?: Readonly<Record<string, unknown>>;
     accountEncryptionMode?: 'plain' | 'e2ee';
+    /** The fork's history lease, for source Sessions written before a recovery-key replacement; never the child. */
+    history?: ResourceDataKeyHistory;
 }>;
 
 type VisualRow = { id: string; seq: number; raw: Record<string, unknown>; surfaceItemReference: unknown };
@@ -48,7 +51,9 @@ type VisualCandidate = { message: ToolCallMessage; rows: readonly VisualRow[]; s
 
 async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTranscriptSegment): Promise<VisualCandidate[]> {
     const sourceRaw = segment.rawSession;
-    const sourceCrypto = await resolveExactSessionOrCredentialCryptoContext(params, segment.sessionId, sourceRaw);
+    // The lineage acquisition already opened this segment's key when it read its metadata.
+    const sourceCrypto = segment.crypto !== undefined ? segment.crypto
+        : await resolveExactSessionOrCredentialCryptoContext(params, segment.sessionId, sourceRaw);
     if (!sourceCrypto) return [];
     const cutoffSeqInclusive = segment.upToSeqInclusive ?? sourceRaw.seq;
     const sequence = createRawMessageNormalizationSequenceState();
@@ -117,12 +122,12 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
         fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.childSessionId }),
     ]);
     if (!sourceRaw || !childRaw) return copies;
-    const childCrypto = await resolveExactSessionOrCredentialCryptoContext(params, params.childSessionId, childRaw);
+    const childCrypto = await resolveExactSessionOrCredentialCryptoContext({ credentials: params.credentials }, params.childSessionId, childRaw);
     if (!childCrypto) return copies;
     const accountEncryptionMode = params.accountEncryptionMode ?? (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token })).mode;
     const { segments, acquisitionError } = await fetchForkTranscriptSegments({ credentials: params.credentials, accountEncryptionMode,
         startingSessionId: params.sourceSessionId, startingRawSession: sourceRaw, startingMetadata: params.sourceMetadata,
-        upToSeqInclusive: params.cutoffSeqInclusive });
+        upToSeqInclusive: params.cutoffSeqInclusive, ...(params.history ? { history: params.history } : {}) });
     if (acquisitionError !== undefined) logger.debug('[fork] Visual ancestry acquisition incomplete', { sourceSessionId: params.sourceSessionId, error: acquisitionError });
     const candidates: VisualCandidate[] = [];
     for (const segment of segments) candidates.push(...await readSegmentVisualCandidates(params, segment));
@@ -303,6 +308,7 @@ export async function seedForkVisualsBestEffort(params: Readonly<{
     childSessionId: string;
     sourceRawSession?: RawSessionRecord;
     sourceMetadata?: Readonly<Record<string, unknown>>;
+    history?: ResourceDataKeyHistory;
 }>): Promise<void> {
     try {
         const [childRaw, currentness] = await Promise.all([
@@ -316,9 +322,10 @@ export async function seedForkVisualsBestEffort(params: Readonly<{
         // Presence settles the existing creation identity, including a truthful empty/failed seed.
         if (Array.isArray(fork.visualCopies)) return;
         const sourceRawSession = params.sourceRawSession ?? await fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.sourceSessionId });
-        const sourceMetadata = params.sourceMetadata ?? (sourceRawSession ? tryDecryptSessionOwnerMetadataView({
+        const sourceMetadata = params.sourceMetadata ?? (sourceRawSession ? (await openSessionForRead({
             credentials: params.credentials, rawSession: sourceRawSession, accountEncryptionMode: currentness.mode,
-        }) : null);
+            ...(params.history ? { history: params.history } : {}),
+        })).ownerMetadata : null);
         const copies = await seedForkVisualCopies({ ...params,
             accountEncryptionMode: currentness.mode,
             ...(sourceRawSession ? { sourceRawSession } : {}), ...(sourceMetadata ? { sourceMetadata } : {}),

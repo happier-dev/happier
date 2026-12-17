@@ -96,7 +96,8 @@ export function projectCliSessionListFilterFactsV1(input: CliSessionAwarenessPar
   const row = input.row;
   const views = readSessionMetadataViews({ credentials: input.credentials,
     accountEncryptionMode: input.accountEncryption.mode,
-    recipientEnvelopeReadiness: input.accountEncryption.recipientEnvelopeReadiness, rawSession: row });
+    recipientEnvelopeReadiness: input.accountEncryption.recipientEnvelopeReadiness, rawSession: row,
+    ...(input.predecessorHistory ? { predecessorHistory: input.predecessorHistory } : {}) });
   const metadata = views.presentation.metadata;
   const ownerMetadata = readSessionAccessProjectionRoleV1(row) === 'owner' ? views.ownerMetadata : null;
   const linked = ownerMetadata ? resolveLinkedExternalSessionAuthorityV1(ownerMetadata) : null;

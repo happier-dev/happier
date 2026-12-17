@@ -1,6 +1,5 @@
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { SESSION_LIST_PREVIEW_TEXT_LIMIT } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
-import type { VendorResumeEligibilityReasonCode } from '@happier-dev/agents';
 import type { AccountSettings } from '@happier-dev/protocol';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -29,7 +28,9 @@ import type { FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/session
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { tryDecryptSessionOwnerMetadataView, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 
 
@@ -51,7 +52,7 @@ export type ListSessionsLastMessagePreview = Readonly<{
 export type ListSessionsJsonSession = SessionSummary & Readonly<{
   agentId: CliSessionRowModel['agentId'];
   vendorResumeEligible: boolean;
-  vendorResumeReasonCode?: VendorResumeEligibilityReasonCode;
+  vendorResumeReasonCode?: Extract<CliSessionRowModel['vendorResume'], { eligible: false }>['reasonCode'];
   lastMessagePreview?: ListSessionsLastMessagePreview;
 }>;
 
@@ -329,244 +330,260 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         : {}),
     }),
   ]);
-  const resultLimit = normalizeResultLimit(params.limit);
-  const rawRowById = new Map<string, (typeof initialPage.sessions)[number]>();
-  const activityAtBySessionId = new Map<string, number>();
-  const rowModels: CliSessionRowModel[] = [];
-  let botFilterUnavailableCount = 0;
-  let projectFilterUnavailableCount = 0;
-  const sessionProjectKeyResolver = params.project || params.filterCandidates
-    ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
-  const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
-  const appendPageRows = (rawRows: typeof initialPage.sessions) => {
-    for (const rawRow of rawRows) {
-      if (allowedSessionIds && !allowedSessionIds.has(rawRow.id)) continue;
-      const candidateFilters = params.filterCandidates?.filters;
-      if (candidateFilters?.length) {
-        const startedBy = readSessionListStartedByV1({ origin: rawRow.origin, ownerAccountId: rawRow.ownerAccountId,
-          viewerAccountId: params.filterCandidates?.viewerAccountId });
-        if (candidateFilters.every(filter => matchSessionListStartedByV1(filter.startedBy, startedBy) === 'miss')) continue;
-      }
-      if (projectScope) {
-        if (!rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') continue;
-        const match = matchSessionProjectScopeV1(tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-          accountEncryptionMode: accountEncryptionCurrentness.mode, rawSession: rawRow }), projectScope.serverId,
-          projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
-        if (match === 'unavailable') projectFilterUnavailableCount += 1;
-        if (match !== 'match') continue;
-      }
-      if (query?.bot !== undefined) {
-        const match = matchSessionBotFilterV1(tryDecryptSessionPresentationMetadataView({
+  return await withCliReadRecoveryHistory({
+    credentials: params.credentials,
+    admittedCurrentness: accountEncryptionCurrentness,
+    ...(params.resolveAuthorizationHeaders ? { authorizationHeaders: accountEncryptionAuthorizationHeaders! } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  }, async (history) => {
+    // One lazy lease per list: read at most once, only for a page with a row current custody cannot open.
+    let predecessorHistory: RecoverySelectedResealHistory | undefined;
+    const readHistory = () => (predecessorHistory ? { predecessorHistory } : {});
+    const resultLimit = normalizeResultLimit(params.limit);
+    const rawRowById = new Map<string, (typeof initialPage.sessions)[number]>();
+    const activityAtBySessionId = new Map<string, number>();
+    const rowModels: CliSessionRowModel[] = [];
+    let botFilterUnavailableCount = 0;
+    let projectFilterUnavailableCount = 0;
+    const sessionProjectKeyResolver = params.project || params.filterCandidates
+      ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
+    const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
+    const appendPageRows = async (rawRows: typeof initialPage.sessions) => {
+      predecessorHistory ??= await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+        accountEncryptionMode: accountEncryptionCurrentness.mode, rows: rawRows, history });
+      for (const rawRow of rawRows) {
+        if (allowedSessionIds && !allowedSessionIds.has(rawRow.id)) continue;
+        const candidateFilters = params.filterCandidates?.filters;
+        if (candidateFilters?.length) {
+          const startedBy = readSessionListStartedByV1({ origin: rawRow.origin, ownerAccountId: rawRow.ownerAccountId,
+            viewerAccountId: params.filterCandidates?.viewerAccountId });
+          if (candidateFilters.every(filter => matchSessionListStartedByV1(filter.startedBy, startedBy) === 'miss')) continue;
+        }
+        if (projectScope) {
+          if (!rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') continue;
+          const match = matchSessionProjectScopeV1(tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
+            accountEncryptionMode: accountEncryptionCurrentness.mode, rawSession: rawRow, ...readHistory() }), projectScope.serverId,
+            projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
+          if (match === 'unavailable') projectFilterUnavailableCount += 1;
+          if (match !== 'match') continue;
+        }
+        if (query?.bot !== undefined) {
+          const match = matchSessionBotFilterV1(tryDecryptSessionPresentationMetadataView({
+            credentials: params.credentials,
+            accountEncryptionMode: accountEncryptionCurrentness.mode,
+            rawSession: rawRow,
+            ...readHistory(),
+          }), query.bot);
+          if (match === 'unavailable') botFilterUnavailableCount += 1;
+          if (match !== 'match') continue;
+        }
+        rawRowById.set(rawRow.id, rawRow);
+        const meaningfulActivityAt = (rawRow as { meaningfulActivityAt?: unknown }).meaningfulActivityAt;
+        activityAtBySessionId.set(
+          rawRow.id,
+          typeof meaningfulActivityAt === 'number' && Number.isFinite(meaningfulActivityAt)
+            ? meaningfulActivityAt
+            : rawRow.updatedAt,
+        );
+        const row = buildCliSessionRowModel({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
           rawSession: rawRow,
-        }), query.bot);
-        if (match === 'unavailable') botFilterUnavailableCount += 1;
-        if (match !== 'match') continue;
+          accountSettings: accountSettingsContext.settings,
+          ...readHistory(),
+        });
+        if (params.includeSystem || row.isSystem !== true) rowModels.push(row);
       }
-      rawRowById.set(rawRow.id, rawRow);
-      const meaningfulActivityAt = (rawRow as { meaningfulActivityAt?: unknown }).meaningfulActivityAt;
-      activityAtBySessionId.set(
-        rawRow.id,
-        typeof meaningfulActivityAt === 'number' && Number.isFinite(meaningfulActivityAt)
-          ? meaningfulActivityAt
-          : rawRow.updatedAt,
-      );
-      const row = buildCliSessionRowModel({
-        credentials: params.credentials,
-        accountEncryptionMode: accountEncryptionCurrentness.mode,
-        rawSession: rawRow,
-        accountSettings: accountSettingsContext.settings,
-      });
-      if (params.includeSystem || row.isSystem !== true) rowModels.push(row);
-    }
-  };
-  appendPageRows(initialPage.sessions);
-  const presentationRows = () => {
-    if (params.activeOnly) return rowModels.filter((row) => row.active === true);
-    // An un-updated server's cursorless initial page prepends older pinned rows ahead of the
-    // newest `limit` page rows while anchoring `nextCursor` to the page rows. Reorder stably by
-    // effective activity before capping so older pins never displace fresh Sessions or skip them.
-    if (!params.cursor && !query?.cursor && !query?.attentionCursor) {
-      return [...rowModels].sort((a, b) =>
-        (activityAtBySessionId.get(b.id) ?? b.updatedAt) - (activityAtBySessionId.get(a.id) ?? a.updatedAt));
-    }
-    return rowModels;
-  };
-  const filteredRows = () => params.resumableOnly
-    ? presentationRows()
-        .filter((row) => row.vendorResume.eligible === true && row.archivedAt === null && row.active !== true)
-        .sort((a, b) => {
-          const activityOrder = (activityAtBySessionId.get(b.id) ?? b.updatedAt)
-            - (activityAtBySessionId.get(a.id) ?? a.updatedAt);
-          if (activityOrder !== 0) return activityOrder;
-          return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-        })
-    : presentationRows();
+    };
+    await appendPageRows(initialPage.sessions);
+    const presentationRows = () => {
+      if (params.activeOnly) return rowModels.filter((row) => row.active === true);
+      // An un-updated server's cursorless initial page prepends older pinned rows ahead of the
+      // newest `limit` page rows while anchoring `nextCursor` to the page rows. Reorder stably by
+      // effective activity before capping so older pins never displace fresh Sessions or skip them.
+      if (!params.cursor && !query?.cursor && !query?.attentionCursor) {
+        return [...rowModels].sort((a, b) =>
+          (activityAtBySessionId.get(b.id) ?? b.updatedAt) - (activityAtBySessionId.get(a.id) ?? a.updatedAt));
+      }
+      return rowModels;
+    };
+    const filteredRows = () => params.resumableOnly
+      ? presentationRows()
+          .filter((row) => row.vendorResume.eligible === true && row.archivedAt === null && row.active !== true)
+          .sort((a, b) => {
+            const activityOrder = (activityAtBySessionId.get(b.id) ?? b.updatedAt)
+              - (activityAtBySessionId.get(a.id) ?? a.updatedAt);
+            if (activityOrder !== 0) return activityOrder;
+            return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+          })
+      : presentationRows();
 
-  let page = initialPage;
-  // Count omitted candidates across consumed pages, not unique missing Sessions.
-  // Pagination still follows the Home's cursors, independently of these omissions.
-  let metadataUpgradeRequiredCount = initialPage.metadataUpgradeRequiredCount ?? 0;
-  const shouldFillVisibleLimit = (params.includeSystem === false || params.resumableOnly)
-    // The active endpoint intentionally has no cursor contract.
-    && params.activeOnly === false
-    && params.query === undefined
-    && allowedSessionIds === null;
-  const seekingProjectMatch = params.project !== undefined && allowedSessionIds === null;
-  const seenCursors = new Set([params.cursor, query?.cursor].filter((cursor): cursor is string => Boolean(cursor)));
-  const seenAttentionCursors = new Set(query?.attentionCursor ? [query.attentionCursor] : []);
-  while (
-    (seekingProjectMatch && filteredRows().length === 0)
-    || (resultLimit !== null && shouldFillVisibleLimit && filteredRows().length < resultLimit)
-    || params.filterCandidates !== undefined
-  ) {
-    const attention = readSessionListAttentionContinuation(page);
-    const cursor = page.hasNext ? page.nextCursor : null;
-    const attentionCursor = !cursor && (seekingProjectMatch || params.filterCandidates) && query && attention?.attentionHasNext
-      ? attention.attentionNextCursor : null;
-    const continuationCursor = cursor ?? attentionCursor;
-    if (!continuationCursor) break;
-    const seen = cursor ? seenCursors : seenAttentionCursors;
-    if (seen.has(continuationCursor)) break;
-    seen.add(continuationCursor);
-    const authorization = params.resolveAuthorizationHeaders
-      ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {};
-    const cancellation = params.signal ? { signal: params.signal } : {};
-    if (query) {
-      const { cursor: _cursor, attentionCursor: _attentionCursor, ...selection } = query;
-      const nextPage = await fetchSessionsQueryPage({
-        token: params.credentials.token, ...authorization, ...cancellation,
-        query: { ...selection, ...(cursor ? { cursor: continuationCursor } : { attentionCursor: continuationCursor }) },
-      });
-      // Each continuation advances only its own family, as in the UI controller.
-      page = attentionCursor
-        ? { ...nextPage, nextCursor: page.nextCursor, hasNext: page.hasNext }
-        : { ...nextPage, attentionNextCursor: attention?.attentionNextCursor ?? null,
-          attentionHasNext: attention?.attentionHasNext ?? false };
-    } else {
-      page = await fetchSessionsPage({
-        token: params.credentials.token,
-        ...authorization,
-        cursor: continuationCursor,
-        // The server cursor is after the whole raw page, so do not fetch more
-        // raw rows than can still be returned after client-side filtering.
-        ...(resultLimit !== null ? { limit: resultLimit - filteredRows().length } : {}),
-        activeOnly: params.activeOnly === true,
-        archivedOnly: params.archivedOnly === true,
-        ...cancellation,
-      });
+    let page = initialPage;
+    // Count omitted candidates across consumed pages, not unique missing Sessions.
+    // Pagination still follows the Home's cursors, independently of these omissions.
+    let metadataUpgradeRequiredCount = initialPage.metadataUpgradeRequiredCount ?? 0;
+    const shouldFillVisibleLimit = (params.includeSystem === false || params.resumableOnly)
+      // The active endpoint intentionally has no cursor contract.
+      && params.activeOnly === false
+      && params.query === undefined
+      && allowedSessionIds === null;
+    const seekingProjectMatch = params.project !== undefined && allowedSessionIds === null;
+    const seenCursors = new Set([params.cursor, query?.cursor].filter((cursor): cursor is string => Boolean(cursor)));
+    const seenAttentionCursors = new Set(query?.attentionCursor ? [query.attentionCursor] : []);
+    while (
+      (seekingProjectMatch && filteredRows().length === 0)
+      || (resultLimit !== null && shouldFillVisibleLimit && filteredRows().length < resultLimit)
+      || params.filterCandidates !== undefined
+    ) {
+      const attention = readSessionListAttentionContinuation(page);
+      const cursor = page.hasNext ? page.nextCursor : null;
+      const attentionCursor = !cursor && (seekingProjectMatch || params.filterCandidates) && query && attention?.attentionHasNext
+        ? attention.attentionNextCursor : null;
+      const continuationCursor = cursor ?? attentionCursor;
+      if (!continuationCursor) break;
+      const seen = cursor ? seenCursors : seenAttentionCursors;
+      if (seen.has(continuationCursor)) break;
+      seen.add(continuationCursor);
+      const authorization = params.resolveAuthorizationHeaders
+        ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {};
+      const cancellation = params.signal ? { signal: params.signal } : {};
+      if (query) {
+        const { cursor: _cursor, attentionCursor: _attentionCursor, ...selection } = query;
+        const nextPage = await fetchSessionsQueryPage({
+          token: params.credentials.token, ...authorization, ...cancellation,
+          query: { ...selection, ...(cursor ? { cursor: continuationCursor } : { attentionCursor: continuationCursor }) },
+        });
+        // Each continuation advances only its own family, as in the UI controller.
+        page = attentionCursor
+          ? { ...nextPage, nextCursor: page.nextCursor, hasNext: page.hasNext }
+          : { ...nextPage, attentionNextCursor: attention?.attentionNextCursor ?? null,
+            attentionHasNext: attention?.attentionHasNext ?? false };
+      } else {
+        page = await fetchSessionsPage({
+          token: params.credentials.token,
+          ...authorization,
+          cursor: continuationCursor,
+          // The server cursor is after the whole raw page, so do not fetch more
+          // raw rows than can still be returned after client-side filtering.
+          ...(resultLimit !== null ? { limit: resultLimit - filteredRows().length } : {}),
+          activeOnly: params.activeOnly === true,
+          archivedOnly: params.archivedOnly === true,
+          ...cancellation,
+        });
+      }
+      metadataUpgradeRequiredCount += page.metadataUpgradeRequiredCount ?? 0;
+      await appendPageRows(page.sessions);
     }
-    metadataUpgradeRequiredCount += page.metadataUpgradeRequiredCount ?? 0;
-    appendPageRows(page.sessions);
-  }
 
-  const limitedRows = resultLimit === null ? filteredRows() : filteredRows().slice(0, resultLimit);
-  if (params.filterCandidates) {
-    const projection = params.filterCandidates;
-    const nowMs = Date.now();
-    const assignments = await readCliSessionListOrganizationAssignmentsV1({ credentials: params.credentials,
-      serverId: projection.serverId, sessionIds: limitedRows.map(row => row.id), filters: projection.filters ?? [],
-      resolveAuthorizationHeaders: params.resolveAuthorizationHeaders, signal: params.signal });
-    for (const row of limitedRows) {
-      const rawRow = rawRowById.get(row.id);
-      if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
-      projection.collect({ source: { kind: 'session', sessionId: row.id }, facts: projectCliSessionListFilterFactsV1({
-        credentials: params.credentials, accountEncryption: accountEncryptionCurrentness, row: rawRow, nowMs,
-        serverId: projection.serverId, viewerAccountId: projection.viewerAccountId, workspaceRefs: params.workspaceRefs,
-        workspaceContext: { sessionProjectKeyResolver },
-        preparedFacts: { workspaceRefs: params.workspaceRefs, tagIds: assignments?.get(row.id)?.tagIds,
-          folderId: assignments?.get(row.id)?.folderId },
-      }) });
+    const limitedRows = resultLimit === null ? filteredRows() : filteredRows().slice(0, resultLimit);
+    if (params.filterCandidates) {
+      const projection = params.filterCandidates;
+      const nowMs = Date.now();
+      const assignments = await readCliSessionListOrganizationAssignmentsV1({ credentials: params.credentials,
+        serverId: projection.serverId, sessionIds: limitedRows.map(row => row.id), filters: projection.filters ?? [],
+        resolveAuthorizationHeaders: params.resolveAuthorizationHeaders, signal: params.signal });
+      for (const row of limitedRows) {
+        const rawRow = rawRowById.get(row.id);
+        if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
+        projection.collect({ source: { kind: 'session', sessionId: row.id }, facts: projectCliSessionListFilterFactsV1({
+          credentials: params.credentials, accountEncryption: accountEncryptionCurrentness, row: rawRow, nowMs, ...readHistory(),
+          serverId: projection.serverId, viewerAccountId: projection.viewerAccountId, workspaceRefs: params.workspaceRefs,
+          workspaceContext: { sessionProjectKeyResolver },
+          preparedFacts: { workspaceRefs: params.workspaceRefs, tagIds: assignments?.get(row.id)?.tagIds,
+            folderId: assignments?.get(row.id)?.folderId },
+        }) });
+      }
     }
-  }
-  // A server continuation describes the authenticated Account corpus, not the
-  // host-admitted subset. Never expose it to a Session-scoped autonomous caller.
-  const nextCursor = allowedSessionIds ? null : page.nextCursor;
-  const hasNext = allowedSessionIds ? false : page.hasNext;
-  const attentionContinuation = allowedSessionIds
-    ? query
-      ? { attentionNextCursor: null, attentionHasNext: false } as const
-      : null
-    : readSessionListAttentionContinuation(page);
-  if (params.view === 'awareness') {
-    const nowMs = Date.now();
-    const sessions = limitedRows.map((row) => {
-      const rawRow = rawRowById.get(row.id);
-      if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
-      return projectCliSessionAwarenessV1({
-        credentials: params.credentials,
-        accountEncryption: accountEncryptionCurrentness,
-        row: rawRow,
-        nowMs,
+    // A server continuation describes the authenticated Account corpus, not the
+    // host-admitted subset. Never expose it to a Session-scoped autonomous caller.
+    const nextCursor = allowedSessionIds ? null : page.nextCursor;
+    const hasNext = allowedSessionIds ? false : page.hasNext;
+    const attentionContinuation = allowedSessionIds
+      ? query
+        ? { attentionNextCursor: null, attentionHasNext: false } as const
+        : null
+      : readSessionListAttentionContinuation(page);
+    if (params.view === 'awareness') {
+      const nowMs = Date.now();
+      const sessions = limitedRows.map((row) => {
+        const rawRow = rawRowById.get(row.id);
+        if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
+        return projectCliSessionAwarenessV1({
+          credentials: params.credentials,
+          accountEncryption: accountEncryptionCurrentness,
+          row: rawRow,
+          nowMs,
+          ...readHistory(),
+        });
       });
+      const pageResult = {
+        ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
+        sessions,
+        nextCursor,
+        hasNext,
+        ...(metadataUpgradeRequiredCount > 0 ? { metadataUpgradeRequiredCount } : {}),
+        ...(botFilterUnavailableCount > 0 ? { botFilterUnavailableCount } : {}),
+      };
+      return query
+        ? buildSessionAwarenessListResultV1({
+            ...pageResult,
+            ...requireSessionListAttentionContinuation(attentionContinuation),
+          })
+        : buildSessionAwarenessListResultV1(pageResult);
+    }
+    let sessions = limitedRows.map((row) => {
+        const rawRow = rawRowById.get(row.id);
+        if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
+        const session = summarizeSessionRow({
+          credentials: params.credentials,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          row: rawRow,
+          ...readHistory(),
+        });
+        return {
+          ...session,
+          agentId: row.agentId,
+          vendorResumeEligible: row.vendorResume.eligible,
+          ...(row.vendorResume.eligible ? {} : { vendorResumeReasonCode: row.vendorResume.reasonCode }),
+        };
     });
-    const pageResult = {
+
+    if (params.includeLastMessagePreview === true) {
+      const previews = await mapWithConcurrency(sessions, LIST_SESSION_PREVIEW_CONCURRENCY, async (session) => [
+        session.id,
+        await loadLastMessagePreview({
+          credentials: params.credentials,
+          sessionId: session.id,
+          serverFeaturesSnapshot: params.serverFeaturesSnapshot,
+          ...(params.resolveAuthorizationHeaders
+            ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
+            : {}),
+        }),
+      ] as const);
+      const previewBySessionId = new Map(previews.filter((entry): entry is readonly [string, ListSessionsLastMessagePreview] => entry[1] !== undefined));
+      sessions = sessions.map((session) => {
+        const preview = previewBySessionId.get(session.id);
+        return preview ? { ...session, lastMessagePreview: preview } : session;
+      });
+    }
+
+    const result = {
       ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
       sessions,
       nextCursor,
       hasNext,
       ...(metadataUpgradeRequiredCount > 0 ? { metadataUpgradeRequiredCount } : {}),
       ...(botFilterUnavailableCount > 0 ? { botFilterUnavailableCount } : {}),
+      ...(params.includeRows === true ? { rows: limitedRows } : {}),
     };
-    return query
-      ? buildSessionAwarenessListResultV1({
-          ...pageResult,
-          ...requireSessionListAttentionContinuation(attentionContinuation),
-        })
-      : buildSessionAwarenessListResultV1(pageResult);
-  }
-  let sessions = limitedRows.map((row) => {
-      const rawRow = rawRowById.get(row.id);
-      if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
-      const session = summarizeSessionRow({
-        credentials: params.credentials,
-        accountEncryptionMode: accountEncryptionCurrentness.mode,
-        row: rawRow,
-      });
-      return {
-        ...session,
-        agentId: row.agentId,
-        vendorResumeEligible: row.vendorResume.eligible,
-        ...(row.vendorResume.eligible ? {} : { vendorResumeReasonCode: row.vendorResume.reasonCode }),
-      };
-  });
-
-  if (params.includeLastMessagePreview === true) {
-    const previews = await mapWithConcurrency(sessions, LIST_SESSION_PREVIEW_CONCURRENCY, async (session) => [
-      session.id,
-      await loadLastMessagePreview({
-        credentials: params.credentials,
-        sessionId: session.id,
-        serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-        ...(params.resolveAuthorizationHeaders
-          ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-          : {}),
-      }),
-    ] as const);
-    const previewBySessionId = new Map(previews.filter((entry): entry is readonly [string, ListSessionsLastMessagePreview] => entry[1] !== undefined));
-    sessions = sessions.map((session) => {
-      const preview = previewBySessionId.get(session.id);
-      return preview ? { ...session, lastMessagePreview: preview } : session;
+    if (!query) {
+      return attentionContinuation === null
+        ? result
+        : { ...result, ...attentionContinuation };
+    }
+    return markSessionListQueryResultV1({
+      ...result,
+      ...requireSessionListAttentionContinuation(attentionContinuation),
     });
-  }
-
-  const result = {
-    ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
-    sessions,
-    nextCursor,
-    hasNext,
-    ...(metadataUpgradeRequiredCount > 0 ? { metadataUpgradeRequiredCount } : {}),
-    ...(botFilterUnavailableCount > 0 ? { botFilterUnavailableCount } : {}),
-    ...(params.includeRows === true ? { rows: limitedRows } : {}),
-  };
-  if (!query) {
-    return attentionContinuation === null
-      ? result
-      : { ...result, ...attentionContinuation };
-  }
-  return markSessionListQueryResultV1({
-    ...result,
-    ...requireSessionListAttentionContinuation(attentionContinuation),
   });
 }

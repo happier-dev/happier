@@ -4,6 +4,8 @@ import type { SessionForkV1Schema } from '@happier-dev/protocol/sessions/metadat
 import { buildLinkedExternalSessionMetadataV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, RuntimeDescriptorV1, SessionOwnerMetadataV1, SessionSharedMetadataV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 import type { StoredCredentials } from '@/persistence';
 import {
@@ -62,6 +64,8 @@ export { buildExternalSessionMetadata } from './linkedMetadata';
 function createExistingSessionTagLookup(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  /** The link operation's lazy recovery-history lease. */
+  history: ResourceDataKeyHistory;
   signal?: AbortSignal;
   /** Counts the Account pages this link operation fetched and decrypted. */
   stats?: ExternalSessionAccountScanStats;
@@ -78,6 +82,7 @@ function createExistingSessionTagLookup(params: Readonly<{
     pages ??= readExternalSessionAccountRows({
       credentials: params.credentials,
       accountEncryptionMode: params.accountEncryptionMode,
+      history: params.history,
       maxPagesPerStorage: resolveSessionIdPrefixScanMaxPages(),
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.stats ? { stats: params.stats } : {}),
@@ -701,108 +706,114 @@ async function ensureExternalSessionLinkMeasured(
   // historical metadata-only identities. Recover those retained rows, but never
   // substitute a scan for a missing operation.
   const shouldScanLegacyMetadata = indexedAbsenceNeedsLegacyMetadataRecovery;
-  const findExistingSessionIdByTag = createExistingSessionTagLookup({
-    credentials: params.credentials,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-    ...(params.signal ? { signal: params.signal } : {}),
-    stats: span.scan,
-  });
-  let existingSession = shouldScanLegacyMetadata
-    ? await findExistingSessionIdByTag({
-        tag,
-        ...(indexedAbsenceNeedsLegacyMetadataRecovery
-          ? {
-              metadataMatches: (metadata: Readonly<Record<string, unknown>>) =>
-                metadataProvesExternalSessionIdentity(metadata, {
-                  machineId: params.machineId,
-                  agentId: params.agentId,
-                  remoteSessionId,
-                  source,
-                  resolveSourceKey: sourceKeyOwner.resolveSourceKey,
-                }),
+  // One lazy recovery-history lease per link operation, from the currentness it admitted: the Account scan opens
+  // rows written before a recovery-key replacement, reading the history at most once and only when a row needs it.
+  const existingSession = await withCliReadRecoveryHistory({ credentials: params.credentials,
+    admittedCurrentness: accountEncryptionCurrentness, ...(params.signal ? { signal: params.signal } : {}) }, async history => {
+    const findExistingSessionIdByTag = createExistingSessionTagLookup({
+      credentials: params.credentials,
+      accountEncryptionMode: accountEncryptionCurrentness.mode,
+      history,
+      ...(params.signal ? { signal: params.signal } : {}),
+      stats: span.scan,
+    });
+    let found = shouldScanLegacyMetadata
+      ? await findExistingSessionIdByTag({
+          tag,
+          ...(indexedAbsenceNeedsLegacyMetadataRecovery
+            ? {
+                metadataMatches: (metadata: Readonly<Record<string, unknown>>) =>
+                  metadataProvesExternalSessionIdentity(metadata, {
+                    machineId: params.machineId,
+                    agentId: params.agentId,
+                    remoteSessionId,
+                    source,
+                    resolveSourceKey: sourceKeyOwner.resolveSourceKey,
+                  }),
+              }
+            : {}),
+          metadataIdentityMatches: (metadata, row) => {
+            if (metadataProvesExternalHistoryImportIdentity(metadata, {
+              machineId: params.machineId,
+              agentId: params.agentId,
+              remoteSessionId,
+              source,
+              resolveSourceKey: sourceKeyOwner.resolveSourceKey,
+            })) {
+              return true;
             }
-          : {}),
-        metadataIdentityMatches: (metadata, row) => {
-          if (metadataProvesExternalHistoryImportIdentity(metadata, {
+            const hostedIdentityProof = resolveHostedExternalSessionIdentityProof({
+              metadata,
+              currentStorageState: row.currentStorageState,
+              currentStorageStateWasOmitted: row.currentStorageStateWasOmitted,
+              expected: {
+                machineId: params.machineId,
+                agentId: params.agentId,
+                remoteSessionId,
+                source,
+              },
+            });
+            if (hostedIdentityProof.state === 'conflict') {
+              throw new ExternalSessionProviderFailureError({
+                code: 'conflict',
+                message: hostedIdentityProof.error,
+                operation: 'externalSession.lookupByTags',
+              });
+            }
+            return hostedIdentityProof.state === 'matched';
+          },
+        })
+      : indexedExistingSession;
+    if (shouldScanLegacyMetadata) {
+      for (const legacyLookup of lookupTags.slice(1)) {
+        if (legacyLookup.kind === 'connected-service-group-predecessor') continue;
+        if (found) break;
+        found = await findExistingSessionIdByTag({
+          tag: legacyLookup.tag,
+          metadataMatches: (metadata) => metadataProvesExternalSessionIdentity(metadata, {
+            machineId: params.machineId,
+            agentId: params.agentId,
+            remoteSessionId,
+            source: legacyLookup.expectedSource,
+            resolveSourceKey: sourceKeyOwner.resolveSourceKey,
+          }),
+        });
+      }
+    }
+    if (
+      (
+        shouldScanLegacyMetadata
+        || indexedAbsenceNeedsCodexGroupRecovery
+      )
+      && !found
+      && source.kind === 'codexHome'
+    ) {
+      const predecessor = lookupTags.find(
+        (lookup) => lookup.kind === 'connected-service-group-predecessor',
+      );
+      if (predecessor) {
+        found = await findExistingSessionIdByTag({
+          tag: predecessor.tag,
+          metadataMatches: (metadata) => metadataProvesConnectedServiceGroup(
+            metadata,
+            predecessor.expectedConnectedServiceGroupId,
+          ),
+          metadataIdentityMatches: (metadata) => metadataProvesExternalSessionGroupIdentity(metadata, {
+            machineId: params.machineId,
+            remoteSessionId,
+            groupId: predecessor.expectedConnectedServiceGroupId,
+          }) || metadataProvesExternalHistoryImportIdentity(metadata, {
             machineId: params.machineId,
             agentId: params.agentId,
             remoteSessionId,
             source,
             resolveSourceKey: sourceKeyOwner.resolveSourceKey,
-          })) {
-            return true;
-          }
-          const hostedIdentityProof = resolveHostedExternalSessionIdentityProof({
-            metadata,
-            currentStorageState: row.currentStorageState,
-            currentStorageStateWasOmitted: row.currentStorageStateWasOmitted,
-            expected: {
-              machineId: params.machineId,
-              agentId: params.agentId,
-              remoteSessionId,
-              source,
-            },
-          });
-          if (hostedIdentityProof.state === 'conflict') {
-            throw new ExternalSessionProviderFailureError({
-              code: 'conflict',
-              message: hostedIdentityProof.error,
-              operation: 'externalSession.lookupByTags',
-            });
-          }
-          return hostedIdentityProof.state === 'matched';
-        },
-      })
-    : indexedExistingSession;
-  if (shouldScanLegacyMetadata) {
-    for (const legacyLookup of lookupTags.slice(1)) {
-      if (legacyLookup.kind === 'connected-service-group-predecessor') continue;
-      if (existingSession) break;
-      existingSession = await findExistingSessionIdByTag({
-        tag: legacyLookup.tag,
-        metadataMatches: (metadata) => metadataProvesExternalSessionIdentity(metadata, {
-          machineId: params.machineId,
-          agentId: params.agentId,
-          remoteSessionId,
-          source: legacyLookup.expectedSource,
-          resolveSourceKey: sourceKeyOwner.resolveSourceKey,
-        }),
-      });
+          }),
+        });
+      }
     }
-  }
-  if (
-    (
-      shouldScanLegacyMetadata
-      || indexedAbsenceNeedsCodexGroupRecovery
-    )
-    && !existingSession
-    && source.kind === 'codexHome'
-  ) {
-    const predecessor = lookupTags.find(
-      (lookup) => lookup.kind === 'connected-service-group-predecessor',
-    );
-    if (predecessor) {
-      existingSession = await findExistingSessionIdByTag({
-        tag: predecessor.tag,
-        metadataMatches: (metadata) => metadataProvesConnectedServiceGroup(
-          metadata,
-          predecessor.expectedConnectedServiceGroupId,
-        ),
-        metadataIdentityMatches: (metadata) => metadataProvesExternalSessionGroupIdentity(metadata, {
-          machineId: params.machineId,
-          remoteSessionId,
-          groupId: predecessor.expectedConnectedServiceGroupId,
-        }) || metadataProvesExternalHistoryImportIdentity(metadata, {
-          machineId: params.machineId,
-          agentId: params.agentId,
-          remoteSessionId,
-          source,
-          resolveSourceKey: sourceKeyOwner.resolveSourceKey,
-        }),
-      });
-    }
-  }
-
+    return found;
+  });
   span.mark('accountScan');
   // Records this conversation's identity on the row that owns it, when the
   // server does not hold it yet (a row found by the pre-backfill scan, a row

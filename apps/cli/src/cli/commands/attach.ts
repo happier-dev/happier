@@ -14,7 +14,9 @@ import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import type { fetchSessionById, RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
@@ -275,6 +277,8 @@ async function resolveAttachContext(
   sessionIdOrPrefix: string,
   credentials: StoredCredentials | null,
   deps: AttachCommandDeps,
+  /** The interactive command's lease; an explicit target opens its own once currentness is known. */
+  history?: ResourceDataKeyHistory,
 ): Promise<ResolvedAttachContext | null> {
   if (!credentials) return null;
   const fetchSessionByIdFn = deps.fetchSessionByIdFn ?? (await import('@/session/transport/http/sessionsHttp')).fetchSessionById;
@@ -299,12 +303,18 @@ async function resolveAttachContext(
   if (!rawSession) return null;
 
   const accountEncryptionCurrentness = await getAccountEncryptionCurrentnessFn(credentials);
-
-  const metadata = tryDecryptSessionOwnerMetadataViewFn({
-    credentials,
-    rawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-  });
+  const session = rawSession;
+  const read = { credentials, rawSession: session, accountEncryptionMode: accountEncryptionCurrentness.mode };
+  const openMetadata = async (lease: ResourceDataKeyHistory) => {
+    const metadata = tryDecryptSessionOwnerMetadataViewFn(read);
+    // An injected opener is the caller's answer (resume hands over what its own lease opened).
+    if (metadata || deps.tryDecryptSessionOwnerMetadataViewFn) return metadata;
+    // A Session written before a recovery-key replacement reads the command's history once.
+    const predecessorHistory = await readSessionRowsPredecessorHistory({ ...read, rows: [session], history: lease });
+    return predecessorHistory ? tryDecryptSessionOwnerMetadataViewFn({ ...read, predecessorHistory }) : null;
+  };
+  const metadata = history ? await openMetadata(history)
+    : await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness }, openMetadata);
   const agentId = metadata ? resolveAgentIdFromSessionMetadata(metadata) : null;
   return {
     sessionId: rawSession.id,
@@ -402,6 +412,7 @@ export async function handleAttachCommand(
   const isInteractive = sessionIdOrPrefix.length === 0;
   const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
   let credentialsForInteractive: StoredCredentials | null = null;
+  let pickedContext: ResolvedAttachContext | null = null;
   let currentMachineId: string | null = null;
 
   if (isInteractive) {
@@ -438,20 +449,29 @@ export async function handleAttachCommand(
       credentialsForInteractive,
     );
     const { buildAttachSelectionModel, formatAttachIneligibilityFooter } = selection;
-    const selectionModel = await buildAttachSelectionModel({
-      credentials: credentialsForInteractive,
-      currentMachineId,
-      currentMachineHost: hostname(),
-      fetchSessionsPageFn,
-      readTerminalAttachmentInfoFn,
-      isTmuxAvailableFn: deps.isTmuxAvailableFn ?? isTmuxAvailable,
-      accountSettings: accountSettingsContext.settings,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
-    });
-    const selected = await selectAttachableSessionIdFn({
-      rows: selectionModel.rows,
-      footerHint: formatAttachIneligibilityFooter(selectionModel.hint) ?? 'Use `happier resume` for stopped sessions.',
-      probeSessionIdFn: selectionModel.probeSessionIdFn,
+    const pickerCredentials = credentialsForInteractive;
+    // One lazy recovery-history lease covers the picker and the chosen target; it ends before any attach runs.
+    const selected = await withCliReadRecoveryHistory({ credentials: pickerCredentials,
+      admittedCurrentness: accountEncryptionCurrentness }, async (history) => {
+      const selectionModel = await buildAttachSelectionModel({
+        credentials: pickerCredentials,
+        currentMachineId,
+        currentMachineHost: hostname(),
+        fetchSessionsPageFn,
+        readTerminalAttachmentInfoFn,
+        isTmuxAvailableFn: deps.isTmuxAvailableFn ?? isTmuxAvailable,
+        accountSettings: accountSettingsContext.settings,
+        accountEncryptionMode: accountEncryptionCurrentness.mode,
+        history,
+      });
+      const choice = await selectAttachableSessionIdFn({
+        rows: selectionModel.rows,
+        footerHint: formatAttachIneligibilityFooter(selectionModel.hint) ?? 'Use `happier resume` for stopped sessions.',
+        probeSessionIdFn: selectionModel.probeSessionIdFn,
+      });
+      if (choice.type !== 'selected') return choice;
+      return { ...choice, context: await resolveAttachContext(choice.sessionId, pickerCredentials, {
+        ...deps, getAccountEncryptionCurrentnessFn: getCommandAccountEncryptionCurrentness }, history) };
     });
     if (selected.type === 'cancelled') {
       console.log(neutral('Attach cancelled'));
@@ -463,6 +483,7 @@ export async function handleAttachCommand(
       return;
     }
     sessionIdOrPrefix = selected.sessionId;
+    pickedContext = selected.context;
   }
 
   if (!sessionIdOrPrefix) {
@@ -472,8 +493,7 @@ export async function handleAttachCommand(
     process.exit(1);
   }
 
-  const credentials = isInteractive ? credentialsForInteractive : await readCredentialsFn();
-  const context = await resolveAttachContext(sessionIdOrPrefix, credentials, {
+  const context = isInteractive ? pickedContext : await resolveAttachContext(sessionIdOrPrefix, await readCredentialsFn(), {
     ...deps,
     getAccountEncryptionCurrentnessFn:
       getCommandAccountEncryptionCurrentness,
@@ -498,6 +518,8 @@ export async function handleAttachCommand(
       localAttachmentInfo: localInfo,
       insideTmux: Boolean(process.env.TMUX),
       currentTmuxSocketPath: typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null,
+      // The context already opened this row's owner view, through the command's history when it needed one.
+      ownerMetadataView: context.metadata,
     });
 
     if (!eligibility.eligible) {

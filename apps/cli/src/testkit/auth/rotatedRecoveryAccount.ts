@@ -1,7 +1,9 @@
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
+import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -11,14 +13,25 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
+  SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
+import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, type SessionRecordFixture,
+  createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 
 /** Everything that selects a Home or a sign-in in a CLI process's environment; a new process starts without them. */
 export const CLI_HOME_SELECTION_ENV_KEYS = ['HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
   'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_API_TOKEN'] as const;
 
 const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+
+/** The revision the Home serves for every Session Item record it stores. */
+export const REPLACED_HOME_RECORD_REVISION = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
 
 /**
  * An Account whose recovery key was replaced twice, as its Home serves it afterwards: the history capsule and
@@ -65,7 +78,15 @@ type ReplacedAccount = Awaited<ReturnType<typeof createTwiceReplacedRecoveryAcco
 
 /**
  * The Home of that Account as a real HTTP server: sign-in challenge and redemption, currentness and the signed recovery
- * history (both counted), Machine registration and content-key transition, Account Settings, and Artifacts. Records are
+ * history (both counted), Machine registration and content-key transition, Account Settings, Artifacts, Session rows
+ * (one by id; listed ordinary, `/active` or `/archived`, newest first, paged by `limit` and an offset `cursor`; or by
+ * read-batch) with their transcripts (backward by `beforeSeq`, forward by
+ * `afterSeq`, filtered by `role`/`roles`), and Session creation, which records the body and answers 503 so a test stops at the Home's creation boundary, Session Item records
+ * (read by address, written by the Board upsert) and historical transcript imports. With `creation: 'commit'` the Home
+ * instead commits the sent row (get-or-create by tag) and serves what a committed child needs: its Machine access-key
+ * binding, its organisation placement and the owner metadata tuple CAS. The tag index (lookup by creation tag or recorded
+ * external identity), the external-identity claim and an empty Account KV serve external-session linking.
+ * `features` is the feature payload it publishes. Records are
  * stored as the real writers send them. `phase` selects what the Home served before or after the replacements.
  * Proofs are not verified; the Account's records are the inputs under test.
  */
@@ -93,13 +114,32 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     transitionPosts: 0,
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
+    sessions: new Map<string, Record<string, unknown>>(),
+    messages: new Map<string, readonly Readonly<{ seq: number; createdAt: number; messageRole: 'user' | 'agent'; content: unknown }>[]>(),
+    createdSessions: [] as Record<string, unknown>[],
+    /** Session Item records by Session id, then local id; Board writes store theirs here. */
+    sessionRecords: new Map<string, Map<string, Record<string, unknown>>>(),
+    /** Historical transcript items each Session imported, as the writer sent them. */
+    importedTranscript: new Map<string, unknown[]>(),
+    /** `refuse`: creation answers 503. `commit`: creation commits the sent row and answers with it. */
+    creation: 'refuse' as 'refuse' | 'commit',
+    /** The feature payload the Home publishes; an ordinary Home publishes no gates. */
+    features: {} as Record<string, unknown>,
+    /** Machine access-key bindings by `${sessionId}/${machineId}`, as the binding writer sent them. */
+    accessKeys: new Map<string, string>(),
+    /** Every bearer token a request carried. */
+    bearers: new Set<string>(),
     unexpected: [] as string[],
   };
   const currentRecipientFingerprint = computeContentPublicKeyFingerprint(await deriveAccountXWingDraft11PublicKey(account.contentRoot));
   const app = fastify();
+  app.addHook('onRequest', async request => {
+    const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (bearer) state.bearers.add(bearer);
+  });
   let origin = '';
   const features = (authenticated: boolean) => ({
-    features: {},
+    features: state.features,
     capabilities: { serverIdentity: { serverIdentityId: state.servedHome } },
     ...(!authenticated || state.authenticatedDescriptor !== 'missing' ? {
       homeConnectionDescriptor: {
@@ -127,6 +167,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return { success: true, token: `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: `sign-in-${new URL(origin).port}-${state.signIns}`,
       provenance })).toString('base64url')}.sig` };
   });
+  // This Home issues no refresh credentials, as Homes released before them answer.
+  app.post(ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
   app.post('/v1/account/sign-ins/logout', async () => ({ status: 'signed_out' }));
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
   const currentness = () => state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
@@ -198,6 +240,153 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return row ? { artifactId, ownerAccountId: row.ownerAccountId, access: row.access, encryptionMode: row.encryptionMode,
       dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey, recipients: [] } : reply.code(404).send({});
   });
+  app.get('/v2/sessions/:sessionId', async (request, reply) => {
+    const session = state.sessions.get((request.params as { sessionId: string }).sessionId);
+    return session ? { session } : reply.code(404).send({});
+  });
+  // Session lists serve compact rows and the read-batch their documents, both through the wire-schema fixtures the
+  // CLI's list and batch readers parse.
+  const storedSessions = () => [...state.sessions.values()].map(session => session as SessionRecordFixture);
+  const listPage = (selected: (session: SessionRecordFixture) => boolean) => async (request: { query: unknown }) => {
+    const query = request.query as { cursor?: string; limit?: string };
+    const rows = storedSessions().filter(selected)
+      .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
+    const offset = query.cursor === undefined ? 0 : Number(query.cursor);
+    const end = query.limit === undefined ? rows.length : offset + Number(query.limit);
+    const hasNext = end < rows.length;
+    return { sessions: rows.slice(offset, end).map(createCompactSessionListRowFixture), nextCursor: hasNext ? String(end) : null, hasNext };
+  };
+  app.get('/v2/sessions', listPage(session => session.archivedAt == null));
+  app.get('/v2/sessions/active', listPage(session => session.active === true && session.archivedAt == null));
+  app.get('/v2/sessions/archived', listPage(session => session.archivedAt != null));
+  app.post('/v2/sessions/read-batch', async request => createSessionReadBatchResponseFixture({ request: request.body,
+    sessions: storedSessions() }));
+  // The tag index: rows whose creation tag, or (when asked) recorded external identity, is one of the requested tags.
+  app.post('/v2/sessions/lookup-by-tags', async request => {
+    const { tags, matchExternalIdentity } = SessionLookupByTagsRequestV2Schema.parse(request.body);
+    const has = (value: unknown) => typeof value === 'string' && tags.includes(value);
+    const matched = [...state.sessions.values()].filter(session => has(session.tag)
+      || (matchExternalIdentity === true && has(session.externalIdentityTag)));
+    return SessionLookupByTagsResponseV2Schema.parse({ sessions: matched, ...(matchExternalIdentity ? {
+      externalIdentities: matched.map(session => ({ sessionId: session.id,
+        externalIdentityTag: session.externalIdentityTag ?? null, tagMatched: has(session.tag) })),
+    } : {}) });
+  });
+  app.get('/v1/sessions/:sessionId/messages', async (request, reply) => {
+    const rows = state.messages.get((request.params as { sessionId: string }).sessionId);
+    if (!rows) return reply.code(404).send({});
+    const query = request.query as { beforeSeq?: string; afterSeq?: string; limit?: string; role?: string; roles?: string };
+    const roles = query.roles?.split(',') ?? (query.role ? [query.role] : null);
+    const forward = query.afterSeq !== undefined;
+    const selected = rows.filter(row => (!roles || roles.includes(row.messageRole))
+      && (query.beforeSeq === undefined || row.seq < Number(query.beforeSeq))
+      && (!forward || row.seq > Number(query.afterSeq)))
+      .sort((left, right) => forward ? left.seq - right.seq : right.seq - left.seq);
+    const limit = query.limit === undefined ? selected.length : Number(query.limit);
+    return createReplayMessagesPage({ messages: selected.slice(0, limit), hasMore: selected.length > limit,
+      direction: forward ? 'forward' : 'backward' });
+  });
+  app.post('/v1/sessions', async (request, reply) => {
+    state.createdSessions.push(request.body as Record<string, unknown>);
+    if (state.creation === 'refuse') return reply.code(503).send({});
+    // Get-or-create by tag: a reused tag rejoins its row; a new one commits exactly the sent tuple at version 0.
+    type Row = Parameters<typeof createCurrentSessionProjectionRecordFixture>[0];
+    const body = request.body as Pick<Row, 'dataEncryptionKey' | 'metadataLayoutVersion' | 'ownerMetadata' | 'encryptionMode'>
+      & { tag: string; sharedMetadata: { ciphertext: string }; agentState: string | null };
+    const existing = [...state.sessions.values()].find(session => session.tag === body.tag);
+    if (existing) return { session: existing, created: false };
+    const id = `created-${state.createdSessions.length}`;
+    const session = { ...createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture(id),
+      encryptionMode: body.encryptionMode ?? 'e2ee', dataEncryptionKey: body.dataEncryptionKey,
+      metadataLayoutVersion: body.metadataLayoutVersion, metadata: body.sharedMetadata.ciphertext, metadataVersion: 0,
+      ownerMetadata: body.ownerMetadata, agentState: body.agentState, agentStateVersion: 0 }), tag: body.tag };
+    state.sessions.set(id, session);
+    return { session, created: true };
+  });
+
+  // What a committed child needs from its Home: the Machine access-key binding, the organisation placement read and the
+  // owner metadata tuple CAS, in the real routes' request and response shapes.
+  app.get('/v1/access-keys/:sessionId/:machineId', async request => {
+    const { sessionId, machineId } = request.params as { sessionId: string; machineId: string };
+    const data = state.accessKeys.get(`${sessionId}/${machineId}`);
+    return { accessKey: data === undefined ? null : { data, dataVersion: 1, machineEnvelope: null, createdAt: 1, updatedAt: 1 } };
+  });
+  app.post('/v1/access-keys/:sessionId/:machineId', async (request, reply) => {
+    const { sessionId, machineId } = request.params as { sessionId: string; machineId: string };
+    if (!state.sessions.has(sessionId)) return reply.code(404).send({ error: 'Session or machine not found' });
+    if (state.accessKeys.has(`${sessionId}/${machineId}`)) return reply.code(409).send({ error: 'Access key already exists' });
+    const { data } = request.body as { data: string };
+    state.accessKeys.set(`${sessionId}/${machineId}`, data);
+    return { success: true, accessKey: { data, dataVersion: 1, createdAt: 1, updatedAt: 1 } };
+  });
+  app.get('/v2/session-organization', async () => SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
+    schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] } }));
+  app.patch('/v2/sessions/:sessionId', async (request, reply) => {
+    const { sessionId } = request.params as { sessionId: string };
+    const row = state.sessions.get(sessionId);
+    if (!row) return reply.code(404).send({});
+    // The external-identity claim mode: at most one Session of the Account holds an identity, by record or creation tag.
+    const claim = SessionExternalIdentityClaimRequestV1Schema.safeParse(request.body);
+    if (claim.success) {
+      const claimed = claim.data.externalIdentityTag;
+      if ([...state.sessions.entries()].some(([id, other]) => id !== sessionId
+        && (other.externalIdentityTag === claimed || other.tag === claimed))) {
+        return reply.code(409).send({ code: 'session_external_identity_conflict', reason: 'taken' });
+      }
+      const held = row.externalIdentityTag;
+      state.sessions.set(sessionId, { ...row, externalIdentityTag: claimed });
+      return { externalIdentity: held === claimed ? 'already_claimed' : typeof held === 'string' ? 'replaced' : 'claimed' };
+    }
+    const parsed = SessionMetadataTuplePatchV1Schema.safeParse(request.body);
+    // This Home stores owner tuples only; other tuple modes are outside what it serves.
+    if (!parsed.success || parsed.data.mode !== 'owner') return reply.code(400).send({ error: 'Invalid parameters' });
+    const patch = parsed.data;
+    if (row.metadataVersion !== patch.sharedMetadata.expectedVersion || row.agentStateVersion !== patch.agentState.expectedVersion
+      || !isDeepStrictEqual(row.ownerMetadata, patch.expectedOwnerMetadata)) {
+      return reply.code(409).send({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+        sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
+    }
+    const agentStateChanged = row.agentState !== patch.agentState.ciphertext;
+    const next = { ...row, metadataLayoutVersion: 1, metadata: patch.sharedMetadata.ciphertext,
+      metadataVersion: patch.sharedMetadata.expectedVersion + 1, ownerMetadata: patch.ownerMetadata,
+      ...(agentStateChanged ? { agentState: patch.agentState.ciphertext, agentStateVersion: patch.agentState.expectedVersion + 1 } : {}) };
+    state.sessions.set(sessionId, next);
+    return SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+      sharedMetadata: { version: next.metadataVersion }, agentState: { version: next.agentStateVersion } });
+  });
+
+  // Session Item records and the historical transcript import, as the fork visual copy reads and writes them.
+  app.get('/v2/sessions/:sessionId/system-records/record', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const { localId } = request.query as { localId: string };
+    return { record: state.sessionRecords.get(sessionId)?.get(localId) ?? null };
+  });
+  app.put('/v2/sessions/:sessionId/board', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const { itemId, itemContent } = request.body as { itemId: string; itemContent: unknown };
+    const records = state.sessionRecords.get(sessionId) ?? new Map<string, Record<string, unknown>>();
+    records.set(itemId, { id: `record-${itemId}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId },
+      content: itemContent, revision: REPLACED_HOME_RECORD_REVISION, createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z' });
+    state.sessionRecords.set(sessionId, records);
+    return { operation: 'upsert_item', itemId, itemRevision: REPLACED_HOME_RECORD_REVISION, outcome: 'created' };
+  });
+  app.post('/v3/sessions/:sessionId/transcript/import', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const { items } = request.body as { items: unknown[] };
+    state.importedTranscript.set(sessionId, [...state.importedTranscript.get(sessionId) ?? [], ...items]);
+    return { imported: items.length, cursor: items.length };
+  });
+  // An Account with no saved catalog or Project rows, as the Home serves it.
+  app.get('/v1/account/entity-rows/*', async (request, reply) => {
+    const empty = emptyAccountSettingsHistoryCaptureResponse(request.url.split('?')[0]!);
+    if (empty) return empty.data;
+    state.unexpected.push(`GET ${request.url.split('?')[0]}`);
+    return reply.code(404).send({ error: 'not_found' });
+  });
+  // An Account with no Account KV rows: every key reads as absent.
+  app.get('/v1/kv/:key', async (_request, reply) => reply.code(404).send({ error: 'Key not found' }));
+  app.post('/v1/account/project-rows/list',async () => ({ status: 'listed', rows: [], coverage: 'complete' }));
+  app.get('/v1/account/profile', async () => AccountSelfProfileV1Schema.parse({ id: accountId }));
   app.get('/v2/account/settings', async () => state.settings);
   app.post('/v2/account/settings', async request => {
     const { content, expectedVersion } = request.body as { content: unknown; expectedVersion: number };

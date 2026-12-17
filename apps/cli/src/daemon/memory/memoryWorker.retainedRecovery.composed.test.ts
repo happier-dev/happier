@@ -1,0 +1,126 @@
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+
+import * as persistence from '@/persistence';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { persistTerminalEnrollmentCredential } from '@/auth/persistTerminalEnrollmentCredential';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { writeMemorySettingsToDisk } from '@/settings/memorySettings';
+import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
+import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { openSummaryShardIndexDb } from './summaryShardIndexDb';
+import { startMemoryWorker } from './testkit/startMemoryWorker';
+
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
+afterEach(() => {
+  resetActiveAccountSettingsSnapshotForTests();
+  withdrawActiveProjectAccountRowsSnapshot();
+  env.restore();
+  reloadConfiguration();
+});
+
+const homeId = 'srv_12345678901234567890123456789016';
+const accountId = 'rotated-memory-owner';
+const machineId = 'machine-1';
+const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'paired',
+  provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.sig`;
+
+/**
+ * A Machine paired again after two recovery-key replacements, running the real memory worker and in-process indexer
+ * against the Account's Home over HTTP. Session rows are written by the real writers: `current` with the paired
+ * sign-in, `retained` with the original legacy secret, as it was written before the replacements.
+ */
+async function pairedMemoryDaemon(dir: string) {
+  const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+  const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+  onTestFinished(async () => { await home.close(); });
+  env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
+    HAPPIER_SERVER_URL: home.origin });
+  reloadConfiguration();
+  await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin,
+    opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
+  const credentials = (await persistence.readStoredCredentialsForServerId(configuration.activeServerId))!;
+  expect(credentials.encryption?.type).toBe('rotatedContent');
+  // The daemon's held Account Settings lifetime; document admission is bound to it.
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: home.state.settings.version, loadedAtMs: 1,
+    settingsSecretsReadKeys: [] });
+
+  const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.currentness.accountScopedWriteV2At });
+  const store = async (id: string, writer: typeof original | typeof credentials) => {
+    const key = await createResourceDataKey({ credentials: writer, mode: 'e2ee', suite: 'self', purpose: 'session' });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session producer');
+    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: writer, accountEncryptionMode: 'e2ee',
+      storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy, agentState: null,
+      metadata: { path: '', host: 'fixture-host', machineId, flavor: 'claude', summary: { text: id, updatedAt: 5 },
+        sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({ machineId, agentPath: '/agent/project', machinePath: '/host/project' }) } });
+    home.state.sessions.set(id, createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture(id),
+      seq: 2, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, agentState: null,
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata }));
+  };
+
+  await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints', hints: { enabled: false } });
+  const worker = await startMemoryWorker({ credentials, machineId, deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [] } });
+  onTestFinished(async () => { await worker.stop(); });
+  const tier1DbPath = worker.getTier1DbPath()!;
+  /** Memory this Machine already indexed for the Session before the pass under test. */
+  const indexed = (sessionId: string) => {
+    const db = openSummaryShardIndexDb({ dbPath: tier1DbPath });
+    try {
+      db.insertSummaryShard({ sessionId, seqFrom: 1, seqTo: 2, createdAtFromMs: 1, createdAtToMs: 2,
+        summary: `${sessionId} transcript about migrations`, keywords: ['migrations'], entities: [], decisions: [] });
+    } finally { db.close(); }
+  };
+  const searchable = () => {
+    const db = openSummaryShardIndexDb({ dbPath: tier1DbPath });
+    try { return db.search({ query: 'migrations', scope: { type: 'global' }, maxResults: 10 }).map(hit => hit.sessionId).sort(); }
+    finally { db.close(); }
+  };
+  /** Runs one worker operation and returns its result with the history reads it made. */
+  const counted = async <T>(run: () => Promise<T>) => {
+    const before = home.state.historyReads;
+    const result = await run();
+    return { result, historyReads: home.state.historyReads - before };
+  };
+  return { home, credentials, original, store, worker, indexed, searchable, counted };
+}
+
+describe('memory on a Machine paired again after two recovery-key replacements', () => {
+  it('keeps a retained Session indexed through an inventory pass and admits its documents, one history read each', async () => {
+    await withTempDir('rotated-memory-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      const unexpected = () => JSON.stringify(d.home.state.unexpected);
+
+      // A current-custody page: the pass and the document sync read no history.
+      await d.store('current', d.credentials);
+      d.indexed('current');
+      // An explicit global refresh is one inventory pass followed by one global document sync.
+      expect(await d.counted(() => d.worker.ensureUpToDate())).toMatchObject({ historyReads: 0 });
+      expect(await d.counted(() => d.worker.resolveDocumentSearchScope!({ type: 'global' })), unexpected())
+        .toMatchObject({ result: { state: 'ready' }, historyReads: 0 });
+
+      // The same Machine's Session written before the replacements, already indexed here.
+      await d.store('retained', d.original);
+      d.indexed('retained');
+      const refreshed = await d.counted(() => d.worker.ensureUpToDate());
+      expect(d.searchable(), unexpected()).toEqual(['current', 'retained']);
+      // One read for the inventory pass and one for the global document sync it is followed by.
+      expect(refreshed.historyReads).toBe(2);
+
+      // One global document sync over the mixed set admits both Sessions with a single history read.
+      expect(await d.counted(() => d.worker.resolveDocumentSearchScope!({ type: 'global' })), unexpected())
+        .toMatchObject({ result: { state: 'ready' }, historyReads: 1 });
+      expect(d.searchable()).toEqual(['current', 'retained']);
+      expect(d.home.state.unexpected).toEqual([]);
+    });
+  });
+});

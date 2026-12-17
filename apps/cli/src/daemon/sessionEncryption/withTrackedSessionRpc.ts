@@ -133,6 +133,8 @@ export async function withTrackedSessionRpc<T>(input: TrackedSessionRpcInput, op
   sessionId: string;
   rawSession: RawSessionRecord;
   accountEncryptionMode: 'plain' | 'e2ee';
+  /** The Account currentness this Session read admitted; a read's recovery-history lease is admitted from it. */
+  accountEncryptionCurrentness: ResolvedSessionTransport['accountEncryptionCurrentness'];
   systemRecords: ReturnType<typeof createSessionSystemRecordPayloadService>;
   isRecordCurrent(): Promise<boolean>;
   isCurrent(): Promise<boolean>;
@@ -157,7 +159,7 @@ export async function withTrackedSessionRpc<T>(input: TrackedSessionRpcInput, op
     return await operation(createTrackedSessionRpcCall(input, admitted, transport), { credentials,
       serverHttpBaseUrl: admitted.serverHttpBaseUrl, sessionId, isCurrent: admitted.isCurrent,
       rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
-      systemRecords, isRecordCurrent });
+      accountEncryptionCurrentness: transport.accountEncryptionCurrentness, systemRecords, isRecordCurrent });
   });
 }
 

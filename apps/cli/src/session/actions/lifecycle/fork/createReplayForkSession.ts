@@ -48,6 +48,8 @@ export async function createReplayForkSession(params: Readonly<{
     spawnSession: ForkSpawnSession;
     deps?: SessionLifecycleMachineDeps;
     firstPrompt?: FirstForkPrompt;
+    /** The fork's history lease; it reads the parent chain only, never the child. */
+    history?: Parameters<typeof resolveReplaySeedDraft>[0]['history'];
 }>): Promise<ForkLifecycleResult> {
     const managedForkDirectory = prepareForkSessionBirth(params);
     const inPlaceForkDirectory = managedForkDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace ? managedForkDirectory : null;
@@ -92,6 +94,7 @@ export async function createReplayForkSession(params: Readonly<{
         forkInitialPromptV1: { v: 1, createdAtMs, ...params.firstPrompt },
     } } } : await buildReplaySeededSpawnRecipe({
         credentials: params.credentials,
+        ...(params.history ? { history: params.history } : {}),
         cwd: inPlaceForkDirectory?.directory ?? params.directory,
         source: {
             sourceSessionId: params.parentSessionId,
@@ -160,6 +163,7 @@ export async function createReplayForkSession(params: Readonly<{
                 ? { teamCredentialBindings: params.inheritedForkOverrides.spawn.teamCredentialBindings } : {}),
             ...(params.inheritedForkOverrides.spawn.primaryTeamId
                 ? { primaryTeamId: params.inheritedForkOverrides.spawn.primaryTeamId } : {}),
+            ...(params.history ? { history: params.history } : {}),
             replaySeededCreation: {
                 tag: managedForkDirectory?.sessionCreationTag ?? params.spawnNonce,
                 flavor: params.forkBackendResolution.replayFlavor,

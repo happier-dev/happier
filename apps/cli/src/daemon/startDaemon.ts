@@ -69,7 +69,8 @@ import { createGuardNotifications } from './guard/notifications';
 import { createSessionMemoryCeiling, type SessionMemoryCeilingReadTarget } from './platform/linux/sessionMemoryCeiling';
 import { waitForChangeOrDeadline } from './lifecycle/waitForChangeOrDeadline';
 import { processRef } from './processes/view/processRef';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { createReadGuardFacts } from './guard/readGuardFacts';
 import { createLinuxPssReader } from '@/processes/census/linux';
 import { readLinuxProcFile } from '@/processes/census/linuxProcfs';
@@ -3418,10 +3419,17 @@ export async function startDaemon(
                 const tracked = [...trackedSessionsByKey.values()].find(item => item.happySessionId === ownerSessionId
                   && (item.sessionRunnerPid ?? item.pid) === root.pid);
                 if (!tracked) continue;
-                // Read-only metadata scan on every plan pass: borrow the held Account observation.
+                // Read-only metadata scan on every plan pass: borrow the held Account observation. Each root's
+                // read carries its own (possibly requester) credentials, so its lazy history lease is that read's.
                 const target = await withGuardAccess(tracked, guardAccess => withTrackedSessionRpc({ ...guardAccess, usage: 'read' }, async (_callRpc, access) => {
-                  const metadata = tryDecryptSessionOwnerMetadataView({ credentials: access.credentials,
-                    accountEncryptionMode: access.accountEncryptionMode, rawSession: access.rawSession });
+                  const metadata = await withCliReadRecoveryHistory({ credentials: access.credentials,
+                    admittedCurrentness: access.accountEncryptionCurrentness, serverBaseUrl: access.serverHttpBaseUrl, signal }, async history => {
+                    const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: access.credentials,
+                      accountEncryptionMode: access.accountEncryptionMode, rows: [access.rawSession], history });
+                    return tryDecryptSessionOwnerMetadataView({ credentials: access.credentials,
+                      accountEncryptionMode: access.accountEncryptionMode, rawSession: access.rawSession,
+                      ...(predecessorHistory ? { predecessorHistory } : {}) });
+                  });
                   if (!metadata) return null;
                   return { tracked, root, label: readGuardSessionTitle(metadata),
                     attribution: root.requesterWorkAttributionV1!, metadata };
@@ -3998,29 +4006,33 @@ export async function startDaemon(
           && supportsSessionListCheckoutWorkspaceSelectionV1(featuresSnapshot.features);
         const exactWorkspaceId = checkoutSelectionSupported && attached.workspaceId === workspace.workspaceId
           ? workspace.workspaceId : undefined;
-        const accountHasOtherControllerSession = await readManagedCheckoutAccountUse({
-          sessionId, machineId, managedId: workspace.managedId,
-          ...(exactWorkspaceId ? { workspaceId: exactWorkspaceId } : {}),
-          ...(pass ? { pass, scopeKey: JSON.stringify([requester.bootstrap.serverHttpBaseUrl,
-            requester.bootstrap.attribution.accountId, token]) } : {}),
-          readManagedId: async otherSessionId => {
-            const other = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
-              () => resolveExistingSessionAttachContext({ sessionId: otherSessionId, token,
-                credentials: requester.bootstrap.credentials }));
-            if (!other.ok) return null;
-            const recipe = readSessionCreationCorrespondence(other.metadata)?.recipe;
-            const identities = [recipe?.managedCreation?.managedId, recipe?.inPlaceWorkspace?.managedId,
-              recipe?.managedGitCheckout?.targetWorkspace.kind === 'managed'
-                ? recipe.managedGitCheckout.targetWorkspace.managedId : undefined]
-              .filter((id): id is string => !!id);
-            return identities.length && identities.every(id => id === identities[0]) ? identities[0]! : null;
-          },
-          fetchPage: async cursor => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
-            () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: createManagedCheckoutOccupancyQuery(cursor) })),
-          ...(exactWorkspaceId ? { fetchExactPage: async (cursor?: string) => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
-            () => fetchSessionListQueryPage({ token, signal: lifetime.signal,
-              query: createManagedCheckoutOccupancyQuery(cursor, exactWorkspaceId) })) } : {}),
-        });
+        // One lazy recovery-history lease per occupancy check, for Sessions written before a recovery-key replacement.
+        // This check admits no Account currentness of its own, so the lease reads it only if a row needs the history.
+        const accountHasOtherControllerSession = await withCliReadRecoveryHistory({
+          credentials: requester.bootstrap.credentials, serverBaseUrl: requester.bootstrap.serverHttpBaseUrl,
+          signal: lifetime.signal }, async history => await readManagedCheckoutAccountUse({
+            sessionId, machineId, managedId: workspace.managedId,
+            ...(exactWorkspaceId ? { workspaceId: exactWorkspaceId } : {}),
+            ...(pass ? { pass, scopeKey: JSON.stringify([requester.bootstrap.serverHttpBaseUrl,
+              requester.bootstrap.attribution.accountId, token]) } : {}),
+            readManagedId: async otherSessionId => {
+              const other = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+                () => resolveExistingSessionAttachContext({ sessionId: otherSessionId, token,
+                  credentials: requester.bootstrap.credentials, history }));
+              if (!other.ok) return null;
+              const recipe = readSessionCreationCorrespondence(other.metadata)?.recipe;
+              const identities = [recipe?.managedCreation?.managedId, recipe?.inPlaceWorkspace?.managedId,
+                recipe?.managedGitCheckout?.targetWorkspace.kind === 'managed'
+                  ? recipe.managedGitCheckout.targetWorkspace.managedId : undefined]
+                .filter((id): id is string => !!id);
+              return identities.length && identities.every(id => id === identities[0]) ? identities[0]! : null;
+            },
+            fetchPage: async cursor => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+              () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: createManagedCheckoutOccupancyQuery(cursor) })),
+            ...(exactWorkspaceId ? { fetchExactPage: async (cursor?: string) => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+              () => fetchSessionListQueryPage({ token, signal: lifetime.signal,
+                query: createManagedCheckoutOccupancyQuery(cursor, exactWorkspaceId) })) } : {}),
+          }));
         if (accountHasOtherControllerSession || isSessionRespawnPending(sessionId)
           || sessionLaunchActivity.hasInFlightRequests()
           || await readManagedTargetWorkspaceUse({ managedId: workspace.managedId, checkoutPath: checkout.checkoutPath,

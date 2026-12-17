@@ -5,6 +5,7 @@ import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/mem
 import type { MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { readRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 
 import type { StoredCredentials } from '@/persistence';
 import { DEFAULT_MEMORY_SETTINGS, type MemorySettingsV1 } from '@/settings/memorySettings';
@@ -21,7 +22,9 @@ import {
   resolveSessionStoredContentEncryptionMode,
   tryDecryptSessionMetadata,
   type SessionStoredContentCryptoContext,
+  readSessionRowsPredecessorHistory,
 } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
@@ -32,7 +35,7 @@ import {
   collectRetainedSessionInventoryVisibility,
   fetchSessionInventoryPage,
 } from '@/daemon/sessions/sessionInventoryVisibility';
-import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionsPage, type RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
 import { logServerEndpointFailure } from '@/api/client/serverEndpointFailureLog';
 import { syncDeepIndexForSessionsOnce, type DeepTranscriptPage } from './deepIndex/syncDeepIndexForSessionsOnce';
@@ -166,6 +169,9 @@ export async function createMemoryIndexer(params: Readonly<{
   let externalSyncPromise: Promise<void> | null = null;
   const sessionCryptoContextCache = new Map<string, SessionStoredContentCryptoContext & { agentTargetKey: string | null }>();
   const sessionLocality = createMemorySessionLocalityReader(params);
+  /** Only rows whose locality is not already decided are opened, so only they can need the recovery history. */
+  const undecidedRows = (rows: readonly RawSessionListRow[], accountEncryptionMode: 'plain' | 'e2ee') =>
+    rows.filter(row => !sessionLocality.isDecided(row, accountEncryptionMode));
   const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
   let embeddingsResolution: Promise<EmbeddingsProviderResolution | null> | null = null;
   let embeddingsDiagnostics: OperationalMemoryEmbeddingsDiagnostics =
@@ -415,23 +421,34 @@ export async function createMemoryIndexer(params: Readonly<{
    * while paging, so no branch can inventory a scope the settings exclude.
    */
   const refreshInventory = async (options?: Readonly<{ apply?: boolean; signal?: AbortSignal }>): Promise<MemoryInventoryRefresh> => {
-    const accountEncryptionMode = (await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: options?.signal })).mode;
+    const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: options?.signal });
+    const accountEncryptionMode = currentness.mode;
     const excludedScopeSessionIds = new Set<string>();
-    const refresh = await refreshMemoryInventoryOnce({
-      backfillPolicy: settings.backfillPolicy,
-      includeArchivedSessions: settings.includeArchivedSessions,
-      enabledAtMs: settings.enabledAtMs ?? 0,
-      pageLimit: settings.worker.sessionListPageLimit,
-      nowMs: Date.now(),
-      state: inventoryState,
-      seenSessionIds: inventorySeenSessionIds,
-      fetchSessionsPage: fetchMemoryInventoryPage,
-      isSessionEligible: session => {
-        const eligible = sessionLocality.isOnMachine(session, accountEncryptionMode);
-        if (!eligible && typeof session.id === 'string') excludedScopeSessionIds.add(session.id);
-        return eligible;
-      },
-      ...(options?.signal ? { signal: options.signal } : {}),
+    // One lazy history lease per pass: read once, only for a page with a Session current custody cannot open.
+    const refresh = await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: currentness,
+      ...(options?.signal ? { signal: options.signal } : {}) }, async (history) => {
+      let predecessorHistory: RecoverySelectedResealHistory | undefined;
+      return await refreshMemoryInventoryOnce({
+        backfillPolicy: settings.backfillPolicy,
+        includeArchivedSessions: settings.includeArchivedSessions,
+        enabledAtMs: settings.enabledAtMs ?? 0,
+        pageLimit: settings.worker.sessionListPageLimit,
+        nowMs: Date.now(),
+        state: inventoryState,
+        seenSessionIds: inventorySeenSessionIds,
+        fetchSessionsPage: async (args) => {
+          const page = await fetchMemoryInventoryPage(args);
+          predecessorHistory ??= await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+            accountEncryptionMode, rows: undecidedRows(page.sessions, accountEncryptionMode), history });
+          return page;
+        },
+        isSessionEligible: session => {
+          const eligible = sessionLocality.isOnMachine(session, accountEncryptionMode, predecessorHistory);
+          if (!eligible && typeof session.id === 'string') excludedScopeSessionIds.add(session.id);
+          return eligible;
+        },
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
     });
     options?.signal?.throwIfAborted();
     if (excludedScopeSessionIds.size) {
@@ -573,17 +590,25 @@ export async function createMemoryIndexer(params: Readonly<{
     const scopes = settings.includeArchivedSessions
       ? (['active', 'archived'] as const)
       : (['active'] as const);
-    const visible = await collectRetainedSessionInventoryVisibility({
-      retainedSessionIds: [...retained],
-      scopes,
-      fetchInventoryPage: async (args) => await fetchMemoryInventoryPage({
-        ...args,
-        limit: settings.worker.sessionListPageLimit,
-        ...(signal ? { signal } : {}),
-      }).then(async page => {
-        const accountEncryptionMode = (await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal })).mode;
-        return { ...page, sessions: page.sessions.filter(session => sessionLocality.isOnMachine(session, accountEncryptionMode)) };
-      }),
+    const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal });
+    // One lazy history lease per reconciliation: a Session sealed before a recovery-key replacement stays visible.
+    const visible = await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: currentness,
+      ...(signal ? { signal } : {}) }, async (history) => {
+      let predecessorHistory: RecoverySelectedResealHistory | undefined;
+      return await collectRetainedSessionInventoryVisibility({
+        retainedSessionIds: [...retained],
+        scopes,
+        fetchInventoryPage: async (args) => await fetchMemoryInventoryPage({
+          ...args,
+          limit: settings.worker.sessionListPageLimit,
+          ...(signal ? { signal } : {}),
+        }).then(async page => {
+          predecessorHistory ??= await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+            accountEncryptionMode: currentness.mode, rows: undecidedRows(page.sessions, currentness.mode), history });
+          return { ...page, sessions: page.sessions.filter(session =>
+            sessionLocality.isOnMachine(session, currentness.mode, predecessorHistory)) };
+        }),
+      });
     });
     signal?.throwIfAborted();
     await removeSessions([...retained].filter((sessionId) => !visible.has(sessionId)));
@@ -1422,9 +1447,13 @@ export async function createMemoryIndexer(params: Readonly<{
         if (!preset) await retryEmbeddings(operationSignal);
         operationSignal.throwIfAborted();
         const session = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: _sessionId, signal: operationSignal });
-        const accountEncryptionMode = (await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: operationSignal })).mode;
+        const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: operationSignal });
         operationSignal.throwIfAborted();
-        const eligibility = session && sessionLocality.isOnMachine(session, accountEncryptionMode)
+        const local = session ? await withCliReadRecoveryHistory({ credentials: params.credentials,
+          admittedCurrentness: currentness, signal: operationSignal }, async (history) => sessionLocality.isOnMachine(session,
+          currentness.mode, await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+            accountEncryptionMode: currentness.mode, rows: undecidedRows([session], currentness.mode), history }))) : false;
+        const eligibility = session && local
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: settings.backfillPolicy,
             includeArchivedSessions: settings.includeArchivedSessions, enabledAtMs: settings.enabledAtMs ?? 0, nowMs: Date.now() })
           : null;

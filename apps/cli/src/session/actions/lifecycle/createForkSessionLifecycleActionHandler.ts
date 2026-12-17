@@ -8,7 +8,8 @@ import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolv
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { isSessionReplayEnabled, SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
@@ -122,257 +123,265 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             };
         }
 
-        const parentMetadata = tryDecryptSessionOwnerMetadataView({
-            credentials,
-            rawSession: parentSession,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-        });
-        if (!parentMetadata) {
-            return {
-                ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'Unable to decrypt session metadata',
-            };
-        }
-
-        const directory = resolveSessionMachineWorkspacePath({
-            metadata: parentMetadata,
-            currentMachineId: context?.machineAdmission?.machineId ?? params.deps?.currentMachineId,
-            candidatePath: parentMetadata.path,
-        });
-        if (!directory) {
-            return {
-                ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'Session metadata missing path',
-            };
-        }
-
-        const forkBackendResolution = await params.sessionHostBridge.resolveSessionForkBackendTarget({
-            parentMetadata,
-            credentials,
-        });
-        if (!forkBackendResolution.ok) {
-            return {
-                ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: forkBackendResolution.errorMessage,
-            };
-        }
-
-        const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
-            parentMetadata,
-            forkBackendResolution.backendTargetV2,
-            parsed.data.approvalProfileId,
-            {
-                acceptedTeamCredentialBinding: parentSession.acceptedTeamCredentialBinding,
-                primaryTeamId: parentSession.primaryTeamId,
-            },
-        );
-        let effectiveCutoffSeqInclusive: number;
-        let firstPrompt: FirstForkPrompt | undefined;
-        if (forkPoint.type === 'seq') {
-            try {
-                ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt } = await resolveForkCutoffSeqInclusive({
-                    credentials, parentSessionId, parentRawSession: parentSession,
-                    targetSeqInclusive: forkPoint.upToSeqInclusive,
-                }));
-            } catch (error) {
-                if (isAuthenticationError(error)) throw error;
-                const failureCause = projectActionFailureCauseV1(error, 'session.fork_cutoff', {
-                    allowUnknownErrorCode: error instanceof HttpStatusError,
-                });
-                const errorCode = failureCause.errorCode ?? 'target_unavailable';
-                return { ok: false, errorCode, errorMessage: errorCode, effectAttempted: false, failureCause };
+        // One lazy history lease per fork, from the currentness this fork admitted: it opens a parent chain
+        // written before a recovery-key replacement and is never used for the child.
+        return await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness,
+            ...(context?.signal ? { signal: context.signal } : {}),
+        }, async history => {
+            const { ownerMetadata: parentMetadata } = await openSessionForRead({
+                credentials,
+                rawSession: parentSession,
+                accountEncryptionMode: accountEncryptionCurrentness.mode,
+                history,
+            });
+            if (!parentMetadata) {
+                return {
+                    ok: false,
+                    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                    errorMessage: 'Unable to decrypt session metadata',
+                };
             }
-        } else {
-            effectiveCutoffSeqInclusive = Number.isFinite(parentSession.seq) ? Math.max(0, Math.floor(parentSession.seq)) : 0;
-        }
 
-        if (requestedStrategy === FIRST_PROMPT_FORK_STRATEGY && !firstPrompt) {
-            return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'The selected message is not the first prompt of this session', effectAttempted: false };
-        }
-        const forkAgentId = forkBackendResolution.catalogAgentId;
-        const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
-        const nativeFork = firstPrompt ? null : evaluateNativeForkEligibility({
-            agentId: forkAgentId,
-            metadata: parentMetadata,
-            forkPoint,
-            sessionCapabilities: forkAgentId === null ? null : readAgentSessionCapabilities(
-                readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
-            ),
-            action: { requestedStrategy, inPlaceWorkspace: inPlaceFork },
-        });
-        const nativeRefusal = nativeFork?.strategy === 'replay' ? nativeFork.reason : null;
-        if (requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
-            if (nativeRefusal === 'workspace') {
+            const directory = resolveSessionMachineWorkspacePath({
+                metadata: parentMetadata,
+                currentMachineId: context?.machineAdmission?.machineId ?? params.deps?.currentMachineId,
+                candidatePath: parentMetadata.path,
+            });
+            if (!directory) {
+                return {
+                    ok: false,
+                    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                    errorMessage: 'Session metadata missing path',
+                };
+            }
+
+            const forkBackendResolution = await params.sessionHostBridge.resolveSessionForkBackendTarget({
+                parentMetadata,
+                credentials,
+            });
+            if (!forkBackendResolution.ok) {
+                return {
+                    ok: false,
+                    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                    errorMessage: forkBackendResolution.errorMessage,
+                };
+            }
+
+            const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
+                parentMetadata,
+                forkBackendResolution.backendTargetV2,
+                parsed.data.approvalProfileId,
+                {
+                    acceptedTeamCredentialBinding: parentSession.acceptedTeamCredentialBinding,
+                    primaryTeamId: parentSession.primaryTeamId,
+                },
+            );
+            let effectiveCutoffSeqInclusive: number;
+            let firstPrompt: FirstForkPrompt | undefined;
+            if (forkPoint.type === 'seq') {
+                try {
+                    ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt } = await resolveForkCutoffSeqInclusive({
+                        credentials, parentSessionId, parentRawSession: parentSession,
+                        targetSeqInclusive: forkPoint.upToSeqInclusive, history,
+                    }));
+                } catch (error) {
+                    if (isAuthenticationError(error)) throw error;
+                    const failureCause = projectActionFailureCauseV1(error, 'session.fork_cutoff', {
+                        allowUnknownErrorCode: error instanceof HttpStatusError,
+                    });
+                    const errorCode = failureCause.errorCode ?? 'target_unavailable';
+                    return { ok: false, errorCode, errorMessage: errorCode, effectAttempted: false, failureCause };
+                }
+            } else {
+                effectiveCutoffSeqInclusive = Number.isFinite(parentSession.seq) ? Math.max(0, Math.floor(parentSession.seq)) : 0;
+            }
+
+            if (requestedStrategy === FIRST_PROMPT_FORK_STRATEGY && !firstPrompt) {
                 return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                    errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.' };
+                    errorMessage: 'The selected message is not the first prompt of this session', effectAttempted: false };
             }
-            if (nativeRefusal === 'provider_bound') {
-                return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                    errorMessage: 'Provider-bound sessions require replay fork so authorization completes before any vendor fork side effect' };
-            }
-        }
-
-        // `requestId` is the caller's identity for ONE fork attempt (section 3.5,
-        // ported from the predecessor). When it is present it — not the request
-        // content — decides both coalescing and spawn identity: retries of one
-        // attempt join the in-flight fork and reuse its spawn nonce, while two
-        // deliberate attempts stay distinct even when their payloads are byte
-        // identical. Callers that have no attempt identity (non-UI Action/voice)
-        // keep the content-derived behaviour unchanged.
-        const forkRequestId = typeof parsed.data.requestId === 'string' && parsed.data.requestId.trim().length > 0
-            ? parsed.data.requestId.trim()
-            : null;
-        const forkAttemptIdentity = forkRequestId
-            ? { parentSessionId, requestId: forkRequestId }
-            : {
-                parentSessionId,
-                forkPointType: forkPoint.type,
-                effectiveCutoffSeqInclusive,
-                requestedStrategy,
-                replayMaxSeedChars: parsed.data.replayMaxSeedChars ?? null,
-                replaySummaryRunner: parsed.data.replaySummaryRunner ?? null,
-            };
-        const forkSingleFlightKey = JSON.stringify({ ...forkAttemptIdentity,
-            ...(requester ? { requester: requester.attribution } : {}) });
-        const existingFork = inFlightForks.get(forkSingleFlightKey);
-        if (existingFork) {
-            return await existingFork;
-        }
-        if (context?.signal?.aborted) return cancelled();
-
-        let forkVisualCutoffSeqInclusive = effectiveCutoffSeqInclusive;
-        const forkPromise = (async (): Promise<ForkLifecycleResult> => {
-            if (!await isCurrent()) return requesterUnavailable();
-            const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
-            if (firstPrompt) {
-                return await createReplayForkSession({
-                    credentials, parentSessionId, parentMetadata, directory, effectiveCutoffSeqInclusive,
-                    requestId: forkRequestId, spawnNonce: `${spawnNonce}:first-prompt`, forkPointType: 'seq',
-                    replaySummaryRunner: null, replayMaxSeedChars: undefined, maxTextChars: undefined,
-                    forkBackendResolution, inheritedForkOverrides, forkSurface: null, spawnSession, firstPrompt,
-                });
-            }
-            let surfaceRoute = nativeFork?.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
-            if (nativeFork?.strategy === 'native' && nativeFork.route === 'open') {
-                const nativeForkOpen = await attemptNativeForkOpen({
-                    credentials,
-                    parentSessionId,
-                    parentMetadata,
-                    directory,
-                    forkPoint,
-                    effectiveCutoffSeqInclusive,
-                    ...(context?.signal ? { signal: context.signal } : {}),
-                    requestId: forkRequestId,
-                    spawnNonce: `${spawnNonce}:native-open`,
-                    forkBackendResolution,
-                    inheritedForkOverrides,
-                    spawnSession,
-                    stopSession: params.handlers.stopSession,
-                    ...(params.deps?.awaitAgentSessionOpen
-                        ? { awaitAgentSessionOpen: params.deps.awaitAgentSessionOpen }
-                        : {}),
-                });
-                if (nativeForkOpen) {
-                    if (nativeForkOpen.ok) {
-                        forkVisualCutoffSeqInclusive = nativeForkOpen.cutoffSeqInclusive ?? effectiveCutoffSeqInclusive;
-                        return { ok: true, childSessionId: nativeForkOpen.childSessionId };
-                    }
-                    if (requestedStrategy !== 'auto'
-                        || nativeForkOpen.errorCode !== 'agent_session_fork_unavailable'
-                        || nativeForkOpen.effectAttempted !== false) return nativeForkOpen;
-                    surfaceRoute = nativeFork.fallback;
+            const forkAgentId = forkBackendResolution.catalogAgentId;
+            const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
+            const nativeFork = firstPrompt ? null : evaluateNativeForkEligibility({
+                agentId: forkAgentId,
+                metadata: parentMetadata,
+                forkPoint,
+                sessionCapabilities: forkAgentId === null ? null : readAgentSessionCapabilities(
+                    readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
+                ),
+                action: { requestedStrategy, inPlaceWorkspace: inPlaceFork },
+            });
+            const nativeRefusal = nativeFork?.strategy === 'replay' ? nativeFork.reason : null;
+            if (requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
+                if (nativeRefusal === 'workspace') {
+                    return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                        errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.' };
+                }
+                if (nativeRefusal === 'provider_bound') {
+                    return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                        errorMessage: 'Provider-bound sessions require replay fork so authorization completes before any vendor fork side effect' };
                 }
             }
 
-            const maxTextChars = readReplayTextLimitFromEnv();
-            const resolveExecutionSurfaces = params.resolveExecutionSurfaces
-                ?? params.sessionHostBridge.resolveExecutionSurfaces.bind(params.sessionHostBridge);
-            const forkSurface = inPlaceFork ? null : (await resolveExecutionSurfaces(
-                forkBackendResolution.backendTargetV2.backendId,
-            )).fork;
+            // `requestId` is the caller's identity for ONE fork attempt (section 3.5,
+            // ported from the predecessor). When it is present it — not the request
+            // content — decides both coalescing and spawn identity: retries of one
+            // attempt join the in-flight fork and reuse its spawn nonce, while two
+            // deliberate attempts stay distinct even when their payloads are byte
+            // identical. Callers that have no attempt identity (non-UI Action/voice)
+            // keep the content-derived behaviour unchanged.
+            const forkRequestId = typeof parsed.data.requestId === 'string' && parsed.data.requestId.trim().length > 0
+                ? parsed.data.requestId.trim()
+                : null;
+            const forkAttemptIdentity = forkRequestId
+                ? { parentSessionId, requestId: forkRequestId }
+                : {
+                    parentSessionId,
+                    forkPointType: forkPoint.type,
+                    effectiveCutoffSeqInclusive,
+                    requestedStrategy,
+                    replayMaxSeedChars: parsed.data.replayMaxSeedChars ?? null,
+                    replaySummaryRunner: parsed.data.replaySummaryRunner ?? null,
+                };
+            const forkSingleFlightKey = JSON.stringify({ ...forkAttemptIdentity,
+                ...(requester ? { requester: requester.attribution } : {}) });
+            const existingFork = inFlightForks.get(forkSingleFlightKey);
+            if (existingFork) {
+                return await existingFork;
+            }
+            if (context?.signal?.aborted) return cancelled();
 
-            if (surfaceRoute) {
-                const surfaceFork = await attemptSurfaceNativeFork({
-                    route: surfaceRoute,
+            let forkVisualCutoffSeqInclusive = effectiveCutoffSeqInclusive;
+            const forkPromise = (async (): Promise<ForkLifecycleResult> => {
+                if (!await isCurrent()) return requesterUnavailable();
+                const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
+                if (firstPrompt) {
+                    return await createReplayForkSession({
+                        credentials, parentSessionId, parentMetadata, directory, effectiveCutoffSeqInclusive,
+                        requestId: forkRequestId, spawnNonce: `${spawnNonce}:first-prompt`, forkPointType: 'seq',
+                        replaySummaryRunner: null, replayMaxSeedChars: undefined, maxTextChars: undefined,
+                        forkBackendResolution, inheritedForkOverrides, forkSurface: null, spawnSession, firstPrompt,
+                    });
+                }
+                let surfaceRoute = nativeFork?.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
+                if (nativeFork?.strategy === 'native' && nativeFork.route === 'open') {
+                    const nativeForkOpen = await attemptNativeForkOpen({
+                        credentials,
+                        parentSessionId,
+                        parentMetadata,
+                        directory,
+                        forkPoint,
+                        effectiveCutoffSeqInclusive,
+                        ...(context?.signal ? { signal: context.signal } : {}),
+                        requestId: forkRequestId,
+                        spawnNonce: `${spawnNonce}:native-open`,
+                        forkBackendResolution,
+                        inheritedForkOverrides,
+                        spawnSession,
+                        stopSession: params.handlers.stopSession,
+                        ...(params.deps?.awaitAgentSessionOpen
+                            ? { awaitAgentSessionOpen: params.deps.awaitAgentSessionOpen }
+                            : {}),
+                    });
+                    if (nativeForkOpen) {
+                        if (nativeForkOpen.ok) {
+                            forkVisualCutoffSeqInclusive = nativeForkOpen.cutoffSeqInclusive ?? effectiveCutoffSeqInclusive;
+                            return { ok: true, childSessionId: nativeForkOpen.childSessionId };
+                        }
+                        if (requestedStrategy !== 'auto'
+                            || nativeForkOpen.errorCode !== 'agent_session_fork_unavailable'
+                            || nativeForkOpen.effectAttempted !== false) return nativeForkOpen;
+                        surfaceRoute = nativeFork.fallback;
+                    }
+                }
+
+                const maxTextChars = readReplayTextLimitFromEnv();
+                const resolveExecutionSurfaces = params.resolveExecutionSurfaces
+                    ?? params.sessionHostBridge.resolveExecutionSurfaces.bind(params.sessionHostBridge);
+                const forkSurface = inPlaceFork ? null : (await resolveExecutionSurfaces(
+                    forkBackendResolution.backendTargetV2.backendId,
+                )).fork;
+
+                if (surfaceRoute) {
+                    const surfaceFork = await attemptSurfaceNativeFork({
+                        route: surfaceRoute,
+                        credentials,
+                        parentSessionId,
+                        parentMetadata,
+                        directory,
+                        forkPoint: surfaceRoute === 'acp_latest' ? { type: 'latest' } : forkPoint,
+                        effectiveCutoffSeqInclusive,
+                        ...(context?.signal ? { signal: context.signal } : {}),
+                        requestId: forkRequestId,
+                        spawnNonce: `${spawnNonce}:${surfaceRoute === 'acp_latest' ? 'acp_fork_latest' : 'native'}`,
+                        forkBackendResolution,
+                        inheritedForkOverrides,
+                        forkSurface,
+                        spawnSession,
+                        stopSession: params.handlers.stopSession,
+                    });
+                    if (surfaceFork) return surfaceFork;
+                    if (context?.signal?.aborted) return cancelled();
+                }
+
+                if (requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
+                    return {
+                        ok: false,
+                        errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                        errorMessage: 'Requested fork strategy is not supported',
+                    };
+                }
+
+                if (context?.signal?.aborted) return cancelled();
+
+                const replayEnabled = requester
+                    ? requester.savedSecretOperationContext.readSnapshot()?.settings.sessionReplayEnabled
+                    : (getActiveAccountSettingsSnapshot()?.settings.sessionReplayEnabled
+                        ?? ACCOUNT_SETTING_ARTIFACTS.defaults.sessionReplayEnabled);
+                if (replayEnabled === undefined) return requesterUnavailable();
+                if (!isSessionReplayEnabled(replayEnabled)) {
+                    return { ok: false, errorCode: 'action_disabled', errorMessage: 'disabled_by_settings', effectAttempted: false };
+                }
+
+                return await createReplayForkSession({
                     credentials,
+                    history,
                     parentSessionId,
                     parentMetadata,
                     directory,
-                    forkPoint: surfaceRoute === 'acp_latest' ? { type: 'latest' } : forkPoint,
                     effectiveCutoffSeqInclusive,
-                    ...(context?.signal ? { signal: context.signal } : {}),
                     requestId: forkRequestId,
-                    spawnNonce: `${spawnNonce}:${surfaceRoute === 'acp_latest' ? 'acp_fork_latest' : 'native'}`,
+                    spawnNonce: `${spawnNonce}:replay`,
+                    forkPointType: forkPoint.type,
+                    replaySummaryRunner: parsed.data.replaySummaryRunner,
+                    replayMaxSeedChars: parsed.data.replayMaxSeedChars,
+                    maxTextChars: maxTextChars ?? undefined,
                     forkBackendResolution,
                     inheritedForkOverrides,
                     forkSurface,
                     spawnSession,
-                    stopSession: params.handlers.stopSession,
+                    deps: params.deps,
                 });
-                if (surfaceFork) return surfaceFork;
-                if (context?.signal?.aborted) return cancelled();
-            }
-
-            if (requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
-                return {
-                    ok: false,
-                    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                    errorMessage: 'Requested fork strategy is not supported',
-                };
-            }
-
-            if (context?.signal?.aborted) return cancelled();
-
-            const replayEnabled = requester
-                ? requester.savedSecretOperationContext.readSnapshot()?.settings.sessionReplayEnabled
-                : (getActiveAccountSettingsSnapshot()?.settings.sessionReplayEnabled
-                    ?? ACCOUNT_SETTING_ARTIFACTS.defaults.sessionReplayEnabled);
-            if (replayEnabled === undefined) return requesterUnavailable();
-            if (!isSessionReplayEnabled(replayEnabled)) {
-                return { ok: false, errorCode: 'action_disabled', errorMessage: 'disabled_by_settings', effectAttempted: false };
-            }
-
-            return await createReplayForkSession({
-                credentials,
-                parentSessionId,
-                parentMetadata,
-                directory,
-                effectiveCutoffSeqInclusive,
-                requestId: forkRequestId,
-                spawnNonce: `${spawnNonce}:replay`,
-                forkPointType: forkPoint.type,
-                replaySummaryRunner: parsed.data.replaySummaryRunner,
-                replayMaxSeedChars: parsed.data.replayMaxSeedChars,
-                maxTextChars: maxTextChars ?? undefined,
-                forkBackendResolution,
-                inheritedForkOverrides,
-                forkSurface,
-                spawnSession,
-                deps: params.deps,
+            })().then(async result => {
+                if (result.ok && !firstPrompt) await seedForkVisualsBestEffort({ credentials, sourceSessionId: parentSessionId,
+                    cutoffSeqInclusive: forkVisualCutoffSeqInclusive, childSessionId: result.childSessionId,
+                    sourceRawSession: parentSession, sourceMetadata: parentMetadata, history });
+                return result;
+            }).catch((error: unknown): ForkLifecycleResult => {
+                if (isForkRequestCancellation(context?.signal, error)) {
+                    return cancelled();
+                }
+                throw error;
             });
-        })().then(async result => {
-            if (result.ok && !firstPrompt) await seedForkVisualsBestEffort({ credentials, sourceSessionId: parentSessionId,
-                cutoffSeqInclusive: forkVisualCutoffSeqInclusive, childSessionId: result.childSessionId,
-                sourceRawSession: parentSession, sourceMetadata: parentMetadata });
-            return result;
-        }).catch((error: unknown): ForkLifecycleResult => {
-            if (isForkRequestCancellation(context?.signal, error)) {
-                return cancelled();
+            inFlightForks.set(forkSingleFlightKey, forkPromise);
+            try {
+                return await forkPromise;
+            } finally {
+                if (inFlightForks.get(forkSingleFlightKey) === forkPromise) {
+                    inFlightForks.delete(forkSingleFlightKey);
+                }
             }
-            throw error;
         });
-        inFlightForks.set(forkSingleFlightKey, forkPromise);
-        try {
-            return await forkPromise;
-        } finally {
-            if (inFlightForks.get(forkSingleFlightKey) === forkPromise) {
-                inFlightForks.delete(forkSingleFlightKey);
-            }
-        }
             },
         });
     };

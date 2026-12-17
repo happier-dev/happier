@@ -6,7 +6,7 @@ import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/acc
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
-import type { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import type { createRecoverySelectedResealHistoryReader, RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { XWingBoxDigest } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
@@ -164,21 +164,43 @@ export async function openPredecessorResourceDataKeyEnvelope(params: Readonly<{
   purpose: ResourceSelfPurpose;
   history?: ResourceDataKeyHistory;
 }>): Promise<Uint8Array | null> {
+  const { credentials: { encryption } } = params;
+  const tag = readPredecessorEnvelopeTag(params.dataEncryptionKey);
+  // History is read only for an envelope it can open: BOX without a recovered original key, SELF, or OTHER.
+  const needsHistory = !!encryption && (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+    ? !(encryption.type === 'legacy' && encryption.legacyContentKey)
+    : tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG);
+  return openPredecessorResourceDataKeyEnvelopeFromHistory({ ...params,
+    history: needsHistory ? await params.history?.read() ?? null : null });
+}
+
+/** The same opening from a history this read already holds; synchronous readers of a whole page use it. */
+export function openPredecessorResourceDataKeyEnvelopeFromHistory(params: Readonly<{
+  credentials: ContentEncryption;
+  dataEncryptionKey: string;
+  purpose: ResourceSelfPurpose;
+  history: RecoverySelectedResealHistory | null;
+}>): Uint8Array | null {
   const { credentials: { encryption }, purpose } = params;
   const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey);
   if (!encryption || !envelope) return null;
   const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     const recovered = encryption.type === 'legacy' ? encryption.legacyContentKey : undefined;
-    const recipientSecretKeyOrSeed = recovered ?? (await params.history?.read())?.legacyContentKey;
+    const recipientSecretKeyOrSeed = recovered ?? params.history?.legacyContentKey;
     return recipientSecretKeyOrSeed ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed }) : null;
   }
   if (tag !== ENCRYPTED_DATA_KEY_SELF_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
-  for (const root of (await params.history?.read())?.predecessorContentRoots ?? []) {
+  for (const root of params.history?.predecessorContentRoots ?? []) {
     const opened = openContentRootDataKeyEnvelope(envelope, purpose, root);
     if (opened) return opened;
   }
   return null;
+}
+
+function readPredecessorEnvelopeTag(dataEncryptionKey: string) {
+  const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey);
+  return envelope ? readEncryptedDataKeyEnvelopeV1Tag(envelope) : null;
 }
 
 /** The X-Wing public key of the local Account content root, the key OTHER envelopes above open with. */

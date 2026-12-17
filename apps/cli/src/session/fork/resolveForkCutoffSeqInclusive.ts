@@ -6,10 +6,11 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { StoredCredentials } from '@/persistence';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
-  resolveSessionEncryptionContextFromCredentials,
+  openSessionReadEncryptionContext,
   resolveSessionStoredContentEncryptionMode,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -32,6 +33,8 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   parentSessionId: string;
   parentRawSession: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>;
   targetSeqInclusive: number;
+  /** The fork's history lease, for a parent written before a recovery-key replacement. */
+  history?: ResourceDataKeyHistory;
 }>): Promise<Readonly<{ cutoffSeqInclusive: number; firstPrompt?: FirstForkPrompt }>> {
   const { targetSeqInclusive } = params;
 
@@ -65,12 +68,14 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
     throw new RpcError('The selected Fork message was not returned', 'target_unavailable');
   }
 
-  const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.parentRawSession);
   // Which row the fork cuts at is decided from authenticated content only: the
   // established mode travels with the key so the canonical opener refuses an
   // envelope kind this Session cannot have written. An e2ee parent this caller
   // holds no material for is unreadable, never plain.
   const mode = resolveSessionStoredContentEncryptionMode(params.parentRawSession);
+  const ctx = mode === 'e2ee'
+    ? await openSessionReadEncryptionContext(params.credentials, params.parentRawSession, params.history)
+    : null;
   const crypto: SessionStoredContentCryptoContext | null = mode === 'e2ee'
     ? (ctx ? { mode: 'e2ee', ctx } : null)
     : { mode: 'plain', ctx: null };

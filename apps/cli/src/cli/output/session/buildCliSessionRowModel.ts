@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { evaluateVendorResumeEligibility, isLinkedVendorResumeIdentityCurrent, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import type { VendorResumeEligibility } from '@happier-dev/agents';
@@ -10,7 +11,7 @@ import type { AccountSettings, AccountEncryptionCurrentnessResponse } from '@hap
 
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import { tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engineRegistry/contributions';
 
@@ -20,6 +21,12 @@ import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engin
  * which would be indistinguishable from a Session that really runs it.
  */
 export const UNKNOWN_CLI_SESSION_AGENT_LABEL = 'unknown';
+
+/** Why a Session whose key only the Account's recovery history opens can't be continued, and what to do instead. */
+export const RETIRED_SESSION_KEY_REASON =
+  'This session was written before your recovery key was replaced, so it can only be read. Fork it to continue in a new session.';
+
+type CliSessionResumeEligibility = VendorResumeEligibility | Readonly<{ eligible: false; reasonCode: 'session_key_retired' }>;
 
 export type CliSessionRowModel = Readonly<{
   id: string;
@@ -34,7 +41,7 @@ export type CliSessionRowModel = Readonly<{
   path: string | null;
   isSystem: boolean;
   systemPurpose: string | null;
-  vendorResume: VendorResumeEligibility;
+  vendorResume: CliSessionResumeEligibility;
   encryptionMode: 'plain' | 'e2ee';
 }>;
 
@@ -177,6 +184,8 @@ export function buildCliSessionRowModel(params: Readonly<{
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   accountSettings?: AccountSettings | null;
   contributionRegistry?: ResumeContributionRegistry | null;
+  /** The recovery history this read already holds, for a Session written before a recovery-key replacement. */
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): CliSessionRowModel {
   const raw = params.rawSession;
   const id = raw.id.trim();
@@ -190,6 +199,7 @@ export function buildCliSessionRowModel(params: Readonly<{
     credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionMode,
     rawSession: params.rawSession,
+    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
   });
   const metaRecord = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
     ? (metadata as Record<string, unknown>)
@@ -226,9 +236,11 @@ export function buildCliSessionRowModel(params: Readonly<{
   const builtInVendorResume: VendorResumeEligibility = agentId
     ? evaluateVendorResumeEligibility({ ...vendorResumeInput, agentId })
     : { eligible: false, reasonCode: 'agent_unsupported' };
-  const vendorResume = pluginVendorResume ?? builtInVendorResume;
-
   const encryptionMode: 'plain' | 'e2ee' = raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+  const nativeResume = pluginVendorResume ?? builtInVendorResume;
+  // Continuing writes with the Session's key, and a key only the recovery history opens must never write again.
+  const vendorResume: CliSessionResumeEligibility = nativeResume.eligible && params.predecessorHistory && encryptionMode === 'e2ee'
+    && !currentCustodyOpensSessionKey(params.credentials, raw) ? { eligible: false, reasonCode: 'session_key_retired' } : nativeResume;
 
   return {
     id,

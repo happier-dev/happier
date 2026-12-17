@@ -52,6 +52,8 @@ export type BuildReplaySeededSpawnRecipeResult =
 
 export type BuildReplaySeededSpawnRecipeParams = Readonly<{
   credentials: StoredCredentials;
+  /** A fork's history lease, for a source chain written before a recovery-key replacement. */
+  history?: Parameters<typeof resolveReplaySeedDraft>[0]['history'];
   /** Working directory used for seed retrieval, not for creation placement. */
   cwd: string;
   source: ReplaySeededSpawnRecipeSource;
@@ -101,6 +103,7 @@ export async function buildReplaySeededSpawnRecipe(
     ?? (params.summaryRunner ? 'summary_plus_recent' : 'recent_messages');
   const resolvedSeed = await resolveReplaySeedDraft({
     credentials: params.credentials,
+    ...(params.history ? { history: params.history } : {}),
     cwd: params.cwd,
     source: {
       kind: 'fork_chain',

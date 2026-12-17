@@ -68,6 +68,7 @@ import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import {
   createConnectedServiceChildLaunchContext,
   type ConnectedServiceChildLaunchContext,
@@ -242,6 +243,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
    * birth owner; other ordinary authoring lets runner bootstrap create the row.
    */
   replaySeededCreation?: ReplaySeededSessionCreationV1;
+  /** The fork's lazy history lease, for a Replay source written before a recovery-key replacement; never the child. */
+  history?: ResourceDataKeyHistory;
   /**
    * A fork-owned projection already minted by the shared child-launch owner.
    * It keeps the committed row and its direct runner attachment on one identity.
@@ -1459,6 +1462,7 @@ async function createSpawnedSessionInTransportScope(
       if (params.replaySeededCreation?.sourceRecipe) await seedForkVisualsBestEffort({
         credentials: params.credentials, sourceSessionId: params.replaySeededCreation.sourceRecipe.sourceSessionId,
         cutoffSeqInclusive: params.replaySeededCreation.sourceRecipe.cutoffSeqInclusive, childSessionId: existing.id,
+        ...(params.history ? { history: params.history } : {}),
       });
       return {
         disposition: 'rejoined',
@@ -1677,6 +1681,7 @@ async function createSpawnedSessionInTransportScope(
     if (seededCreation.sourceRecipe) await seedForkVisualsBestEffort({
       credentials: params.credentials, sourceSessionId: seededCreation.sourceRecipe.sourceSessionId,
       cutoffSeqInclusive: seededCreation.sourceRecipe.cutoffSeqInclusive, childSessionId: result.sessionId,
+      ...(params.history ? { history: params.history } : {}),
     });
     return result;
   }

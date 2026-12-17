@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { z } from 'zod/mini';
 import { isAgentStateRequestCoveredByCompletedRequests, resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
@@ -64,6 +65,8 @@ export type CliSessionAwarenessParams = Readonly<{
   row: RawSessionListRow;
   nowMs: number;
   agentState?: Readonly<{ value: unknown; observedAtMs: number }>;
+  /** The recovery history this read already holds, for a Session written before a recovery-key replacement. */
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>;
 
 export function buildCliSessionAwarenessInputV1(
@@ -74,6 +77,7 @@ export function buildCliSessionAwarenessInputV1(
     accountEncryptionMode: params.accountEncryption.mode,
     recipientEnvelopeReadiness: params.accountEncryption.recipientEnvelopeReadiness,
     rawSession: params.row,
+    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
   });
   return buildCliSessionAwarenessInputFromPresentationV1(params, presentation);
 }

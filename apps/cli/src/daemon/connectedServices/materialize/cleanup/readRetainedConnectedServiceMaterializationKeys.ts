@@ -2,9 +2,11 @@ import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happ
 
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 type SessionRowWithMetadata = Readonly<{
   id?: unknown;
@@ -33,6 +35,8 @@ type DecryptSessionMetadata = (input: Readonly<{
   credentials: StoredCredentials;
   rawSession: SessionRowWithMetadata;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  /** The read's recovery history, for a Session written before a recovery-key replacement. */
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>) => Record<string, unknown> | null;
 
 const DEFAULT_PAGE_LIMIT = 200;
@@ -62,51 +66,66 @@ export async function readRetainedConnectedServiceMaterializationKeys(params: Re
     ?? (async () => await readAccountEncryptionCurrentnessForRead({ credentials: params.credentials, token: params.credentials.token }))
   )();
 
-  const collectKeysForBucket = async (archivedOnly: boolean): Promise<string[]> => {
-    const bucketKeys: string[] = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    while (true) {
-      const page = await fetchPage({
-        token: params.credentials.token,
-        ...(cursor ? { cursor } : {}),
-        ...(archivedOnly ? { archivedOnly: true } : {}),
-        limit: pageLimit,
-      });
-      if (page.metadataUpgradeRequiredCount) throw retentionUnavailable();
-      for (const row of page.sessions) {
-        const metadata = decryptMetadata({
+  // One lazy recovery-history lease for the whole read, from the currentness it already read: a page reads it only
+  // for rows current custody cannot open, at most once across both buckets.
+  return await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness },
+  async history => {
+    const accountEncryptionMode = accountEncryptionCurrentness.mode;
+    const collectKeysForBucket = async (archivedOnly: boolean): Promise<string[]> => {
+      const bucketKeys: string[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      while (true) {
+        const page = await fetchPage({
+          token: params.credentials.token,
+          ...(cursor ? { cursor } : {}),
+          ...(archivedOnly ? { archivedOnly: true } : {}),
+          limit: pageLimit,
+        });
+        if (page.metadataUpgradeRequiredCount) throw retentionUnavailable();
+        const opened = page.sessions.map(row => decryptMetadata({
           credentials: params.credentials,
           rawSession: row,
-          accountEncryptionMode: accountEncryptionCurrentness.mode,
-        });
-        if (!metadata) throw retentionUnavailable();
-        const identity = readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
-        const key = typeof identity?.id === 'string' ? identity.id.trim() : '';
-        if (key) bucketKeys.push(key);
+          accountEncryptionMode,
+        }));
+        const unopened = page.sessions.filter((_row, index) => !opened[index]);
+        const predecessorHistory = unopened.length === 0 ? undefined : await readSessionRowsPredecessorHistory({
+          credentials: params.credentials, accountEncryptionMode, rows: unopened, history });
+        for (const [index, row] of page.sessions.entries()) {
+          const metadata = opened[index] ?? (predecessorHistory ? decryptMetadata({
+            credentials: params.credentials,
+            rawSession: row,
+            accountEncryptionMode,
+            predecessorHistory,
+          }) : null);
+          if (!metadata) throw retentionUnavailable();
+          const identity = readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
+          const key = typeof identity?.id === 'string' ? identity.id.trim() : '';
+          if (key) bucketKeys.push(key);
+        }
+        if (!page.hasNext) break;
+        if (!page.nextCursor || seenCursors.has(page.nextCursor)) throw retentionUnavailable();
+        seenCursors.add(page.nextCursor);
+        cursor = page.nextCursor;
       }
-      if (!page.hasNext) break;
-      if (!page.nextCursor || seenCursors.has(page.nextCursor)) throw retentionUnavailable();
-      seenCursors.add(page.nextCursor);
-      cursor = page.nextCursor;
+      return bucketKeys;
+    };
+
+    const [activeKeys, archivedKeys] = await Promise.all([
+      collectKeysForBucket(false),
+      collectKeysForBucket(true),
+    ]);
+    for (const key of activeKeys) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      retainedKeys.push(key);
     }
-    return bucketKeys;
-  };
+    for (const key of archivedKeys) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      retainedKeys.push(key);
+    }
 
-  const [activeKeys, archivedKeys] = await Promise.all([
-    collectKeysForBucket(false),
-    collectKeysForBucket(true),
-  ]);
-  for (const key of activeKeys) {
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    retainedKeys.push(key);
-  }
-  for (const key of archivedKeys) {
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    retainedKeys.push(key);
-  }
-
-  return retainedKeys;
+    return retainedKeys;
+  });
 }

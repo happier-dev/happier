@@ -13,9 +13,12 @@ import { configuration } from '@/configuration';
 import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import {
+  readSessionRowsPredecessorHistory,
   resolveSessionEncryptionContextFromCredentials,
   tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { encodeBase64 } from '@/api/encryption';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
@@ -38,7 +41,7 @@ import {
 } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
-import { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
+import { buildCliSessionRowModel, RETIRED_SESSION_KEY_REASON } from '@/cli/output/session/buildCliSessionRowModel';
 import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/configured/handleCatalogCliCommand';
 import { buildContinueSelectionModel } from './resumeInteractiveSelection';
 import { handleAttachCommand } from './attach';
@@ -128,6 +131,8 @@ async function selectContinuableSessionId(params: Readonly<{
   fetchSessionsPageFn: FetchSessionsPageFn;
   contributionRegistry: ResumeContributionRegistry | null;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  /** The command's recovery-history lease; read only when a listed row current custody cannot open needs it. */
+  history?: ResourceDataKeyHistory;
 }>): Promise<ResumableSessionSelection> {
   const model = await buildContinueSelectionModel({
     ...params,
@@ -196,76 +201,163 @@ export async function handleResumeCommand(
     getAccountEncryptionCurrentnessFn(),
   ]);
 
-  let sessionIdOrPrefix = rawInput;
-  if (isInteractive) {
-    if (!canUseInkSelectorFn()) {
-      console.error(chalk.red('Error:'), 'Interactive session selection is not available (raw TTY mode not supported).');
+  const accountEncryptionMode = accountEncryptionCurrentness.mode;
+  // One lazy recovery-history lease covers choosing and reading the target: nothing is read for Sessions current custody
+  // opens, at most one read for one written before a recovery-key replacement. It ends before attach or the Agent runs.
+  const plan = await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness }, async (history) => {
+    let sessionIdOrPrefix = rawInput;
+    if (isInteractive) {
+      if (!canUseInkSelectorFn()) {
+        console.error(chalk.red('Error:'), 'Interactive session selection is not available (raw TTY mode not supported).');
+        console.log('');
+        console.log('Hint: run `happier session list` and then `happier resume <session-id>`.');
+        process.exit(1);
+      }
+
+      const selected = await selectContinuableSessionIdFn({
+        credentials,
+        accountSettings,
+        fetchSessionsPageFn,
+        contributionRegistry,
+        accountEncryptionMode,
+        history,
+      });
+      if (selected.type === 'cancelled') {
+        console.log(chalk.blue('Continue cancelled'));
+        return null;
+      }
+      if (selected.type === 'none') {
+        console.log('No sessions available to continue from here.');
+        if (selected.footerHint) {
+          console.log(`Hint: ${selected.footerHint}`);
+        }
+        return null;
+      }
+      sessionIdOrPrefix = selected.sessionId;
+    }
+
+    if (!sessionIdOrPrefix) {
+      console.error(fail('Missing session ID.'));
       console.log('');
-      console.log('Hint: run `happier session list` and then `happier resume <session-id>`.');
+      console.log(RESUME_USAGE);
       process.exit(1);
     }
 
-    const selected = await selectContinuableSessionIdFn({
-      credentials,
+    let fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
+    if (!fetched) {
+      const resolved = await resolveSessionIdOrPrefix({
+        reason: 'session-control',
+        credentials,
+        idOrPrefix: sessionIdOrPrefix,
+      });
+      if (!resolved.ok) {
+        if (resolved.code === 'session_id_ambiguous') {
+          throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
+        }
+        if (resolved.code === 'session_lookup_timeout') {
+          throw new Error('Session lookup timed out; try again');
+        }
+        throw new Error('Session not found');
+      }
+      fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });
+    }
+    if (!fetched) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
+    const rawSession = fetched;
+
+    // The owner view is opened once; a Session written before a recovery-key replacement reads the history for it.
+    const read = { credentials, rawSession, accountEncryptionMode };
+    let sessionMetadata = tryDecryptSessionOwnerMetadataView(read);
+    const predecessorHistory = sessionMetadata ? undefined
+      : await readSessionRowsPredecessorHistory({ ...read, rows: [rawSession], history });
+    if (predecessorHistory) sessionMetadata = tryDecryptSessionOwnerMetadataView({ ...read, predecessorHistory });
+    const rowModel = buildCliSessionRowModel({
+      ...read,
       accountSettings,
-      fetchSessionsPageFn,
       contributionRegistry,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
+      ...(predecessorHistory ? { predecessorHistory } : {}),
     });
-    if (selected.type === 'cancelled') {
-      console.log(chalk.blue('Continue cancelled'));
-      return;
-    }
-    if (selected.type === 'none') {
-      console.log('No sessions available to continue from here.');
-      if (selected.footerHint) {
-        console.log(`Hint: ${selected.footerHint}`);
+    const retiredKey = !rowModel.vendorResume.eligible && rowModel.vendorResume.reasonCode === 'session_key_retired';
+    if (background) {
+      if (!sessionMetadata) {
+        throw new Error('Failed to read session metadata needed to resume in the background.');
       }
-      return;
+      if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
+      return { kind: 'background' as const, rawSession, metadata: sessionMetadata };
     }
-    sessionIdOrPrefix = selected.sessionId;
-  }
 
-  if (!sessionIdOrPrefix) {
-    console.error(fail('Missing session ID.'));
-    console.log('');
-    console.log(RESUME_USAGE);
-    process.exit(1);
-  }
-
-  let rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
-  if (!rawSession) {
-    const resolved = await resolveSessionIdOrPrefix({
-      reason: 'session-control',
-      credentials,
-      idOrPrefix: sessionIdOrPrefix,
-    });
-    if (!resolved.ok) {
-      if (resolved.code === 'session_id_ambiguous') {
-        throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
-      }
-      if (resolved.code === 'session_lookup_timeout') {
-        throw new Error('Session lookup timed out; try again');
-      }
-      throw new Error('Session not found');
+    if (rowModel.archivedAt !== null) {
+      throw new Error('Session is archived and cannot be resumed.');
     }
-    rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });
-  }
-  if (!rawSession) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
+    const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
+    const inheritedTerminal = deps?.terminalRuntime;
+    const inheritedHerdrMatchesSavedPane = inheritedTerminal?.mode === 'herdr'
+      && savedTerminal.success && savedTerminal.data.mode === 'herdr'
+      && Boolean(savedTerminal.data.herdr?.paneId?.trim())
+      && inheritedTerminal.herdrPaneId === savedTerminal.data.herdr?.paneId
+      && inheritedTerminal.herdrSocketPath === savedTerminal.data.herdr?.socketPath
+      && inheritedTerminal.herdrSessionName === savedTerminal.data.herdr?.sessionName;
+    // A restored pane is placement intent, not Session identity. Only positive
+    // runner absence allows normal same-Session resume past stale relay activity.
+    const resumeInInheritedHerdrPane = inheritedHerdrMatchesSavedPane
+      && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
+    let openRestorationCandidate = false;
+    if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
+      const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
+        credentials, rawSession, accountEncryptionMode,
+        currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(),
+        currentMachineHost: hostname(),
+        localAttachmentInfo: await (deps?.attachDeps?.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo)({
+          happyHomeDir: configuration.happyHomeDir, sessionId: rawSession.id,
+        }),
+        insideTmux: Boolean(process.env.TMUX),
+        currentTmuxSocketPath: typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null,
+        ownerMetadataView: sessionMetadata,
+      });
+      openRestorationCandidate = eligibility.eligible && eligibility.attachStrategy === 'terminal_host';
+    }
+    if ((rowModel.active === true || openRestorationCandidate) && !resumeInInheritedHerdrPane) {
+      return { kind: 'attach' as const, rawSession, metadata: sessionMetadata };
+    }
 
-  const sessionMetadata = tryDecryptSessionOwnerMetadataView({
-    credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode,
+    if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
+
+    const directory = rowModel.path;
+    if (!directory) {
+      if (!sessionMetadata) {
+        throw new Error('Failed to decrypt session metadata. Reconnect your terminal and try again.');
+      }
+      throw new Error('Session metadata is missing a working directory path.');
+    }
+
+    const metadataRecord = sessionMetadata && typeof sessionMetadata === 'object' && !Array.isArray(sessionMetadata)
+      ? (sessionMetadata as Record<string, unknown>)
+      : null;
+    const providerResume = readPersistedProviderResumeState(metadataRecord);
+    const configuredAcpBackendId = resolveConfiguredAcpBackendIdFromMetadata(metadataRecord);
+
+    const inferredAgentId = rowModel.agentId;
+    if (typeof inferredAgentId !== 'string') {
+      throw new Error(`Unknown agentId: ${String(inferredAgentId)}`);
+    }
+
+    const vendorResume = rowModel.vendorResume;
+    if (!vendorResume.eligible) {
+      throw new Error(`Session is not vendor-resumable (${vendorResume.reasonCode}).`);
+    }
+
+    return { kind: 'launch' as const, rawSession, metadataRecord, providerResume, configuredAcpBackendId, directory,
+      inferredAgentId, vendorResumeId: vendorResume.vendorResumeId, encryptionMode: rowModel.encryptionMode };
   });
-  if (background) {
-    if (!sessionMetadata) {
-      throw new Error('Failed to read session metadata needed to resume in the background.');
-    }
+  if (!plan) return;
+  const { rawSession } = plan;
+
+  if (plan.kind === 'background') {
     const result = await requestInactiveSessionResume({
       credentials,
       sessionId: rawSession.id,
       requestId: randomUUID(),
       rawSession,
-      metadata: sessionMetadata,
+      metadata: plan.metadata,
       waitForReady: true,
       executionAuthority: hasStoredSessionCredentialProvenance(credentials) ? 'present_user' : 'account_automation',
     });
@@ -274,102 +366,37 @@ export async function handleResumeCommand(
     return;
   }
 
-  const rowModel = buildCliSessionRowModel({
-    credentials,
-    rawSession,
-    accountSettings,
-    contributionRegistry,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-  });
-
-  if (rowModel.archivedAt !== null) {
-    throw new Error('Session is archived and cannot be resumed.');
-  }
-  const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
-  const inheritedTerminal = deps?.terminalRuntime;
-  const inheritedHerdrMatchesSavedPane = inheritedTerminal?.mode === 'herdr'
-    && savedTerminal.success && savedTerminal.data.mode === 'herdr'
-    && Boolean(savedTerminal.data.herdr?.paneId?.trim())
-    && inheritedTerminal.herdrPaneId === savedTerminal.data.herdr?.paneId
-    && inheritedTerminal.herdrSocketPath === savedTerminal.data.herdr?.socketPath
-    && inheritedTerminal.herdrSessionName === savedTerminal.data.herdr?.sessionName;
-  // A restored pane is placement intent, not Session identity. Only positive
-  // runner absence allows normal same-Session resume past stale relay activity.
-  const resumeInInheritedHerdrPane = inheritedHerdrMatchesSavedPane
-    && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
-  let openRestorationCandidate = false;
-  if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
-    const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
-      credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode,
-      currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(),
-      currentMachineHost: hostname(),
-      localAttachmentInfo: await (deps?.attachDeps?.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo)({
-        happyHomeDir: configuration.happyHomeDir, sessionId: rawSession.id,
-      }),
-      insideTmux: Boolean(process.env.TMUX),
-      currentTmuxSocketPath: typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null,
-    });
-    openRestorationCandidate = eligibility.eligible && eligibility.attachStrategy === 'terminal_host';
-  }
-  if ((rowModel.active === true || openRestorationCandidate) && !resumeInInheritedHerdrPane) {
+  if (plan.kind === 'attach') {
     await handleAttachCommand([rawSession.id], {
       ...deps?.attachDeps,
       terminalRuntime: deps?.terminalRuntime,
       readCredentialsFn: async () => credentials,
       fetchSessionByIdFn: async () => rawSession,
       getAccountEncryptionCurrentnessFn: async () => accountEncryptionCurrentness,
+      // Attach consumes the owner view this command's lease opened instead of reading history again.
+      tryDecryptSessionOwnerMetadataViewFn: () => plan.metadata,
     });
     return;
   }
 
-  const directory = rowModel.path;
-  if (!directory) {
-    const metadata = tryDecryptSessionOwnerMetadataView({
-      credentials,
-      rawSession,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
-    });
-    if (!metadata) {
-      throw new Error('Failed to decrypt session metadata. Reconnect your terminal and try again.');
-    }
-    throw new Error('Session metadata is missing a working directory path.');
-  }
-
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials,
-    rawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-  });
-  const metadataRecord = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-    ? (metadata as Record<string, unknown>)
-    : null;
+  const { directory, inferredAgentId, vendorResumeId, metadataRecord, configuredAcpBackendId } = plan;
   const {
     selection: providerResumeSelection,
     binding: persistedProviderBinding,
-  } = readPersistedProviderResumeState(metadataRecord);
+  } = plan.providerResume;
   const confirmProviderSecurityChange = persistedProviderBinding
     ? async () => await promptConfirmYesNoFn(
         `Provider settings for ${persistedProviderBinding.displaySnapshot.providerName} · ${persistedProviderBinding.displaySnapshot.connectionName} changed. Resume using the current settings?`,
         { default: 'no' },
       )
     : undefined;
-  const configuredAcpBackendId = resolveConfiguredAcpBackendIdFromMetadata(metadataRecord);
-
-  const inferredAgentId = rowModel.agentId;
-  if (typeof inferredAgentId !== 'string') {
-    throw new Error(`Unknown agentId: ${String(inferredAgentId)}`);
-  }
-
-  const vendorResume = rowModel.vendorResume;
-  if (!vendorResume.eligible) {
-    throw new Error(`Session is not vendor-resumable (${vendorResume.reasonCode}).`);
-  }
 
   const attach = await createSessionAttachFile({
     happySessionId: rawSession.id,
-    payload: rowModel.encryptionMode === 'plain'
+    payload: plan.encryptionMode === 'plain'
       ? { v: 2, encryptionMode: 'plain' }
       : (() => {
+        // The Agent writes with this key, so only current custody may open it.
         const ctx = resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
         if (!ctx) {
           throw new Error('Session encryption material is unavailable.');
@@ -396,7 +423,7 @@ export async function handleResumeCommand(
           '--existing-session',
           rawSession.id,
           '--resume',
-          vendorResume.vendorResumeId,
+          vendorResumeId,
           '--started-by',
           'terminal',
           ...(providerResumeSelection
@@ -427,7 +454,7 @@ export async function handleResumeCommand(
         args: [
           agentId,
           '--existing-session', rawSession.id,
-          '--resume', vendorResume.vendorResumeId,
+          '--resume', vendorResumeId,
           '--started-by', 'terminal',
           ...(providerResumeSelection
             ? ['--model-selection-v1', serializeSessionModelSelection(providerResumeSelection)]

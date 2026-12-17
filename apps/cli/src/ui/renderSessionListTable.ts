@@ -29,6 +29,8 @@ function toResumeCell(row: CliSessionRowModel): string {
       return 'no(disabled)';
     case 'backend_disabled_by_account_settings':
       return 'no(off)';
+    case 'session_key_retired':
+      return 'no(read-only)';
     default:
       return 'no';
   }

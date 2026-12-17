@@ -6,7 +6,8 @@ import {
   type RawSessionListRow,
   type SessionReadHttpObserver,
 } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 /**
  * One Account session as external-identity proofs read it: the decrypted owner
@@ -62,6 +63,11 @@ function observeInto(stats: ExternalSessionAccountScanStats | undefined): Sessio
 export async function* readExternalSessionAccountRows(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  /**
+   * The caller operation's lazy recovery-history lease, for rows written before a recovery-key replacement; it is
+   * read at most once, and only for a page with such a row. Omitted = current custody only.
+   */
+  history?: ResourceDataKeyHistory;
   /** Omitted = every page. */
   maxPagesPerStorage?: number;
   signal?: AbortSignal;
@@ -81,12 +87,15 @@ export async function* readExternalSessionAccountRows(params: Readonly<{
         ...(params.stats ? { observeHttp: observeInto(params.stats) } : {}),
       });
       if (params.stats) params.stats.rows += page.sessions.length;
+      const predecessorHistory = params.history ? await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+        accountEncryptionMode: params.accountEncryptionMode, rows: page.sessions, history: params.history }) : undefined;
       for (const raw of page.sessions) {
         const startedAtMs = params.stats ? performance.now() : 0;
         const metadata = tryDecryptSessionOwnerMetadataView({
           credentials: params.credentials,
           rawSession: raw,
           accountEncryptionMode: params.accountEncryptionMode,
+          ...(predecessorHistory ? { predecessorHistory } : {}),
         });
         if (params.stats) params.stats.decryptMs += performance.now() - startedAtMs;
         yield {

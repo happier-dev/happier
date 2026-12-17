@@ -83,6 +83,9 @@ vi.mock('@/session/transport/encryption/sessionEncryptionContext', async importO
   tryDecryptSessionOwnerMetadataView: (...args: unknown[]) => (
     mocks.tryDecryptSessionOwnerMetadataView(...args)
   ),
+  // The handler reads its parent through the served read opener; these cases choose only its owner view.
+  openSessionForRead: async (...args: unknown[]) => ({ crypto: null, metadata: null,
+    ownerMetadata: mocks.tryDecryptSessionOwnerMetadataView(...args) }),
 }));
 
 vi.mock('./fork/attemptSurfaceNativeFork', () => ({

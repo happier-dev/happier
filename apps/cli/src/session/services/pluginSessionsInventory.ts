@@ -19,7 +19,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { tryDecryptSessionOwnerMetadata, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
   fetchSessionById,
   fetchSessionRecordsBatch,
@@ -240,27 +244,37 @@ function sessionState(raw: RawSessionListRow | RawSessionRecord): SessionSummary
   return raw.active ? 'active' : 'stopped';
 }
 
-function projectSessionSummary(params: Readonly<{
+type SessionRowProjection = Readonly<{
   credentials: StoredCredentials;
   raw: RawSessionListRow | RawSessionRecord;
   storagePolicy: StoragePolicy;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
-}>): SessionSummary {
-  const metadata = tryDecryptSessionPresentationMetadataView({
+  /** The history this read already holds, for a Session written before a recovery-key replacement. */
+  predecessorHistory?: RecoverySelectedResealHistory;
+}>;
+
+function projectSessionSummary(params: SessionRowProjection): SessionSummary {
+  return readSessionRow(params).summary;
+}
+
+/** One Session row's summary and the presentation metadata it was projected from. */
+function readSessionRow(params: SessionRowProjection): Readonly<{
+  summary: SessionSummary;
+  metadata: Record<string, unknown> | null;
+}> {
+  const input = {
     credentials: params.credentials,
     rawSession: params.raw,
     accountEncryptionMode: params.accountEncryptionMode,
-  });
-  const ownerMetadata = tryDecryptSessionOwnerMetadata({
-    credentials: params.credentials,
-    rawSession: params.raw,
-    accountEncryptionMode: params.accountEncryptionMode,
-  });
+    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
+  };
+  const metadata = tryDecryptSessionPresentationMetadataView(input);
+  const ownerMetadata = tryDecryptSessionOwnerMetadata(input);
   const { machineId, projectId } = projectPluginSessionAccessIdentity(params.raw, metadata);
   const state = sessionState(params.raw);
   const title = readTitle(metadata);
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
-  return Object.freeze({
+  return { metadata, summary: Object.freeze({
     id: params.raw.id,
     ...(title ? { title } : {}),
     ...(machineId ? { machineId } : {}),
@@ -273,7 +287,20 @@ function projectSessionSummary(params: Readonly<{
     storagePolicy: params.storagePolicy,
     encryptionMode: params.raw.encryptionMode === 'plain' ? 'plain' : 'e2ee',
     updatedAtMs: params.raw.updatedAt,
-  });
+  }) };
+}
+
+/**
+ * Runs one inventory read with its lazy recovery-history lease, admitted from the currentness that read already holds.
+ * The history read fails as the inventory's other Home reads do.
+ */
+async function withInventoryReadHistory<T>(
+  params: Readonly<{ credentials: StoredCredentials; admittedCurrentness: AccountEncryptionIdentity; signal?: AbortSignal }>,
+  use: (history: ResourceDataKeyHistory) => Promise<T>,
+): Promise<T> {
+  return await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: params.admittedCurrentness,
+    ...(params.signal ? { signal: params.signal } : {}) },
+  async history => await use({ read: async () => await callInventoryBoundary(async () => await history.read()) }));
 }
 
 function matchesQuery(summary: SessionSummary, query: InventoryQuery): boolean {
@@ -298,6 +325,8 @@ async function scanSessionInventory(input: Readonly<{
   credentials: StoredCredentials;
   storagePolicy: StoragePolicy;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  /** The scan's lazy recovery-history lease; every page shares its one read. */
+  history: ResourceDataKeyHistory;
   fetchPage: NonNullable<PluginSessionsInventoryParams['fetchPage']>;
   accepts: (summary: SessionSummary) => boolean;
   signal?: AbortSignal;
@@ -321,11 +350,15 @@ async function scanSessionInventory(input: Readonly<{
         ...(phase === 'archived' ? { archivedOnly: true } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
       assertNotAborted(input.signal);
       input.assertCurrent();
+      const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: input.credentials,
+        accountEncryptionMode: input.accountEncryptionMode, rows: page.sessions, history: input.history });
+      assertNotAborted(input.signal);
+      input.assertCurrent();
       for (const raw of page.sessions) {
         if (seen.has(raw.id)) throw pluginError('plugin_sessions_inventory_invalid', 'Session inventory contained a duplicate identity');
         seen.add(raw.id);
         const item = projectSessionSummary({ credentials: input.credentials, raw, storagePolicy: input.storagePolicy,
-          accountEncryptionMode: input.accountEncryptionMode });
+          accountEncryptionMode: input.accountEncryptionMode, ...(predecessorHistory ? { predecessorHistory } : {}) });
         if (input.accepts(item)) items.push({ item, activeAt: raw.activeAt });
         if (seen.size > MAX_INVENTORY_ITEMS) {
           throw pluginError('plugin_sessions_inventory_too_large', 'Plugin session inventory exceeded its item bound');
@@ -449,7 +482,14 @@ export function createPluginSessionsInventory(
     sessionId: string,
     signal?: AbortSignal,
     currentCredentials?: StoredCredentials,
-  ): Promise<Readonly<{ credentials: StoredCredentials; summary: SessionSummary | null; raw: RawSessionRecord | null; accountMode: AccountEncryptionCurrentnessResponse['mode'] }>> => {
+  ): Promise<Readonly<{
+    credentials: StoredCredentials;
+    accountMode: AccountEncryptionCurrentnessResponse['mode'];
+    summary: SessionSummary | null;
+    raw: RawSessionRecord | null;
+    /** The presentation metadata the summary was projected from. */
+    metadata: Record<string, unknown> | null;
+  }>> => {
     const credentials = currentCredentials ?? await readCurrentCredentials(signal);
     const serverFeaturesSnapshot = params.resolveServerFeaturesSnapshot?.();
     const [raw, storagePolicy, accountEncryptionCurrentness] = await Promise.all([
@@ -463,18 +503,18 @@ export function createPluginSessionsInventory(
     ]);
     assertNotAborted(signal);
     assertGenerationCurrent();
-    return Object.freeze({
-      credentials,
-      accountMode: accountEncryptionCurrentness.mode,
-      raw,
-      summary: raw
-        ? Object.freeze({ ...projectSessionSummary({
-          credentials,
-          raw,
-          storagePolicy,
-          accountEncryptionMode: accountEncryptionCurrentness.mode,
-        }), ...projectPluginSessionPlacement({ sessionId: raw.id, serverUrl: params.serverUrl, serverFeaturesSnapshot }) })
-        : null,
+    const accountMode = accountEncryptionCurrentness.mode;
+    if (!raw) return Object.freeze({ credentials, accountMode, raw, summary: null, metadata: null });
+    return await withInventoryReadHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness,
+      ...(signal ? { signal } : {}) }, async history => {
+      const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials, accountEncryptionMode: accountMode,
+        rows: [raw], history });
+      assertNotAborted(signal);
+      assertGenerationCurrent();
+      const { summary, metadata } = readSessionRow({ credentials, raw, storagePolicy, accountEncryptionMode: accountMode,
+        ...(predecessorHistory ? { predecessorHistory } : {}) });
+      return Object.freeze({ credentials, accountMode, raw, metadata, summary: Object.freeze({ ...summary,
+        ...projectPluginSessionPlacement({ sessionId: raw.id, serverUrl: params.serverUrl, serverFeaturesSnapshot }) }) });
     });
   };
   const assertSessionAccess = async (
@@ -626,8 +666,8 @@ export function createPluginSessionsInventory(
           const selected = parsed.data;
           if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
           const signal = options?.signal;
-          const { credentials, raw, accountMode } = await readAuthorizedSession(sessionId, 'read', signal);
-          const metadata = tryDecryptSessionPresentationMetadataView({ credentials, rawSession: raw, accountEncryptionMode: accountMode });
+          // The authorizing read already opened this Session's presentation metadata, with its recovery history.
+          const { credentials, metadata } = await readAuthorizedSession(sessionId, 'read', signal);
           if (typeof metadata?.path !== 'string') throw invalid();
           const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
             const reference = selected.message;
@@ -896,9 +936,10 @@ export function createPluginSessionsInventory(
     ]);
     assertNotAborted(signal);
     assertGenerationCurrent();
-    const rows = await scanSessionInventory({ query, credentials, storagePolicy,
-      accountEncryptionMode: accountEncryptionCurrentness.mode, fetchPage, signal, assertCurrent: assertGenerationCurrent,
-      accepts: summary => hasSessionAccess(params.sessionScopes, summary, 'read') && matchesQuery(summary, query) });
+    const rows = await withInventoryReadHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness,
+      ...(signal ? { signal } : {}) }, async history => await scanSessionInventory({ query, credentials, storagePolicy,
+      accountEncryptionMode: accountEncryptionCurrentness.mode, history, fetchPage, signal, assertCurrent: assertGenerationCurrent,
+      accepts: summary => hasSessionAccess(params.sessionScopes, summary, 'read') && matchesQuery(summary, query) }));
     return Object.freeze(rows.map(row => row.item));
   };
 
@@ -1017,27 +1058,36 @@ export function createPluginSessionsInventory(
     void (async () => {
       const credentials = await readCurrentCredentials(signal);
       if (disposed) return;
-      const loadMany = async (sessionIds: readonly string[], accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'], signal: AbortSignal) => {
+      // Each delivery's read is one operation: its lease is admitted from the identity that delivery read.
+      const loadMany = async (sessionIds: readonly string[], identity: AccountEncryptionIdentity, signal: AbortSignal) => {
         const serverFeaturesSnapshot = resolveServerFeaturesSnapshot?.();
         const [raws, storagePolicy] = await Promise.all([
           callInventoryBoundary(() => fetchByIds({ token: credentials.token, sessionIds, signal,
             ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) })), callInventoryBoundary(readStoragePolicy),
         ]);
         assertNotAborted(signal);
-        return new Map(sessionIds.map(id => {
-          const raw = raws.get(id);
-          return [id, raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode }), activeAt: raw.activeAt } : null] as const;
-        }));
+        const accountEncryptionMode = identity.mode;
+        return await withInventoryReadHistory({ credentials, admittedCurrentness: identity, signal }, async history => {
+          const rows = sessionIds.flatMap(id => raws.get(id) ?? []);
+          const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials, accountEncryptionMode, rows, history });
+          assertNotAborted(signal);
+          return new Map(sessionIds.map(id => {
+            const raw = raws.get(id);
+            return [id, raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode,
+              ...(predecessorHistory ? { predecessorHistory } : {}) }), activeAt: raw.activeAt } : null] as const;
+          }));
+        });
       };
       subscription = observePluginSessionInventory({ credentials, serverBaseUrl, sessionId,
-        async loadSnapshot(accountEncryptionMode, signal) {
+        async loadSnapshot(identity, signal) {
           if (sessionId !== undefined) {
-            const row = (await loadMany([sessionId], accountEncryptionMode, signal)).get(sessionId);
+            const row = (await loadMany([sessionId], identity, signal)).get(sessionId);
             return row ? [row] : [];
           }
           const storagePolicy = await callInventoryBoundary(readStoragePolicy);
-          return await scanSessionInventory({ query: {}, credentials, storagePolicy, accountEncryptionMode,
-            fetchPage, signal, assertCurrent: () => assertNotAborted(signal), accepts: () => true });
+          return await withInventoryReadHistory({ credentials, admittedCurrentness: identity, signal },
+            async history => await scanSessionInventory({ query: {}, credentials, storagePolicy, accountEncryptionMode: identity.mode,
+              history, fetchPage, signal, assertCurrent: () => assertNotAborted(signal), accepts: () => true }));
         },
         loadMany,
       }, (event, isCurrent) => {

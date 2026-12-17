@@ -1,13 +1,16 @@
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 import type { StoredCredentials } from '@/persistence';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
 export type ForkTranscriptSegment = Readonly<{
     sessionId: string;
     rawSession: RawSessionRecord;
     metadata: Readonly<Record<string, unknown>> | null;
+    /** The key this acquisition opened for the segment's rows (null: it could not); absent when it opened none. */
+    crypto?: SessionStoredContentCryptoContext | null;
     upToSeqInclusive?: number;
 }>;
 
@@ -23,6 +26,8 @@ export async function fetchForkTranscriptSegments(params: Readonly<{
     maxDepth?: number;
     startingRawSession?: RawSessionRecord;
     startingMetadata?: Readonly<Record<string, unknown>>;
+    /** A fork's history lease, for lineage Sessions written before a recovery-key replacement. */
+    history?: ResourceDataKeyHistory;
 }>): Promise<Readonly<{ segments: readonly ForkTranscriptSegment[]; chainTerminatedNaturally: boolean; acquisitionError?: unknown }>> {
     const segments: ForkTranscriptSegment[] = [];
     const visited = new Set<string>();
@@ -42,10 +47,11 @@ export async function fetchForkTranscriptSegments(params: Readonly<{
                 return null;
             });
         if (!rawSession) break;
-        const metadata = depth === 0 && params.startingMetadata ? params.startingMetadata
-            : tryDecryptSessionOwnerMetadataView({ credentials: params.credentials, rawSession,
-                accountEncryptionMode: params.accountEncryptionMode });
-        segments.push({ sessionId: currentSessionId, rawSession, metadata,
+        const opened = depth === 0 && params.startingMetadata ? null
+            : await openSessionForRead({ credentials: params.credentials, rawSession,
+                accountEncryptionMode: params.accountEncryptionMode, ...(params.history ? { history: params.history } : {}) });
+        const metadata = opened ? opened.ownerMetadata : params.startingMetadata ?? null;
+        segments.push({ sessionId: currentSessionId, rawSession, metadata, ...(opened ? { crypto: opened.crypto } : {}),
             ...(typeof currentCutoff === 'number' && Number.isFinite(currentCutoff)
                 ? { upToSeqInclusive: Math.max(0, Math.floor(currentCutoff)) } : {}) });
         if (params.afterSeqExclusive != null) { chainTerminatedNaturally = true; break; }

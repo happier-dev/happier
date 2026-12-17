@@ -6,9 +6,11 @@ import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, AccountEncryptionCurrentnessResponse, SessionManagerV1, SessionAwarenessOriginV1 } from '@happier-dev/protocol';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { AgentState, Metadata, OpenedSessionBirth } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import { encodeBase64 } from '@/api/encryption';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
@@ -17,6 +19,7 @@ import { resolveVendorResumeIdForExistingSession } from '@/daemon/spawn/resolveV
 import {
   decryptStoredSessionPayload,
   openSessionEncryptionContextFromCredentials,
+  readSessionRowsPredecessorHistory,
   resolveSessionStoredContentEncryptionMode,
   resolveSessionTransportContextFromMaterial,
   type SessionEncryptionContext,
@@ -254,6 +257,11 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   openedBirth?: OpenedSessionBirth;
   /** Home has admitted this exact installed runtime to the shared Session tuple. */
   restrictedRuntimeAdmission?: true;
+  /**
+   * Only a read that never hands the opened Session to a writer passes its operation's recovery-history lease, for a
+   * Session written before a recovery-key replacement. It is read only when current custody cannot open the content.
+   */
+  history?: ResourceDataKeyHistory;
 }> & (
   | Readonly<{ accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode']; sessionCrypto?: never }>
   | Readonly<{ sessionCrypto: SessionEncryptionContext; accountEncryptionMode?: never }>
@@ -267,7 +275,8 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   );
   const sessionCrypto = params.sessionCrypto ?? params.openedBirth?.crypto
     ?? (mode === 'e2ee' && params.credentials
-      ? await openSessionEncryptionContextFromCredentials(params.credentials, params.rawSession) ?? undefined
+      ? await openSessionEncryptionContextFromCredentials(params.credentials, params.rawSession, undefined, params.history)
+        ?? undefined
       : undefined);
   const metadataRecord = params.openedBirth
     ? tryReadSessionMetadataRecordForLayout(params.openedBirth.metadata, metadataLayoutVersion)
@@ -281,15 +290,23 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   const ownerMetadataEnvelope = parsedOwnerMetadataEnvelope?.success
     ? parsedOwnerMetadataEnvelope.data
     : null;
-  const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-    ? (params.openedBirth
-        ? params.openedBirth.ownerMetadata
-        : params.credentials && params.accountEncryptionMode && tryDecryptSessionOwnerMetadata({
-            credentials: params.credentials,
-            rawSession: params.rawSession,
-            accountEncryptionMode: params.accountEncryptionMode,
-          }))
+  const readOwnerMetadata = (predecessorHistory?: RecoverySelectedResealHistory) =>
+    params.credentials && params.accountEncryptionMode && tryDecryptSessionOwnerMetadata({
+      credentials: params.credentials,
+      rawSession: params.rawSession,
+      accountEncryptionMode: params.accountEncryptionMode,
+      ...(predecessorHistory ? { predecessorHistory } : {}),
+    });
+  let ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+    ? (params.openedBirth ? params.openedBirth.ownerMetadata : readOwnerMetadata())
     : null;
+  // Current custody first: the history is read only for owner metadata it could not open.
+  if (!ownerMetadata && !params.openedBirth && params.history && ownerMetadataEnvelope && metadataRecord) {
+    const predecessorHistory = params.credentials && params.accountEncryptionMode ? await readSessionRowsPredecessorHistory({
+      credentials: params.credentials, accountEncryptionMode: params.accountEncryptionMode, rows: [params.rawSession],
+      history: params.history }) : undefined;
+    if (predecessorHistory) ownerMetadata = readOwnerMetadata(predecessorHistory);
+  }
   if (
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
     && (!ownerMetadataEnvelope || (!ownerMetadata && !params.restrictedRuntimeAdmission) || !metadataRecord)
@@ -409,6 +426,8 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   /** Already-observed Account encryption mode from the same caller operation; skips a duplicate currentness read. */
   accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
   openedBirth?: OpenedSessionBirth;
+  /** A read-only caller's recovery-history lease (see `buildExistingSessionAttachContext`). */
+  history?: ResourceDataKeyHistory;
 }>): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
   const token = normalizeString(_params.token);
   const sessionId = normalizeString(_params.sessionId);
@@ -521,6 +540,7 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
       credentials: _params.credentials,
       accountEncryptionMode,
       ...(_params.openedBirth ? { openedBirth: _params.openedBirth } : {}),
+      ...(_params.history ? { history: _params.history } : {}),
     });
   } catch (error) {
     if (restrictedScope && readAuthenticationStatus(error) === 403

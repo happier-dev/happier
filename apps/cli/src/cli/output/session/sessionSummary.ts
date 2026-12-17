@@ -1,4 +1,5 @@
 import type { StoredCredentials } from '@/persistence';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -11,11 +12,13 @@ export function summarizeSessionRow(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   row: RawSessionListRow;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): SessionSummary {
   const metadata = tryDecryptSessionPresentationMetadataView({
     credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionMode,
     rawSession: params.row,
+    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
   });
   return summarizeSessionRowWithMetadata({ credentials: params.credentials, row: params.row, metadata });
 }

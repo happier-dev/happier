@@ -74,6 +74,8 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   accountMode: AccountEncryptionMode;
   envelope: SessionOwnerMetadataEnvelopeV1;
   material?: AccountScopedContentCryptoMaterial | null;
+  /** A read's recovery history, for an envelope sealed under a predecessor root; opened with current material. */
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): OpenSessionOwnerMetadataEnvelopeV1Result {
   const validated = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1(params);
   if (!validated.ok) return validated;
@@ -83,10 +85,8 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   if (!params.material) {
     return { ok: false, reason: 'material_unavailable' };
   }
-  const ownerMetadata = openSessionOwnerMetadataV1({
-    material: params.material,
-    ciphertext: validated.envelope.c,
-  });
+  const ownerMetadata = createSessionOwnerMetadataOpenerV1(params.material, params.predecessorHistory ?? undefined)(
+    validated.envelope.c);
   return ownerMetadata
     ? { ok: true, ownerMetadata }
     : { ok: false, reason: 'invalid_ciphertext' };

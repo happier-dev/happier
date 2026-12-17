@@ -56,6 +56,9 @@ const claimSessionExternalIdentityMock = vi.fn();
 const accountKv = new Map<string, { value: unknown; version: number }>();
 
 vi.mock('@/api/client/accountKvJsonTransport', () => ({
+  // These fixtures' rows all open on current custody: no link operation reads recovery history.
+  withCliReadRecoveryHistory: async (_params: unknown, use: (history: { read: () => Promise<null> }) => Promise<unknown>) =>
+    await use({ read: async () => null }),
   createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
     read: async () => accountKv.get(key) ?? { value: null, version: -1 },
     compareAndSet: async (value: unknown, version: number) => {
@@ -81,6 +84,7 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
 }));
 
 vi.mock('@/session/transport/encryption/sessionEncryptionContext', () => ({
+  readSessionRowsPredecessorHistory: async () => undefined,
   tryDecryptSessionMetadata: (...args: unknown[]) => tryDecryptSessionMetadataMock(...args),
   tryDecryptSessionOwnerMetadata: (...args: unknown[]) => tryDecryptSessionOwnerMetadataMock(...args),
   tryDecryptSessionOwnerMetadataView: (...args: unknown[]) =>

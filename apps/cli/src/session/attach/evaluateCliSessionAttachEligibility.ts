@@ -206,6 +206,11 @@ export type CliSessionAttachEligibilityParams = Readonly<{
   localAttachmentInfo: TerminalAttachmentInfo | null;
   insideTmux: boolean;
   currentTmuxSocketPath?: string | null;
+  /**
+   * The owner view the caller already opened for this row (null when it could not be opened). A caller that
+   * opened a Session written before a recovery-key replacement passes it here, so eligibility opens nothing.
+   */
+  ownerMetadataView?: Record<string, unknown> | null;
   resolveExecutionSurfaces: (backendId: string) => Promise<BackendExecutionSurfaces>;
 }>;
 
@@ -221,7 +226,7 @@ export async function evaluateCliSessionAttachEligibility(
       metadata: null,
     };
   }
-  const metadata = asRecord(tryDecryptSessionOwnerMetadataView({
+  const metadata = asRecord(params.ownerMetadataView !== undefined ? params.ownerMetadataView : tryDecryptSessionOwnerMetadataView({
     credentials: params.credentials,
     rawSession: params.rawSession,
     accountEncryptionMode: params.accountEncryptionMode,

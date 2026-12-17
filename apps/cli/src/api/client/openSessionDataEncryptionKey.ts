@@ -6,12 +6,15 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryp
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
-import { openOwnResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelope, openResourceDataKeyEnvelope,
-  type ResourceDataKeyHistory } from '../encryption/resourceDataKey';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { openOwnResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelopeFromHistory,
+  openResourceDataKeyEnvelope, type ResourceDataKeyHistory } from '../encryption/resourceDataKey';
 
 export function openSessionDataEncryptionKey(params: {
   credential: StoredCredentials;
   encryptedDataEncryptionKeyBase64: unknown;
+  /** A read's already-read recovery history, for a key sealed before a recovery-key replacement. */
+  predecessorHistory?: RecoverySelectedResealHistory;
 }): Uint8Array | null {
   const encryption = params.credential.encryption;
   if (!encryption) return null;
@@ -22,7 +25,9 @@ export function openSessionDataEncryptionKey(params: {
 
   try {
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(encryptedBase64);
-    return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credential, envelope, purpose: 'session' }) : null;
+    const current = envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credential, envelope, purpose: 'session' }) : null;
+    return current ?? (params.predecessorHistory ? openPredecessorResourceDataKeyEnvelopeFromHistory({ credentials: params.credential,
+      dataEncryptionKey: encryptedBase64, purpose: 'session', history: params.predecessorHistory }) : null);
   } catch (error) {
     if (error instanceof PairingContentRelinkRequiredError) throw error;
     return null;

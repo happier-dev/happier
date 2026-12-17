@@ -1,5 +1,6 @@
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import type { StoredCredentials } from '@/persistence';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 import { measureHappierReplayDialogLineChars } from '@happier-dev/agents';
 import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
@@ -8,8 +9,8 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
 import { configuration } from '@/configuration';
 import {
-  resolveSessionEncryptionContextFromCredentials,
-  tryDecryptSessionMetadata,
+  openSessionReadEncryptionContext,
+  openSessionForRead,
   type SessionEncryptionContext,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -196,6 +197,8 @@ function readMinSeq(rows: readonly { seq?: unknown }[]): number | null {
 
 export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   credentials: StoredCredentials;
+  /** A fork's history lease, for Sessions in the chain written before a recovery-key replacement. */
+  history?: ResourceDataKeyHistory;
   resolveAuthorizationHeaders?: Parameters<typeof fetchForkTranscriptSegments>[0]['resolveAuthorizationHeaders'];
   startingSessionId: string;
   sourceKind?: string;
@@ -339,6 +342,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
     startingSessionId: String(params.startingSessionId ?? ''), upToSeqInclusive: params.upToSeqInclusive,
     afterSeqExclusive, maxDepth,
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+    ...(params.history ? { history: params.history } : {}),
   });
   if (isAuthenticationError(acquisitionError)) throw acquisitionError;
 
@@ -378,9 +382,11 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
    * confirmed the source stopped, so that `null` surfaced as
    * `source_stopped` / `context_unavailable`: source stopped, switch failed.
    */
-  const openSegment = (segment: { rawSession: any }): SessionStoredContentCryptoContext | 'unavailable' => {
+  const openSegment = async (segment: { rawSession: any; crypto?: SessionStoredContentCryptoContext | null }): Promise<SessionStoredContentCryptoContext | 'unavailable'> => {
     if ((segment.rawSession as any)?.encryptionMode === 'plain') return { mode: 'plain', ctx: null };
-    const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, segment.rawSession);
+    // The lineage acquisition already opened this segment's key when it read its metadata.
+    const ctx = segment.crypto !== undefined ? segment.crypto?.ctx ?? null
+      : await openSessionReadEncryptionContext(params.credentials, segment.rawSession, params.history);
     // Token-only credentials: this daemon holds no Account key material at all.
     // The mode stays with the key so no reader below can open a segment's row
     // under an envelope kind that segment's Session cannot have written.
@@ -398,7 +404,8 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       : startingSessionSeq;
 
   const startingMetadata = startingSegment.metadata
-    ?? tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: startingSegment.rawSession });
+    ?? (await openSessionForRead({ credentials: params.credentials, rawSession: startingSegment.rawSession,
+      accountEncryptionMode: accountEncryptionCurrentness.mode, ...(params.history ? { history: params.history } : {}) })).metadata;
   const sourceTitleText = readSessionTitleText(startingMetadata);
 
   // Resolved BEFORE the walk, because the summary is part of the frame the
@@ -406,7 +413,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   // more than the framer can carry and the framer would drop the oldest of it
   // again. Both sources here are dialog-independent, so nothing about this
   // ordering costs the walk anything.
-  const startingCtx = openSegment(startingSegment);
+  const startingCtx = await openSegment(startingSegment);
   let synopsisText: string | null = null;
   if (wantSynopsisText && startingCtx !== 'unavailable') {
     const encryptionMode = (startingSegment.rawSession as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
@@ -454,7 +461,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   let pageSynopsisText: string | null = null;
 
   walk: for (const segment of segments) {
-    const ctx = segment === startingSegment ? startingCtx : openSegment(segment);
+    const ctx = segment === startingSegment ? startingCtx : await openSegment(segment);
     if (ctx === 'unavailable') {
       segmentContentUnavailable = true;
       everySegmentExhausted = false;

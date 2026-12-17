@@ -133,6 +133,8 @@ export type ReplaySeedDraftResolution =
 export async function resolveReplaySeedDraft(params: Readonly<{
   credentials: StoredCredentials;
   resolveAuthorizationHeaders?: Parameters<typeof hydrateReplayDialogFromForkChain>[0]['resolveAuthorizationHeaders'];
+  /** A fork's history lease, for a source chain written before a recovery-key replacement. */
+  history?: Parameters<typeof hydrateReplayDialogFromForkChain>[0]['history'];
   cwd: string;
   source: ReplaySeedSource;
   strategy: HappierReplayStrategy;
@@ -201,6 +203,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
       ? await hydrateReplayDialogFromForkChain({
           credentials: params.credentials,
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+          ...(params.history ? { history: params.history } : {}),
           startingSessionId: sourceSessionId,
           sourceKind: params.source.kind,
           limit: params.candidateLimit,
@@ -232,7 +235,8 @@ export async function resolveReplaySeedDraft(params: Readonly<{
           ...(typeof params.source.upToSeqInclusive === 'number' ? { upToSeqInclusive: params.source.upToSeqInclusive } : {}),
           ...(returningAgentLastSeenSeq === null ? {} : { afterSeqExclusive: returningAgentLastSeenSeq }),
         }).catch((error) => {
-          if (isAuthenticationError(error)) throw error;
+          // A refusal with its own typed cause (withheld Account keys) is that cause, not missing context.
+          if (isAuthenticationError(error) || isActionExecuteFailure(error)) throw error;
           return null;
         })
       : await hydrateVoiceReplayDialogFromTranscript({

@@ -19,7 +19,8 @@ import { DEFAULT_MEMORY_SETTINGS, readMemorySettingsFromDisk, type MemorySetting
 import { subscribeOptionalRuntimeInstallSuccess } from '@/packagedRuntime/installables/optionalRuntimes';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
-import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
@@ -699,12 +700,22 @@ export async function prepareMemoryWorker(params: Readonly<{
         readChangedSessions(sessionIds, signal),
         readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
       ]);
+      // Locality is a read: one lazy history lease for the batch, read only for a Session current custody cannot open.
+      const localSessionIds = await withCliReadRecoveryHistory({ credentials: params.credentials,
+        admittedCurrentness: currentness, signal }, async (history) => {
+        const rows = [...sessions.values()].filter(session => session !== null);
+        const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+          accountEncryptionMode: currentness.mode, rows, history });
+        return new Set(rows.filter(session => isMemorySessionOnMachine({ ...params, session,
+          accountEncryptionMode: currentness.mode, ...(predecessorHistory ? { predecessorHistory } : {}) }))
+          .map(session => session.id));
+      });
       for (const { change, request } of requests) {
         signal.throwIfAborted();
         if (stopped || desired !== basis) return;
         if (request.removed) continue;
         const session = sessions.get(change.sessionId);
-        const eligibility = session && isMemorySessionOnMachine({ ...params, session, accountEncryptionMode: currentness.mode })
+        const eligibility = session && localSessionIds.has(session.id)
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
             includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
         if (!session || !eligibility) {

@@ -3,6 +3,7 @@ import type { AgentId } from '@happier-dev/agents';
 import type { AttachSessionMetadataV1 } from '@happier-dev/agents';
 import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 import type { AccountSettings } from '@happier-dev/protocol';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { configuration } from '@/configuration';
@@ -23,6 +24,8 @@ import {
   type EffectiveSessionTmuxResolution,
 } from '@/session/attach/resolveEffectiveSessionTmuxFromAccountSettings';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionsPage, RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
@@ -101,20 +104,29 @@ export async function buildAttachSelectionModel(params: Readonly<{
   isTmuxAvailableFn: IsTmuxAvailableFn;
   accountSettings?: AccountSettings | null;
   accountEncryptionMode: 'plain' | 'e2ee';
+  /** The command's recovery-history lease; read only when a row current custody cannot open is listed. */
+  history?: ResourceDataKeyHistory;
 }>): Promise<AttachSelectionModel> {
   const page = await params.fetchSessionsPageFn({
     token: params.credentials.token,
     limit: 200,
     activeOnly: true,
   });
-  return await buildAttachSelectionModelFromSessions({ ...params, sessions: page.sessions });
+  const { history, ...model } = params;
+  const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
+    accountEncryptionMode: params.accountEncryptionMode, rows: page.sessions, history });
+  return await buildAttachSelectionModelFromSessions({ ...model, sessions: page.sessions,
+    ...(predecessorHistory ? { predecessorHistory } : {}) });
 }
 
 export async function buildAttachSelectionModelFromSessions(params: Readonly<
-  Omit<Parameters<typeof buildAttachSelectionModel>[0], 'fetchSessionsPageFn'> & {
+  Omit<Parameters<typeof buildAttachSelectionModel>[0], 'fetchSessionsPageFn' | 'history'> & {
     sessions: readonly RawSessionListRow[];
+    /** The recovery history this command already read for these rows. */
+    predecessorHistory?: RecoverySelectedResealHistory;
   }
 >): Promise<AttachSelectionModel> {
+  const readHistory = params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {};
   const sessionHostBridge = getSessionHostBridge();
   const tmuxAvailable = await params.isTmuxAvailableFn();
   const rows: SessionActionSelectorRow[] = [];
@@ -128,6 +140,7 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
       credentials: params.credentials,
       rawSession,
       accountEncryptionMode: params.accountEncryptionMode,
+      ...readHistory,
     });
     if (rowModel.isSystem) continue;
 
@@ -144,6 +157,8 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
       localAttachmentInfo: localInfo,
       insideTmux: Boolean(process.env.TMUX),
       currentTmuxSocketPath: typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null,
+      ...(params.predecessorHistory ? { ownerMetadataView: tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
+        rawSession, accountEncryptionMode: params.accountEncryptionMode, ...readHistory }) } : {}),
     });
     const resolvedEligibility = await eligibility;
 

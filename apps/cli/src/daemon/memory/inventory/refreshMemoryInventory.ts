@@ -4,6 +4,7 @@ import type { MemorySettingsV1 } from '@happier-dev/protocol';
 
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -46,9 +47,12 @@ export function isMemorySessionOnMachine(params: Readonly<{
   machineId: string;
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
+  /** The pass's recovery history, for a Session sealed before a recovery-key replacement. */
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): boolean {
   const input = {
     credentials: params.credentials, accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session,
+    ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
   };
   // Machine locality is owner-private; the shared presentation envelope is unrelated.
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
@@ -69,46 +73,58 @@ export function createMemorySessionLocalityReader(params: Readonly<{
   const readKey = () => params.credentials.encryption?.type === 'legacy'
     ? params.credentials.encryption.secret : params.credentials.encryption?.machineKey;
   let materialBytes = readKey()?.slice();
+  /** Drops decisions made under other Account material, then names this row's inputs (null: never retained). */
+  const readContentDigest = (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee'): string | null => {
+    const key = readKey();
+    if (materialType !== params.credentials.encryption?.type
+      || materialBytes?.length !== key?.length
+      || (key && !key.every((value, index) => materialBytes?.[index] === value))) {
+      ownerLocality.clear();
+      materialType = params.credentials.encryption?.type;
+      materialBytes = key?.slice();
+    }
+    const envelope = session.ownerMetadata;
+    const ciphertext = accountEncryptionMode === 'e2ee'
+      && session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+      && envelope?.t === 'encrypted' && typeof envelope.c === 'string'
+      ? envelope.c : null;
+    // Remember a digest of the inputs, not the inputs: owner ciphertext is kilobytes
+    // per Session and this reader lives as long as the worker that pages every Session.
+    // Stream fields straight into SHA-256 without copying kilobytes via JSON.stringify.
+    let contentDigest: string | null = null;
+    if (ciphertext !== null) {
+      const hash = createHash('sha256');
+      hash.update('1\0');
+      hash.update(ciphertext);
+      contentDigest = hash.digest('base64');
+    } else if (accountEncryptionMode === 'e2ee' && (session.metadataLayoutVersion === undefined || session.metadataLayoutVersion === 0)) {
+      const legacy = session as RawSessionListRow & Readonly<{ machineId?: unknown; host?: unknown; homeDir?: unknown }>;
+      const hash = createHash('sha256');
+      hash.update('0\0');
+      updateLocalityHashField(hash, session.encryptionMode);
+      updateLocalityHashField(hash, session.metadata);
+      updateLocalityHashField(hash, session.dataEncryptionKey);
+      updateLocalityHashField(hash, readSessionAccessProjectionRoleV1(session));
+      updateLocalityHashField(hash, legacy.machineId);
+      updateLocalityHashField(hash, legacy.host);
+      updateLocalityHashField(hash, legacy.homeDir);
+      contentDigest = hash.digest('base64');
+    }
+    return contentDigest;
+  };
   return {
-    isOnMachine: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee') => {
-      const key = readKey();
-      if (materialType !== params.credentials.encryption?.type
-        || materialBytes?.length !== key?.length
-        || (key && !key.every((value, index) => materialBytes?.[index] === value))) {
-        ownerLocality.clear();
-        materialType = params.credentials.encryption?.type;
-        materialBytes = key?.slice();
-      }
-      const envelope = session.ownerMetadata;
-      const ciphertext = accountEncryptionMode === 'e2ee'
-        && session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-        && envelope?.t === 'encrypted' && typeof envelope.c === 'string'
-        ? envelope.c : null;
-      // Remember a digest of the inputs, not the inputs: owner ciphertext is kilobytes
-      // per Session and this reader lives as long as the worker that pages every Session.
-      // Stream fields straight into SHA-256 without copying kilobytes via JSON.stringify.
-      let contentDigest: string | null = null;
-      if (ciphertext !== null) {
-        const hash = createHash('sha256');
-        hash.update('1\0');
-        hash.update(ciphertext);
-        contentDigest = hash.digest('base64');
-      } else if (accountEncryptionMode === 'e2ee' && (session.metadataLayoutVersion === undefined || session.metadataLayoutVersion === 0)) {
-        const legacy = session as RawSessionListRow & Readonly<{ machineId?: unknown; host?: unknown; homeDir?: unknown }>;
-        const hash = createHash('sha256');
-        hash.update('0\0');
-        updateLocalityHashField(hash, session.encryptionMode);
-        updateLocalityHashField(hash, session.metadata);
-        updateLocalityHashField(hash, session.dataEncryptionKey);
-        updateLocalityHashField(hash, readSessionAccessProjectionRoleV1(session));
-        updateLocalityHashField(hash, legacy.machineId);
-        updateLocalityHashField(hash, legacy.host);
-        updateLocalityHashField(hash, legacy.homeDir);
-        contentDigest = hash.digest('base64');
-      }
+    /** A row whose retained decision still holds is answered without opening it again. */
+    isDecided: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee'): boolean => {
+      const contentDigest = readContentDigest(session, accountEncryptionMode);
+      return contentDigest !== null && ownerLocality.get(session.id)?.key === contentDigest;
+    },
+    isOnMachine: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee',
+      predecessorHistory?: RecoverySelectedResealHistory) => {
+      const contentDigest = readContentDigest(session, accountEncryptionMode);
       const retained = ownerLocality.get(session.id);
       if (contentDigest !== null && retained?.key === contentDigest) return retained.local;
-      const local = isMemorySessionOnMachine({ ...params, session, accountEncryptionMode });
+      const local = isMemorySessionOnMachine({ ...params, session, accountEncryptionMode,
+        ...(predecessorHistory ? { predecessorHistory } : {}) });
       if (contentDigest !== null) ownerLocality.set(session.id, { key: contentDigest, local });
       else ownerLocality.delete(session.id);
       return local;
