@@ -57,7 +57,9 @@ describe('DAEMON_EXECUTION_RUNS_LIST process census cost contract', () => {
     registerMachineRpcHandlers({
       rpcHandlerManager: rpcHandlerManager as never,
       handlers: {
-        spawnSession: async () => ({ type: 'error', errorCode: 'unsupported', errorMessage: 'n/a' }),
+        spawnSession: async () => {
+          throw new Error('Execution Runs list unexpectedly requested a Session spawn');
+        },
         stopSession: async () => ({ status: 'not_found' }),
         requestShutdown: () => {},
       },
@@ -84,7 +86,7 @@ describe('DAEMON_EXECUTION_RUNS_LIST process census cost contract', () => {
         callId: `call-t-${i}`,
         sidechainId: `side-t-${i}`,
         intent: 'delegate',
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         permissionMode: 'read_only',
         approvalProfileId: null,
         retentionPolicy: 'ephemeral',
@@ -110,7 +112,7 @@ describe('DAEMON_EXECUTION_RUNS_LIST process census cost contract', () => {
       callId: 'call-t-shared',
       sidechainId: 'side-t-shared',
       intent: 'delegate',
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
       permissionMode: 'read_only',
       approvalProfileId: null,
       retentionPolicy: 'ephemeral',
@@ -128,7 +130,7 @@ describe('DAEMON_EXECUTION_RUNS_LIST process census cost contract', () => {
       callId: 'call-r-1',
       sidechainId: 'side-r-1',
       intent: 'delegate',
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
       permissionMode: 'read_only',
       approvalProfileId: null,
       retentionPolicy: 'ephemeral',
