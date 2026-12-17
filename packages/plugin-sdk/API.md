@@ -583,6 +583,7 @@
 | `./actions` | `DiscussionActionInputById` | type | any |
 | `./actions` | `DiscussionActionResultById` | type | any |
 | `./actions` | `DiscussionCreateResultV1Schema` | value | any |
+| `./actions` | `DiscussionDetailsResultV1Schema` | value | any |
 | `./actions` | `DiscussionListResultV1Schema` | value | any |
 | `./actions` | `DiscussionMessageRefV1Schema` | value | any |
 | `./actions` | `DiscussionOpenedMessageV1` | type | any |
@@ -3690,6 +3691,10 @@
 | `./scm` | `ScmRepositoryCloneOutput` | type | any |
 | `./scm` | `ScmRepositoryCloneTarget` | type | any |
 | `./scm` | `ScmRepositoryCloneTargetDescription` | type | any |
+| `./scm` | `ScmRepositoryHostingSignInV1` | type | any |
+| `./scm` | `ScmRepositoryHostingSignInV1Schema` | value | any |
+| `./scm` | `ScmRepositoryIdentificationFailureV1` | type | any |
+| `./scm` | `ScmRepositoryIdentificationFailureV1Schema` | value | any |
 | `./scm` | `ScmRepositoryInitRequest` | type | any |
 | `./scm` | `ScmRepositoryInitResponse` | type | any |
 | `./scm` | `ScmRepositoryOperationKind` | type | any |
