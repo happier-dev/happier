@@ -2094,3 +2094,32 @@ describe('SegmentedTabBar press feedback (P03-TAB-SWITCH)', () => {
     expect(screen.findByTestId('seg:beta')?.findByType(Icon as never).props.color).toBe(tone);
   });
 });
+
+it('fades only the end of a segmented track with more tabs beyond it', async () => {
+  const { SegmentedTabBar } = await import('./SegmentedTabBar');
+  const screen = await renderScreen(<SegmentedTabBar tabs={TABS} activeTabId="alpha"
+    onSelectTab={() => {}} overflow="scroll" testIDPrefix="scroll-tabs" />);
+  try {
+    const scroller = () => screen.findByType('ScrollView');
+    const mask = () => flattenStyle(scroller().props.style).maskImage;
+    const layout = (width: number) => scroller().props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 32 } } });
+    await act(async () => {
+      layout(300);
+      scroller().props.onContentSizeChange(300, 32);
+    });
+    expect(mask()).toBeUndefined();
+
+    await act(async () => layout(200));
+    expect(mask()).toEqual(expect.stringContaining('transparent 100%'));
+    expect(mask()).not.toEqual(expect.stringContaining('transparent 0px'));
+
+    await act(async () => scroller().props.onScroll({
+      nativeEvent: { contentOffset: { x: 100, y: 0 }, layoutMeasurement: { width: 200, height: 32 }, contentSize: { width: 300, height: 32 } },
+    }));
+    expect(mask()).toEqual(expect.stringContaining('transparent 0px'));
+    expect(mask()).not.toEqual(expect.stringContaining('transparent 100%'));
+    expect(requireTabLabel(screen, 'scroll-tabs:gamma')).toBe('Gamma');
+  } finally {
+    await screen.unmount();
+  }
+});

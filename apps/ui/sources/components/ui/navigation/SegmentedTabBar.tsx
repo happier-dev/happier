@@ -51,6 +51,7 @@ import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { KeyCombinationHint } from '@/components/ui/keyboard/KeyHint';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
+import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
 
 import { resolveSegmentedTabFit, type SegmentedTabFit } from './segmentedTabFit';
 import { t } from '@/text';
@@ -1179,7 +1180,7 @@ function SegmentedTabRow(props: Readonly<{
 
 /**
  * The track's own sideways scroller. The selected tab stays in view however it was chosen (a press, the route, the
- * keyboard); the first reveal lands instantly, so nothing moves on arrival. Scrolling never re-renders the bar.
+ * keyboard); the first reveal lands instantly. The shared edge mask marks the ends that hide more tabs.
  */
 function SegmentedTabScroller(props: Readonly<{ selected: TabRect | null; children: React.ReactNode }>) {
     const { selected } = props;
@@ -1188,6 +1189,16 @@ function SegmentedTabScroller(props: Readonly<{ selected: TabRect | null; childr
     const viewport = React.useRef({ x: 0, width: 0 });
     const contentWidth = React.useRef(Number.POSITIVE_INFINITY);
     const settled = React.useRef(false);
+    const mask = useHorizontalScrollEdgeMask({ fadePx: SEGMENT_REVEAL_INSET_PX, style: stylesheet.tabScroller });
+    const attachScroller = React.useCallback((node: ScrollView | null) => {
+        if (node && node !== scrollRef.current) {
+            // The native mask seats a new ScrollView when overflow first becomes measurable.
+            // Reveal from the new view's origin instead of reusing the old view's offset.
+            viewport.current = { x: 0, width: 0 };
+            settled.current = false;
+        }
+        scrollRef.current = node;
+    }, []);
     const reveal = React.useCallback(() => {
         if (!selected || viewport.current.width <= 0) return;
         const x = resolveHappierCollectionSpaceStripRevealX(selected, viewport.current, {
@@ -1201,19 +1212,26 @@ function SegmentedTabScroller(props: Readonly<{ selected: TabRect | null; childr
         settled.current = true;
     }, [reduced, selected]);
     React.useEffect(reveal, [reveal]);
-    return (
+    return mask.wrapScroller(
         <ScrollView
-            ref={scrollRef}
+            ref={attachScroller}
             horizontal
             showsHorizontalScrollIndicator={false}
-            style={stylesheet.tabScroller}
+            style={mask.scrollerStyle}
             scrollEventThrottle={32}
-            onScroll={(event) => { viewport.current = { ...viewport.current, x: event.nativeEvent.contentOffset.x }; }}
+            onScroll={(event) => {
+                viewport.current = { ...viewport.current, x: event.nativeEvent.contentOffset.x };
+                mask.onScroll(event);
+            }}
             onLayout={(event) => {
                 viewport.current = { ...viewport.current, width: event.nativeEvent.layout.width };
+                mask.onViewportLayout(event);
                 reveal();
             }}
-            onContentSizeChange={(width) => { contentWidth.current = width; }}
+            onContentSizeChange={(width, height) => {
+                contentWidth.current = width;
+                mask.onContentSizeChange(width, height);
+            }}
         >
             {props.children}
         </ScrollView>

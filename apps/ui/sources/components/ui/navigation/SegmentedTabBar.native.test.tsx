@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Theme } from '@/theme';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { acquireThemeCssParser } from '@/theme/css/cssTreeBoundary';
 import { installNavigationCommonModuleMocks } from './navigationTestHelpers';
 
 const appearance = vi.hoisted(() => ({ surfaces: undefined as Theme['surfaces'] }));
+
+vi.mock('@react-native-masked-view/masked-view', () => ({ default: 'MaskedView' }));
 
 installNavigationCommonModuleMocks({
     reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
@@ -23,6 +26,8 @@ installNavigationCommonModuleMocks({
 const { SegmentedTabBar } = await import('./SegmentedTabBar');
 const { prepareThemeCss } = await import('@/theme/css/prepareThemeCss');
 const { HappierThemeSurfaceScope } = await import('@happier-dev/plugin-ui/presentation');
+
+beforeAll(acquireThemeCssParser);
 
 afterEach(() => {
     standardCleanup();
@@ -105,4 +110,31 @@ it('keeps a measured bar mounted when its selected tab leaves the catalog', asyn
     await screen.update(<SegmentedTabBar {...props} tabs={[{ id: 'files', label: 'Files' }]} />);
     expect(screen.findHostByTestId('changing-tabs:files')).not.toBeNull();
     await screen.unmount();
+});
+
+it('reveals the selected tab again when native overflow seats a masked scroller', async () => {
+    const scrollTo = vi.fn();
+    const screen = await renderScreen(<SegmentedTabBar
+        tabs={[{ id: 'sessions', label: 'Sessions' }, { id: 'reviews', label: 'Reviews' }]}
+        activeTabId="reviews" onSelectTab={() => {}} presentation="plain" overflow="scroll" testIDPrefix="scroll-tabs" />,
+    { createNodeMock: (element) => element.type === 'ScrollView' ? { scrollTo } : null });
+    const scroller = () => screen.findByType('ScrollView');
+    const layout = () => scroller().props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 120, height: 32 } } });
+    try {
+        await act(async () => screen.findHostByTestId('scroll-tabs:reviews')!.props.onLayout({
+            nativeEvent: { layout: { x: 180, width: 80, y: 0, height: 32 } },
+        }));
+        await act(async () => layout());
+        expect(scrollTo).toHaveBeenLastCalledWith({ x: expect.any(Number), animated: false });
+        expect(scrollTo.mock.lastCall?.[0].x).toBeGreaterThan(0);
+
+        await act(async () => scroller().props.onContentSizeChange(260, 32));
+        expect(screen.findAllByType('MaskedView')).toHaveLength(1);
+        scrollTo.mockClear();
+        await act(async () => layout());
+        expect(scrollTo).toHaveBeenLastCalledWith({ x: expect.any(Number), animated: false });
+        expect(scrollTo.mock.lastCall?.[0].x).toBeGreaterThan(0);
+    } finally {
+        await screen.unmount();
+    }
 });

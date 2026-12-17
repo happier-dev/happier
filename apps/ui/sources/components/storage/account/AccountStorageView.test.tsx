@@ -204,10 +204,10 @@ const actor = (accountId: string, name: string) => ({ v: 1 as const, accountId,
 const MIKA = actor('mika', 'Mika Tanaka');
 const SELF = actor(ACCOUNT, 'Leeroy');
 /** One message carrying files, as the Home stores it in a plain Discussion. */
-function wireMessage(discussionId: string, id: string, seq: number, author: ReturnType<typeof actor>, files: ReadonlyArray<readonly [string, string]>) {
+function wireMessage(discussionId: string, id: string, seq: number, author: ReturnType<typeof actor>, files: ReadonlyArray<readonly [string, string, number?]>) {
   return { id, discussionId, localId: null, seq, authorAccountId: author.accountId, accountActor: author, producerV1: null,
-    content: { t: 'plain', v: { v: 1, parts: files.map(([blobId, name]) => ({ t: 'attachment', attachment: { kind: 'file', id: blobId, name,
-      file: { blobId, mime: 'application/octet-stream', sizeBytes: 1_000, sha256: 'a'.repeat(64) } } })) } },
+    content: { t: 'plain', v: { v: 1, parts: files.map(([blobId, name, sizeBytes = 1_000]) => ({ t: 'attachment', attachment: { kind: 'file', id: blobId, name,
+      file: { blobId, mime: 'application/octet-stream', sizeBytes, sha256: 'a'.repeat(64) } } })) } },
     mentionedAccountIds: [], createdAt: 1 };
 }
 const BLOB3 = '33333333-3333-4333-8333-000000000003';
@@ -216,7 +216,7 @@ const BLOB5 = '33333333-3333-4333-8333-000000000005';
 const BLOB6 = '33333333-3333-4333-8333-000000000006';
 /** The Discussions the Home holds; `message-2` is not readable by this viewer, so the Home leaves it out. */
 const DISCUSSIONS = [
-  { id: 'discussion-1', title: 'Checkout bug triage', messages: [wireMessage('discussion-1', 'message-1', 1, MIKA, [[BLOB, 'checkout-bug-repro.mov']])] },
+  { id: 'discussion-1', title: 'Checkout bug triage', messages: [wireMessage('discussion-1', 'message-1', 1, MIKA, [[BLOB, 'checkout-bug-repro.mov', 50_000_000]])] },
   { id: 'discussion-2', title: 'Release planning', messages: [wireMessage('discussion-2', 'message-3', 1, SELF,
     [[BLOB3, 'api-trace-export.har'], [BLOB5, 'release-notes.md']])] },
   { id: 'discussion-3', title: 'Pricing page copy', messages: [wireMessage('discussion-3', 'message-4', 1, MIKA, [[BLOB4, 'pricing-draft.pdf']])] },
