@@ -251,6 +251,118 @@ test('controller tooling tests in a cold sibling bootstrap only when the selecte
   assert.equal(payloadOutput(opaque.stdout).trim(), '42');
 });
 
+test('local sparse tooling tests borrow the linked primary installation or refuse without bootstrapping', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const primary = await createTempFixture(t, { prefix: 'hstack-primary-', parentDir: dirname(repoRoot) });
+  const sparse = await createTempFixture(t, { prefix: 'hstack-sparse-', parentDir: dirname(repoRoot) });
+  const owners = primary.path('apps/stack/scripts/utils/dev_targets');
+  const entry = 'scripts/workspaces/borrow.test.mjs';
+  await mkdir(owners, { recursive: true });
+  await mkdir(dirname(primary.path(entry)), { recursive: true });
+  await writeFile(primary.path('package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0',
+    devDependencies: { 'fixture-input': '1.0.0' } }));
+  await writeFile(primary.path('pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
+  await writeFile(primary.path('pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  await writeFile(primary.path('apps/stack/package.json'), JSON.stringify({ name: '@happier-dev/stack', main: 'index.cjs' }));
+  await writeFile(primary.path('apps/stack/index.cjs'), 'module.exports = "primary";');
+  // Stand in for the install subprocess so a regression cannot install into the checkout.
+  await writeFile(join(owners, 'remote_dependency_bootstrap.mjs'), `
+    import { writeFileSync } from 'node:fs';
+    writeFileSync(${JSON.stringify(primary.path('bootstrapped'))}, 'unexpected');
+    process.exitCode = 97;
+  `);
+  await writeFile(join(owners, 'remote_validation_preparation.mjs'), `
+    import 'fixture-input';
+    import { appendFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(primary.path('payloads'))}, 'prepared:');
+  `);
+  await writeFile(primary.path(entry), `// @happier-test-preparation source
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import { appendFileSync, lstatSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(primary.path('payloads'))}, 'ran');
+    test('borrowed tool with private workspace', async () => {
+      assert.equal(lstatSync('node_modules').isSymbolicLink(), false);
+      assert.equal((await import('fixture-input')).default, 42);
+      assert.equal((await import('@happier-dev/stack')).default, 'sparse');
+    });
+  `);
+  const targetedEntry = 'apps/stack/scripts/borrow.test.mjs';
+  await cp(primary.path(entry), primary.path(targetedEntry));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: primary.root, env: { PATH: executionNeutralEnv.PATH, HOME: primary.root }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('add', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'apps', 'scripts');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'basis');
+  git('worktree', 'add', '--detach', '--no-checkout', sparse.root, 'HEAD');
+  git('-C', sparse.root, 'sparse-checkout', 'init', '--cone');
+  git('-C', sparse.root, 'sparse-checkout', 'set', 'apps/stack', 'scripts/workspaces');
+  git('-C', sparse.root, 'read-tree', '-mu', 'HEAD');
+  await writeFile(sparse.path('apps/stack/index.cjs'), 'module.exports = "sparse";');
+  await mkdir(primary.path('node_modules/fixture-input'), { recursive: true });
+  await writeFile(primary.path('node_modules/fixture-input/package.json'), '{"name":"fixture-input","version":"1.0.0","main":"index.js"}');
+  await writeFile(primary.path('node_modules/fixture-input/index.js'), 'module.exports = 42;');
+  await mkdir(primary.path('stacks/repo-controller'), { recursive: true });
+  await writeFile(primary.path('stacks/repo-controller/dev-target-exec-v1.sh'),
+    "command_mode='auto'\ninclude_local='0'\ntarget_count='1'\n");
+  const env = { ...executionNeutralEnv, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, CI: '1', NODE_OPTIONS: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_STACK_HOME_DIR: primary.root, HAPPIER_STACK_STORAGE_DIR: primary.path('stacks') };
+  delete env.NODE_TEST_CONTEXT;
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: primary.root, env });
+  await publishDependencyRefreshMarker({ installDir: primary.root, identity: installIdentity });
+  const run = (file = entry) => spawnSync('/bin/sh', [launcher, `--repo=${sparse.root}`, '--cwd=.', '--local',
+    '--allow-local-test=isolated tooling fixture', '--local-reason=isolated sparse checkout', '--', 'node', '--test', file],
+    { cwd: repoRoot, env, encoding: 'utf8' });
+  const checkAfterRun = async expected => {
+    await assert.rejects(lstat(primary.path('bootstrapped')), { code: 'ENOENT' });
+    assert.equal(await readFile(primary.path('payloads'), 'utf8'), expected);
+    for (const dir of ['node_modules', 'apps/stack/node_modules']) {
+      await assert.rejects(lstat(sparse.path(dir)), { code: 'ENOENT' });
+    }
+  };
+  const nativeEntry = 'apps/stack/scripts/native.test.mjs';
+  await writeFile(sparse.path(nativeEntry), `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import { existsSync } from 'node:fs';
+    test('native tooling runs without modules', () => assert.equal(existsSync('node_modules'), false));
+  `);
+  const native = run(nativeEntry);
+  assert.equal(native.status, 0, native.stderr + native.stdout);
+  assert.match(native.stdout, /native tooling runs without modules/);
+  const borrowed = run();
+  assert.equal(borrowed.status, 0, borrowed.stderr + borrowed.stdout);
+  await checkAfterRun('ran');
+  const targeted = run(targetedEntry);
+  assert.equal(targeted.status, 0, targeted.stderr + targeted.stdout);
+  await checkAfterRun('ranprepared:ran');
+  await writeFile(sparse.path('pnpm-lock.yaml'), "lockfileVersion: '9.0'\nimporters: {}\n");
+  const refused = run();
+  assert.equal(refused.status, 75, refused.stderr + refused.stdout);
+  assert.match(refused.stderr, /runExactTree\.mjs/);
+  await checkAfterRun('ranprepared:ran');
+
+  // An existing private installation is never overlaid, even on a mismatch.
+  const modules = sparse.path('node_modules');
+  await mkdir(join(modules, '@happier-dev'), { recursive: true });
+  await symlink(sparse.path('apps/stack'), join(modules, '@happier-dev/stack'), 'dir');
+  await cp(primary.path('node_modules/fixture-input'), join(modules, 'fixture-input'), { recursive: true });
+  const original = await lstat(modules);
+  const stale = run();
+  assert.equal(stale.status, 75, stale.stderr + stale.stdout);
+  const own = await inspectDependencyRefresh({ installDir: sparse.root, env });
+  await publishDependencyRefreshMarker({ installDir: sparse.root, identity: own.installIdentity });
+  const installed = run();
+  assert.equal(installed.status, 0, installed.stderr + installed.stdout);
+  assert.equal((await lstat(modules)).ino, original.ino);
+  assert.equal(await readFile(primary.path('payloads'), 'utf8'), 'ranprepared:ranran');
+  await assert.rejects(lstat(primary.path('bootstrapped')), { code: 'ENOENT' });
+});
+
 async function linkSiblingWorkspaceBuildOwner(fixture) {
   const owner = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
   await mkdir(dirname(fixture.path(owner)), { recursive: true });

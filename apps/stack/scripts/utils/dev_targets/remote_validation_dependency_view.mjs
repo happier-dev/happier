@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
-import { lstat, readFile, symlink } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rmdir, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
-import { mountRevisionWorkspaceDependencies } from '../../build/source_revision_install.mjs';
+import { mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
 import { prepareExactServerClients } from '../../build/server_generated_clients.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
@@ -76,7 +76,7 @@ function runsServerSource(componentRelativeDir) {
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, retainGeneratedClients = false,
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, retainGeneratedClients = false, localTooling = false,
   env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
@@ -97,7 +97,7 @@ export async function withRemoteValidationDependencies({
   const dirs = [...packages.values()].map(({ root }) => relative(repoDir, root));
   const scopes = ['', ...dirs];
   const modules = scopes.map(dir => join(repoDir, dir, 'node_modules'));
-  const commandOwned = await readFile(join(repoDir, '.happier/command-replica.json'), 'utf8')
+  const commandOwned = !localTooling && await readFile(join(repoDir, '.happier/command-replica.json'), 'utf8')
     .then(value => value.trim() === renderCommandReplicaOwner({ repoDir, executorRepoDir: workerRepoDir }), error => {
       if (error.code === 'ENOENT') return false;
       throw error;
@@ -155,7 +155,7 @@ export async function withRemoteValidationDependencies({
   const first = workerRepoDir ? await available() : null;
   if (first && !first.required && first.installedIdentity === (await wanted()).installIdentity) {
     const result = await withDependencyRefreshLock(mutation, custody => withDependencyConsumption({
-      installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true,
+      installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true, refresh: !localTooling,
     }, async lenderEnv => {
       if (!commandOwned && !await allAbsent()) return { existing: true };
       const installed = await available();
@@ -186,7 +186,7 @@ export async function withRemoteValidationDependencies({
   };
   const result = await withDependencyRefreshLock(mutation, async custody => {
     if (!commandOwned && !await allAbsent()) return { existing: true };
-    return await withBasisDependencyInstall({ repoDir, workspaceDirs: dirs, env, signal, beforeInstall },
+    return await withBasisDependencyInstall({ repoDir, workspaceDirs: dirs, env, signal, beforeInstall, snapshotOnly: localTooling },
       (sourceDir, workspaceLinks, identity) => {
         log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);
         // Capture consumers dereference the mounted modules under this pinned install.
@@ -205,6 +205,8 @@ const entry = process.argv[1];
 if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   const [replica, worker, ...rest] = process.argv.slice(2);
   const componentRelativeDir = rest[0]?.startsWith('--component=') ? rest.shift().slice('--component='.length) : undefined;
+  const localTooling = rest[0] === '--local-tooling';
+  const preparation = localTooling ? rest.splice(0, rest.indexOf('--')).slice(1) : [];
   const [separator, command, ...args] = rest;
   if (!replica || !worker || separator !== '--' || !command) {
     throw new Error('Expected worker validation dependency view <replica> <worker> -- <command> [args...]');
@@ -213,15 +215,43 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   const stop = () => controller.abort();
   const signals = ['SIGTERM', 'SIGINT'];
   for (const signal of signals) process.once(signal, stop);
+  const repoDir = resolve(replica);
+  const signal = controller.signal;
+  const run = async ({ borrowed, env }) => {
+    const options = {
+      env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: borrowed ? '1' : '0' },
+      stdio: 'inherit', ownedProcessGroup: true, signal,
+    };
+    if (preparation.length) {
+      const prepared = await runCommand(preparation[0], preparation.slice(1), options);
+      if (prepared.error || prepared.status !== 0) return prepared;
+    }
+    return await runCommand(command, args, options);
+  };
+  let scratch;
   let outcome;
   try {
+    if (localTooling) scratch = await mkdtemp('/var/tmp/hstack-');
     outcome = await withRemoteValidationDependencies({
-      repoDir: resolve(replica), workerRepoDir: resolve(worker), componentRelativeDir, signal: controller.signal,
-    }, ({ borrowed, env }) => runCommand(command, args, {
-      env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: borrowed ? '1' : '0' },
-      stdio: 'inherit', ownedProcessGroup: true, signal: controller.signal,
-    }));
+      repoDir, workerRepoDir: resolve(worker), componentRelativeDir, signal, localTooling,
+      env: localTooling ? { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' } : process.env,
+    }, packet => {
+      if (!localTooling || packet.borrowed) return run(packet);
+      // A checkout with modules already present keeps them. Only its own
+      // complete, matching publication can serve the test without installing.
+      return withDependencyConsumption({ installDir: repoDir, env: packet.env, signal, refresh: false }, async env => {
+        if ((await inspectDependencyRefresh({ installDir: repoDir, env })).required) {
+          throw Object.assign(new Error('No matching checkout installation'), { code: REVISION_DEPENDENCIES_MISMATCH_CODE });
+        }
+        return await run({ borrowed: false, env });
+      });
+    });
+  } catch (error) {
+    if (!localTooling || error.code !== REVISION_DEPENDENCIES_MISMATCH_CODE) throw error;
+    console.error('[preferred-execution] HSTACK_WORKER_REQUIRED: no matching installation for sparse tooling. No controller install was attempted. Run node scripts/testing/runExactTree.mjs --base <lane-base> --component <dir> --patch <lane.patch> -- <command>');
+    outcome = { status: 75 };
   } finally {
+    if (scratch) await rmdir(scratch).catch(error => console.error(`[preferred-execution] cannot release ${scratch}: ${error.message}`));
     for (const signal of signals) process.removeListener(signal, stop);
   }
   exitWithCommandResult(outcome);

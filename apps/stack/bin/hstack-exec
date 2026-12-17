@@ -532,6 +532,29 @@ mark_public_typecheck_dispatch() {
   esac
 }
 
+# Keep one preparation argv for both ordinary validation and a sparse
+# tooling test whose temporary installation must span preparation and payload.
+run_local_command() {
+  local_command_mode=$1
+  shift
+  if [ -n "$local_test_lender" ]; then set -- -- "$@"; fi
+  if [ -n "$local_preparation_script" ] && { [ "$local_command_mode" = prepare ] || [ -n "$local_test_lender" ]; }; then
+    set -- node "$local_preparation_script" \
+      "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
+      "--required-tools=$policy_requiredTools" "--preparation-scope=$policy_preparationScope" \
+      "--repo-dir=$local_preparation_repo" ${local_focused_preparation:+"$local_focused_preparation"} "$@"
+  fi
+  if [ -n "$local_test_lender" ]; then
+    set -- node "$script_dir/../scripts/utils/dev_targets/remote_validation_dependency_view.mjs" \
+      "$local_preparation_repo" "$local_test_lender" "--component=$local_preparation_component" --local-tooling "$@"
+  fi
+  case "$local_command_mode" in
+    prepare) "$@" ;;
+    slice) exec_in_jobs_slice "$@" ;;
+    direct) exec "$@" ;;
+  esac
+}
+
 run_local() {
   [ "$select_git_worker" = 0 ] || exit 75
   [ -z "${queue_first_option-}" ] || { printf '%s\n' '[preferred-execution] --queue-first requires a Linux worker' >&2; exit 64; }
@@ -577,6 +600,8 @@ run_local() {
   fi
   mark_public_typecheck_dispatch
   local_prepare_command=0
+  local_test_lender=
+  local_preparation_script=
   if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
     local_prepare_command=1
   fi
@@ -655,9 +680,14 @@ run_local() {
     # consume installed packages outside the parent test's import graph.
     if [ "${local_test_override_recorded-0}" = 1 ] && [ "$policy_heavyClass" = native-source-test ] \
       && [ "$policy_bootstrap" = 0 ]; then
-      # The validation CLI itself imports installed tools. Use the executor's
-      # copy for dependency-free tooling, still targeting the selected checkout.
-      local_preparation_tools=$repo_root
+      # The allowlisted tooling paths have no source assets to prepare.
+      # Loading the validation CLI alone would require installed TypeScript.
+      local_preparation_tools=
+    elif sibling_basis_needs_bootstrap && [ "${local_test_override_recorded-0}" = 1 ] \
+      && [ -f "$local_preparation_repo/.git" ] \
+      && [ "$(git -C "$local_preparation_repo" config --bool core.sparseCheckout)" = true ]; then
+      local_test_common=$(git -C "$local_preparation_repo" rev-parse --path-format=absolute --git-common-dir) || exit $?
+      local_test_lender=${local_test_common%/*}
     elif sibling_basis_needs_bootstrap; then
       local_bootstrap_script="$local_preparation_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
       [ -f "$local_bootstrap_script" ] || local_bootstrap_script="$script_dir/../scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
@@ -665,16 +695,15 @@ run_local() {
         "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
         "--repo-dir=$local_preparation_repo" --execution-placement=local || exit $?
     fi
-    if [ "$policy_commandClass" = targeted-validation ]; then
+    if [ -n "$local_preparation_tools" ] && [ "$policy_commandClass" = targeted-validation ]; then
       local_preparation_script="$local_preparation_tools/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"
       [ -f "$local_preparation_script" ] || local_preparation_script="$script_dir/../scripts/utils/dev_targets/remote_validation_preparation.mjs"
-      node "$local_preparation_script" \
-        "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
-        "--required-tools=$policy_requiredTools" "--preparation-scope=$policy_preparationScope" \
-        "--repo-dir=$local_preparation_repo" ${local_focused_preparation:+"$local_focused_preparation"} || exit $?
     fi
-    if [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = targeted-validation ]; then
-      printf '[preferred-execution] local validation preparation ready (kind=%s, component=%s)\n' "$policy_kind" "${local_preparation_component:-.}" >&2
+    if [ -z "$local_test_lender" ]; then
+      if [ -n "$local_preparation_script" ]; then run_local_command prepare || exit $?; fi
+      if [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = targeted-validation ]; then
+        printf '[preferred-execution] local validation preparation ready (kind=%s, component=%s)\n' "$policy_kind" "${local_preparation_component:-.}" >&2
+      fi
     fi
     # A local payload consumes its checkout's installed tree for its whole run,
     # as a routed one does: this process (the payload, after exec) keeps the
@@ -697,10 +726,10 @@ run_local() {
   # existing resource guard and escalation.
   if [ -n "${CI-}" ] && [ "${HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED-0}" != 1 ] \
     && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ]; then
-    exec "$@"
+    run_local_command direct "$@"
   fi
   if [ "$local_focused_test" = 1 ]; then
-    exec_in_jobs_slice "$@"
+    run_local_command slice "$@"
   fi
   if [ -n "$heavyweight_local_class" ] && [ "${policy_selfPublisher-0}" != 1 ] \
     && { [ "$(uname -s 2>/dev/null || true)" = Linux ] || [ "$(uname -s 2>/dev/null || true)" = Darwin ]; }; then
@@ -727,16 +756,16 @@ run_local() {
       local_workspace_locks=$(run_dependency_free_node "$projection_command_policy" --output-fd=3 --workspace-locks "${command_repo_root:-$repo_root}" "$policy_workspaceLock" "$policy_bootstrap" "$policy_validation" "$policy_commandClass" 3>&1 1>&2) || exit $?
       set -- "--workspace-locks=$local_workspace_locks" "$@"
     fi
-    exec "$launcher_path" --heavyweight-admission "--admission-root=$heavyweight_local_root" \
+    run_local_command direct "$launcher_path" --heavyweight-admission "--admission-root=$heavyweight_local_root" \
       "--class=$heavyweight_local_class" "--machine=$heavyweight_local_machine" "$@"
   fi
   case "$policy_commandClass" in
     source-search|targeted-validation|full-validation|validation) protected_dispatch_local_payload=1 ;;
   esac
   if [ "$protected_dispatch_local_payload" = 1 ]; then
-    exec_in_jobs_slice "$@"
+    run_local_command slice "$@"
   fi
-  exec "$@"
+  run_local_command direct "$@"
 }
 
 run_selected_local() {
