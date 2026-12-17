@@ -221,7 +221,8 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         if (!resource || !('resourceId' in resource) || !resource.recipientEnvelope || !account.encryption) {
             throw new Error('Expected the converted resource and its owner envelope');
         }
-        const resourceDataKey = await account.encryption.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey, account.scope);
+        const resourceDataKey = await account.encryption.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey,
+            { ...account.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' });
         if (!resourceDataKey) throw new Error('Expected to open the owner envelope');
         const { openSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
         expect(openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee',

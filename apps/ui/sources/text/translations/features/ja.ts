@@ -15713,6 +15713,8 @@ const ja: SecretsSettingsCopy = {
     storageE2ee: 'エンドツーエンド暗号化',
     storageE2eeDescription: '共有した相手だけが読み取れます。',
     storagePlain: 'Home で管理',
+    editStorageDescription: '保存するとこのシークレットはエンドツーエンド暗号化されます。Home で管理したままにすることもできます。',
+    keepHomeManaged: 'Home で管理したままにする',
     storagePlainDescription: 'この Home が保存し、配信のために読み取れます。',
     kindPasskey: "パスキー",
     storageLinked: "保管庫にリンク済み",

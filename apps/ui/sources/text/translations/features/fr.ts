@@ -15803,6 +15803,8 @@ const fr: SecretsSettingsCopy = {
     storageE2ee: 'Chiffré de bout en bout',
     storageE2eeDescription: 'Seules les personnes avec qui tu le partages peuvent le lire.',
     storagePlain: 'Géré par le Home',
+    editStorageDescription: 'À l’enregistrement, ce secret sera chiffré de bout en bout, sauf si vous le laissez géré par le Home.',
+    keepHomeManaged: 'Laisser géré par le Home',
     storagePlainDescription: 'Ce Home le stocke et peut le lire pour le transmettre.',
     kindPasskey: "Clé d'accès",
     storageLinked: "Liée à un coffre",

@@ -15805,6 +15805,8 @@ const ru: SecretsSettingsCopy = {
     storageE2ee: 'Сквозное шифрование',
     storageE2eeDescription: 'Прочитать его могут только те, с кем вы им поделились.',
     storagePlain: 'Управляется Home',
+    editStorageDescription: 'При сохранении этот секрет будет зашифрован сквозным шифрованием, если вы не оставите его под управлением Home.',
+    keepHomeManaged: 'Оставить под управлением Home',
     storagePlainDescription: 'Этот Home хранит его и может прочитать, чтобы доставить.',
     kindPasskey: "Ключ доступа",
     storageLinked: "Связано с хранилищем",

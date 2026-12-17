@@ -15772,6 +15772,8 @@ const it: SecretsSettingsCopy = {
     storageE2ee: 'Crittografato end-to-end',
     storageE2eeDescription: 'Solo le persone con cui lo condividi possono leggerlo.',
     storagePlain: 'Gestito dall’Home',
+    editStorageDescription: 'Salvando, questo segreto verrà crittografato end-to-end, a meno che tu non lo lasci gestito dall’Home.',
+    keepHomeManaged: 'Lascia gestito dall’Home',
     storagePlainDescription: 'Questo Home lo conserva e può leggerlo per consegnarlo.',
     kindPasskey: "Passkey",
     storageLinked: "Collegato a una cassaforte",

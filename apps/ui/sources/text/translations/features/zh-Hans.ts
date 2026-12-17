@@ -15653,6 +15653,8 @@ const zhHans: SecretsSettingsCopy = {
     storageE2ee: '端到端加密',
     storageE2eeDescription: '只有你共享的人可以读取。',
     storagePlain: '由 Home 管理',
+    editStorageDescription: '保存后此密钥将进行端到端加密，除非你保持由 Home 管理。',
+    keepHomeManaged: '保持由 Home 管理',
     storagePlainDescription: '此 Home 存储它，并可以读取以便传递。',
     kindPasskey: "通行密钥",
     storageLinked: "已关联保管库",

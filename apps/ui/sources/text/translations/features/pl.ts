@@ -15795,6 +15795,8 @@ const pl: SecretsSettingsCopy = {
     storageE2ee: 'Szyfrowany end-to-end',
     storageE2eeDescription: 'Tylko osoby, którym go udostępnisz, mogą go odczytać.',
     storagePlain: 'Zarządzany przez Home',
+    editStorageDescription: 'Po zapisaniu ten sekret zostanie zaszyfrowany end-to-end, chyba że pozostawisz go pod zarządem Home.',
+    keepHomeManaged: 'Pozostaw pod zarządem Home',
     storagePlainDescription: 'Ten Home go przechowuje i może go odczytać, aby go dostarczyć.',
     kindPasskey: "Klucz dostępu",
     storageLinked: "Połączony z sejfem",

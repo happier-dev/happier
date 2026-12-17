@@ -1,4 +1,10 @@
 import { vi, type Mock } from 'vitest';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import {
+    PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PrivateLabelRecipientCensusRequestV1Schema,
+    PrivateLabelRecipientCensusResponseV1Schema,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import {
     AccountSettingsStoredContentEnvelopeSchema} from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
@@ -124,9 +130,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const mode = options.mode ?? 'plain';
     const accountId = options.accountId ?? 'account-a';
     const token = options.token ?? createAccountTokenForTests(accountId);
-    const credentials = mode === 'e2ee'
-        ? { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }
-        : { token };
+    const recoverySecret = mode === 'e2ee' ? new Uint8Array(32).fill(7) : null;
+    const credentials = recoverySecret ? { token, secret: encodeBase64(recoverySecret, 'base64url') } : { token };
     const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : null;
     const serverUrl = options.serverUrl ?? `https://secrets-${crypto.randomUUID()}.example.test`;
     const serverIdentityId = options.serverIdentityId ?? `srv_secret_${crypto.randomUUID()}`;
@@ -172,6 +177,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: mode });
     const listeners = new Set<() => void>();
     const notify = () => { for (const listener of listeners) listener(); };
+    let recipientProof: ReturnType<typeof createFirstAccountPqEnrollmentFromRecoverySecretV1> | undefined;
     const handleRequest = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
         const url = new URL(String(input));
         const path = url.pathname;
@@ -210,6 +216,25 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         } }));
         if (path.startsWith('/v1/account/authoring-memory/')) return Response.json({ status: 'absent' });
         if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
+        if (`${path}${url.search}` === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && init?.method === 'POST') {
+            const { owner } = PrivateLabelRecipientCensusRequestV1Schema.parse(JSON.parse(String(init.body)));
+            if (owner.kind !== 'account' || owner.accountId !== accountId || !recoverySecret || !encryption) {
+                return Response.json({ error: 'private_label_unavailable' }, { status: 403 });
+            }
+            recipientProof ??= createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId: serverIdentityId, accountId, recoverySecret, randomBytes: getRandomBytes,
+            });
+            const signedXWingRecipient = await recipientProof;
+            return Response.json(PrivateLabelRecipientCensusResponseV1Schema.parse({
+                contentEncryptionMode: mode,
+                recipients: [{
+                    account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+                    readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
+                    envelopeStatus: 'missing', recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient,
+                }],
+            }));
+        }
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json({ mode, version: 1, updatedAt: 1,
             settingsVersion,

@@ -15768,6 +15768,8 @@ const de: SecretsSettingsCopy = {
     storageE2ee: 'Ende-zu-Ende-verschlüsselt',
     storageE2eeDescription: 'Nur die Personen, mit denen du es teilst, können es lesen.',
     storagePlain: 'Vom Home verwaltet',
+    editStorageDescription: 'Beim Speichern wird dieses Secret Ende-zu-Ende-verschlüsselt, außer du lässt es weiter vom Home verwalten.',
+    keepHomeManaged: 'Weiter vom Home verwalten',
     storagePlainDescription: 'Dieses Home speichert es und kann es lesen, um es bereitzustellen.',
     kindPasskey: "Passkey",
     storageLinked: "Mit einem Tresor verknüpft",

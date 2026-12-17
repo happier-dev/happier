@@ -15664,6 +15664,8 @@ const es: SecretsSettingsCopy = {
     storageE2ee: 'Cifrado de extremo a extremo',
     storageE2eeDescription: 'Solo las personas con quienes lo compartes pueden leerlo.',
     storagePlain: 'Gestionado por el Home',
+    editStorageDescription: 'Al guardar, este secreto se cifrará de extremo a extremo, a menos que lo mantengas gestionado por el Home.',
+    keepHomeManaged: 'Mantener gestionado por el Home',
     storagePlainDescription: 'Este Home lo guarda y puede leerlo para entregarlo.',
     kindPasskey: "Llave de acceso",
     storageLinked: "Vinculado a una bóveda",

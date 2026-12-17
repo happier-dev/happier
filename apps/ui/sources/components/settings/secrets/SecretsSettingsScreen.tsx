@@ -33,6 +33,7 @@ import {
     type SavedSecretResourceUpdateResult,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -171,6 +172,36 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         const requestedScopeKey = scopeKey;
         setSharedMutationPending(true);
         try {
+        let toMode = update.toMode;
+        if (!toMode && plaintextStorageEnabled && entry.encryptionMode === 'plain') {
+            const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+            try {
+                if (await account.resolveAccountMode() === 'e2ee') {
+                    const choice = await withActionAccountRequestSignal(account, undefined, signal => Modal.confirm(
+                        t('secretsSettings.storageTitle'),
+                        t('secretsSettings.editStorageDescription'),
+                        {
+                            cancelText: t('common.cancel'),
+                            confirmText: t('common.save'),
+                            toggle: {
+                                label: t('secretsSettings.keepHomeManaged'),
+                                description: t('secretsSettings.storagePlainDescription'),
+                            },
+                            signal,
+                        },
+                    ));
+                    if (!choice.confirmed) {
+                        if (currentScopeKey.current === requestedScopeKey) setSharedMutationPending(false);
+                        return;
+                    }
+                    account.assertCurrent();
+                    toMode = choice.checked ? 'plain' : 'e2ee';
+                }
+            } finally {
+                account.dispose();
+            }
+            if (currentScopeKey.current !== requestedScopeKey) return;
+        }
         const finish = async () => {
             if (currentScopeKey.current !== requestedScopeKey) return;
             setSharedMutationPending(false);
@@ -179,6 +210,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             resourceId: parsed.id,
             expectedRevision: entry.revision,
             ...update,
+            ...(toMode ? { toMode } : {}),
             decryptDataKeyEnvelope: (value) => encryption
                 ? encryption.decryptEncryptionKey(value, scope)
                 : Promise.resolve(null),
@@ -219,43 +251,19 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             const result = projectSavedSecretResourceOperationError(cause);
             alertSavedSecretOperationFailure(result.reason, result.failure);
         }
-    }, [approval, catalog, scope, scopeKey, sharedMutationPending]);
-
-    // Keeping an already Home-managed secret Plain on an E2EE Account requires
-    // an explicit in-place confirmation on rename/rotate so the write passes
-    // `toMode: 'plain'` instead of silently re-encrypting it and breaking hosted workers.
-    const confirmKeepHomeManaged = React.useCallback(async (
-        entry: SavedSecretCatalogEntryV1,
-    ): Promise<'plain' | undefined | 'cancelled'> => {
-        if (entry.encryptionMode !== 'plain' || !accountHoldsContentKey || !plaintextStorageEnabled) {
-            return undefined;
-        }
-        const confirmed = await Modal.confirm(
-            t('secrets.catalog.convertToPlainTitle'),
-            t('secrets.catalog.convertToPlainBody'),
-            {
-                cancelText: t('common.cancel'),
-                confirmText: t('secrets.catalog.convertToPlainConfirm'),
-            },
-        );
-        return confirmed ? 'plain' : 'cancelled';
-    }, [accountHoldsContentKey, plaintextStorageEnabled]);
+    }, [approval, catalog, plaintextStorageEnabled, scope, scopeKey, sharedMutationPending]);
 
     const renameShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1, nextName: string) => {
         const normalized = nextName.trim();
         if (!normalized) return;
         if (normalized === entry.name) return true;
-        const toMode = await confirmKeepHomeManaged(entry);
-        if (toMode === 'cancelled') return;
-        return updateResource(entry, { nextName: normalized, ...(toMode ? { toMode } : {}) });
-    }, [confirmKeepHomeManaged, updateResource]);
+        return updateResource(entry, { nextName: normalized });
+    }, [updateResource]);
 
     const rotateShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1, nextValue: string) => {
         if (nextValue.length === 0) return;
-        const toMode = await confirmKeepHomeManaged(entry);
-        if (toMode === 'cancelled') return;
-        return updateResource(entry, { nextValue, ...(toMode ? { toMode } : {}) });
-    }, [confirmKeepHomeManaged, updateResource]);
+        return updateResource(entry, { nextValue });
+    }, [updateResource]);
 
     // Changing where a shared secret is kept is an explicit owner intent on the
     // same resource, carried by the one update flow rather than by a second

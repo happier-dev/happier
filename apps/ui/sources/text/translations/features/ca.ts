@@ -15765,6 +15765,8 @@ const ca: SecretsSettingsCopy = {
     storageE2ee: 'Xifrat d’extrem a extrem',
     storageE2eeDescription: 'Només les persones amb qui el comparteixes el poden llegir.',
     storagePlain: 'Gestionat pel Home',
+    editStorageDescription: 'En desar, aquest secret es xifrarà d’extrem a extrem tret que el mantinguis gestionat pel Home.',
+    keepHomeManaged: 'Mantén-lo gestionat pel Home',
     storagePlainDescription: 'Aquest Home el desa i el pot llegir per lliurar-lo.',
     kindPasskey: "Clau d'accés",
     storageLinked: "Enllaçat a una caixa forta",

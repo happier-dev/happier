@@ -55,9 +55,6 @@ beforeEach(async () => {
     const { router } = await import('expo-router');
     router.setParams({ secret: undefined, add: undefined });
     vi.mocked(router.push).mockClear();
-    const { Modal } = await import('@/modal');
-    vi.mocked(Modal.alert).mockImplementation(alert);
-    vi.mocked(Modal.confirm).mockImplementation(confirm);
 });
 afterEach(async () => {
     standardCleanup();
@@ -157,6 +154,54 @@ it('renames and replaces an imported private resource directly, but confirms del
     expect(home.persistedSettings.secrets).toEqual([]);
     expect(home.settingsWrites).toHaveLength(settingsWritesBeforeEdit);
     expect(alert).not.toHaveBeenCalled();
+});
+
+it.each([
+    { accountMode: 'e2ee', edit: 'rename', keep: false, storedMode: 'e2ee' },
+    { accountMode: 'e2ee', edit: 'rotate', keep: true, storedMode: 'plain' },
+    { accountMode: 'plain', edit: 'rename', keep: false, storedMode: 'plain' },
+] as const)('edits a Home-managed secret on a $accountMode Account: $edit with $storedMode content', async ({ accountMode, edit, keep, storedMode }) => {
+    home = await createSecretSettingsTestHarness({ mode: accountMode, plaintextStorageEnabled: true,
+        settings: settingsParse({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] },
+        }) }),
+    });
+    const owner = home;
+    const { entry } = await owner.addOwnerResource('plain');
+    const screen = await renderSecretPage(entry.ref);
+    await waitForSecretPage(entry.ref, screen);
+    // Answer the rendered modal contract as a person accepting the default
+    // or making the explicit Keep choice. The old two-button prompt can only Keep.
+    confirm.mockImplementationOnce(async (_title, _message, options) => options?.toggle
+        ? { confirmed: true, checked: keep }
+        : true);
+    await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:${edit}`);
+    await act(async () => screen.changeTextByTestId(`saved-secret:${entry.ref}:edit-input`, 'new content'));
+    await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:edit-save`);
+
+    await vi.waitFor(() => expect(owner.updates.length || alert.mock.calls.length).toBeGreaterThan(0));
+    expect(alert).not.toHaveBeenCalled();
+    expect(owner.updates).toHaveLength(1);
+    expect(confirm).toHaveBeenCalledTimes(accountMode === 'e2ee' ? 1 : 0);
+    const saved = owner.updates[0]!;
+    expect(saved.expectedRevision).toBe(entry.revision);
+    expect(saved.toMode).toBe(accountMode === 'e2ee' ? storedMode : undefined);
+    const stored = owner.resources.find(row => 'resourceId' in row && row.resourceId === saved.resourceId);
+    if (!stored || !('resourceId' in stored) || !stored.storedContent) throw new Error('Expected the rewritten resource');
+    expect(stored.encryptionMode).toBe(storedMode);
+    const encryptedDataKey = stored.recipientEnvelope?.encryptedDataKey;
+    const resourceDataKey = encryptedDataKey && owner.encryption
+        ? await owner.encryption.decryptEncryptionKey(encryptedDataKey, {
+            ...owner.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive',
+        })
+        : null;
+    const storedInput = { resourceId: stored.resourceId, storedContent: stored.storedContent };
+    const content = openSavedSecretResourceStoredContentV1(storedMode === 'e2ee' && resourceDataKey
+        ? { ...storedInput, mode: 'e2ee', resourceDataKey }
+        : { ...storedInput, mode: 'plain' });
+    expect(content).toMatchObject(edit === 'rename'
+        ? { name: 'new content', value: 'shared-value' }
+        : { name: 'Shared token', value: 'new content' });
 });
 
 it.each(['rotate', 'rename'] as const)('reveals a refused %s cause and saves the same draft on retry', async mode => {

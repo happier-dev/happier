@@ -34,6 +34,8 @@ export const en = {
     storageE2ee: 'End-to-end encrypted',
     storageE2eeDescription: 'Only the people you share it with can read it.',
     storagePlain: 'Home-managed',
+    editStorageDescription: 'Saving will end-to-end encrypt this secret unless you keep it Home-managed.',
+    keepHomeManaged: 'Keep Home-managed',
     storagePlainDescription: 'This Home stores it and can read it to deliver it.',
     kindPasskey: "Passkey",
     storageLinked: "Linked to a vault",

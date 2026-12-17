@@ -15759,6 +15759,8 @@ const pt: SecretsSettingsCopy = {
     storageE2ee: 'Criptografado de ponta a ponta',
     storageE2eeDescription: 'Só as pessoas com quem você compartilha podem lê-lo.',
     storagePlain: 'Gerenciado pelo Home',
+    editStorageDescription: 'Ao salvar, este segredo será criptografado de ponta a ponta, a menos que você o mantenha gerenciado pelo Home.',
+    keepHomeManaged: 'Manter gerenciado pelo Home',
     storagePlainDescription: 'Este Home o guarda e pode lê-lo para entregá-lo.',
     kindPasskey: "Chave de acesso",
     storageLinked: "Vinculado a um cofre",
