@@ -626,6 +626,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     ['happier.agent.claude', 'claude-subscription', 'spawn_health_write_failure', 200],
     ['happier.agent.claude', 'claude-subscription', 'spawn_health_write_failure', 400],
     ['happier.agent.claude', 'claude-subscription', 'scheduled_rejected_retry', 400],
+    ['happier.agent.claude', 'claude-subscription', 'scheduled_rejected_health_write_retry', 400],
     ['happier.agent.claude', 'claude-subscription', 'quota_rejected_retry', 400],
     ['happier.agent.codex', 'openai-codex', 'revoked_refresh', 200],
     ['happier.agent.codex', 'openai-codex', 'coordinator_read_revoked', 200],
@@ -811,6 +812,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
           && (health.status === 'connected' || health.status === 'needs_reauth' || health.status === 'refresh_failed_retryable')) {
           profileStatus = health.status;
         }
+      }
+      if (entryPoint === 'scheduled_rejected_health_write_retry' && mutateCredentialHealth.mock.calls.length === 1) {
+        throw new Error('response lost after server accepted health write');
       }
       return {
         success: true as const,
@@ -1010,6 +1014,28 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
       expect(mutateCredentialHealth).not.toHaveBeenCalled();
       expect(profileStatus).toBe('refresh_failed_retryable');
+      return;
+    }
+
+    if (entryPoint === 'scheduled_rejected_health_write_retry') {
+      const firstAttemptAt = clock;
+      await expect(coordinator.tickOnce()).rejects.toThrow('Connected services refresh tick failed');
+      expect(profileStatus).toBe('needs_reauth');
+      expect(reauthEvents).toHaveLength(0);
+      const schedule = await coordinator.tickOnce();
+      expect(tokenExchangeRequests()).toHaveLength(1);
+      expect(schedule.nextAutomaticRunAfterMs).toBeGreaterThan(0);
+
+      clock += schedule.nextAutomaticRunAfterMs!;
+      await coordinator.tickOnce();
+      expect(tokenExchangeRequests()).toHaveLength(1);
+      expect(mutateCredentialHealth).toHaveBeenLastCalledWith(expect.objectContaining({
+        patch: expect.objectContaining({ expectedCredentialRevision: firstRevision,
+          health: expect.objectContaining({ status: 'needs_reauth', lastRefreshFailureAt: firstAttemptAt }) }),
+      }));
+      expect(reauthEvents).toEqual([{ account, credentialRevision: firstRevision }]);
+      expect(attentionEvents).toEqual([{ kind: 'credential_health', account,
+        status: 'needs_reauth', reason: 'invalid_grant', occurredAt: firstAttemptAt }]);
       return;
     }
 

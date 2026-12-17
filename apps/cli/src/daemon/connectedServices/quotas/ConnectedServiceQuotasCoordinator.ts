@@ -5022,7 +5022,10 @@ export class ConnectedServiceQuotasCoordinator {
           summaryBasis = undefined;
         }
         trace.reason = 'unavailable';
-        if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) return;
+        if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) {
+          if (profile.status === 'needs_reauth') await settleRefreshRefusal('quota_refresh_reconnect_required');
+          return;
+        }
         // Register saved Accounts as well as newly settled ones. Home Refresh is
         // source-addressed, so this must not depend on provider acquisition succeeding.
         const initializedSource = !existingSnapshot

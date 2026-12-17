@@ -189,11 +189,15 @@ describe('configured HTTP quota through the qualified operation', () => {
 
   it.each([
     ['withdrawn consent', 'quota_refresh_consent_required'],
+    ['OAuth reconnection required', 'quota_refresh_reconnect_required'],
+    ['OAuth reconnection required after a failed outcome write', 'quota_refresh_reconnect_required'],
     ['revoked Saved Secret', 'connected_account_configuration_secret_unavailable'],
     ['configuration without secretRefs', 'connected_account_configuration_invalid'],
   ] as const)('settles an addressed E2EE refresh with %s and recovers on the next request', async (refusal, code) => {
     let now = observedAtMs;
     let consented = true;
+    const failsFirstWrite = refusal === 'OAuth reconnection required after a failed outcome write';
+    let rejectedWrite = false;
     const calls: (string | undefined)[] = [];
     const origin = await listen((request, response) => {
       calls.push(request.headers.authorization);
@@ -250,6 +254,10 @@ describe('configured HTTP quota through the qualified operation', () => {
         }),
         writeProviderAccountUsage: async ({ write }) => {
           const parsed = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
+          if (failsFirstWrite && !rejectedWrite && parsed.status === 'error') {
+            rejectedWrite = true;
+            throw new axios.AxiosError('Transient test transport failure', 'ERR_NETWORK');
+          }
           const next = parsed.sealedPayload && openSealedProviderAccountUsageSnapshot({ material: encryption, sealed: parsed.sealedPayload });
           if (parsed.status === 'refresh_requested' || !next) throw new Error('Expected an encrypted usage publication');
           snapshot = next;
@@ -269,10 +277,20 @@ describe('configured HTTP quota through the qualified operation', () => {
     };
     await tick();
     if (refusal === 'withdrawn consent') consented = false;
+    if (code === 'quota_refresh_reconnect_required') listedProfile = { ...profile, status: 'needs_reauth' };
     if (refusal === 'revoked Saved Secret') setSavedSecretAvailable(false);
     if (refusal === 'configuration without secretRefs') listedProfile = setConfigurationMalformed(true);
     requestRefresh();
-    await tick();
+    const requestedAt = now;
+    const schedule = await tick();
+    if (failsFirstWrite) {
+      expect(rejectedWrite).toBe(true);
+      expect(writes).toHaveLength(0);
+      expect(refreshRequestedAt).toBe(requestedAt);
+      expect(schedule.nextAutomaticRunAfterMs).toBeGreaterThan(0);
+      now += schedule.nextAutomaticRunAfterMs!;
+      await tick();
+    }
 
     expect(calls).toEqual([`Bearer ${token}`]);
     expect(refreshRequestedAt).toBeUndefined();
@@ -280,7 +298,7 @@ describe('configured HTTP quota through the qualified operation', () => {
       expectedConfigurationRevision: listedProfile.configurationRevision, status: 'error' }]);
     expect(snapshot).toMatchObject({ state: 'error_last_known_good', meters: initial.meters,
       fetchedAtMs: initial.fetchedAtMs, observedAtMs: initial.observedAtMs,
-      diagnostics: [{ kind: 'provider_http', code, observedAtMs: now }] });
+      diagnostics: [{ kind: 'provider_http', code, observedAtMs: requestedAt }] });
     expect(JSON.stringify(snapshot.diagnostics)).not.toMatch(/quota-account-secret|private-(query|bearer)/);
     await tick();
     expect(writes).toHaveLength(1);

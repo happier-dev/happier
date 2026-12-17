@@ -110,6 +110,13 @@ export { classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh,
   persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
 export type { ConnectedServiceMaterializationCredentialRefreshClassification } from './failureHealth';
 type ScheduledStatusInvocation = () => Promise<QualifiedConnectedAccountScheduledReceipt<'status'>>;
+type PendingQualifiedCredentialHealth = Readonly<{
+  credentialRevision: QualifiedHealthSettlementInput['basis']['credentialRevision'];
+  configurationRevision: QualifiedHealthSettlementInput['basis']['credentialConfigurationRevision'];
+  health: QualifiedHealthSettlementInput['health'];
+  previousHealth: Exclude<QualifiedHealthSettlementInput['basis']['credentialHealth'], undefined>;
+}>;
+
 export type ScheduledQualifiedAccountHealth = Readonly<{
   due: boolean;
   nextDeadline(): number | null;
@@ -591,7 +598,9 @@ export class ConnectedServiceRefreshCoordinator {
   // completion for a binding. Runtime-auth reads it to derive per-session materialization outcomes
   // WITHOUT a second rematerialize/notify (preserving single-materialize under concurrent callers).
   private readonly lastRefreshedDistributionByKey = new Map<string, RematerializedTargetsResult>();
-  private readonly credentialHealthReprobeState = new Map<string, CredentialHealthReprobeState>();
+  private readonly credentialHealthReprobeState = new Map<string, CredentialHealthReprobeState & Readonly<{
+    pendingQualifiedHealth?: PendingQualifiedCredentialHealth;
+  }>>();
   private readonly healthProbeIntervalMs: number;
   private readonly scheduledHealthProbeAtByKey = new Map<string, Readonly<{
     at: number;
@@ -1074,20 +1083,21 @@ export class ConnectedServiceRefreshCoordinator {
       }
       this.scheduledHealthProbeAtByKey.set(key, { ...identity, basis, at: -Infinity });
     }
-    if (!available || isReconnectRequiredProfileStatus(profile.status)) {
-      this.scheduledHealthProbeAtByKey.set(key, { ...identity, basis, at: Infinity });
-    }
+    const canProbe = () => available && (this.credentialHealthReprobeState.get(key)?.pendingQualifiedHealth !== undefined
+      || !isReconnectRequiredProfileStatus(profile.status));
+    if (!canProbe()) this.scheduledHealthProbeAtByKey.set(key, { ...identity, basis, at: Infinity });
+    const readScheduledAt = () => {
+      const qualifiedRecovery = this.credentialHealthReprobeState.get(key);
+      if (qualifiedRecovery?.pendingQualifiedHealth) return qualifiedRecovery.nextProbeAt;
+      return (binding ? this.credentialHealthReprobeState.get(bindingKey(binding))?.nextProbeAt : undefined)
+        ?? qualifiedRecovery?.nextProbeAt ?? this.scheduledHealthProbeAtByKey.get(key)?.at;
+    };
     const nextDeadline = () => {
-      if (!available || isReconnectRequiredProfileStatus(profile.status)) return null;
-      const at = (binding ? this.credentialHealthReprobeState.get(bindingKey(binding))?.nextProbeAt : undefined)
-        ?? this.credentialHealthReprobeState.get(key)?.nextProbeAt
-        ?? this.scheduledHealthProbeAtByKey.get(key)?.at;
+      if (!canProbe()) return null;
+      const at = readScheduledAt();
       return typeof at === 'number' && Number.isFinite(at) ? at : null;
     };
-    const scheduledAt = (binding ? this.credentialHealthReprobeState.get(bindingKey(binding))?.nextProbeAt : undefined)
-      ?? this.credentialHealthReprobeState.get(key)?.nextProbeAt
-      ?? this.scheduledHealthProbeAtByKey.get(key)?.at ?? Infinity;
-    const due = available && !isReconnectRequiredProfileStatus(profile.status) && scheduledAt <= now;
+    const due = canProbe() && (readScheduledAt() ?? Infinity) <= now;
     return { due, nextDeadline, settle: async (outcome, settlementSignal = signal) => {
       const signal = settlementSignal;
       signal?.throwIfAborted();
@@ -1095,6 +1105,29 @@ export class ConnectedServiceRefreshCoordinator {
         ? Promise.resolve(outcome.value) : Promise.reject(outcome.reason);
       let expiresAt = profile.kind === 'oauth' ? profile.expiresAt : null;
       try {
+        const pending = this.credentialHealthReprobeState.get(key)?.pendingQualifiedHealth;
+        if (pending) {
+          if (outcome.status === 'rejected') {
+            this.armQualifiedConnectedAccountHealthBackoff(profile.ref, pending);
+            throw outcome.reason;
+          }
+          const currentBasis = outcome.value.basis;
+          if (currentBasis.credentialRevision === pending.credentialRevision
+            && currentBasis.credentialConfigurationRevision === pending.configurationRevision) {
+            // The refresh result is conclusive. Settle that result under the
+            // newly admitted basis before considering another provider exchange.
+            await this.settleQualifiedConnectedAccountHealth({
+              account: profile.ref, basis: currentBasis, health: pending.health,
+              notificationPreviousHealth: pending.previousHealth,
+            }, signal);
+            if (this.credentialHealthReprobeState.get(key)?.pendingQualifiedHealth === pending) {
+              this.resetQualifiedConnectedAccountHealthBackoff(profile.ref);
+              if (binding) this.resetCredentialHealthReprobe(binding);
+            }
+            return;
+          }
+          this.resetQualifiedConnectedAccountHealthBackoff(profile.ref);
+        }
         if (binding && profile.kind === 'oauth') expiresAt = (await this.maybeRefreshBinding(binding, now, status, signal)).diagnostic.expiresAt;
         else expiresAt = await this.maybeRefreshScheduledQualifiedAccount(profile, now, status, signal) ?? expiresAt;
       } finally {
@@ -1343,10 +1376,13 @@ export class ConnectedServiceRefreshCoordinator {
 
   private armQualifiedConnectedAccountHealthBackoff(
     account: QualifiedConnectedAccountRef,
+    pendingQualifiedHealth?: PendingQualifiedCredentialHealth,
   ): void {
     const key = `qualified:${qualifiedAccountKey(account)}`;
+    const previous = this.credentialHealthReprobeState.get(key)?.pendingQualifiedHealth;
     this.credentialHealthReprobeState.set(key, {
       nextProbeAt: this.params.now() + this.healthProbeIntervalMs,
+      pendingQualifiedHealth: pendingQualifiedHealth ?? previous,
     });
   }
 
@@ -2594,7 +2630,23 @@ export class ConnectedServiceRefreshCoordinator {
         'Qualified Connected Account health settlement basis is no longer current',
       );
     }
-    const credentialRevision = await settleQualifiedHealth(input, { runtime, token: this.params.credentials.token }, signal);
+    let credentialRevision: ConnectedServiceCredentialRevisionV1 | undefined;
+    try {
+      credentialRevision = await settleQualifiedHealth(input, { runtime, token: this.params.credentials.token }, signal);
+    } catch (error) {
+      if (!signal?.aborted && input.healthWritePath !== 'status' && input.health.status === 'needs_reauth'
+        && input.settledCredentialRevision === undefined && input.basis.isCurrent()) {
+        this.armQualifiedConnectedAccountHealthBackoff(input.account, {
+          credentialRevision: input.basis.credentialRevision,
+          configurationRevision: input.basis.credentialConfigurationRevision,
+          health: input.health,
+          previousHealth: input.notificationPreviousHealth === undefined
+            ? input.basis.credentialHealth ?? null
+            : input.notificationPreviousHealth,
+        });
+      }
+      throw error;
+    }
     if (credentialRevision !== undefined) {
       const key = `qualified:${qualifiedAccountKey(input.account)}`;
       const scheduled = this.scheduledHealthProbeAtByKey.get(key);

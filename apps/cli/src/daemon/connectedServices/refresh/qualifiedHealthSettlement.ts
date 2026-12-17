@@ -71,6 +71,7 @@ export type QualifiedHealthSettlementInput = Readonly<{
     basis: Awaited<ReturnType<QualifiedConnectedAccountEstablishedRuntimeOwner['invokeWithReceipt']>>['basis'];
     health: ConnectedServiceCredentialHealthV1;
     healthWritePath?: 'status' | 'result';
+    notificationPreviousHealth?: ConnectedServiceCredentialHealthV1 | null;
     providerIdentity?: QualifiedHealthSettlementInput['basis']['credentialProviderIdentity'];
 }>;
 
@@ -108,6 +109,9 @@ export async function settleQualifiedHealth(input: QualifiedHealthSettlementInpu
         throw new Error('Qualified Connected Account health mutation settled against a different invocation basis');
     }
     notifyQualifiedHealthSettled({ account: input.account, credentialRevision: expectedCredentialRevision,
-        previousHealth: input.basis.credentialHealth, health: input.health }, deps.runtime);
+        previousHealth: input.notificationPreviousHealth === undefined
+            ? input.basis.credentialHealth
+            : input.notificationPreviousHealth,
+        health: input.health }, deps.runtime);
     return settledCredentialRevision;
 }
