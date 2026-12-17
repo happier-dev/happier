@@ -1431,9 +1431,12 @@ test('a bundled product render keeps full-only native outputs on retry after a c
   const native = 'packages/protocol/src/agents/codex/nativeHomePolicy.ts';
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
   t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
+  const suite = 'packages/tests/suites/core-e2e/server.slow.e2e.test.ts';
   const { repo, tree: base, write, git } = miniatureRevision(t, {
+    'packages/tests/package.json': '{"name":"@happier-dev/tests","type":"module"}',
+    [suite]: 'export const title = "initial";',
     'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common","devDependencies":{"@happier-dev/tests":"workspace:*"}}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
@@ -1503,6 +1506,13 @@ test('a bundled product render keeps full-only native outputs on retry after a c
   assert.deepEqual(new Map(next.files), expected('next'));
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
     Array(5).fill('plugins-design,plugins-peer,plugins-reader'));
+  const unrelated = await render(suite, 'export const title = "unrelated";', next);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'a captured E2E suite outside the import graph must not repeat the bundled writer');
+  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', unrelated);
+  assert.deepEqual(new Map(reader.files), expected('unrelated'));
+  const reached = await render(suite, 'export const title = "imported";', reader);
+  assert.deepEqual(new Map(reached.files), expected('imported'));
 });
 
 test('a bundled product render refusal reports the plugin failure record', async t => {
