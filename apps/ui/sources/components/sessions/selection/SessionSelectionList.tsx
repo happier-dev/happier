@@ -15,6 +15,9 @@ import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
+import { useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { SessionListSelectionCheckbox } from '@/components/sessions/shell/selection/SessionListSelectionCheckbox';
 import { useSessionListRowViewModelInput } from '@/components/sessions/shell/row/useSessionListRowViewModelInput';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -144,30 +147,49 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
     const multipleSelectedIds = multiple?.selectedIds ?? null;
     const onToggle = multiple?.onToggle;
     const isMultiple = multiple !== null;
-    const toOption = React.useCallback((row: SessionSelectionDisplayRow): SelectionListOption => ({
-        id: row.id, testID: `${props.testID}-option-${row.address.sessionId}`,
-        label: row.label,
-        ...(live ? { labelContent: <LiveSessionRowDetails row={row} />, searchText: row.place } : {}),
-        disabled: Boolean(row.disabledReason) || props.disabled === true || props.pendingOptionId != null,
-        ...(props.pendingOptionId === row.id ? { loading: true } : {}),
-        icon: multipleSelectedIds && onToggle
-            ? <SessionListSelectionCheckbox sessionId={row.address.sessionId} selectionKey={row.id}
-                selected={multipleSelectedIds.has(row.id)} style={styles.checkbox}
-                onPress={() => onToggle(row.address)} />
-            : row.botFace ? <SessionBotFace facts={row.botFace} size={20}
-                mood={row.working ? 'working' : row.statusTone === 'attention' ? 'needsYou' : undefined} />
-            : <SessionAgentCatalogIdentityIcon agentId={row.agentId} machineId={row.machineId}
-                serverId={row.address.serverId} size={20} color={theme.colors.text.secondary}
-                testID={`${props.testID}-agent-logo-${row.address.sessionId}`} />,
-        ...(live ? {} : inline ? {
-            subtitle: [readRowStatusLine(row), row.place].filter(Boolean).join(' · '),
-            subtitleContent: <RowStatusLine row={row} />,
-            subtitleLines: 1,
-        } : {
-            subtitle: row.disabledReason ?? row.subtitle,
-            rightAccessory: <RowMeta row={row} testID={props.testID} />,
-        }),
-    }), [inline, live, multipleSelectedIds, onToggle, props.disabled, props.pendingOptionId, props.testID, theme.colors.text.secondary]);
+    const rows = React.useMemo(() => props.rows ?? props.sections.flatMap(section => section.rows), [props.rows, props.sections]);
+    const [uncontrolledSearchActive, setUncontrolledSearchActive] = React.useState(false);
+    const searchActive = live && (props.inputValue === undefined
+        ? uncontrolledSearchActive : props.inputValue.trim().length > 0);
+    const { onChangeInputValue } = props;
+    const onChangeLiveSearch = React.useCallback((value: string) => {
+        if (props.inputValue === undefined) setUncontrolledSearchActive(value.trim().length > 0);
+        onChangeInputValue?.(value);
+    }, [props.inputValue, onChangeInputValue]);
+    // Search has to see rows outside the mounted window. Read just these picker addresses while searching.
+    const searchItems = React.useMemo(() => searchActive
+        ? rows.map(row => ({ type: 'session' as const, ...row.address })) : null, [searchActive, rows]);
+    const searchGate = useLayoutPresentationSignal();
+    const searchRenderables = useSessionListRowRenderablesForItems(searchItems, searchGate);
+    const toOption = React.useCallback((row: SessionSelectionDisplayRow): SelectionListOption => {
+        const key = searchActive && buildSessionListServerScopedRowKey(row.address.serverId, row.address.sessionId);
+        const searchRow = key ? searchRenderables.get(key) : undefined;
+        return {
+            id: row.id, testID: `${props.testID}-option-${row.address.sessionId}`,
+            label: searchRow ? getSessionName(searchRow) : row.label,
+            ...(live ? { labelContent: <LiveSessionRowDetails row={row} />, searchText: row.place } : {}),
+            disabled: Boolean(row.disabledReason) || props.disabled === true || props.pendingOptionId != null,
+            ...(props.pendingOptionId === row.id ? { loading: true } : {}),
+            icon: multipleSelectedIds && onToggle
+                ? <SessionListSelectionCheckbox sessionId={row.address.sessionId} selectionKey={row.id}
+                    selected={multipleSelectedIds.has(row.id)} style={styles.checkbox}
+                    onPress={() => onToggle(row.address)} />
+                : row.botFace ? <SessionBotFace facts={row.botFace} size={20}
+                    mood={row.working ? 'working' : row.statusTone === 'attention' ? 'needsYou' : undefined} />
+                : <SessionAgentCatalogIdentityIcon agentId={row.agentId} machineId={row.machineId}
+                    serverId={row.address.serverId} size={20} color={theme.colors.text.secondary}
+                    testID={`${props.testID}-agent-logo-${row.address.sessionId}`} />,
+            ...(live ? {} : inline ? {
+                subtitle: [readRowStatusLine(row), row.place].filter(Boolean).join(' · '),
+                subtitleContent: <RowStatusLine row={row} />,
+                subtitleLines: 1,
+            } : {
+                subtitle: row.disabledReason ?? row.subtitle,
+                rightAccessory: <RowMeta row={row} testID={props.testID} />,
+            }),
+        };
+    }, [inline, live, multipleSelectedIds, onToggle, props.disabled, props.pendingOptionId, props.testID,
+        searchActive, searchRenderables, theme.colors.text.secondary]);
     const sections = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
         const { groupTitles } = props;
         const leading = isMultiple ? [] : (props.leadingOptions ?? []).map(option => props.pendingOptionId != null
@@ -193,7 +215,6 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
             options: [...(index === 0 ? leading : []), ...group.rows.map(toOption)],
         }));
     }, [isMultiple, props.groupTitles, props.leadingOptions, props.pendingOptionId, props.rows, props.sections, toOption]);
-    const rows = React.useMemo(() => props.rows ?? props.sections.flatMap(section => section.rows), [props.rows, props.sections]);
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: `${props.testID}-root`, title: props.title, inputPlaceholder: props.searchPlaceholder,
         emptyStateLabel: props.emptyStateLabel, sections,
@@ -227,7 +248,7 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 /> : undefined}
                 footerAction={props.footerAction}
                 pinnedRow={props.pinnedRow}
-                inputValue={props.inputValue} onChangeInputValue={props.onChangeInputValue}
+                inputValue={props.inputValue} onChangeInputValue={live ? onChangeLiveSearch : onChangeInputValue}
                 pagination={props.pagination}
                 contentState={loading?.presentation === 'line' ? <SurfaceStateCard testID={loading.testID}
                     kind="loading" size="line" title={loading.label} /> : loading ? <View

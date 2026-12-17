@@ -8,10 +8,16 @@ import { storage } from '@/sync/domains/state/storage';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { projectSessionSelectionRows } from './projectSessionSelectionRows';
 import { SessionSelectionList } from './SessionSelectionList';
+import { SELECTION_LIST_VIRTUALIZATION_THRESHOLD } from '@/components/ui/selectionList/_constants';
 import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+// The React test renderer has no recycler viewport. Keep the SelectionList's
+// own windowed renderer and let the existing recycler fixture mount visible cells.
+vi.mock('@legendapp/list/react-native', async () => (
+    await import('@/dev/testkit/mocks/legendList')
+).createLegendListModuleMock({ renderItems: true, renderItemLimit: 4 }));
 const initialStorage = storage.getState();
 afterEach(() => {
     standardCleanup();
@@ -111,6 +117,61 @@ describe('shared Session selection list', () => {
         await act(async () => { seed('Renamed twice'); });
         await flushHookEffects();
         expect(screen.getTextContent()).toContain('Renamed twice');
+    });
+
+    it.each([
+        ['plain', 0],
+        ['windowed', SELECTION_LIST_VIRTUALIZATION_THRESHOLD],
+    ])('finds a renamed Session in the %s picker while it stays open', async (_mode, fillerCount) => {
+        const named = (id: string, name: string) => createSessionFixture({
+            id, metadata: { host: 'machine', path: '/project', name },
+        });
+        const filler = Array.from({ length: fillerCount }, (_, index) => named(`filler-${index}`, `Filler ${index}`));
+        const seed = (name: string) => {
+            const sessions = [named('one', name), ...filler];
+            storage.setState({
+                isDataReady: true,
+                sessionListIndexByServerId: {
+                    'home-a': sessions.map(session => ({ type: 'session' as const, sessionId: session.id, serverId: 'home-a' })),
+                    'home-b': [{ type: 'session' as const, sessionId: 'one', serverId: 'home-b' }],
+                },
+                sessionListRowsByServerId: {
+                    'home-a': Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])),
+                    'home-b': { one: buildSessionListRenderableFromSession(named('one', 'Other Home title')) },
+                },
+                ordinarySessionListMembershipByServerId: {}, concurrentSessionListCacheByServerId: {},
+            });
+        };
+        seed('Opened as');
+        const rows = projectSessionSelectionRows([...filler, named('one', 'Opened as')].map(session => ({ ...session, serverId: 'home-a' })));
+        const chosen = vi.fn();
+        const screen = await renderScreen(<SessionSelectionList rows={rows} title="Sessions" testID="chooser"
+            searchPlaceholder="Search" emptyStateLabel="Empty" rowPresentation="inline" liveRowDetails
+            maxHeight={400} onSelectSession={chosen} onRequestClose={vi.fn()} />);
+        await act(async () => { await vi.dynamicImportSettled(); });
+        if (fillerCount > 0) {
+            expect(screen.findByTestId('chooser-option-filler-0')).toBeTruthy();
+            expect(screen.findByTestId('chooser-option-one')).toBeNull();
+        } else {
+            expect(screen.getTextContent()).toContain('Opened as');
+        }
+
+        await act(async () => { seed('Renamed while open'); });
+        await flushHookEffects();
+        if (fillerCount === 0) expect(screen.getTextContent()).toContain('Renamed while open');
+        const search = async (value: string) => {
+            await act(async () => { screen.findByType(SelectionListSearchHeader).props.onChangeText(value); });
+            await flushHookEffects();
+        };
+        await search('Renamed while open');
+        expect(screen.findByTestId('chooser-option-one')).toBeTruthy();
+        await search('Opened as');
+        expect(screen.findByTestId('chooser-option-one')).toBeNull();
+        await search('Other Home title');
+        expect(screen.findByTestId('chooser-option-one')).toBeNull();
+        await search('Renamed while open');
+        await screen.pressByTestIdAsync('chooser-option-one');
+        expect(chosen).toHaveBeenCalledWith({ serverId: 'home-a', sessionId: 'one' });
     });
 
     it('still finds a live row by its project or Machine, as the plain row subtitle did', async () => {
