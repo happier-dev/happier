@@ -413,12 +413,12 @@ export async function applyHomeBillingBulk(input: Readonly<{
         const batch = existing ?? await tx.usageGrantBatch.create({ data: {
             id: input.batchId,
             meter: input.meter, amount: input.amount, status: "running",
-            selection, issuedByAccountId: input.actorAccountId,
+            selection, issuedByAccountId: input.actorAccountId, createdAt: input.now,
         } });
         return { status: "ok", batch, meter: input.meter } as const;
     });
     if (admitted.status === "rejected") return admitted;
-    const batchId = admitted.batch.id;
+    const { id: batchId, createdAt: admittedAt } = admitted.batch;
     let cursor = admitted.batch.cursor;
     let completed = admitted.batch.status === "completed";
     while (true) {
@@ -428,7 +428,7 @@ export async function applyHomeBillingBulk(input: Readonly<{
                 return { status: "done", affectedCount: await tx.usageGrant.count({ where: { batchId } }) } as const;
             }
             const rows = await readAccountEntitlementPageInTx(tx, {
-                ...input.filter, env: input.env, now: input.now, take: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE,
+                ...input.filter, env: input.env, now: admittedAt, take: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE,
                 ...(currentCursor ? { afterAccountId: currentCursor } : {}),
             });
             if (rows.some((row) => !row.planConfigAvailable)) {
@@ -455,7 +455,7 @@ export async function applyHomeBillingBulk(input: Readonly<{
                     ...[...accountOwnerIds].map((ownerId) => ({ ownerKind: "account" as const, ownerId })),
                     ...[...teamOwnerIds].map((ownerId) => ({ ownerKind: "team" as const, ownerId })),
                 ], meter: admitted.meter,
-                amount: input.amount, now: input.now, batchId,
+                amount: input.amount, now: admittedAt, batchId,
             });
             await publishUsageGrantChangesInTx(tx, granted);
             if (!isLastPage) return { status: "next", cursor: nextCursor, completed: false } as const;

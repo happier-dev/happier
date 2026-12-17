@@ -650,6 +650,63 @@ describe("Home billing mutations", () => {
         }
     });
 
+    it("completes both pages of a resumed bulk grant in its admitted UTC month", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const admittedAt = new Date("2026-01-31T23:59:00Z");
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(admittedAt);
+            const owner = await db.account.create({ data: {
+                publicKey: "billing-bulk-month-owner", homeRole: "owner", encryptionMode: "plain",
+            } });
+            const firstPage = Array.from({ length: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE }, (_, index) =>
+                `billing-bulk-month-a-${String(index).padStart(3, "0")}`);
+            const lastOwner = "billing-bulk-month-z";
+            const source = "bulk_month_fixture";
+            await db.account.createMany({ data: [...firstPage, lastOwner].map(id => ({
+                id, publicKey: id, plan: "plus", planSource: source, encryptionMode: "plain",
+            })) });
+            await db.$executeRaw`CREATE TRIGGER "interrupt_bulk_second_page" BEFORE INSERT ON "UsageGrant"
+                WHEN NEW."ownerId" = 'billing-bulk-month-z'
+                BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`;
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const batchId = "billing-bulk-month-resume";
+            const grant = { meter: "hosted_ingress_events", amount: 25_000 };
+            const apply = () => app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` }, payload: { batchId, filter: { source }, grant },
+            });
+            expect((await apply()).statusCode).toBe(500);
+            expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length);
+            expect(await db.usageGrantBatch.findUnique({ where: { id: batchId }, select: { cursor: true } }))
+                .toEqual({ cursor: firstPage.at(-1) });
+            await db.$executeRaw`DROP TRIGGER "interrupt_bulk_second_page"`;
+            vi.setSystemTime(new Date("2026-02-01T00:01:00Z"));
+            const complete = await apply();
+            expect(complete.statusCode, complete.body).toBe(200);
+            expect(complete.json()).toEqual({ batchId, affectedCount: firstPage.length + 1 });
+            expect(await db.usageGrant.findMany({ where: { batchId, ownerId: lastOwner }, select: { period: true, expiresAt: true } }))
+                .toEqual([{ period: formatUtcUsagePeriod(admittedAt), expiresAt: new Date("2026-02-01T00:00:00Z") }]);
+            expect((await apply()).json()).toEqual(complete.json());
+            expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length + 1);
+        } finally {
+            vi.useRealTimers();
+            await db.$executeRaw`DROP TRIGGER IF EXISTS "interrupt_bulk_second_page"`;
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
     it("previews and applies the whole filtered selection with one batch audit event", async () => {
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
