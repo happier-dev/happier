@@ -399,9 +399,7 @@ export function buildWorkflowLibraryFields(
       render: (row) => {
         const trigger = readWorkflowLibraryLineTrigger(readFacts(row));
         return trigger === null ? null : (
-          <CollectionCellText numberOfLines={2}>
-            {trigger}
-          </CollectionCellText>
+          <CollectionCellText>{trigger}</CollectionCellText>
         );
       },
     },

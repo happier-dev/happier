@@ -5,6 +5,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { View } from 'react-native';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
 const mockFactRef = vi.hoisted(() => ({ current: null as unknown }));
@@ -39,7 +40,7 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
 
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOutputPane } = await import('./WorkflowStepIoOutputPane');
-const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { WorkflowStepIoFrame, WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
 const { WorkflowLoopOptions } = await import('../WorkflowLoopEditor');
 
 const twoStepDefinition: WorkflowDefinitionV1 = {
@@ -179,6 +180,66 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(centreBar).toBeDefined();
     expect(centreBar?.props.compact).toBe(true);
     expect(centreBar?.props.segmentSizing).toBe('content');
+  });
+
+  it('keeps the selected tab and panel in sync when the open overlay narrows or widens', async () => {
+    const renderFrame = (compact: boolean) => (
+      <WorkflowStepIoFrame
+        testID="step-io"
+        label="Extract cards"
+        initialTab="step"
+        compact={compact}
+        anchorRef={{ current: null }}
+        onClose={vi.fn()}
+        inputPane={null}
+        outputPane={null}
+        renderStepTab={() => <View testID="step-panel" />}
+        settings={<View testID="settings-panel" />}
+      />
+    );
+    const screen = await renderScreen(renderFrame(false));
+    await screen.pressByTestIdAsync('step-io-centre-tabs:settings');
+    expect(screen.findHostByTestId('settings-panel')).not.toBeNull();
+
+    await screen.update(renderFrame(true));
+    expect(screen.findHostByTestId('settings-panel')).not.toBeNull();
+    expect(screen.findHostByTestId('step-io-tabs:settings')?.props['aria-selected']).toBe(true);
+    expect(screen.findHostByTestId('step-io-tabs:step')?.props['aria-selected']).toBe(false);
+
+    await screen.pressByTestIdAsync('step-io-tabs:step');
+    await screen.update(renderFrame(false));
+    expect(screen.findHostByTestId('step-panel')).not.toBeNull();
+    expect(screen.findHostByTestId('step-io-centre-tabs:step')?.props['aria-selected']).toBe(true);
+  });
+
+  it('keeps a trigger’s side-pane selection across layouts and always shows its Settings in the centre', async () => {
+    const renderFrame = (compact: boolean) => (
+      <WorkflowStepIoFrame
+        testID="trigger-io"
+        label="When a change is pushed"
+        initialTab="settings"
+        compact={compact}
+        anchorRef={{ current: null }}
+        onClose={vi.fn()}
+        inputPane={<View testID="trigger-input" />}
+        outputPane={<View testID="trigger-output" />}
+        settings={<View testID="trigger-settings" />}
+      />
+    );
+    const screen = await renderScreen(renderFrame(true));
+    expect(screen.findHostByTestId('trigger-io-tabs:step')).toBeNull();
+    for (const pane of ['input', 'output']) {
+      await screen.pressByTestIdAsync(`trigger-io-tabs:${pane}`);
+      expect(screen.findHostByTestId(`trigger-${pane}`)).not.toBeNull();
+      expect(screen.findHostByTestId('trigger-settings')).toBeNull();
+      await screen.update(renderFrame(false));
+      expect(screen.findHostByTestId('trigger-input')).not.toBeNull();
+      expect(screen.findHostByTestId('trigger-output')).not.toBeNull();
+      expect(screen.findHostByTestId('trigger-settings')).not.toBeNull();
+      await screen.update(renderFrame(true));
+      expect(screen.findHostByTestId(`trigger-io-tabs:${pane}`)?.props['aria-selected']).toBe(true);
+      expect(screen.findHostByTestId(`trigger-${pane}`)).not.toBeNull();
+    }
   });
 
   it('opens under the tool band and heads the step with its mark, its kind and its place among the numbered steps', async () => {

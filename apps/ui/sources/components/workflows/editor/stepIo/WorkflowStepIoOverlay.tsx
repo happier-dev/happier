@@ -453,26 +453,19 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const [expanded, setExpanded] = React.useState(false);
   const renderStepTab = props.renderStepTab ?? null;
   const hasStepTab = renderStepTab !== null;
-  const [centreTab, setCentreTab] = React.useState<WorkflowStepIoCentreTab>(
-    props.initialTab === 'step' ? 'step' : 'settings',
-  );
-  const shownCentre: WorkflowStepIoCentreTab = hasStepTab
-    ? centreTab
-    : 'settings';
-  const [phoneTab, setPhoneTab] = React.useState<WorkflowStepIoTab>(
-    props.initialTab,
-  );
+  const [selectedTab, setSelectedTab] = React.useState(props.initialTab);
   const presentation = resolveWorkflowStepIoPresentation({
     compact: props.compact,
     overlayWidthPx: overlayWidth,
   });
   const tabs = presentation === 'tabs';
   const hasInput = inputPane !== null && inputPane !== undefined;
-  const shownPhoneTab: WorkflowStepIoTab =
-    (phoneTab === 'step' && !hasStepTab) || (phoneTab === 'input' && !hasInput) ? 'settings' : phoneTab;
+  const compactTab = (selectedTab === 'step' && !hasStepTab) || (selectedTab === 'input' && !hasInput)
+    ? 'settings' : selectedTab;
+  const centreTab: WorkflowStepIoCentreTab = compactTab === 'step' ? 'step' : 'settings';
   const outputScrollRef = React.useRef<ScrollView>(null);
   const onShowResult = React.useCallback(() => {
-    if (tabs) setPhoneTab('output');
+    if (tabs) setSelectedTab('output');
     else outputScrollRef.current?.scrollTo({ y: 0, animated: true });
   }, [tabs]);
   const navigation = { onShowResult };
@@ -492,7 +485,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   }, []);
 
   const centre =
-    shownCentre === 'step' && renderStepTab !== null
+    centreTab === 'step' && renderStepTab !== null
       ? renderStepTab(navigation)
       : typeof props.settings === 'function' ? props.settings(navigation) : props.settings;
 
@@ -559,8 +552,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
           { id: 'step', label: t('workflows.run.stepIo.step') },
           { id: 'settings', label: t('workflows.run.stepIo.settings') },
         ]}
-        activeTabId={shownCentre}
-        onSelectTab={setCentreTab}
+        activeTabId={centreTab}
+        onSelectTab={setSelectedTab}
         accessibilityLabel={label}
         testID={`${id}-centre-tabs`}
         testIDPrefix={`${id}-centre-tabs`}
@@ -580,21 +573,18 @@ export function WorkflowStepIoFrame(props: Readonly<{
             { id: 'settings', label: t('workflows.run.stepIo.settings') },
             { id: 'output', label: t('workflows.run.stepIo.output') },
           ]}
-          activeTabId={shownPhoneTab}
-          onSelectTab={(next) => {
-            setPhoneTab(next);
-            if (next === 'step' || next === 'settings') setCentreTab(next);
-          }}
+          activeTabId={compactTab}
+          onSelectTab={setSelectedTab}
           accessibilityLabel={label}
           testID={`${id}-tabs`}
           testIDPrefix={`${id}-tabs`}
         />
       </View>
-      {shownPhoneTab === 'step' || shownPhoneTab === 'settings' ? (
+      {compactTab === 'step' || compactTab === 'settings' ? (
         <View style={styles.fill}>{centre}</View>
       ) : (
         <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
-          {shownPhoneTab === 'input' ? inputPane : outputPane}
+          {compactTab === 'input' ? inputPane : outputPane}
         </ScrollView>
       )}
     </View>

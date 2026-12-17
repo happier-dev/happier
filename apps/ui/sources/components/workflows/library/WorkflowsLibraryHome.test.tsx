@@ -624,6 +624,12 @@ describe('workflow library page anatomy', () => {
                         expect.soft(copy, `${presentation}: waiting trigger`).not.toContain(trigger);
                     } else {
                         expect.soft(copy, `${presentation}: ${id} trigger`).toContain(trigger);
+                        if (presentation === 'table') {
+                            const row = screen.findAllHostsByTestId(`workflows-home:row:${definitionId}`);
+                            const labels = row.map(node => node.props['aria-label'] ?? node.props.accessibilityLabel);
+                            expect.soft(labels, `${id}: full trigger on the table row's accessible name`)
+                                .toContainEqual(expect.stringContaining(trigger));
+                        }
                     }
                     expect.soft(copy.filter(line => line.includes(age) || line === t('workflows.destination.neverRan')),
                         `${presentation}: ${id} last run`).toEqual(hasStarted ? [t('workflows.destination.lastRunStandalone', { age })] : []);

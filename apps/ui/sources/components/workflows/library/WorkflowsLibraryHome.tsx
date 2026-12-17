@@ -657,7 +657,12 @@ function useLibraryAnatomy(
         // A plugin row's read-only fact is its group's description, not a per-row note (F9). The table draws no Reason
         // column: its rows keep one height, so the reason follows the name on its line, quiet (UI refinements 21:44Z, 6b).
         ...(table ? { titleSuffix: readLibraryRowReason } : { reason: readLibraryRowReason }),
-        accessibilityLabel: rowTitle,
+        // The compact trigger cell keeps one line. The row announces the full summary and opens the trigger details.
+        accessibilityLabel: (row) => {
+            const title = rowTitle(row);
+            const trigger = table && rowDetails.trigger ? readWorkflowLibraryLineTrigger(readFacts(row)) : null;
+            return trigger === null ? title : [title, trigger].join('. ');
+        },
         testID: (row) => `workflows-home:row:${row.key}`,
         columnTitles: { title: t('workflows.destination.columns.workflow') },
     }), [card, details, extensions.details, fields, lines, presentation, readFacts, rowDetails, table]);

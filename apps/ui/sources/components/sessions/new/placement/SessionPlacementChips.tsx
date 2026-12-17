@@ -305,13 +305,13 @@ export function SessionPlacementChips(
   if (props.renderChip !== undefined) {
     return (
       <>
-        {/* The outcome line says where the work runs under the Machine it depends on, as on the fields path. */}
-        {withOutcome(outcomeLine, <>{props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
+        {props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
           placeholder: t('agentInput.runOn'), anchorRef: machineAnchor, open: open === 'machine', disabled: !machineChoosable,
-          onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}</>)}
+          onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}
         {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode ? folderLabel : machineKnown && path ? folderLabel : null,
           placeholder: folderLabel, anchorRef: folderAnchor, open: open === 'folder', disabled: !canChooseCode,
           onPress: () => setOpen(open === 'folder' ? null : 'folder'), testID: 'agent-input-path-chip' })}
+        {outcomeLine === null ? null : <View style={styles.inlineOutcome}>{outcomeLine}</View>}
         {open === 'machine' ? <PlacementPopover config={machinePopover} anchorRef={machineAnchor} onClose={close} anchor="field" /> : null}
         {open === 'folder' ? <PlacementPopover config={pathPopover} anchorRef={folderAnchor} onClose={close} anchor="field" /> : null}
       </>
@@ -805,6 +805,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   withOutcome: { flexShrink: 1, minWidth: 0 },
+  inlineOutcome: { width: '100%', minWidth: 0 },
   machineMark: { position: 'relative' },
   machineDot: { position: 'absolute', right: -2, bottom: -1, width: 6, height: 6, borderRadius: 3 },
 }));
