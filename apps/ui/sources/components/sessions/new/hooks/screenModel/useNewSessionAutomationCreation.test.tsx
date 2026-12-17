@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, type NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createNewSessionPromptStore } from './newSessionPromptStore';
 import { useNewSessionAutomationCreation } from './useNewSessionAutomationCreation';
 import { useNewSessionComposerDocument } from './useNewSessionComposerDocument';
@@ -14,7 +15,11 @@ const automation: NewSessionAutomationDraft = {
     triggers: [{ clientId: 'weekdays-9', definition: { kind: 'schedule', enabled: true,
         schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'UTC' } } }],
 };
-const accountLifetime = { scope: { serverId: 'server-a', accountId: 'account-a' }, isCurrent: () => true };
+const accountLifetime: ServerAccountScopeLifetime = {
+    scope: { serverId: 'server-a', accountId: 'account-a' },
+    isCurrent: () => true,
+    onRetire: () => ({ dispose() {} }),
+};
 const router = { push: vi.fn() };
 const setDraft = vi.fn();
 
