@@ -35,6 +35,7 @@ import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/c
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { AccountStorageCurrentnessUnavailableError, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import type { Encryption } from '@/sync/encryption/encryption';
 import type { ProfileRecordV1, ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
@@ -436,7 +437,7 @@ const owedSavedSecretEnvelopeSweeps = createScopedResolutionSingleFlight<void>()
  */
 export async function repairCustodiedSavedSecretResourceEnvelopesBestEffort(params: Readonly<{
     scope: ServerAccountScope;
-    decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
+    encryption: Pick<Encryption, 'decryptEncryptionKey'>;
     /** Closing the surface releases its demand. A concurrent Team repair can keep the sweep running. */
     signal?: AbortSignal;
 }>): Promise<void> {
@@ -475,7 +476,9 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
             && candidate.encryptionMode === 'e2ee' && candidate.entry.relationship === 'owner'));
         // The census and the owner's own envelope must describe the same revision.
         if (!resource?.recipientEnvelope || resource.entry.revision !== census.revision) continue;
-        const resourceDataKey = await params.decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey).catch(() => null);
+        const resourceDataKey = await params.encryption.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey, {
+            ...params.scope, dataKeyPurpose: 'saved-secret', signal,
+        }).catch(() => null);
         if (!resourceDataKey) continue;
         try {
             if (signal?.aborted) return;

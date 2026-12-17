@@ -4579,7 +4579,9 @@ describe('Saved Secret operations through their real Account and Action owners',
                 expect(JSON.stringify(result)).not.toContain('encryptedDataKey');
             } else expect(result).toEqual({ ok: true, result: { resourceId: 'resource-a', revision: 4,
                 status: phase === 'explicit-agent-complete' ? 'complete' : 'incomplete' } });
-        } else await repairCustodiedSavedSecretResourceEnvelopesBestEffort({ scope: account.scope, decryptDataKeyEnvelope: async () => key });
+        } else await repairCustodiedSavedSecretResourceEnvelopesBestEffort({
+            scope: account.scope, encryption: { decryptEncryptionKey: async () => key },
+        });
         if (phase === 'custody' || (phase === 'already-prepared')) {
             // The surface sweep asks once, custodian-wide, and never per resource.
             expect(account.owedCensusReads).toHaveLength(1);
@@ -4686,7 +4688,8 @@ describe('Saved Secret operations through their real Account and Action owners',
             const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(body);
             return Response.json({ resourceId: repair.resourceId, revision: 4 });
         });
-        await repairCustodiedSavedSecretResourceEnvelopesBestEffort({ scope: account.scope, decryptDataKeyEnvelope: async () => new Uint8Array(key),
+        await repairCustodiedSavedSecretResourceEnvelopesBestEffort({
+            scope: account.scope, encryption: { decryptEncryptionKey: async () => new Uint8Array(key) },
             signal: leave.signal });
         expect(account.owedCensusReads).toHaveLength(1);
         expect(account.censusReads).toHaveLength(0);

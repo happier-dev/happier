@@ -24,7 +24,7 @@ export async function repairTeamResourceEnvelopes(params: Readonly<{
             const { repairCustodiedSavedSecretResourceEnvelopesBestEffort } = await import('../settings/savedSecretResourceOperations');
             if (!isCurrent()) return;
             await repairCustodiedSavedSecretResourceEnvelopesBestEffort({
-                scope, decryptDataKeyEnvelope: encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, scope),
+                scope, encryption,
             }).catch((error: unknown) => log.log(`Saved Secret envelope repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
         })(),
         (async () => {

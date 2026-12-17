@@ -155,7 +155,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         const presence = new AbortController();
         void repairCustodiedSavedSecretResourceEnvelopesBestEffort({
             scope,
-            decryptDataKeyEnvelope: (encryptedDataKey) => encryption.decryptEncryptionKey(encryptedDataKey, scope),
+            encryption,
             signal: presence.signal,
         }).catch(() => undefined);
         return () => presence.abort();

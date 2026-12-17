@@ -6,7 +6,7 @@ import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { parseSavedSecretCatalogReferenceV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceEnvelopeRepairInputV1Schema, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { MachinePresetActionOutputSchemasV1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -48,7 +48,9 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { alert, confirm } }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: {
+    alert: (...args) => alert(...args), confirm: (...args) => confirm(...args),
+} }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -550,10 +552,13 @@ describe('Saved Secrets request budget (G1)', () => {
 
     it('shares the owed census with overlapping Team repair and checks again on return for a late recipient', async () => {
         const { default: nacl } = await import('tweetnacl');
-        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
         const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
-        const { sealOwnerSavedSecretResourceEnvelope } = await import('@/sync/encryption/savedSecretOwnerEnvelope');
+        const { sealAccountRecipientDataKey } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         const { repairTeamResourceEnvelopes } = await import('@/sync/ops/teams/resourceEnvelopeRepairs');
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -562,15 +567,19 @@ describe('Saved Secrets request budget (G1)', () => {
         const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
         const { SecretsSettingsScreen } = await import('./SecretsSettingsScreen');
         const accountId = 'account-owner';
+        const ownerRecovery = new Uint8Array(32).fill(17);
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
-            secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+            secret: encodeBase64(ownerRecovery, 'base64url') };
         const serverUrl = 'https://secret-repair.test';
         const serverIdentityId = 'srv_secret_repair';
+        const owner = await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId, recoverySecret: ownerRecovery });
         const serverId = await harness.addHome({ name: 'Secrets Home', serverUrl, serverIdentityId, accountId,
             teamsEnabled: true, accountEncryptionMode: 'e2ee', currentAccount: true, credentials });
         const repairCandidates = { savedSecrets: false, tasks: false, artifacts: false, machinePresets: false, teamLabels: false };
         harness.answer(serverId, '/v1/account/profile', { body: { id: accountId, repairCandidates } });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), ...owner.projection,
+        } });
         await harness.selectHomes([serverId]);
         connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
             request: (input, init) => harness.request(input, init) });
@@ -603,17 +612,23 @@ describe('Saved Secrets request budget (G1)', () => {
 
         const resourceId = 'secret-a';
         const resourceDataKey = new Uint8Array(32).fill(19);
-        const lateRecipient = nacl.box.keyPair();
-        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = sealOwnerSavedSecretResourceEnvelope(scope.accountId, resourceDataKey, encryption.contentDataKey);
+        const recipientAccountId = 'recipient';
+        const lateRecipient = await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId: recipientAccountId,
+            recoverySecret: new Uint8Array(32).fill(23) });
+        const predecessorRecipient = nacl.box.keyPair();
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: owner.verified }, purpose: 'saved-secret', dataKey: resourceDataKey, randomBytes: nacl.randomBytes,
+        });
         const secret = { ...entry(resourceId), encryptionMode: 'e2ee' as const };
         const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
             content: { v: 1, name: resourceId, kind: 'apiKey', value: 'synthetic-test-value' }, randomBytes: nacl.randomBytes });
         harness.answer(scope.serverId, SAVED_SECRET_READ_PATHS[0], { body: { resources: [{ resourceId, encryptionMode: 'e2ee',
             entry: secret, storedContent, recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint } }] } });
         harness.answer(scope.serverId, owedPath, { body: { resources: [{ resourceId, revision: 3, recipients: [{
-            account: { kind: 'account', accountId: 'recipient', firstName: null, lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available', contentPublicKey: encodeBase64(lateRecipient.publicKey, 'base64'),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(lateRecipient.publicKey) }, envelopeStatus: 'missing',
+            account: { kind: 'account', accountId: recipientAccountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(predecessorRecipient.publicKey, 'base64'),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(predecessorRecipient.publicKey) },
+            ...lateRecipient.projection, envelopeStatus: 'missing',
         }] }] } });
         harness.answer(scope.serverId, repairPath, { body: { resourceId, revision: 3 } });
         try {
@@ -621,9 +636,16 @@ describe('Saved Secrets request budget (G1)', () => {
             const lateRepair = repairFromTeam();
             await vi.waitFor(() => expect(harness.requestsFor(owedPath).map(request => request.method)).toEqual(['GET', 'GET', 'GET']));
             await act(async () => { await lateRepair; });
-            expect(harness.requestsFor(repairPath).map(request => request.input)).toEqual([
-                expect.objectContaining({ resourceId, expectedRevision: 3, keyEnvelopes: [expect.objectContaining({ recipientAccountId: 'recipient' })] }),
-            ]);
+            const repairs = harness.requestsFor(repairPath);
+            expect(repairs).toHaveLength(1);
+            const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(repairs[0]?.input);
+            expect(repair).toMatchObject({ resourceId, expectedRevision: 3, keyEnvelopes: [{
+                recipientAccountId, recipientContentPublicKeyFingerprint: lateRecipient.verified.bindingFingerprint,
+            }] });
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(repair.keyEnvelopes[0]!.encryptedDataKey, 'base64'),
+                purpose: 'saved-secret', recipient: await createXWingDraft11Recipient(lateRecipient.xWingSeed),
+                kem: await loadXWingDraft11(),
+            })).toEqual(resourceDataKey);
         } finally {
             await returned.unmount();
             secondCensus.resolve();
