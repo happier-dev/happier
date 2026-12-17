@@ -49,6 +49,8 @@ function shutdownBucketPriority(name: string): number {
     if (name === "iroh") return 5;
     if (name === "api:socket") return 10;
     if (name === "api:http") return 20;
+    // In-flight HTTP requests can still commit work until the listener closes.
+    if (name === "split-role-wakes") return 25;
     if (name === "api") return 30;
     if (name === "db") return 90;
     return 50;

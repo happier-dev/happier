@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -516,9 +516,33 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     const { leaseId, reservedSeconds } = replacementAdmission.body;
     if (typeof leaseId !== 'string') throw new Error('Expected the minted Voice lease id');
 
-    // Drain the first API while the worker and the registered Machine stay up.
-    await apiOne.stop();
+    // Start draining API one with a real schedule write in flight.
+    const drainingApi = apiOne;
+    const drainingSchedule = { automationId: randomUUID(), triggerId: randomUUID() };
+    let pendingCreate: Promise<void> | undefined;
+    let pendingStop: Promise<void> | undefined;
+    try {
+      await durability.withScheduleTriggerWriteBlocked(async isBlocked => {
+        pendingCreate = createScheduleAutomation({
+          baseUrl: drainingApi.baseUrl, token: auth.token, machineId: registered.machineId,
+          ...drainingSchedule, scheduledAt: Date.now() + 5_000,
+        });
+        void pendingCreate.catch(() => undefined);
+        await waitFor(isBlocked, { timeoutMs: 2_000, context: 'API one trigger INSERT blocked before shutdown' });
+        pendingStop = drainingApi.stop();
+        void pendingStop.catch(() => undefined);
+        // Socket shutdown begins listener drain and may itself wait for HTTP.
+        await waitFor(async () => (await readFile(drainingApi.proc.stdoutPath, 'utf8'))
+          .includes('shutdown handlers for: api:socket'),
+        { timeoutMs: 2_000, context: 'API one entered listener drain' });
+      });
+      // Releasing the table lock allows the same HTTP request to commit.
+      await pendingCreate;
+    } finally {
+      await pendingStop;
+    }
     apiOne = null;
+    await expect.poll(() => durability.countScheduleRuns(drainingSchedule), { timeout: 15_000 }).toBe(1);
     expect(await durability.readMachinePresence([apiOneSocket, apiTwoSocket], 30_000, {
       accountId, machineIds: [registered.machineId],
     })).toMatchObject({

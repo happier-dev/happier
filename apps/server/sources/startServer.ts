@@ -509,7 +509,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 roles: workerRoles,
                 redisChannelPrefix: shouldEnableRedisAdapter ? socketAdapterConfig.redisStreamsOptions.channelPrefix : undefined,
             });
-            if (roleWork.stopWakes) onShutdown('keepAlive:split-role-wakes', async () => roleWork?.stopWakes?.());
+            if (roleWork.stopWakes) onShutdown('split-role-wakes', roleWork.stopWakes);
         }
         let apiListenerOwner: Awaited<ReturnType<typeof import('@/app/api/api').startApi>> | null = null;
         if (role === 'all' || role === 'api') {

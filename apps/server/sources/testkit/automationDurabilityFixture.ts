@@ -37,6 +37,20 @@ export const openAutomationDurabilityFixture:
             where: { id: leaseId },
             select: { claimedAt: true, providerConversationId: true },
         }),
+        withScheduleTriggerWriteBlocked: run => db.$transaction(async tx => {
+            // SHARE blocks the trigger write while allowing the worker to read its cursor.
+            await tx.$executeRaw`LOCK TABLE "AutomationTrigger" IN SHARE MODE`;
+            await run(async () => {
+                const [lock] = await tx.$queryRaw<{ blocked: boolean }[]>`
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_locks
+                        WHERE relation = '"AutomationTrigger"'::regclass
+                            AND mode = 'RowExclusiveLock' AND NOT granted
+                            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                    ) AS blocked`;
+                return lock?.blocked === true;
+            });
+        }),
         countScheduleRuns: trigger => db.automationRun.count({ where: scheduleRunWhere(trigger) }),
         readScheduleRuns: trigger => db.automationRun.findMany({
             where: scheduleRunWhere(trigger),

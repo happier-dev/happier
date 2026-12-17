@@ -7,9 +7,9 @@ import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedV
 const { getRedisClient } = vi.hoisted(() => ({ getRedisClient: vi.fn() }));
 vi.mock('@/storage/redis/redis', () => ({ getRedisClient }));
 
-let stop: (() => void) | undefined;
-afterEach(() => {
-    stop?.();
+let stop: (() => Promise<void>) | undefined;
+afterEach(async () => {
+    await stop?.();
     vi.useRealTimers();
 });
 
@@ -40,6 +40,21 @@ it('publishes the retained due-work kinds when only the API publisher reconnects
     expect(redis.publish.mock.calls).toEqual([['test-deployment#due-work', 'schedule,reply,voice']]);
 });
 
+it('flushes wakes queued behind an in-flight publish before shutdown returns', async () => {
+    const redis = startPublisher();
+    let finishPublish!: (subscribers: number) => void;
+    redis.publish.mockReturnValueOnce(new Promise(resolve => { finishPublish = resolve; }));
+    emitAutomationScheduleWake();
+    await Promise.resolve();
+    expect(redis.publish).toHaveBeenCalledWith('test-deployment#due-work', 'schedule');
+
+    emitAutomationReplyHandoffWake();
+    const stopping = stop?.();
+    finishPublish(1);
+    await stopping;
+    expect(redis.publish).toHaveBeenLastCalledWith('test-deployment#due-work', 'reply');
+});
+
 it('carries the earliest committed Voice mint deadline through Redis and reconciles on subscriber catch-up', async () => {
     vi.useFakeTimers();
     const redis = startPublisher();
@@ -57,7 +72,7 @@ it('carries the earliest committed Voice mint deadline through Redis and reconci
     await vi.advanceTimersByTimeAsync(0);
     expect(redis.publish.mock.calls).toHaveLength(1);
     const [channel, message] = redis.publish.mock.calls[0]!;
-    stop?.();
+    await stop?.();
 
     const connection = Object.assign(new EventEmitter(), {
         status: 'ready',
@@ -107,9 +122,10 @@ it('retries rejected publishes with backoff while the Redis connection stays rea
     emitHostedVoiceMintWake();
     await vi.advanceTimersByTimeAsync(0);
     expect(redis.publish).toHaveBeenCalledTimes(4);
-    stop?.();
+    await stop?.();
+    expect(redis.publish.mock.calls.at(-1)).toEqual(['test-deployment#due-work', 'voice']);
     await vi.advanceTimersByTimeAsync(50);
-    expect(redis.publish).toHaveBeenCalledTimes(4);
+    expect(redis.publish).toHaveBeenCalledTimes(5);
 });
 
 it('recovers a wake rejected during disconnect without carrying it into a stopped API lifecycle', async () => {
@@ -132,7 +148,7 @@ it('recovers a wake rejected during disconnect without carrying it into a stoppe
     redis.status = 'reconnecting';
     emitAutomationReplyHandoffWake();
     await Promise.resolve();
-    stop?.();
+    await stop?.();
     redis.status = 'ready';
     redis.emit('ready');
     await Promise.resolve();

@@ -156,7 +156,8 @@ function deliverDueWake(kind: DueWake, deadlineMs?: number): void {
 function startDueWakePublisher(channel: string) {
     const pending = new Map<DueWake, number | null>();
     let client: ReturnType<typeof getRedisClient> | undefined;
-    let flushing = false;
+    let flushScheduled = false;
+    let publishing: Promise<void> | undefined;
     let consecutiveFailures = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
@@ -166,48 +167,48 @@ function startDueWakePublisher(channel: string) {
         pending.set(kind, previous === null || deadlineMs === null ? null : Math.min(previous ?? deadlineMs, deadlineMs));
     }
 
-    function scheduleFlush(): void {
-        if (stopped || flushing || retryTimer || pending.size === 0) return;
-        flushing = true;
-        queueMicrotask(() => {
-            if (stopped) return;
-            if (!client) {
-                client = getRedisClient();
-                client.on('ready', scheduleFlush);
+    function flush(): Promise<void> | undefined {
+        if (!client) {
+            client = getRedisClient();
+            if (!stopped) client.on('ready', scheduleFlush);
+        }
+        const redis = client;
+        // Retain one pending wake per kind across a publisher-only outage.
+        if (redis.status !== 'ready' || pending.size === 0) return;
+        const batch = [...pending];
+        pending.clear();
+        // Keep the bare kind so old subscribers still reconcile the committed work.
+        const message = batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
+        return redis.publish(channel, message).then(() => {
+            publishing = undefined;
+            consecutiveFailures = 0;
+            scheduleFlush();
+        }, () => {
+            publishing = undefined;
+            for (const [kind, deadlineMs] of batch) mergePending(kind, deadlineMs);
+            consecutiveFailures += 1;
+            if (consecutiveFailures === 1) {
+                warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
             }
-            const redis = client;
-            // Retain one pending wake per kind across a publisher-only outage.
-            if (redis.status !== 'ready') {
-                flushing = false;
-                return;
-            }
-            const batch = [...pending];
-            pending.clear();
-            // Keep the bare kind so old subscribers still reconcile the committed work.
-            const message = batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
-            void redis.publish(channel, message).then(() => {
-                flushing = false;
-                consecutiveFailures = 0;
-                scheduleFlush();
-            }, () => {
-                flushing = false;
-                if (stopped) return;
-                for (const [kind, deadlineMs] of batch) mergePending(kind, deadlineMs);
-                consecutiveFailures += 1;
-                if (consecutiveFailures === 1) {
-                    warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
-                }
-                if (redis.status !== 'ready') return; // the next ready event will flush
+            if (stopped || redis.status !== 'ready') return;
 
-                // A failed command on a ready link may never trigger another ready event.
-                const delay = redis.options.retryStrategy?.(consecutiveFailures);
-                if (typeof delay !== 'number') return;
-                retryTimer = setTimeout(() => {
-                    retryTimer = undefined;
-                    scheduleFlush();
-                }, delay);
-                retryTimer.unref();
-            });
+            // A failed command on a ready link may never trigger another ready event.
+            const delay = redis.options.retryStrategy?.(consecutiveFailures);
+            if (typeof delay !== 'number') return;
+            retryTimer = setTimeout(() => {
+                retryTimer = undefined;
+                scheduleFlush();
+            }, delay);
+            retryTimer.unref();
+        });
+    }
+
+    function scheduleFlush(): void {
+        if (stopped || flushScheduled || publishing || retryTimer || pending.size === 0) return;
+        flushScheduled = true;
+        queueMicrotask(() => {
+            flushScheduled = false;
+            if (!stopped) publishing = flush();
         });
     }
 
@@ -216,10 +217,12 @@ function startDueWakePublisher(channel: string) {
             mergePending(kind, deadlineMs);
             scheduleFlush();
         },
-        stop() {
+        async stop() {
             stopped = true;
             client?.off('ready', scheduleFlush);
             clearTimeout(retryTimer);
+            if (publishing) await publishing;
+            if (pending.size > 0) await flush();
             pending.clear();
         },
     };
@@ -350,16 +353,16 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadline
     }
     return {
         ready,
-        stop() {
+        async stop() {
             if (dueWake !== current) return;
             cancelSubscriptionRetry(channel);
             worker?.initial(false);
-            publisher?.stop();
             dueWake = undefined;
             if (worker && hostedPresetRedisListeners.size && hostedPresetSubscriber?.status === 'ready') {
                 void hostedPresetSubscriber.unsubscribe(current.channel).catch(() => undefined);
             }
             closeWakeSubscriberIfIdle();
+            await publisher?.stop();
         },
     };
 }

@@ -18,6 +18,7 @@ export interface AutomationDurabilityFixture {
     ): Promise<Readonly<{ state: string; machineIds?: ReadonlySet<string> }>>;
     countVoiceLeases(accountId: string): Promise<number>;
     readVoiceClaim(leaseId: string): Promise<Readonly<{ claimedAt: Date | null; providerConversationId: string | null }> | null>;
+    withScheduleTriggerWriteBlocked(run: (isBlocked: () => Promise<boolean>) => Promise<void>): Promise<void>;
     countScheduleRuns(trigger: ScheduleTriggerIdentity): Promise<number>;
     readScheduleRuns(trigger: ScheduleTriggerIdentity): Promise<readonly Readonly<{
         causeKind: string | null;
