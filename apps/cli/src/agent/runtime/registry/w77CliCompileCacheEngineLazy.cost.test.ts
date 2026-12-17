@@ -45,6 +45,13 @@ async function collectStaticImports(entryRelativeToRepo: string): Promise<Readon
 }
 
 describe("W77 CLI engine adapter boundary lazy imports", () => {
+  it("loads Team credential refusal handling without the launch planner during runner bootstrap", async () => {
+    const graph = await collectStaticImports("apps/cli/src/agent/runtime/session/process/runnerAgentSessionRuntimeSource.ts");
+    const services = graph.inputs.filter((file) => file.startsWith("apps/cli/src/session/services/"));
+    expect(services.filter((file) => file.endsWith("/sessionTeamCredentialLaunchError.ts"))).toHaveLength(1);
+    expect(services.filter((file) => file.endsWith("/sessionTeamCredentialLaunch.ts"))).toHaveLength(0);
+  });
+
   it("keeps engineRegistry static graph free of intentRegistry, accountConfiguredAcp, backendEngineSurfaceBindings, externalSessions, and ws", async () => {
     const graph = await collectStaticImports("apps/cli/src/agent/runtime/registry/engineRegistry.ts");
     expect(graph.inputs.some((f) => f.endsWith("agent/executionRuns/profiles/intentRegistry.ts"))).toBe(false);

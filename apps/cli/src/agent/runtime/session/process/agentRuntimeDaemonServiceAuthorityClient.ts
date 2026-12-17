@@ -50,7 +50,7 @@ import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedSe
 import { isProvenPreDispatchConnectionFailure, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { DaemonLocallyPersistedStateSchema } from '@/persistence';
 import { readMcpRequestAuthDiagnosticCode } from '@/mcp/runtime/mcpRequestAuth';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { logger } from '@/ui/logger';
 
