@@ -881,7 +881,7 @@ function readPendingEnqueueRequestedAction(body: string): PendingRequestedAction
     }
 }
 
-function parsePendingRows(raw: unknown, serverId: string): PendingRow[] | null {
+function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[]; complete: boolean } | null {
     if (!isPlainObject(raw)) return null;
     const pending = raw.pending;
     if (!Array.isArray(pending)) return null;
@@ -991,7 +991,7 @@ function parsePendingRows(raw: unknown, serverId: string): PendingRow[] | null {
             ...(requestedActionMalformed ? { requestedActionMalformed: true as const } : {}),
         });
     }
-    return out;
+    return { rows: out, complete: out.length === pending.length };
 }
 
 function resolvePendingDeliveryStatus(row: Pick<PendingRow, 'status' | 'deliveryStatus'>): PendingDeliveryStatus {
@@ -2048,7 +2048,10 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     readBinding?: PendingSnapshotReadBinding;
 }): Promise<void> {
     const { sessionId } = params;
-    if (params.invalidateSnapshot) invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
+    if (params.invalidateSnapshot) {
+        invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
+        if (!params.recipient) storage.getState().invalidatePendingMainSnapshot(sessionId, params.outboxScope);
+    }
     const refreshKey = pendingSnapshotKey(params.outboxScope, sessionId, params.recipient);
     const state = storage.getState();
     let pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
@@ -2066,6 +2069,12 @@ export async function fetchAndApplyPendingMessagesV2(params: {
         sessionEncryptionAtCapture = (await sessionEncryptionAtCapture) ?? null;
         pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
         transcriptAtCapture = storage.getState().sessionMessages[sessionId];
+    }
+    const mainSnapshot = storage.getState().sessionPending[sessionId]?.mainSnapshot;
+    if (params.reason === 'session_open' && !params.recipient && !params.invalidateSnapshot
+        && mainSnapshot && mainSnapshot.version === pendingVersionAtCapture
+        && areServerAccountScopesEqual(mainSnapshot.scope, params.outboxScope)) {
+        return;
     }
     // A nonzero revision with no queued inputs can still have recoverable discarded inputs.
     // Only the never-written queue proves an empty snapshot from the scoped Session facts.
@@ -2141,7 +2150,8 @@ async function fetchAndApplyPendingMessagesV2Owned(
     try {
     const sessionEncryption = await refreshToken.sessionEncryptionAtCapture ?? null;
     if (!await isRefreshScopeCurrent()) return;
-    let rows: ReturnType<typeof parsePendingRows> = [];
+    let rows: PendingRow[] = [];
+    let snapshotVersion: number | null = refreshToken.skipHttpRead ? 0 : null;
     if (!refreshToken.skipHttpRead) {
         if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
         const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?includeDiscarded=1`, { method: 'GET', cache: 'no-store' });
@@ -2154,19 +2164,26 @@ async function fetchAndApplyPendingMessagesV2Owned(
             storage.getState().applyPendingSnapshot(sessionId, {
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
+                ...(!params.recipient ? { mainSnapshot: null } : {}),
             });
             return;
         }
 
         const json = await response.json().catch(() => null);
         if (!await isRefreshScopeCurrent()) return;
-        rows = parsePendingRows(json, params.outboxScope.serverId);
-        if (!rows || rows.some((row) => !isPendingMessageForRecipient(row, params.recipient))) {
+        const parsed = parsePendingRows(json, params.outboxScope.serverId);
+        if (!parsed || parsed.rows.some((row) => !isPendingMessageForRecipient(row, params.recipient))) {
             storage.getState().applyPendingSnapshot(sessionId, {
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
+                ...(!params.recipient ? { mainSnapshot: null } : {}),
             });
             return;
+        }
+        rows = parsed.rows;
+        const version: unknown = json?.pendingVersion;
+        if (parsed.complete && typeof version === 'number' && Number.isSafeInteger(version) && version >= 0) {
+            snapshotVersion = version;
         }
     }
     if (!pendingSnapshotRepresentsAcceptedLocalIdsAfterCapture(refreshToken, rows)) return;
@@ -2321,6 +2338,13 @@ async function fetchAndApplyPendingMessagesV2Owned(
             ...(latest?.discarded ?? []).filter(isOutsideRefreshScope),
             ...visible.discarded,
         ],
+        ...(!params.recipient ? {
+            mainSnapshot: snapshotVersion !== null
+                && !pendingMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
+                && !discardedMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
+                ? { scope: params.outboxScope, version: snapshotVersion }
+                : null,
+        } : {}),
     });
     } catch (error) {
         // The same exact-scope/token owner publishes failure without claiming a

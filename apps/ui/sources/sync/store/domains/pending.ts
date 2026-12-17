@@ -3,6 +3,7 @@ import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-co
 import type { DiscardedPendingMessage, PendingMessage } from '../../domains/state/storageTypes';
 import { shouldPreservePendingProjectionAfterCommittedUserLocalId } from '../../domains/pending/pendingTranscriptProjection';
 import { isPendingMessageForRecipient } from '../../domains/pending/pendingMessageRecipient';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '../../domains/scope/serverAccountScope';
 
 import type { StoreGet, StoreSet } from './_shared';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -11,18 +12,24 @@ export type SessionPending = {
     messages: PendingMessage[];
     discarded: DiscardedPendingMessage[];
     isLoaded: boolean;
+    /** Revision of the applied Main rows, including discarded history, for this Account. */
+    mainSnapshot?: Readonly<{ scope: ServerAccountScope; version: number }>;
     /** Initial main-queue read; settlement never fabricates a loaded or empty snapshot. */
     readState?: 'loading' | 'error';
 };
 
+type PendingSnapshot = Readonly<{
+    messages: PendingMessage[];
+    discarded: DiscardedPendingMessage[];
+    mainSnapshot?: SessionPending['mainSnapshot'] | null;
+}>;
+
 export type PendingDomain = {
     sessionPending: Record<string, SessionPending>;
     setPendingReadState: (sessionId: string, readState: NonNullable<SessionPending['readState']>) => void;
+    invalidatePendingMainSnapshot: (sessionId: string, scope: ServerAccountScope) => void;
     applyPendingLoaded: (sessionId: string) => void;
-    applyPendingSnapshot: (sessionId: string, snapshot: Readonly<{
-        messages: PendingMessage[];
-        discarded: DiscardedPendingMessage[];
-    }>) => void;
+    applyPendingSnapshot: (sessionId: string, snapshot: PendingSnapshot) => void;
     applyPendingMessages: (sessionId: string, messages: PendingMessage[]) => void;
     applyDiscardedPendingMessages: (sessionId: string, messages: DiscardedPendingMessage[]) => void;
     pruneServerPendingMessages: (sessionId: string) => void;
@@ -198,11 +205,7 @@ function reconcilePendingMessages<T extends { id: string }>(previous: T[], incom
 function replacePendingBucket<S extends PendingDomain & PendingDomainDependencies>(
     state: S,
     sessionId: string,
-    snapshot: Readonly<{
-        messages: PendingMessage[];
-        discarded: DiscardedPendingMessage[];
-        isLoaded: boolean;
-    }>,
+    snapshot: PendingSnapshot & Readonly<{ isLoaded: boolean }>,
 ): S {
     const filteredMessages = retainLocallyOwnedOutboundProjections(
         state,
@@ -215,11 +218,13 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
     const previousDiscarded = existing?.discarded ?? [];
     const nextMessages = reconcilePendingMessages(previousMessages, filteredMessages);
     const nextDiscarded = reconcilePendingMessages(previousDiscarded, snapshot.discarded);
+    const mainSnapshot = snapshot.mainSnapshot === undefined ? existing?.mainSnapshot : snapshot.mainSnapshot ?? undefined;
     if (
         existing
         && nextMessages === previousMessages
         && nextDiscarded === previousDiscarded
         && existing.isLoaded === snapshot.isLoaded
+        && sameStrictJsonValue(existing.mainSnapshot, mainSnapshot)
         && (existing.readState === undefined || !snapshot.isLoaded)
     ) {
         return state;
@@ -232,6 +237,7 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
                 messages: nextMessages,
                 discarded: nextDiscarded,
                 isLoaded: snapshot.isLoaded,
+                ...(mainSnapshot ? { mainSnapshot } : {}),
                 ...(!snapshot.isLoaded && existing?.readState ? { readState: existing.readState } : {}),
             },
         },
@@ -253,6 +259,17 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
             return { ...state, sessionPending: { ...state.sessionPending, [sessionId]: {
                 ...(existing ?? { messages: [], discarded: [], isLoaded: false }), readState,
             } } };
+        }),
+        invalidatePendingMainSnapshot: (sessionId, scope) => set(state => {
+            const existing = state.sessionPending[sessionId];
+            if (!existing?.mainSnapshot || !areServerAccountScopesEqual(existing.mainSnapshot.scope, scope)) return state;
+            return {
+                ...state,
+                sessionPending: {
+                    ...state.sessionPending,
+                    [sessionId]: { ...existing, mainSnapshot: undefined },
+                },
+            };
         }),
         applyPendingLoaded: (sessionId: string) => set((state) => {
             const existing = state.sessionPending[sessionId];

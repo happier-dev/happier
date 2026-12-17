@@ -24,6 +24,7 @@ import { ChatList } from '@/components/sessions/transcript/ChatList';
 import { ChatListInternal } from '@/components/sessions/transcript/ChatListInternal';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, type SessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -51,6 +52,9 @@ vi.mock('react-native', async () =>
     }));
 vi.mock('expo-router', async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/session/ordinary-open' }).module);
+// The cockpit uses React Navigation's direct package import.
+vi.mock('@react-navigation/native', async () =>
+    (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock({ renderInitialNavigatorScreen: true }));
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock({ renderInitialNavigatorScreen: true }));
 vi.mock('react-native-safe-area-context', async () => ({
@@ -60,6 +64,9 @@ vi.mock('react-native-safe-area-context', async () => ({
 
 const reads: string[] = [];
 const httpRequests: string[] = [];
+const pendingReadPaths: string[] = [];
+let sentPendingInput = false;
+let pendingRecoveryPhase: 'partial' | 'unavailable' | 'ready' = 'ready';
 let coldOpenId = 'cold-open-settled-turn';
 let coldOpenRead = createDeferred<void>();
 let serveColdTranscriptInBatch = true;
@@ -212,14 +219,35 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (url.pathname === `/v1/sessions/${linkedOpenId}/turns`) {
             return Response.json(buildSessionTurnsProjectionV1({ sessionId: linkedOpenId, updatedAt: 1, turns: [] }));
         }
-        if (/^\/v2\/sessions\/pending-open-[^/]+\/pending$/.test(url.pathname)) {
-            const discarded = url.pathname.includes('pending-open-recovery');
-            const hasRow = discarded || url.pathname.includes('pending-open-queued');
-            return Response.json({ pending: hasRow ? [{
-                localId: 'input-1',
+        const pendingSessionId = /^\/v[12]\/sessions\/(pending-open-[^/]+)/.exec(url.pathname)?.[1];
+        if (pendingSessionId && url.pathname === `/v2/sessions/${pendingSessionId}`) {
+            const queued = ['pending-open-queued', 'pending-open-partial', 'pending-open-invalidated'].includes(pendingSessionId)
+                || (pendingSessionId === 'pending-open-send' && !sentPendingInput);
+            const discarded = pendingSessionId === 'pending-open-recovery' || (pendingSessionId === 'pending-open-send' && sentPendingInput);
+            return Response.json({ session: { ...createPlainSessionWithDisplayRecordFixture({ id: pendingSessionId, seq: 3 }),
+                pendingCount: pendingSessionId === 'pending-open-partial' ? 2 : queued ? 1 : 0, pendingVersion: discarded ? 2 : queued ? 1 : 0,
+            } });
+        }
+        if (pendingSessionId && url.pathname.endsWith('/turns')) {
+            return Response.json(buildSessionTurnsProjectionV1({ sessionId: pendingSessionId, updatedAt: 1, turns: [] }));
+        }
+        if (pendingSessionId && url.pathname.endsWith('/pending')) {
+            if ((init?.method ?? 'GET') === 'GET') pendingReadPaths.push(url.pathname);
+            if (pendingSessionId === 'pending-open-partial' || pendingSessionId === 'pending-open-invalidated') {
+                if (pendingRecoveryPhase === 'unavailable') throw new Error('Pending read unavailable');
+                const row = { localId: 'input-1', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this input' } } },
+                    status: 'queued', position: 0, createdAt: 1, updatedAt: 2 };
+                const second = { ...row, localId: 'second-input', position: pendingRecoveryPhase === 'partial' ? null : 1 };
+                return Response.json({ pendingVersion: 1, pending: pendingSessionId === 'pending-open-partial' ? [row, second] : [row] });
+            }
+            const send = url.pathname.includes('pending-open-send');
+            const discarded = url.pathname.includes('pending-open-recovery') || (send && sentPendingInput);
+            const hasRow = discarded || send || url.pathname.includes('pending-open-queued');
+            return Response.json({ pendingVersion: discarded ? 2 : hasRow ? 1 : 0, pending: hasRow ? [{
+                localId: send && sentPendingInput ? 'discarded-input' : 'input-1',
                 content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this input' } } },
                 position: 0,
-                status: discarded ? 'discarded' : 'queued',
+                status: discarded ? 'discarded' : send ? 'delivering' : 'queued',
                 createdAt: 1, updatedAt: 2,
                 ...(discarded ? { discardedAt: 2, discardedReason: 'manual' } : {}),
             }] : [] });
@@ -405,6 +433,21 @@ it('opens a cold linked list row with one Session snapshot and no hosted transcr
     expect(linkedOpenTranscripts).toEqual([null]);
 });
 
+function mountPendingSession(id: string) {
+    const serverId = runtime.serverId;
+    return renderScreen(
+        <DestinationInstanceHost tabId={id}
+            ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+            <SessionDestinationBody />
+        </DestinationInstanceHost>, { wrapper: runtime.Wrapper },
+    );
+}
+
+function pendingReadCount(id: string): number {
+    return pendingReadPaths.filter(path => path === `/v2/sessions/${id}/pending`).length;
+}
+
 it.each([
     { kind: 'empty', pendingCount: 0, pendingVersion: 0, reads: 0 },
     { kind: 'queued', pendingCount: 1, pendingVersion: 1, reads: 1 },
@@ -413,28 +456,126 @@ it.each([
     const id = `pending-open-${kind}`;
     const serverId = runtime.serverId;
     storage.getState().applySessions([createSessionFixture({ id, serverId, pendingCount, pendingVersion })]);
-    const screen = await renderScreen(
-        <DestinationInstanceHost tabId={id}
-            ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
-            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
-            <SessionDestinationBody />
-        </DestinationInstanceHost>, { wrapper: runtime.Wrapper },
-    );
+    const screen = await mountPendingSession(id);
     try {
-        await act(async () => {
-            await waitForHomeGovernance(() => expect(storage.getState().sessionPending[id]?.isLoaded).toBe(true));
-        });
-        const pendingRequests = () => httpRequests.filter(path => new URL(path).pathname === `/v2/sessions/${id}/pending`);
-        expect(pendingRequests()).toHaveLength(reads);
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ChatList)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(storage.getState().sessionPending[id]?.isLoaded).toBe(true));
+        expect(pendingReadCount(id)).toBe(reads);
         const pending = storage.getState().sessionPending[id];
         expect(pending?.messages.map(row => row.text)).toEqual(kind === 'queued' ? ['Keep this input'] : []);
         expect(pending?.discarded.map(row => row.text)).toEqual(kind === 'recovery' ? ['Keep this input'] : []);
 
         if (kind === 'empty') {
             await act(async () => { await sync.fetchPendingMessages(id); });
-            expect(pendingRequests()).toHaveLength(1);
+            expect(pendingReadCount(id)).toBe(1);
         }
     } finally {
+        await screen.unmount();
+    }
+    if (kind !== 'empty') {
+        const before = pendingReadCount(id);
+        vi.useFakeTimers();
+        let reopened: Awaited<ReturnType<typeof mountPendingSession>> | undefined;
+        try {
+            reopened = await mountPendingSession(id);
+            await flushHookEffects({ advanceTimersMs: 1 });
+            expect(reopened.findAllByType(ChatList)).toHaveLength(1);
+            expect(pendingReadCount(id) - before).toBe(0);
+            const pending = storage.getState().sessionPending[id];
+            expect(pending?.messages.map(row => row.text)).toEqual(kind === 'queued' ? ['Keep this input'] : []);
+            expect(pending?.discarded.map(row => row.text)).toEqual(kind === 'recovery' ? ['Keep this input'] : []);
+        } finally {
+            await reopened?.unmount();
+            vi.useRealTimers();
+        }
+    }
+});
+
+it.each([
+    { kind: 'partial', visible: ['input-1', 'second-input'] },
+    { kind: 'invalidated', visible: ['input-1'] },
+] as const)('recovers a $kind Pending snapshot on warm reopen at the same revision', async ({ kind, visible }) => {
+    const id = `pending-open-${kind}`;
+    const localIds = () => storage.getState().sessionPending[id]?.messages.map(row => row.localId);
+    pendingRecoveryPhase = kind === 'partial' ? 'partial' : 'ready';
+    storage.getState().applySessions([createSessionFixture({ id, serverId: runtime.serverId,
+        pendingCount: kind === 'partial' ? 2 : 1, pendingVersion: 1 })]);
+    let screen: Awaited<ReturnType<typeof mountPendingSession>> | undefined;
+    try {
+        screen = await mountPendingSession(id);
+        await waitForHomeGovernance(() => expect(localIds()).toEqual(['input-1']));
+        expect(pendingReadCount(id)).toBe(1);
+        if (kind === 'invalidated') {
+            pendingRecoveryPhase = 'unavailable';
+            await act(async () => {
+                await expect(sync.fetchPendingMessages(id, undefined, undefined, { invalidateSnapshot: true })).rejects.toThrow();
+            });
+            expect(pendingReadCount(id)).toBe(2);
+            expect(localIds()).toEqual(['input-1']);
+        }
+        await screen.unmount();
+        screen = undefined;
+        pendingRecoveryPhase = 'ready';
+        const before = pendingReadCount(id);
+        vi.useFakeTimers();
+        screen = await mountPendingSession(id);
+        await flushHookEffects({ advanceTimersMs: 1 });
+        expect(screen.findAllByType(ChatList)).toHaveLength(1);
+        expect(pendingReadCount(id) - before).toBe(1);
+        expect(localIds()).toEqual(visible);
+    } finally {
+        await screen?.unmount();
+        vi.useRealTimers();
+        pendingRecoveryPhase = 'ready';
+    }
+});
+
+it('reads pending rows once when a committed send and its Pending receipt reach the mounted Session', async () => {
+    const id = 'pending-open-send';
+    const serverId = runtime.serverId;
+    sentPendingInput = false;
+    storage.getState().applySessions([createSessionFixture({ id, serverId, seq: 3, pendingCount: 1, pendingVersion: 1 })]);
+    const screen = await mountPendingSession(id);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ChatList)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(storage.getState().sessionPending[id]?.messages.map(row => row.localId)).toEqual(['input-1']));
+        await waitForHomeGovernance(() => expect(storage.getState().sessionMessages[id]?.isLoaded).toBe(true));
+        const before = pendingReadCount(id);
+        expect(before).toBe(1);
+        const socket = [...physicalSockets].find(candidate => candidate.connected
+            && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
+        if (!socket) throw new Error('Expected the active Home socket');
+        const deliver = (seq: number, body: unknown) => {
+            const update = UpdateContainerSchema.parse({ id: `pending-send-${seq}`, seq, createdAt: 4, body });
+            for (const listener of socket.listeners('update')) listener(update);
+            for (const listener of socket.listenersAny()) listener('update', update);
+        };
+        // The Home publishes the committed twin first and its Pending receipt second.
+        sentPendingInput = true;
+        await act(async () => {
+            deliver(1, { t: 'new-message', sid: id, delivery: 'full', message: {
+                id: 'committed-input', seq: 4, localId: 'input-1', sidechainId: null,
+                createdAt: 4, updatedAt: 4,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this input' } } },
+            } });
+            await waitForHomeGovernance(() => {
+                const transcript = storage.getState().sessionMessages[id];
+                const visibleRows = transcript?.messageIdsOldestFirst.map(rowId => transcript.messagesById[rowId]);
+                expect(visibleRows).toContainEqual(expect.objectContaining({
+                    kind: 'user-text', realID: 'committed-input', seq: 4, localId: 'input-1',
+                }));
+            });
+        });
+        await flushHookEffects();
+        await act(async () => { deliver(2, { t: 'pending-changed', sid: id, pendingCount: 0, pendingVersion: 2 }); });
+        await waitForHomeGovernance(() => expect(storage.getState().sessionPending[id]?.discarded.map(row => row.localId)).toEqual(['discarded-input']));
+        expect(storage.getState().sessionPending[id]?.messages).toEqual([]);
+        // Let the web Session effect's deferred callback run after React commits.
+        await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+        await flushHookEffects();
+        expect(pendingReadCount(id) - before).toBe(1);
+    } finally {
+        sentPendingInput = false;
         await screen.unmount();
     }
 });
