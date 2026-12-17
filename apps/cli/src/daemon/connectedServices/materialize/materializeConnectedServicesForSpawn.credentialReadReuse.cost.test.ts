@@ -123,10 +123,12 @@ function createEstablishedOwnerFixture(input: Readonly<{
         },
         ...(input.enableExportProjectionWrites ? {
             publishCredentialHealth: async ({ patch }) => {
+                const snapshot = input.snapshotsByAccountId.get(patch.ref.accountId);
+                if (!snapshot) throw new Error('Missing established credential snapshot in fixture');
                 exportProjectionWrites += 1;
                 return {
-                    credentialRevision: patch.expectedCredentialRevision,
-                    configurationRevision: patch.expectedConfigurationRevision,
+                    credentialRevision: snapshot.credentialRevision,
+                    configurationRevision: snapshot.configurationRevision ?? null,
                 };
             },
         } : {}),
