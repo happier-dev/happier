@@ -117,6 +117,8 @@ const common = {
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   // Notes and capture handles are transient device content, not approval observations.
   approvalInputCustody: 'live_only', projectObservationInput: () => ({}),
+  // The durable review shows no operand, so it says why.
+  approvalPresentation: { summary: () => 'Use screen capture on the answering device. Capture content and notes stay private to this live invocation.' },
 } as const;
 
 const imageNumber = z.number().check(z.int(), z.minimum(1));
