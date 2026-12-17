@@ -569,6 +569,54 @@ by the resulting connection. The deployment host owns target and access admissio
 See the [availability report](/plugins/manifest/availability) for the SDK and
 host combinations that expose these contributions.
 
+## Prepare a Project service environment (0.3 development source)
+
+Use a service launch environment contribution to supply a default or prepare a
+local listener before the host starts a Project service. Declare only the names
+your contribution reads or supplies. The manifest carries names, while the
+host passes the private values to `prepare` for the selected service.
+
+```ts
+import { definePlugin } from '@happier-dev/plugin-sdk';
+
+export default definePlugin({
+  id: 'org.example.service-defaults',
+  version: '1.0.0',
+  serviceLaunchEnvironments: {
+    'log-defaults': {
+      declaration: { environmentNames: ['LOG_FORMAT'] },
+      runtime: {
+        async prepare({ readEnvironment }) {
+          const { projectedEnvironment } = await readEnvironment();
+          if (projectedEnvironment.LOG_FORMAT !== undefined) {
+            return { kind: 'unchanged' };
+          }
+          return {
+            kind: 'replace',
+            defaults: { LOG_FORMAT: 'json' },
+            async release() {},
+          };
+        },
+      },
+    },
+  },
+});
+```
+
+Project owns the final environment composition. `readEnvironment()` returns the
+original projected values for your declared names, with Project secret bindings
+excluded. Use `defaults` for values the service can override and `replacements`
+when the service must use a prepared value. Keep projected values inside the
+launch callback and out of logs and diagnostics.
+
+For a local listener, ask the host for slots with `requestListenerPorts` when
+available. Bind the assigned port before returning a replacement and close the
+listener in `release`. If the service cannot reach daemon loopback or the port
+cannot be bound, return `kind: 'unavailable'` with code
+`'service_launch_environment_unavailable'` and a public diagnostic that contains
+no private inputs. The host can still start the service with its original
+environment.
+
 ## Machine setup declarations (unreleased development contract)
 
 These additions target unreleased 0.3 source. Check the generated
