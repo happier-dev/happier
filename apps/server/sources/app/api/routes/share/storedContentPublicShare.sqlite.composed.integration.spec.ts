@@ -132,10 +132,10 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await visit(secret, '192.0.2.2', 'second')).statusCode).toBe(200);
             expect((await visit('B'.repeat(43), '192.0.2.1', 'first')).statusCode).toBe(404);
             expect(await db.publicSessionShare.findUnique({ where: { id: publicShare.id } })).toMatchObject({ useCount: 1 });
-            expect(await db.publicShareAccessLog.count({ where: { publicShareId: publicShare.id } })).toBe(1);
+            expect(await db.publicShareAccessLog.count({ where: { publicShareId: publicShare.id } })).toBe(2);
             await db.publicShareAccessLog.deleteMany({ where: { publicShareId: publicShare.id } });
             expect((await visit(secret, '192.0.2.2', 'second')).statusCode).toBe(200);
-            expect(await db.publicShareAccessLog.count({ where: { publicShareId: publicShare.id } })).toBe(0);
+            expect(await db.publicShareAccessLog.count({ where: { publicShareId: publicShare.id } })).toBe(1);
             const rotated = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': owner.id },
                 payload: { subject: { kind: 'artifact', id: artifactId }, lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1', maxUses: 1 } });
             expect(rotated.statusCode, rotated.body).toBe(200);
@@ -1094,7 +1094,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it('serves the exact retained bundle through an admitted one-use guest continuation', async () => {
+    it('logs both one-use guest visits while serving the same retained bundle and spending one use', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = crypto.randomUUID();
         const blobId = crypto.randomUUID();
@@ -1115,7 +1115,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const shared = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,
                 payload: { subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1', maxUses: 1 } });
             expect(shared.statusCode, shared.body).toBe(200);
-            const readHeaders = { host: new URL(shared.json().viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
+            const readHeaders = { host: new URL(shared.json().viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43), 'user-agent': 'Share QA guest' };
             const read = (headers = readHeaders) => app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers });
             for (const response of [await read(), await read()]) {
                 expect(response.statusCode, response.body).toBe(200);
@@ -1126,6 +1126,12 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: { ...readHeaders, cookie: 'account=secret' } })).statusCode).toBe(403);
             const shareId = shared.json().publicShare.id;
             expect(await db.publicSessionShare.findUnique({ where: { id: shareId } })).toMatchObject({ useCount: 1 });
+            const audit = await app.inject({ method: 'GET', url: `/v1/public-shares/${shareId}/access-log`, headers });
+            expect(audit.statusCode, audit.body).toBe(200);
+            expect(audit.json().accessLog).toMatchObject([
+                { id: expect.any(String), accessedAt: expect.any(Number), ipAddress: null, userAgent: null },
+                { id: expect.any(String), accessedAt: expect.any(Number), ipAddress: null, userAgent: null },
+            ]);
             await app.inject({ method: 'DELETE', url: `/v1/public-shares/${shareId}`, headers });
             expect((await read()).statusCode).toBe(404);
         });

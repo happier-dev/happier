@@ -9720,9 +9720,11 @@ separate audit reader.
 The Home admits the viewer origin, consent, expiry and first use before recording
 a hash of the browser's guest capability. Later requests carry that capability in
 a header. It is scoped to the current publication and its Discussion. Rotation
-clears the capabilities, and revocation removes the publication. Access log
-retention does not change who can return to an active link. The guest response
-reports whether the comment belongs to this browser.
+clears the capabilities, and revocation removes the publication. Each admitted
+full visit adds a row to the owner-only access log. An admitted return by the
+same guest leaves the link use count at its previous value. The existing
+consent setting controls whether the row includes the IP address and user
+agent. The guest response reports whether the comment belongs to this browser.
 
 An E2EE review uses a fresh Discussion key, wrapped to the link fragment and to
 the owner's current Account content key. Comment text, display names and pin

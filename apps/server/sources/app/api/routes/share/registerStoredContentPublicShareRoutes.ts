@@ -433,13 +433,15 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             } else return { type: "missing" as const };
             if (encryptionMode === "e2ee" ? tryParseEncryptedDataKeyV0Bytes(share.encryptedDataKey).type === "error" : share.encryptedDataKey !== null) return { type: "missing" as const };
             const guestContinuation = guestSecretHash !== null && await hasPublicShareGuestContinuationInTx(tx, share.id, guestSecretHash);
-            if (!pageGrant && !guestContinuation) {
-                if (!await consumePublicShareUse(tx, share, hash)) return { type: "missing" as const };
-                if (guestSecretHash) await recordPublicShareGuestContinuationInTx(tx, share.id, guestSecretHash);
+            if (!pageGrant) {
+                if (!guestContinuation) {
+                    if (!await consumePublicShareUse(tx, share, hash)) return { type: "missing" as const };
+                    if (guestSecretHash) await recordPublicShareGuestContinuationInTx(tx, share.id, guestSecretHash);
+                }
                 await logPublicShareAccess(share.id, null, share.isConsentRequired ? request.ip : undefined,
                     share.isConsentRequired ? getUserAgent(request.headers) : undefined, tx);
             }
-            return { type: "ok" as const, artifactBlob, guestContinuation, value: { subject: projectStoredContentPublicShare(share).subject, encryptionMode, encryptedDataKey: share.encryptedDataKey ? Buffer.from(share.encryptedDataKey).toString("base64") : null, keyDerivation: "fragment_v1" as const, isConsentRequired: share.isConsentRequired, networkOff: share.networkOff, messagesAccessToken, ...(review ? { review } : {}), content } };
+            return { type: "ok" as const, artifactBlob, value: { subject: projectStoredContentPublicShare(share).subject, encryptionMode, encryptedDataKey: share.encryptedDataKey ? Buffer.from(share.encryptedDataKey).toString("base64") : null, keyDerivation: "fragment_v1" as const, isConsentRequired: share.isConsentRequired, networkOff: share.networkOff, messagesAccessToken, ...(review ? { review } : {}), content } };
         };
         const result = isPagedReadOnly
             ? await inReadSnapshot(loadPublicShareContent)
@@ -448,7 +450,6 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         if (result.type === "consent") return reply.code(403).send({ error: "consent_required", requiresConsent: true });
         if (result.type === "privacy-error") return reply.code(409).send(createSessionMetadataPrivacyUpgradeRequiredResponse());
         if (result.type !== "ok") return reply.code(result.type === "limited" ? 429 : result.type === "unavailable" ? 503 : 404).send({ error: "public_share_unavailable" });
-        if (result.guestContinuation) request.log.debug('Public Artifact share guest continuation');
         if (result.artifactBlob && result.value.content.kind === 'artifact') {
             try {
                 const blob = await readArtifactBlob(result.artifactBlob);
