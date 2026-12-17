@@ -2916,9 +2916,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               ? defaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
             permissionMode: usesBackgroundTaskRunner ? params.permissionMode : defaults.permissionMode ?? params.permissionMode,
             connectedServices: defaults.connectedServices,
-            ...(usesBackgroundTaskRunner ? {} : defaults.teamCredentialModel ? { teamCredentialModel: defaults.teamCredentialModel }
-              : defaults.modelSelection ? { modelSelection: defaults.modelSelection,
-                modelId: defaults.modelSelection.modelId } : {}),
+            ...(usesBackgroundTaskRunner ? {} : {
+              teamCredentialModel: defaults.teamCredentialModel,
+              modelSelection: defaults.modelSelection,
+              modelId: defaults.modelSelection?.modelId,
+            }),
           };
           const agentSandbox = defaults?.agentSandbox ?? resolveManagedAgentSandbox({
             ...agentSandboxContext, explicitAgentSandbox: params.nativeSandbox,

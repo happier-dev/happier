@@ -118,7 +118,6 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   accountSettings: unknown;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
-  teamCredentialModel?: import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
@@ -137,7 +136,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   // a Team model the requester authored but the organization may override.
   const hasLockedModel = policy?.locked === true && policy.values.modelByAgentTargetKey?.[targetKey] !== undefined;
   const teamCredentialModel = hasLockedModel ? null
-    : params.teamCredentialModel ?? readTeamCredentialProviderModelSelection({ modelSelection: explicitModel });
+    : readTeamCredentialProviderModelSelection({ modelSelection: explicitModel });
   const declarations = readAgentPurposeDefaults({ agentId: params.agentId });
   const indexedDeclarations = declarations.map((entry) => ({
     entry,

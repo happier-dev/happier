@@ -1,3 +1,4 @@
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -54,10 +55,17 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     ...(params.signal ? { signal: params.signal } : {}) });
   const home = createAccountServerActionDeps({ credentials, token: credentials.token, serverId, serverHttpBaseUrl });
   const accountId = readAccountIdFromToken(credentials.token);
-  const explicitModel = params.modelSelection ? createPersonalSessionModelSelection(params.modelSelection, 0)
-    : params.modelId ? { v: 1 as const, updatedAt: 0, ref: {
+  let explicitModel: SessionModelSelection | undefined;
+  if (params.teamCredentialModel) {
+    const { kind: _kind, ...ref } = params.teamCredentialModel;
+    explicitModel = { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...ref } };
+  } else if (params.modelSelection) {
+    explicitModel = createPersonalSessionModelSelection(params.modelSelection, 0);
+  } else if (params.modelId) {
+    explicitModel = { v: 1, updatedAt: 0, ref: {
       agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: params.modelId,
-    } } : undefined;
+    } };
+  }
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     const resolved = await resolveSessionSpawnManagedDefaults({
       executionTarget: { serverId, machineId }, agentTarget,
@@ -74,7 +82,6 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       agentId,
       accountSettings: accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
       purposeCatalog: accountSettingsContext?.connectedPurposeCatalog,
-      ...(params.teamCredentialModel ? { teamCredentialModel: params.teamCredentialModel } : {}),
       ...(!(params.modelSelection && 'source' in params.modelSelection) ? { readPurposeCatalog: () => operationContext
         ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext, signal: params.signal })
         : withSessionSpawnConnectedServicesDefaultContext({ credentials, signal: params.signal }, context => context.purposeCatalog),
@@ -87,10 +94,10 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
         createSpawnConnectedServicesTeamResourceCatalogResolver({ homeDomainAction: home.homeDomainAction, serverId, accountId }) } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    const model = resolved.modelSelection
-      ? projectSessionModelRefToExecutionModelSelection(resolved.modelSelection.ref)
+    const model = resolved.resolvedModelSelection
+      ? projectSessionModelRefToExecutionModelSelection(resolved.resolvedModelSelection.ref)
       : undefined;
     return { ...resolved, childSelection: undefined, modelSelection: model?.modelSelection,
-      teamCredentialModel: model?.teamCredentialModel ?? params.teamCredentialModel };
+      teamCredentialModel: model?.teamCredentialModel };
   });
 }

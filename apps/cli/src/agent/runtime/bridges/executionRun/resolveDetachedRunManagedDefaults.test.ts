@@ -7,6 +7,7 @@ import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { configuration } from '@/configuration';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
@@ -185,4 +186,35 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'requester-muse' },
   } } });
   expect(new Set(purposeReads)).toEqual(new Set([requesterHome]));
+});
+
+it('launches the locked organization model instead of the requester’s exact Team model', async () => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const descriptor = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+  Object.defineProperty(configuration, 'organizationPolicy', { ...descriptor, value: {
+    status: 'loaded',
+    policy: { schemaVersion: 2, organization: 'Example', sessionDefaults: { locked: true,
+      values: { modelByAgentTargetKey: { [agentTargetKey]: { v: 1, updatedAt: 1,
+        ref: { agentTargetKey, providerConnectionId: null, modelId: 'org-model' },
+      } } },
+    } },
+  } });
+  try {
+    const defaults = await resolveDetachedRunManagedDefaults({
+      sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
+        expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey, modelId: 'team-model' },
+      connectedServices: null, permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      promptCredentials: bindRequesterSessionCredentialScope({ token: 'requester', encryption: null }, {
+        serverId: 'fixture-home', serverHttpBaseUrl: 'https://fixture.invalid',
+      }),
+    }, { machineId: 'fixture-machine', agentSandbox: {
+      machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
+    } });
+    expect(defaults?.modelSelection).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'org-model' });
+    expect(defaults?.teamCredentialModel).toBeUndefined();
+  } finally {
+    Object.defineProperty(configuration, 'organizationPolicy', descriptor);
+  }
 });
