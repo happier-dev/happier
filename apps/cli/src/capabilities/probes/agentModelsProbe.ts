@@ -622,20 +622,6 @@ async function probeAgentModels(params: {
     const effectiveAcquireEnvironment = preparedCold?.acquireEnvironment ?? params.acquireEnvironment;
     const effectiveCommandArgsSuffix = preparedCold?.commandArgsSuffix ?? params.commandArgsSuffix;
 
-    if (!configuredAcp && modelConfig) {
-      try {
-        if (!resolveAgentCliLaunchSpec(params.agentId, { processEnv: effectiveEnv })) {
-          return failedResult({
-            ...buildUnavailable(params.agentId),
-            failureCause: { phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING },
-          });
-        }
-      } catch (error) {
-        observeFailure(error);
-        return failedResult(buildUnavailable(params.agentId));
-      }
-    }
-
     const configuredAcpSignal = runtimeContext.signal && runtimeContext.deadlineSignal
       ? AbortSignal.any([runtimeContext.signal, runtimeContext.deadlineSignal])
       : runtimeContext.signal ?? runtimeContext.deadlineSignal;
@@ -773,6 +759,21 @@ async function probeAgentModels(params: {
         }
         const res = buildUnavailable(params.agentId);
         return failedResult(res, preflightModelsAdapter.failureCacheStrategy === 'retry' ? 0 : PROBE_MODELS_FAILURE_TTL_MS);
+      }
+
+      // A declared model probe owns its selected tool and reports its own launch failures.
+      if (!configuredAcp && modelConfig) {
+        try {
+          if (!resolveAgentCliLaunchSpec(params.agentId, { processEnv: effectiveEnv })) {
+            return failedResult({
+              ...buildUnavailable(params.agentId),
+              failureCause: { phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING },
+            });
+          }
+        } catch (error) {
+          observeFailure(error);
+          return failedResult(buildUnavailable(params.agentId));
+        }
       }
 
       // No contributed discovery hook is an unsupported catalog, not a failed read.

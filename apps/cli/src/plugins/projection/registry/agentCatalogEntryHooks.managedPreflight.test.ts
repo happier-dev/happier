@@ -10,6 +10,7 @@ import { createManagedServicesOwner } from '@/plugins/runtime/invocation/service
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { projectAgentPreflightSessionControlsCatalogEntry } from './agentCatalogEntryHooks';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/opencode/src/agent/preflight/models';
+import { probeAgentModelsBestEffort } from '@/capabilities/probes/agentModelsProbe';
 import { probeAgentModesBestEffort } from '@/capabilities/probes/agentModesProbe';
 import { preflightCatalogEntryFixture } from '@/capabilities/probes/preflightSessionControlsProbeAdapter.testkit';
 
@@ -17,7 +18,14 @@ async function fixture(openCodeModes?: Readonly<{ bindProbe: boolean }>, callbac
   const root = await mkdtemp(join(tmpdir(), 'happier-managed-preflight-'));
   const script = join(root, 'server.cjs');
   const pendingMarker = join(root, 'inventory-pending');
-  await writeFile(script, `const http=require('node:http');const args=process.argv.slice(2);if(args.includes('--version')){process.stdout.write('1.18.33');process.exit(0);}const port=Number(args[args.indexOf('--port')+1]);http.createServer((req,res)=>{if(req.url==='/pending'||req.url==='/agent?pending'){require('node:fs').writeFileSync(${JSON.stringify(pendingMarker)},'pending');return;}res.setHeader('content-type','application/json');const reply=()=>res.end(JSON.stringify(req.url.startsWith('/agent')?[{name:'build',description:'Native build mode'},{name:'custom-review',description:'Project mode'}]:{commands:[{name:'project-command'}],skills:[],cwd:process.cwd(),selected:process.env.SELECTED_NATIVE,authenticated:req.headers.authorization==='Basic '+Buffer.from('native:'+process.env.NATIVE_TEST_PASSWORD).toString('base64'),pid:process.pid}));if(req.url==='/agent?delayed')setTimeout(reply,300);else reply();}).listen(port,'127.0.0.1');`);
+  await writeFile(script, `const http=require('node:http');const args=process.argv.slice(2);if(args.includes('--version')){process.stdout.write('1.18.33');process.exit(0);}const port=Number(args[args.indexOf('--port')+1]);http.createServer((req,res)=>{if(req.url==='/pending'||req.url==='/agent?pending'){require('node:fs').writeFileSync(${JSON.stringify(pendingMarker)},'pending');return;}res.setHeader('content-type','application/json');
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/api/plugin') return res.end(JSON.stringify({data: [{id: 'fixture'}]}));
+    if (path === '/api/provider') return res.end(JSON.stringify({data: [{id: 'native-source'}]}));
+    if (path === '/api/model') return res.end(JSON.stringify({data: [
+      {id: 'native-model', providerID: 'native-source', name: 'Native model', capabilities: {input: ['text']}},
+    ]}));
+    const reply=()=>res.end(JSON.stringify(req.url.startsWith('/agent')?[{name:'build',description:'Native build mode'},{name:'custom-review',description:'Project mode'}]:{commands:[{name:'project-command'}],skills:[],cwd:process.cwd(),selected:process.env.SELECTED_NATIVE,authenticated:req.headers.authorization==='Basic '+Buffer.from('native:'+process.env.NATIVE_TEST_PASSWORD).toString('base64'),pid:process.pid}));if(req.url==='/agent?delayed')setTimeout(reply,300);else reply();}).listen(port,'127.0.0.1');`);
   const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
   const executable = writeExecutableShimSync({ dir: root, fileName: process.platform === 'win32' ? 'native.cmd' : 'native', contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n` });
   const owner = createManagedServicesOwner({
@@ -134,6 +142,30 @@ describe('scoped managed preflight service', () => {
         { id: 'custom-review', name: 'custom-review', description: 'Project mode' },
       ] : []);
       expect(observation.source === 'dynamic').toBe(bindProbe);
+    } finally { await f.dispose(); }
+  }, 60_000);
+
+  it('uses the selected native OpenCode model tool when the interactive CLI is unavailable', async () => {
+    const f = await fixture({ bindProbe: true });
+    try {
+      if (!f.adapter?.probeModelsRaw) throw new Error('Missing real projected model adapter');
+      const params = {
+        cwd: f.root,
+        accountSettings: { opencodeCliGeneration: 'v2' },
+        env: { PATH: f.root, HOME: f.root, USERPROFILE: f.root, HAPPIER_HOME_DIR: f.root },
+      };
+      // The scoped tool can start the native service without an OpenCode binary on ambient PATH.
+      await expect(f.adapter.probeModelsRaw({ ...params, timeoutMs: 30_000 })).resolves.toEqual([
+        expect.objectContaining({ id: 'native-source/native-model' }),
+      ]);
+      await expect(probeAgentModelsBestEffort({
+        ...params,
+        agentId: 'opencode',
+        catalogEntry: preflightCatalogEntryFixture('opencode', f.adapter),
+      })).resolves.toMatchObject({
+        source: 'dynamic',
+        availableModels: expect.arrayContaining([expect.objectContaining({ id: 'native-source/native-model' })]),
+      });
     } finally { await f.dispose(); }
   }, 60_000);
 
