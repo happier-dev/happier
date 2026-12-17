@@ -46,6 +46,7 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
             AND ${col('ag', 'accountId')} = ${input.actorAccountId}
             AND ${col('c', 'status')} = ${activeAccount}
     ))`;
+    // SQLite drives the owner/direct-reader group arm by the requested Team groups.
     const direct = sql`
         SELECT ${col('g', 'artifactId')} AS ${id('artifactId')}, ${col('g', 'principalKind')} AS ${id('principalKind')}
         FROM ${id('ArtifactGrant')} g
@@ -77,10 +78,12 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
             AND ${directOwnerOrAccount}
         UNION ALL
         SELECT ${col('g', 'artifactId')} AS ${id('artifactId')}, ${col('g', 'principalKind')} AS ${id('principalKind')}
-        FROM ${id('ArtifactGrant')} g
-        JOIN ${id('TeamGroup')} r ON ${col('r', 'id')} = ${col('g', 'teamGroupId')}
-        JOIN ${id('Artifact')} a ON ${col('a', 'id')} = ${col('g', 'artifactId')}
+        FROM ${id('TeamGroup')} r
+        CROSS JOIN ${id('ArtifactGrant')} g
+        CROSS JOIN ${id('Artifact')} a
         WHERE ${col('r', 'teamId')} = ${input.sharedWithTeamId}
+            AND ${col('g', 'teamGroupId')} = ${col('r', 'id')}
+            AND ${col('a', 'id')} = ${col('g', 'artifactId')}
             AND ${directOwnerOrAccount}
     `;
     const folderGrants = id('ArtifactSharedFolderGrant');
@@ -100,12 +103,22 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
         FROM ${id('Artifact')} a WHERE a.${id('sharedFolderId')} IN (${artifactFolderDescendantIdsSql(roots[principalKind])})
             AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             AND ${kind} AND ${scope}`;
+    // Index-seeking Team and Group grant arms share one recursive folder predicate without LEFT JOIN + OR.
     const directItemsAdmittedByFolder = sql`
         SELECT g.${id('artifactId')}, g.${id('principalKind')}
-        FROM ${id('ArtifactGrant')} g JOIN ${id('Artifact')} a ON a.${id('id')} = g.${id('artifactId')}
-            LEFT JOIN ${id('TeamGroup')} sg ON sg.${id('id')} = g.${groupIdCol}
-        WHERE (g.${teamIdCol} = ${input.sharedWithTeamId} OR sg.${teamIdCol} = ${input.sharedWithTeamId})
-            AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+        FROM (
+            SELECT dg.${id('artifactId')} AS ${id('artifactId')}, dg.${id('principalKind')} AS ${id('principalKind')}
+            FROM ${id('ArtifactGrant')} dg
+            WHERE dg.${teamIdCol} = ${input.sharedWithTeamId}
+            UNION ALL
+            SELECT dg.${id('artifactId')} AS ${id('artifactId')}, dg.${id('principalKind')} AS ${id('principalKind')}
+            FROM ${id('ArtifactGrant')} dg
+            WHERE dg.${groupIdCol} IN (
+                SELECT sg.${id('id')} FROM ${id('TeamGroup')} sg WHERE sg.${teamIdCol} = ${input.sharedWithTeamId}
+            )
+        ) g
+        JOIN ${id('Artifact')} a ON a.${id('id')} = g.${id('artifactId')}
+        WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             AND ${artifactFolderAccessSqlPredicate(input.actorAccountId)}`;
     return sql`${direct} UNION ALL ${folderItems('team')} UNION ALL ${folderItems('group')} UNION ALL ${directItemsAdmittedByFolder}`;
 }
@@ -207,9 +220,10 @@ export async function readTeamArtifactPagePositionsInTx(tx: Tx, scope: TeamArtif
         SELECT ${idCol} AS ${id('artifactId')}, ${updatedAt} AS ${id('updatedAt')},
             MAX(CASE WHEN candidates.${id('principalKind')} = 'team' THEN 1 ELSE 0 END) AS ${id('team')},
             MAX(CASE WHEN candidates.${id('principalKind')} = 'group' THEN 1 ELSE 0 END) AS ${id('group')}
-        FROM ${id('Artifact')} a
-        JOIN (${scope.candidates}) candidates ON candidates.${id('artifactId')} = ${idCol}
-        WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+        FROM (${scope.candidates}) candidates
+        CROSS JOIN ${id('Artifact')} a
+        WHERE ${idCol} = candidates.${id('artifactId')}
+            AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             ${scope.bucket === undefined ? runtime.empty : sql`AND ${scope.bucket}`}
             ${input.ownerAccountId === undefined ? runtime.empty : sql`AND a.${id('accountId')} = ${input.ownerAccountId}`}
             ${input.audience === 'received' ? sql`AND a.${id('accountId')} <> ${input.actorAccountId}` : runtime.empty}
