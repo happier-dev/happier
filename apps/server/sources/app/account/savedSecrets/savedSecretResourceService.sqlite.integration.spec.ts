@@ -50,7 +50,8 @@ import { mutateRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remote
 import { sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
-import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { readProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
@@ -1600,6 +1601,21 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             : { encryptionMode: 'e2ee', settingsVersion: 1, settings: 'captured-e2ee-settings-before' }, select: { id: true } });
         const ownerMaterial = accountMode === 'e2ee' ? await createSavedSecretWriteRecipient(120, owner.id) : null;
         const ownerEnvelope = await ownerMaterial?.seal();
+        const settingsMaterial = ownerMaterial?.rotated
+            ? { type: 'contentRoot' as const, contentRoot: ownerMaterial.rotated.rotatedRoot }
+            : null;
+        let nextSettings: AccountSettingsStoredContentEnvelope = { t: 'plain', v: nextPlainSettings };
+        if (accountMode === 'e2ee') {
+            if (!settingsMaterial) throw new Error('Expected the rotated Settings content root');
+            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({
+                where: { id: owner.id }, select: { accountScopedWriteV2At: true },
+            });
+            const writePolicy = admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
+            nextSettings = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', material: settingsMaterial, writePolicy,
+                payload: nextPlainSettings, randomBytes: tweetnacl.randomBytes,
+            }) };
+        }
         const homeId = ownerMaterial?.homeId ?? 'promotion-home';
         const presetId = `promotion-source-${accountMode}`;
         const unlistedPresetId = `promotion-unlisted-${accountMode}`;
@@ -1671,9 +1687,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 : sealTestResource(resourceId, 'Shared token'),
             ...(ownerEnvelope ? { keyEnvelopes: [ownerEnvelope] } : {}),
             expectedSettingsVersion: 1,
-            nextSettings: accountMode === 'plain'
-                ? { t: 'plain' as const, v: nextPlainSettings }
-                : { t: 'encrypted' as const, c: 'captured-e2ee-settings-after' },
+            nextSettings,
             referenceCensus: { accountMode, profiles: { referenceGuardRevision: 'absent' as const, rows: [] } },
             profileMutations: [],
             personalSecretPromotions: [{ personalSecretId, resourceId }],
@@ -1745,7 +1759,15 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             expect(currentContent).toEqual(input.nextSettings);
             expect(JSON.stringify(currentContent)).not.toContain(personalSecretId);
             expect(JSON.stringify(currentContent)).toContain(formatSharedSavedSecretRefV1(resourceId));
-        } else expect(account.settings).toBe('captured-e2ee-settings-after');
+        } else {
+            if (nextSettings.t !== 'encrypted' || !settingsMaterial || account.settings === null) {
+                throw new Error('Expected committed encrypted Settings');
+            }
+            expect(account.settings).toBe(nextSettings.c);
+            expect(openAccountScopedBlobCiphertext({
+                kind: 'account_settings', material: settingsMaterial, ciphertext: account.settings,
+            })?.value).toEqual(nextPlainSettings);
+        }
     });
 
     it("server-seals a Plain resource at rest while returning its explicit Plain envelope to its owner", async () => {
