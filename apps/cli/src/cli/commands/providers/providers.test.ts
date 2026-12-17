@@ -293,8 +293,16 @@ describe('happier providers command domain', () => {
         readActionsSettings: () => normalizeActionsSettingsV1({}),
         hostActionApprovalLifetime: { actionId, signal },
         // Captured credentials are a genuine host boundary; the Action owner validates their stored origin.
-        isApprovalExecutionOriginCurrent: async ({ origin }) => decision !== 'retired' && origin.serverId === 'home'
-          && origin.accountId === 'account' && origin.requestId === 'request-1',
+        isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => {
+          if (origin.serverId !== 'home' || origin.accountId !== 'account' || origin.requestId !== 'request-1') {
+            return false;
+          }
+          if (decision === 'retired') {
+            reportStale?.('origin_not_current');
+            return false;
+          }
+          return true;
+        },
         ...(decision === 'missing' ? {} : approvals),
         providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
           async rpc({ request, machineId, method }) {
