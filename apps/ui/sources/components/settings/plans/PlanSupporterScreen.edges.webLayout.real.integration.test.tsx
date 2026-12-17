@@ -58,6 +58,7 @@ const plan: AccountPlanResponseV1 = {
   usage: { pinnedSessions: 31, artifactStorageBytes: 1_000_000 },
   supporter: { active: false, since: null, number: null, recurringSince: null },
   supporterRing: false,
+  customerReferralsAvailable: true,
   offers: {
     plans: [
       { id: 'plus', name: 'Plus', limits: limits(365, 500, false), prices: [price(699)] },
@@ -122,6 +123,14 @@ it.each([
       divider: Math.round(layout.rects.get('plan-quota-storage-rule')?.[0]?.left ?? -1),
       trust: Math.round(layout.textRects(trust)[0]!.left),
     }).toEqual({ firstPlan: edge, custody: edge, divider: edge, trust: edge });
+    // Design acceptance: the code's button stood as a row of its own, and Star and Funding each in a group of their own.
+    const code = layout.rect('plan-referral-code');
+    const apply = layout.rect('plan-referral-apply');
+    const star = layout.rect('plan-star-github');
+    expect({
+      applyBesideCode: apply.left >= code.left + code.width && apply.top < code.top + code.height && apply.left + apply.width <= width,
+      fundingUnderStar: Math.abs(layout.rect('plan-funding-entry').top - (star.top + star.height)) <= 1,
+    }).toEqual({ applyBesideCode: true, fundingUnderStar: true });
   } finally {
     await act(async () => root.unmount());
     host.remove();

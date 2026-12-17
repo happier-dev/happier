@@ -823,20 +823,19 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 />
             ) : null}
 
-            {props.supporter ? (
+            {props.supporter || paidPlans ? (
                 <ItemGroup>
-                    {!isOfficialCloud && !accountBilling ? (
+                    {props.supporter && !isOfficialCloud && !accountBilling ? (
                         <Item
                             testID="plan-show-supporters"
                             title={t('planSurface.showSupporters')}
                             onPress={() => router.push(SETTINGS_ROUTES.credits)}
                         />
                     ) : null}
-                    <GithubStarRow />
+                    {props.supporter ? <GithubStarRow /> : null}
+                    {paidPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
                 </ItemGroup>
             ) : null}
-
-            {paidPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
 
             {paidPlans ? (
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.foot} testID="plan-philosophy-foot">

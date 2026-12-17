@@ -305,20 +305,18 @@ function FundingServiceRow(props: Readonly<{ offer: PublicProviderOfferV1 }>) {
 export function PlanFundingEntry(props: Readonly<{ onPress: () => void }>) {
   const { theme } = useUnistyles();
   return (
-    <ItemGroup testID="plan-funding-entry">
-      <Item
-        testID="plan-funding-entry-row"
-        icon={
-          <Icon
-            name="currency-dollar"
-            size={22}
-            color={theme.colors.text.secondary}
-          />
-        }
-        title={t('planSurface.funding.title')}
-        subtitle={t('planSurface.funding.rowSubtitle')}
-        onPress={props.onPress}
-      />
-    </ItemGroup>
+    <Item
+      testID="plan-funding-entry"
+      icon={
+        <Icon
+          name="currency-dollar"
+          size={22}
+          color={theme.colors.text.secondary}
+        />
+      }
+      title={t('planSurface.funding.title')}
+      subtitle={t('planSurface.funding.rowSubtitle')}
+      onPress={props.onPress}
+    />
   );
 }

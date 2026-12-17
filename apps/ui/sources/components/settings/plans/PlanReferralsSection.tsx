@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -7,6 +8,7 @@ import {
 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -100,33 +102,40 @@ function ScopedPlanReferralsSection({ scope, scopeKey, referralCode }: ReferralP
         }
     };
 
+    const applyDisabled = !code.success || busy || approvalPending || claimStatus === 'applied';
+
     return (
         <ItemGroup title={t('planSurface.referrals.title')}>
             {approvalPending ? <Item title={t('approvals.status.open')} onPress={openApproval} /> : null}
             <Item
                 title={t('planSurface.referrals.haveCode')}
-                accessoryLayout="stacked"
-                showChevron={false}
-                rightElement={<FieldTextInput
-                    testID="plan-referral-code"
-                    accessibilityLabel={t('planSurface.referrals.haveCode')}
-                    autoCapitalize="none"
-                    value={codeDraft}
-                    editable={!busy && !approvalPending && claimStatus !== 'applied'}
-                    onChangeText={value => {
-                        setCodeDraft(value);
-                        setClaimStatus(null);
-                    }}
-                />}
-            />
-            <Item
-                testID="plan-referral-apply"
-                title={t('planSurface.referrals.apply')}
                 subtitle={claimStatus ? t(`planSurface.referrals.${claimStatus}`) : undefined}
                 subtitleLines={0}
+                accessoryLayout="adaptive"
                 showChevron={false}
-                disabled={!code.success || busy || approvalPending || claimStatus === 'applied'}
-                onPress={() => void applyReferral()}
+                rightElement={<View style={styles.codeControls}>
+                    <FieldTextInput
+                        testID="plan-referral-code"
+                        accessibilityLabel={t('planSurface.referrals.haveCode')}
+                        autoCapitalize="none"
+                        value={codeDraft}
+                        editable={!busy && !approvalPending && claimStatus !== 'applied'}
+                        onChangeText={value => {
+                            setCodeDraft(value);
+                            setClaimStatus(null);
+                        }}
+                        onSubmitEditing={applyDisabled ? undefined : () => void applyReferral()}
+                        style={styles.codeField}
+                    />
+                    <RoundButton
+                        testID="plan-referral-apply"
+                        size="small"
+                        display="secondary"
+                        title={t('planSurface.referrals.apply')}
+                        disabled={applyDisabled}
+                        onPress={() => void applyReferral()}
+                    />
+                </View>}
             />
             <Item
                 testID="plan-referral-copy-link"
@@ -149,3 +158,8 @@ function ScopedPlanReferralsSection({ scope, scopeKey, referralCode }: ReferralP
         </ItemGroup>
     );
 }
+
+const styles = StyleSheet.create(() => ({
+    codeControls: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+    codeField: { flexGrow: 1, flexShrink: 1, minWidth: 160 },
+}));
