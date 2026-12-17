@@ -3,6 +3,7 @@ export { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSumm
 import { HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { MMKV } from 'react-native-mmkv';
 import { ArtifactCoarseKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactCallerAccessV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
@@ -290,7 +291,7 @@ const ArtifactInventoryWarmCacheSchema = z.object({
         isDecrypted: z.boolean(),
         lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'decryption_failed', 'invalid_stored_content'])),
         storageMode: z.enum(['plain', 'e2ee']),
-        access: z.optional(z.enum(['owner', 'view', 'edit', 'admin'])),
+        access: z.optional(ArtifactCallerAccessV1Schema),
         ownerAccountId: z.optional(z.string()),
         headerVersion: z.number().check(z.int(), z.nonnegative()),
         bodyVersion: z.optional(z.number().check(z.int(), z.nonnegative())),

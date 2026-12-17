@@ -383,9 +383,10 @@ describe('device-persisted Artifact inventory through the real writer and store'
         expect(next.store.getState().artifactsLoaded).toBe(true);
     });
 
-    it('retains legacy and locked headers across cold and warm inventories without read-side hint writes', async () => {
+    it('retains legacy, locked, and comment-access headers across cold and warm inventories without read-side hint writes', async () => {
         const rows: Artifact[] = [head('known'), { ...head('unclassified'), kind: null },
             { ...head('board'), kind: 'other', header: encodePlainArtifactStoredContent({ kind: 'work-board.v1', title: 'Board' }) },
+            { ...head('commenter'), access: 'comment' },
             { ...head('locked'), kind: null, encryptionMode: 'e2ee', dataEncryptionKey: 'unavailable-key', header: 'ciphertext' }];
         rows.push({ ...head('layout'), kind: 'other', header: encodePlainArtifactStoredContent({ kind: 'widget-area-layout.v1', title: 'My view' }) });
         const before = rows.map(row => ({ ...row }));
@@ -408,6 +409,8 @@ describe('device-persisted Artifact inventory through the real writer and store'
         expect(requests).toEqual(['/v2/cursor']);
         expect(next.store.getState().artifactsLoaded).toBe(true);
         expect(next.store.getState().artifacts.unclassified?.kind).toBeNull();
+        expect(next.store.getState().artifacts.known?.access).toBe('owner');
+        expect(next.store.getState().artifacts.commenter?.access).toBe('comment');
         expect(next.store.getState().artifacts.locked?.isDecrypted).toBe(false);
         expect(rows).toEqual(before);
     });
