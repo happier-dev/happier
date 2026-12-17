@@ -59,7 +59,9 @@ type Props = Readonly<{
     subject?: Readonly<{ options: readonly ReviewChangeType[]; changes?: Partial<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
         branch?: ReviewStartBranchSubject | null;
         /** Comparing with a commit the person names: its input, drawn under the field when chosen. */
-        commit?: Readonly<{ renderBase: () => React.ReactNode }> | null }> | null;
+        commit?: Readonly<{ renderBase: () => React.ReactNode }> | null;
+        /** The comparison captured in Changes, when this start reviews it: the field names it and offers nothing else. */
+        capturedComparison?: Readonly<{ label: string; detail?: string | null }> | null }> | null;
     /** Launch settings the sheet asks once, inside Advanced. */
     more?: React.ReactNode;
 }>;
@@ -160,17 +162,19 @@ export function ReviewStartBody(props: Props) {
     const baseBranch = readReviewBaseBranch(props.input);
     const commit = props.subject?.commit ?? null;
     const baseCommit = readReviewBaseCommit(props.input);
-    const subjectValue = staged ? 'committed' as const : branch && baseBranch !== null ? 'branch' as const
+    const captured = props.subject?.capturedComparison ?? null;
+    const subjectValue = captured ? 'captured' as const : staged ? 'committed' as const : branch && baseBranch !== null ? 'branch' as const
         : commit && baseCommit !== null ? 'commit' as const
         : changeType.success ? changeType.data : props.subject?.options[0];
     return <View>
         {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
-        {props.subject && props.subject.options.length > 0 && subjectValue ? <ReviewStartSubject options={props.subject.options}
-            branch={branch ? { head: branch.head } : null} commit={commit !== null}
+        {props.subject && (captured || props.subject.options.length > 0) && subjectValue ? <ReviewStartSubject
+            options={captured ? [] : props.subject.options} captured={captured}
+            branch={!captured && branch ? { head: branch.head } : null} commit={!captured && commit !== null}
             value={subjectValue} changes={props.subject.changes}
             disabled={props.disabled}
-            onChange={value => props.onChange(previous => {
+            onChange={value => value === 'captured' ? undefined : props.onChange(previous => {
                 const { source: _previousSource, ...input } = previous;
                 if (value === 'branch') return { ...input, changeType: 'committed',
                     base: { kind: 'branch', baseBranch: readReviewBaseBranch(previous) || branch?.defaultBase || '' } };

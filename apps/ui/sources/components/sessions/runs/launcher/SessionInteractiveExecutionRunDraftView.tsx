@@ -126,7 +126,7 @@ import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveT
 import { useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
 import { useComparisonReviewDraft, type ComparisonReviewDraftInput } from './useComparisonReviewDraft';
 import { useReviewEngineInventory } from './useReviewEngineInventory';
-import { ComparisonReviewScope, ComparisonWalkthroughChoice } from './ComparisonReviewFields';
+import { ComparisonReviewFailure, ComparisonWalkthroughChoice } from './ComparisonReviewFields';
 import { ReviewStartBody } from './ReviewStartBody';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -1311,7 +1311,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         <ReviewStartBranchBase sessionId={props.sessionId} serverId={serverId} workspace={workspace}
             head={branchFacts.head} value={base} onChange={onChange} disabled={!editable} />
     ), [branchFacts.head, editable, props.sessionId, serverId, workspace]);
-    const reviewSubject = React.useMemo(() => {
+    const capturedScopeLabel = props.comparisonReview?.scopeLabel;
+    const capturedScopeDetail = props.comparisonReview?.scopeDetail;
+    const reviewSubject = React.useMemo<React.ComponentProps<typeof ReviewStartBody>['subject']>(() => {
+        if (intent === 'review' && capturedScopeLabel !== undefined) {
+            return { options: [], capturedComparison: { label: capturedScopeLabel, detail: capturedScopeDetail } };
+        }
         if (!reviewScopeField) return null;
         const subjects = (reviewScopeField.options ?? []).flatMap(option => {
             const parsed = ReviewChangeTypeSchema.safeParse(option.value);
@@ -1322,8 +1327,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ? { renderBase: () => renderOptions(['fields'], path => path === 'base.baseCommit') } : null;
         return { options: subjects as readonly ReviewChangeType[], changes: branchFacts.changes, commit,
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
-    }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, options.fields, props.sessionId, renderBranchBase, renderOptions,
-        reviewScopeField, workspace]);
+    }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, capturedScopeLabel, capturedScopeDetail,
+        intent, options.fields, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);
     // The sheet draws no composer input: step Focus is its one focus input. The composer stays the submission owner,
     // and a step without its own Focus gets the start's default instructions (U8 R2 E1).
     const startFromFooter = useEventCallback(() => {
@@ -1424,11 +1429,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         ? t('runPage.launcher.descriptions.review', { folder: reviewFolder })
                         : intent
                         ? t(`runPage.launcher.descriptions.${intent}` as const, { machine: machine.name })
-                        : t('agentStart.descriptions.conversation', { machine: machine.name })}>
-                    {props.comparisonReview ? <ComparisonReviewScope scopeLabel={comparisonReview.fields.scopeLabel}
-                        scopeDetail={comparisonReview.fields.scopeDetail} error={comparisonReview.fields.error}
-                        failure={comparisonReview.fields.failure} onRetry={comparisonReview.fields.onRetry} /> : null}
-                </ContextualStartLead>
+                        : t('agentStart.descriptions.conversation', { machine: machine.name })} />
             )}
             {/* Until a folder is chosen no Machine is being read, so there is nothing to say yet. */}
             {blockedReason && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === null) ? (
@@ -1455,6 +1456,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ) : null}
             {(choosingReviewWorkspace || sheetHosted) && !(machineInFooter && folderFixed)
                 ? <ContextualStartWhere model={contextualComposer} part={machineInFooter ? 'folder' : undefined} /> : null}
+            {intent === 'review' && props.comparisonReview ? <ComparisonReviewFailure error={comparisonReview.fields.error}
+                failure={comparisonReview.fields.failure} onRetry={comparisonReview.fields.onRetry} /> : null}
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices}
                 inheritedModel={reviewInheritedModel}

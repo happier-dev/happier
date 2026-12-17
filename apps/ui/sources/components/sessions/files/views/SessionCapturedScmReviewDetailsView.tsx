@@ -110,14 +110,16 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
     const readingSummary = useWalkthroughReadingSummary(reading ? null : filesReadingInput);
     const selectView = React.useCallback((next: SessionScmReviewView) => openDetailsTab(
         createSessionScmReviewDetailsTab({ ...props.target, comparison, view: next }), { intent: 'pinned' }), [openDetailsTab, props.target, comparison]);
+    const fileCount = captured.page?.totalFiles ?? captured.comparison?.inventory.files.length ?? null;
     const openReview = React.useCallback(() => {
         if (!captured.comparison || !machineReachable) return;
         openDetailsTab(createComparisonReviewExecutionRunDraftDetailsTab({
-            cwd: captured.comparison.repository.rootPath, comparison, scopeLabel, defaultWalkthrough: true,
+            cwd: captured.comparison.repository.rootPath, comparison, scopeLabel,
+            scopeDetail: fileCount === null ? null : t('scmComparison.fileCount', { count: fileCount }),
+            defaultWalkthrough: true,
             origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ ...props.target, comparison }) },
         }), { intent: 'preview', start: true });
-    }, [captured.comparison, machineReachable, comparison, scopeLabel, openDetailsTab, props.scopeId, props.target]);
-    const fileCount = captured.page?.totalFiles ?? captured.comparison?.inventory.files.length ?? null;
+    }, [captured.comparison, machineReachable, comparison, scopeLabel, fileCount, openDetailsTab, props.scopeId, props.target]);
     const scopeOptions = React.useMemo(() => listFilesComparisonScopeOptions(NO_LOCAL_SCOPES, latestTurnId, comparison,
         { currentFileCount: fileCount ?? undefined }), [comparison, fileCount, latestTurnId]);
     const selectComparison = React.useCallback((next: SessionScmReviewComparison) => openDetailsTab(

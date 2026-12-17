@@ -644,6 +644,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       : t('scmComparison.scope.workingTree');
     const reviewView: SessionScmReviewView =
       scmReviewViewUnavailableReason(requestedView, shownComparison) ? 'files' : requestedView;
+    const displayedWalkthroughId = reviewView === 'walkthrough' ? walkthroughAnalysis?.comparison?.id : undefined;
     // What "This session" spans: since the Session began, over the turns that changed files.
     const sessionCreatedAt = useSessionSelector(props.sessionId, undefined, selectSessionCreatedAt);
     const scopeDetail =
@@ -690,11 +691,13 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         }
         openDetailsTab(createComparisonReviewExecutionRunDraftDetailsTab({
           cwd: reviewCwd, comparison: shownComparison, scopeLabel, scopeDetail: reviewScopeDetail,
+          ...(displayedWalkthroughId ? { comparisonId: displayedWalkthroughId } : {}),
           defaultWalkthrough: true, ...(preselectedEngineIds ? { preselectedEngineIds } : {}),
           origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ ...props.target, comparison: shownComparison }) },
         }), { intent: 'preview', start: true });
       },
       [
+        displayedWalkthroughId,
         machineReachable,
         openDetailsTab,
         props.scopeId,

@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import {
@@ -19,8 +18,6 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { t } from '@/text';
 
 export type ComparisonReviewFieldsProps = Readonly<{
-  scopeLabel: string;
-  scopeDetail?: string | null;
   plan: ReviewWalkthroughPlan;
   walkthrough: boolean;
   onToggleWalkthrough: () => void;
@@ -30,63 +27,19 @@ export type ComparisonReviewFieldsProps = Readonly<{
   onRetry?: () => void;
 }>;
 
-/**
- * The captured changes, said once under the lead (lab flRun `compare`). They are a fact of this start,
- * not a choice, so they read as a line rather than a control; the inventory failure sits with them.
- */
-export function ComparisonReviewScope(
-  props: Pick<
-    ComparisonReviewFieldsProps,
-    'scopeLabel' | 'scopeDetail' | 'error' | 'failure' | 'onRetry'
-  >,
-) {
-  const { theme } = useUnistyles();
+/** Keep the captured comparison's inventory refusal and retry with Start. */
+export function ComparisonReviewFailure(props: Pick<ComparisonReviewFieldsProps, 'error' | 'failure' | 'onRetry'>) {
+  if (!props.error) return null;
   const failure = props.failure ? presentActionExecutionFailure(props.failure) : null;
-  return (
-    <>
-      <View
-        testID="start-review-changes"
-        accessible
-        accessibilityLabel={[
-          t('reviewWalkthrough.dialog.changes'),
-          props.scopeLabel,
-          props.scopeDetail,
-        ]
-          .filter(Boolean)
-          .join(', ')}
-        style={styles.changes}
-      >
-        <Icon
-          name="git-diff"
-          size={ICON_SIZE.sm}
-          color={theme.colors.text.secondary}
-        />
-        <Text style={styles.scope} numberOfLines={1}>
-          {props.scopeLabel}
-        </Text>
-        {props.scopeDetail ? (
-          <Text style={styles.detail} numberOfLines={1}>
-            {props.scopeDetail}
-          </Text>
-        ) : null}
-      </View>
-      {props.error ? (
-        <SurfaceStateCard
-          size="line"
-          kind="error"
-          title={failure?.reason ?? props.error}
-          diagnosticCode={props.failure?.errorCode}
-          diagnosticDetail={failure?.technicalDetails.filter(detail => detail.key !== 'code')
-            .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
-          action={
-            props.onRetry
-              ? { label: t('common.retry'), onPress: props.onRetry }
-              : undefined
-          }
-        />
-      ) : null}
-    </>
-  );
+  return <SurfaceStateCard
+    size="line"
+    kind="error"
+    title={failure?.reason ?? props.error}
+    diagnosticCode={props.failure?.errorCode}
+    diagnosticDetail={failure?.technicalDetails.filter(detail => detail.key !== 'code')
+      .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
+    action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined}
+  />;
 }
 
 /** The walkthrough chip's question (lab flRun `compare`): a walkthrough after the findings, and who writes it. */
@@ -213,12 +166,6 @@ const styles = StyleSheet.create((theme) => ({
   label: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.secondary,
-  },
-  changes: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s8,
-    minWidth: 0,
   },
   scope: {
     ...Typography.variant('label', 'semiBold'),

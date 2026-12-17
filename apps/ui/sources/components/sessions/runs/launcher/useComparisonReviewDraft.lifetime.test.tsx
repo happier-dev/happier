@@ -98,6 +98,8 @@ function readinessResponse(request: FileViewRpcRequest, signedIn = true,
     } };
 }
 
+const INVENTORY_REFUSAL_REQUEST_ID = 'review-inventory-ref';
+
 // HTTP is the external boundary: keep Account capture, binding and private requester sealing real.
 function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Parameters<RuntimeFetch>[1], foreign = false,
     reviewer?: ReturnType<typeof reviewerFixture>, readiness: 'ready' | 'needsSignIn' | 'unknown' | 'notInstalled' = 'ready',
@@ -117,7 +119,7 @@ function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Paramet
     }
     if (foreign) expect(body).toHaveProperty('executionAuthorization.requesterAccountContext');
     return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'review.engines.list', requestId: envelope.requestId,
-        execution: refused ? { ok: false, errorCode: 'inventory_unavailable', error: 'Inventory unavailable', requestId: 'review-inventory-ref',
+        execution: refused ? { ok: false, errorCode: 'inventory_unavailable', error: 'Inventory unavailable', requestId: INVENTORY_REFUSAL_REQUEST_ID,
             failureCause: { phase: 'review.engines.list', errorClass: 'HttpStatusError', errorCode: 'inventory_unavailable', httpStatus: 503 } }
             : { ok: true, result: { sessionId: null, items: [{ engineId: reviewer?.engineId ?? 'claude', value: reviewer?.engineId ?? 'claude', label: reviewer?.descriptor.title ?? 'Claude',
                 enabled: readiness === 'ready', readiness, backendId: reviewer?.engineId ?? 'claude', capabilities: { structuredNarration: true } }] } } }));
@@ -322,18 +324,19 @@ describe('comparison review controller — real readiness and admission lifetime
         await vi.waitFor(() => expect(controller.getCurrent().inventory.status).toBe('error'));
         expect(controller.getCurrent().comparison.plan.canStart).toBe(false);
         expect(controller.getCurrent().comparison.fields.failure?.errorCode).toBe('inventory_unavailable');
-        const { ComparisonReviewScope } = await import('./ComparisonReviewFields');
+        const { ComparisonReviewFailure } = await import('./ComparisonReviewFields');
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-        const screen = await fixture.render(<ComparisonReviewScope {...controller.getCurrent().comparison.fields} />);
+        const screen = await fixture.render(<ComparisonReviewFailure {...controller.getCurrent().comparison.fields} />);
         try {
             const refusal = screen.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === 'inventory_unavailable');
             expect(refusal, JSON.stringify(controller.getCurrent().inventory)).toBeDefined();
             expect(refusal?.props.diagnosticDetail, JSON.stringify(controller.getCurrent().inventory))
-                .toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
+                .toContain(INVENTORY_REFUSAL_REQUEST_ID);
             expect(refusal?.props.diagnosticDetail).toContain('review.engines.list');
+            expect(refusal?.props.action?.onPress).toBeTypeOf('function');
+            failed = false;
+            await act(async () => { await refusal?.props.action.onPress(); });
         } finally { await screen.unmount(); }
-        failed = false;
-        await act(async () => controller.getCurrent().inventory.refresh());
         await ready(controller);
         expect(reviewStarts).toHaveLength(0);
     });

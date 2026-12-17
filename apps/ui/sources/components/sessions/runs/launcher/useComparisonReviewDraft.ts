@@ -90,15 +90,12 @@ export function useComparisonReviewDraft(params: Readonly<{
     }, [params.comparisonReview, params.sessionId, params.machineId, params.serverId, params.setActionInput, plan]);
     // One identity while nothing it shows changes: the walkthrough chip's content and revision read it.
     const { setActionInput, reviewInventory: { refresh } } = params;
-    const scopeLabel = params.comparisonReview?.scopeLabel ?? '';
-    const scopeDetail = params.comparisonReview?.scopeDetail;
     const fields = React.useMemo(() => ({
-        scopeLabel, scopeDetail,
         plan, walkthrough, onToggleWalkthrough: () => setActionInput(previous => ({ ...previous, outputs: walkthrough ? [] : ['walkthrough'] })),
         onSelectNarrator: (engineId: string) => setActionInput(previous => ({ ...previous, narrator: { engineId } })),
         error: enginesError,
         failure: enginesFailure,
         onRetry: enginesError ? refresh : undefined,
-    }), [enginesError, enginesFailure, refresh, plan, scopeDetail, scopeLabel, setActionInput, walkthrough]);
+    }), [enginesError, enginesFailure, refresh, plan, setActionInput, walkthrough]);
     return { plan, engines, enginesError, submit, fields, launchInput };
 }

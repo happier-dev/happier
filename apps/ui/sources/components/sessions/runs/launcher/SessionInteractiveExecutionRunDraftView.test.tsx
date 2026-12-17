@@ -32,6 +32,8 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
@@ -803,6 +805,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     }] : [] });
                     return Response.json(request.path.endsWith('/materials') ? materials : { resources: materials.resources.map(resource => resource.entry) });
                 }
+                if (request.method === 'GET' && request.path === '/v1/sessions/session_1/messages') {
+                    return Response.json(SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+                }
+                if (request.method === 'GET' && request.path === '/v1/sessions/session_1/turns') {
+                    const session = getStorage().getState().sessions.session_1!;
+                    return Response.json(session.sessionTurns ?? buildSessionTurnsProjectionV1({
+                        sessionId: session.id, updatedAt: session.updatedAt, turns: [],
+                    }));
+                }
                 if (request.path === '/v2/sessions/session_1') {
                     const session = getStorage().getState().sessions.session_1!;
                     return Response.json(V2SessionByIdResponseSchema.parse({ session: createPlainSessionCurrentProjectionRecordFixture({
@@ -1514,12 +1525,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT || request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE);
         const requestsBeforeSummary = captureRequests().length;
         // Two included paths, three pending (one untracked), and one path in both areas.
-        await act(async () => projectManager.updateWorkspaceScmSnapshot(scope, {
-            ...work, fetchedAt: 2, branch: { ...work.branch, head: 'summary-head' }, detail: 'summary',
-            totals: { includedFiles: 2, pendingFiles: 3, untrackedFiles: 1,
-                includedAdded: 13, includedRemoved: 2, pendingAdded: 27, pendingRemoved: 5 },
-            summary: { changedFiles: 4, includedAdded: 13, includedRemoved: 2, pendingAdded: 27, pendingRemoved: 5 },
-        }));
+        await act(async () => {
+            projectManager.updateWorkspaceScmSnapshot(scope, {
+                ...work, fetchedAt: 2, branch: { ...work.branch, head: 'summary-head' }, detail: 'summary',
+                totals: { includedFiles: 2, pendingFiles: 3, untrackedFiles: 1,
+                    includedAdded: 13, includedRemoved: 2, pendingAdded: 27, pendingRemoved: 5 },
+                summary: { changedFiles: 4, includedAdded: 13, includedRemoved: 2, pendingAdded: 27, pendingRemoved: 5 },
+            });
+        });
         expect(readSnapshot()).toMatchObject({ detail: 'summary', branch: { head: 'summary-head' } });
         expect(screen.getTextContent()).toContain(pending);
 
@@ -2649,11 +2662,164 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             .toEqual([canonicalTargetKey(kept!)]);
         expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
     });
+    it.each(['session', 'workspace', 'saved Walkthrough'] as const)('keeps the displayed Changes capture from %s after the checkout advances', async owner => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { WorkspaceScmReviewDetailsView } = await import('@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView');
+        const { SessionScmReviewDetailsView } = await import('@/components/sessions/files/views/SessionScmReviewDetailsView');
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+        const { ComparisonReviewDraftInputSchema } = await import('./useExecutionRunLauncherDraft');
+        const { ScmDiffSummaryResultListResponseSchema, ScmDiffSummaryResultReadInputSchema,
+            ScmDiffSummaryResultResponseSchema, ScmDiffSummaryResultSchema } = await import('@happier-dev/protocol/scm/diffSummaryResult');
+        const savedWalkthrough = owner === 'saved Walkthrough';
+        if (savedWalkthrough) await import('@/components/sessions/files/walkthrough/ScmWalkthroughView');
+        const branch = { kind: 'branch', base: 'main', head: 'feature/selected' } as const;
+        const source = savedWalkthrough ? { kind: 'workingTree' as const } : branch;
+        const captured = { id: capturedBranchComparisonId, head: 'captured-head', paths: ['src/captured.ts'] };
+        const advanced = { id: capturedWorkingComparisonId, head: 'advanced-head',
+            paths: ['src/advanced-a.ts', 'src/advanced-b.ts', 'src/advanced-c.ts'] };
+        let checkout = captured;
+        const captures: string[] = [];
+        const comparisonFor = (selected: typeof captured, basis: NonNullable<ReturnType<typeof ScmComparisonCaptureInputSchema.parse>['source']>) => ({
+            id: selected.id, source: basis,
+            repository: { rootPath: '/repo' }, endpoints: { before: 'base-head', after: selected.head },
+            inventory: { state: 'complete' as const, reasons: [], files: selected.paths.map(path => ({
+                path, changeKind: 'modified' as const, binary: false, generated: false, lockfile: false, linesAdded: 1,
+                linesRemoved: 1, occurrences: [],
+                evidence: { state: 'available' as const, unifiedDiff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n` },
+            })) },
+        });
+        const savedTitle = 'Read the original checkout';
+        const savedResult = savedWalkthrough ? ScmDiffSummaryResultSchema.parse({
+            resultId: 'published-walkthrough', revision: 1, canUndo: false,
+            output: { success: true, resultId: 'published-walkthrough', revision: 1, sourceKey: captured.id,
+                metadata: { sourceKey: captured.id, source }, comparison: comparisonFor(captured, source),
+                requestedOutputs: ['walkthrough'],
+                outputs: { walkthrough: { state: 'complete',
+                    value: { title: savedTitle, intro: 'Read the published comparison', stops: [], otherChangeRefs: [] } } },
+                analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } },
+        }) : null;
+        const savedReads: string[] = [];
+        const fallback = transport.call.getMockImplementation()!;
+        transport.call.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) {
+                const results = savedResult ? [{ cwd: '/repo', sessionId: 'session_1', resultId: savedResult.resultId,
+                    revision: savedResult.revision, comparisonId: captured.id, source, bytes: 1, updatedAtMs: 1 }] : [];
+                return ScmDiffSummaryResultListResponseSchema.parse({ success: true, results, count: results.length, bytes: results.length });
+            }
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ && savedResult) {
+                const input = ScmDiffSummaryResultReadInputSchema.parse(request.payload);
+                expect(input.resultId).toBe(savedResult.resultId);
+                savedReads.push(savedResult.resultId);
+                return ScmDiffSummaryResultResponseSchema.parse({ success: true, result: savedResult });
+            }
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return fallback(request);
+            const input = ScmComparisonCaptureInputSchema.parse(request.payload);
+            const selected = input.comparisonId === captured.id ? captured : checkout;
+            const comparison = comparisonFor(selected, input.source ?? source);
+            captures.push(comparison.id);
+            return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison,
+                metadata: { source: comparison.source, sourceKey: comparison.id } });
+        });
+        const open = vi.fn();
+        const scopeId = owner === 'workspace' ? 'project:branch-capture' : 'session:session_1';
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function ReadWorkspacePane() { pane = useAppPaneScope(scopeId); return null; }
+        const changes = await renderScreen(<AppPaneProvider>
+            {owner === 'workspace' ? <>
+                <ReadWorkspacePane />
+                <WorkspaceScmReviewDetailsView scopeId={scopeId} machineId="machine_1" rootPath="/repo"
+                    comparison={branch} view="files" serverId={serverId} />
+            </> : <SessionScmReviewDetailsView sessionId="session_1" serverId={serverId} scopeId={scopeId}
+                target={{ comparison: source, view: savedWalkthrough ? 'walkthrough' : 'files' }} onOpenDetailsTab={open} />}
+        </AppPaneProvider>);
+        let comparisonDraft: ReturnType<typeof ComparisonReviewDraftInputSchema.parse>;
+        let workspace: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
+        try {
+            // Supply the viewport's measured demand at the renderer boundary.
+            await vi.waitFor(() => expect(changes.findAllByType(WorkspaceScmReviewBody)).toHaveLength(1));
+            if (!savedWalkthrough) {
+                await act(async () => { changes.findByType(WorkspaceScmReviewBody).props.onVisibleFileRowCountChange(2); });
+            }
+            await vi.waitFor(() => {
+                expect(changes.findByType(WorkspaceScmReviewBody).props).toMatchObject({ fileCount: captured.paths.length, reviewDisabled: false });
+                expect(changes.findByTestId('scm-comparison-start-review')).not.toBeNull();
+            });
+            if (savedResult) {
+                await waitFor(() => {
+                    expect(savedReads).toContain(savedResult.resultId);
+                    expect(changes.getTextContent()).toContain(savedTitle);
+                });
+            }
+            expect(captures).toEqual(savedWalkthrough ? [] : [captured.id]);
+            checkout = advanced;
+            if (savedWalkthrough) {
+                await act(async () => {
+                    projectManager.updateWorkspaceScmSnapshot({ serverId, machineId: 'machine_1', rootPath: '/repo' }, {
+                        projectKey: `${serverId}:machine_1:/repo`, fetchedAt: 2,
+                        repo: { isRepo: true, rootPath: '/repo' }, capabilities: EMPTY_SCM_CAPABILITIES,
+                        branch: { head: advanced.head, upstream: null, ahead: 0, behind: 0, detached: false },
+                        stashCount: 0, hasConflicts: false,
+                        entries: advanced.paths.map(path => ({ path, previousPath: null, kind: 'modified',
+                            includeStatus: '.', pendingStatus: 'M', hasIncludedDelta: false, hasPendingDelta: true,
+                            stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false } })),
+                        totals: { includedFiles: 0, pendingFiles: advanced.paths.length, untrackedFiles: 0,
+                            includedAdded: 0, includedRemoved: 0, pendingAdded: advanced.paths.length, pendingRemoved: advanced.paths.length },
+                    });
+                });
+                await vi.waitFor(() => {
+                    expect(getStorage().getState().getSessionProjectScmSnapshot('session_1', serverId)?.branch.head).toBe(advanced.head);
+                    expect(changes.findByType(WorkspaceScmReviewBody).props.fileCount).toBe(captured.paths.length);
+                    expect(changes.getTextContent()).toContain(savedTitle);
+                });
+            }
+            await changes.pressByTestIdAsync('scm-comparison-start-review');
+            const tab = owner === 'workspace' ? pane.scopeState?.details.tabs.find(tab => tab.kind === 'executionRunLauncher')
+                : open.mock.calls[0]?.[0];
+            const resource = record(record(tab).resource);
+            comparisonDraft = ComparisonReviewDraftInputSchema.parse(resource.comparisonReview);
+            if (owner === 'workspace') {
+                expect(resource.sessionId).toBeNull();
+                const target = record(resource.workspace);
+                if (typeof target.machineId !== 'string' || typeof target.cwd !== 'string') {
+                    throw new Error('Expected the workspace target from the Changes draft');
+                }
+                workspace = { machineId: target.machineId, cwd: target.cwd };
+            } else {
+                expect(open).toHaveBeenCalledOnce();
+                if (!savedWalkthrough) expect(comparisonDraft.comparison.comparisonId).toBe(captured.id);
+            }
+        } finally {
+            await changes.unmount();
+        }
+        await mount({ intent: 'review', comparisonReview: comparisonDraft,
+            ...(workspace ? { sessionId: null, workspace } : {}),
+            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } },
+            content => <AppPaneProvider>{content}</AppPaneProvider>);
+        const visibleSubject = screen.findByTestId('review-start-subject-field');
+        const subjectText = visibleSubject?.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        if (savedWalkthrough) {
+            // The handoff receives the same capture that supplied the mounted subject.
+            expect(comparisonDraft.comparisonId ?? comparisonDraft.comparison.comparisonId).toBe(captured.id);
+            expect(captures).toEqual([]);
+        } else {
+            await send();
+            expect(relayedReviewStarts).toHaveLength(1);
+            expect(relayedReviewStarts[0]).toMatchObject({ comparisonId: captured.id });
+            expect(captures).toEqual([captured.id]);
+        }
+        expect(visibleSubject).not.toBeNull();
+        expect(subjectText).toContain(comparisonDraft.scopeLabel);
+        expect(subjectText).toContain(t('scmComparison.fileCount', { count: captured.paths.length }));
+        expect(subjectText).not.toContain(t('scmComparison.fileCount', { count: advanced.paths.length }));
+    });
+
     it('configures a captured comparison and narration in the shared Run draft before admission', async () => {
         await mount({ intent: 'review', comparisonReview: { cwd: '/repo',
             comparison: { kind: 'branch', base: 'main', head: 'HEAD' }, comparisonId: capturedBranchComparisonId,
             scopeLabel: 'main → HEAD', defaultWalkthrough: true } });
-        expect(screen.findByTestId('start-review-changes')).not.toBeNull();
+        expect(screen.findByTestId('review-start-subject-field')).not.toBeNull();
         const walkthrough = await renderChipContent('execution-run-start-walkthrough');
         expect(walkthrough.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(true);
         await walkthrough.pressByTestIdAsync('start-review-walkthrough');

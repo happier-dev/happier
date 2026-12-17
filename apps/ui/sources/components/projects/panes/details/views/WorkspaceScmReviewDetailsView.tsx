@@ -244,12 +244,18 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
         knownComparison: bound.capturedComparison });
     const displayedComparison = view === 'walkthrough' ? bound.capturedComparison
         : comparison.kind !== 'workingTree' || comparison.comparisonId ? capture.comparison : null;
+    const displayedSelector = displayedComparison ? { ...comparison, comparisonId: displayedComparison.id } : comparison;
+    const capturedFileCount = displayedComparison
+        ? (displayedComparison.id === capture.comparison?.id ? capture.page?.totalFiles : undefined)
+            ?? displayedComparison.inventory.files.length
+        : null;
+    const fileCount = capturedFileCount ?? (snapshot ? selectScmChangedFileCount(snapshot) : null);
     const { openCaptured } = useWorkspaceFileOpener();
     const openCapturedFile = useEventCallback((path: string) => {
         if (!displayedComparison) return;
         const comparisonSessionId = props.evidenceSessionId ?? props.host.sessionId;
         void openCaptured({ scope: { ...scope, rootPath: displayedComparison.repository.rootPath }, path,
-            comparison: { ...comparison, comparisonId: displayedComparison.id },
+            comparison: displayedSelector,
             ...(comparisonSessionId ? { comparisonSessionId } : {}) });
     });
     const displayedResult = displayedComparison?.id === bound.capturedComparison?.id ? bound.viewModel?.savedResult ?? null : null;
@@ -330,7 +336,8 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
     const startReview = useEventCallback(() => {
         if (props.workspace || !bound.scope || !bound.machine || !bound.isCurrent()) return;
         pane.openDetailsTab(createComparisonReviewExecutionRunDraftDetailsTab({
-            cwd: props.rootPath, comparison, scopeLabel, scopeDetail,
+            cwd: props.rootPath, comparison: displayedSelector, scopeLabel,
+            scopeDetail: capturedFileCount === null ? scopeDetail : t('scmComparison.fileCount', { count: capturedFileCount }),
             defaultWalkthrough: Boolean(props.host.sessionId),
             origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ comparison, view, explain, evidenceSessionId: props.evidenceSessionId }) },
         }, props.host.sessionId ? undefined : { machineId: props.machineId, cwd: props.rootPath },
@@ -456,7 +463,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                 scopeOptions={scopeOptions} evidenceSessionId={props.evidenceSessionId}
                 onSelectComparison={onSelectComparison}
                 onSelectView={onSelectView} rootPath={props.rootPath}
-                fileCount={capture.page?.totalFiles ?? capture.comparison?.inventory.files.length ?? (snapshot ? selectScmChangedFileCount(snapshot) : null)}
+                fileCount={fileCount}
                 reading={reading} readingSummary={readingSummary} explainEvidence={explainPresented ? evidence : undefined}
                 marksAvailable={marks.unavailableReason === null && marks.record !== null} marksPending={marks.pending}
                 modelLabel={bound.viewModel?.producer?.modelId} explain={explain} onExplainChange={onExplainChange}
