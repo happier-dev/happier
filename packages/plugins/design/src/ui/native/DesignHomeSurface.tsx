@@ -92,11 +92,12 @@ import {
 import {
   DesignSystemSpecimen,
   DesignWorkCoverView,
-  designCoverKey,
   designSystemMeta,
   DesignCoverInView,
+  useDesignCover,
   useDesignCovers,
   type DesignCover,
+  type DesignCovers,
 } from './DesignSpecimenCards.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
@@ -130,6 +131,8 @@ const GROUPS = {
   axis: [{ key: 'designs', title: 'Designs' }],
   groupOf: () => 'designs',
 };
+/** A listed design with its cover, once that is read. */
+type HomeRow = DesignCatalogRow & Readonly<{ cover?: DesignCover }>;
 const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
 /** The library lab's cover band: width ÷ height of a card's picture. */
 const COVER_ASPECT = 1.25;
@@ -137,8 +140,9 @@ const COVER_ASPECT = 1.25;
 const SORT_GROUP_ID = 'sort';
 
 /** A card's picture: the Work's frames or the system's specimen, or the quiet canvas while it is read. */
-function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover | undefined; onInView(coverKey: string): void }>) {
-  const { row, cover } = props;
+function HomeCover(props: Readonly<{ row: HomeRow; covers: DesignCovers }>) {
+  const { row } = props;
+  const { cover } = row;
   const testID = `design.home.cover.${row.id}`;
   if (cover?.kind === 'work')
     return <DesignWorkCoverView cover={cover.cover} aspect={COVER_ASPECT} size="cover" testID={testID} />;
@@ -147,7 +151,7 @@ function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover |
   return (
     <Stack style={{ flex: 1 }}>
       <DesignWorkCoverView cover={{ frameCount: 0, frames: [], modes: [] }} aspect={COVER_ASPECT} size="cover" testID={testID} />
-      {cover ? null : <DesignCoverInView coverKey={designCoverKey(row)} onInView={props.onInView} />}
+      {cover ? null : <DesignCoverInView row={row} covers={props.covers} />}
     </Stack>
   );
 }
@@ -424,7 +428,7 @@ const HOME_PHONE_CARD_MIN_WIDTH = 160;
 const HOME_FOLDER_MIN_WIDTH = 150;
 
 /** Home's enclosing folder split owns when the catalog fills the phone; Collection still owns its grid geometry. */
-function HomeCatalog(props: Omit<CollectionProps<DesignCatalogRow>, 'minCardWidth'>) {
+function HomeCatalog(props: Omit<CollectionProps<HomeRow>, 'minCardWidth'>) {
   const layout = useHappierCollectionLayout();
   return <Collection {...props} minCardWidth={layout?.mode === 'stacked' ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH} />;
 }
@@ -793,7 +797,14 @@ export function DesignHomePage({
       ),
     [inOpenFolder, scope, searched],
   );
-  const { covers, onInView } = useDesignCovers(hostApi, visibleRows);
+  const covers = useDesignCovers(hostApi, visibleRows);
+  const useRowItem = useCallback(
+    (row: HomeRow): HomeRow => {
+      const cover = useDesignCover(covers, row);
+      return useMemo(() => (cover ? { ...row, cover } : row), [cover, row]);
+    },
+    [covers],
+  );
 
   const run = async (task: () => Promise<void>, retry?: () => void) => {
     if (busy) return;
@@ -925,7 +936,7 @@ export function DesignHomePage({
     [busy],
   );
 
-  const model = useHappierCollection({
+  const model = useHappierCollection<HomeRow>({
     items: visibleRows,
     keyOf,
     groups: GROUPS,
@@ -939,19 +950,19 @@ export function DesignHomePage({
       if (row) openRow(row);
     },
   });
-  const anatomy = useMemo<CollectionAnatomy<DesignCatalogRow>>(
+  const anatomy = useMemo<CollectionAnatomy<HomeRow>>(
     () => ({
       // A grid card's face is its cover; the list keeps the kind's mark.
       glyph: (row) =>
         view === 'grid' ? null : (
           <Stack>
             <Icon name={row.kind === 'work' ? 'edit' : 'book'} />
-            {covers.has(designCoverKey(row)) ? null : <DesignCoverInView coverKey={designCoverKey(row)} onInView={onInView} />}
+            {row.cover ? null : <DesignCoverInView row={row} covers={covers} />}
           </Stack>
         ),
       title: (row) => row.title,
       description: (row) => {
-        const cover = covers.get(designCoverKey(row));
+        const { cover } = row;
         if (row.kind === 'system')
           return cover?.kind === 'system' ? designSystemMeta(cover.face) : 'Design system';
         return [
@@ -961,7 +972,7 @@ export function DesignHomePage({
           .filter(Boolean)
           .join(' · ');
       },
-      preview: (row) => <HomeCover row={row} cover={covers.get(designCoverKey(row))} onInView={onInView} />,
+      preview: (row) => <HomeCover row={row} covers={covers} />,
       previewAspectRatio: COVER_ASPECT,
       age: (row) => designDateLabel(row.updatedAt) || null,
       card: {
@@ -979,7 +990,7 @@ export function DesignHomePage({
       testID: (row) => `design.home.${row.kind}.${row.id}`,
       columnTitles: { title: 'Name', age: 'Edited' },
     }),
-    [covers, onInView, projectLabel, view],
+    [covers, projectLabel, view],
   );
 
   const firstRun =
@@ -1103,6 +1114,7 @@ export function DesignHomePage({
       accessibilityLabel="Design works and systems"
       model={model}
       anatomy={anatomy}
+      useRowItem={useRowItem}
       useRowActions={rowActions}
       presentation={view}
       detail="none"

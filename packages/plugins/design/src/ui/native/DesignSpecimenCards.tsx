@@ -5,9 +5,10 @@
  * live through the Studio's frame renderer; a phone draws their layers as token lines.
  *
  * `useDesignCovers` is the one read of the records behind them: one `artifact.get` per record when its card first comes
- * into view (or is saved again), settled into one state change per batch, never re-read while the page stays open.
+ * into view (or is saved again), never re-read while the page stays open. Each card subscribes to its own cover, so a
+ * cover that lands redraws its card and no other.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import {
   Row,
   Stack,
@@ -54,8 +55,8 @@ export type DesignCover =
   /** The record could not be drawn here (a packaged Work's bytes travel only to the Studio): its card stays quiet. */
   | Readonly<{ kind: 'none' }>;
 
-const NO_COVERS: ReadonlyMap<string, DesignCover> = new Map();
-const NO_DEMAND: ReadonlySet<string> = new Set();
+/** The covers read while a page is open, each published to the card that shows it. */
+export type DesignCovers = ReturnType<typeof createDesignCovers>;
 
 /** Hosts that render markup draw a Work's frames live; a phone draws their token lines. */
 function drawsLive(platform: PluginUiPlatform) {
@@ -97,12 +98,18 @@ async function readCover(
   row: DesignCatalogRow,
   live: boolean,
   signal: AbortSignal,
-): Promise<DesignCover> {
+): Promise<DesignCover | undefined> {
+  let answered = false;
+  const read: typeof execute = async (...call) => {
+    const answer = await execute(...call);
+    answered = true;
+    return answer;
+  };
   try {
     if (row.kind === 'work') {
       // A live cover draws the frames' pictures and faces from the package this read already carries.
       const { work, media } = await readDesignWorkDocument(
-        execute,
+        read,
         undefined,
         row.id,
         { includeAssets: live },
@@ -111,7 +118,7 @@ async function readCover(
       return { kind: 'work', cover: designWorkCover(work, live ? media : undefined) };
     }
     const { system } = await readDesignSystemDocument(
-      execute,
+      read,
       undefined,
       row.id,
       {},
@@ -119,7 +126,8 @@ async function readCover(
     );
     return { kind: 'system', face: designSystemFace(system) };
   } catch {
-    return { kind: 'none' };
+    // A record that was read but cannot be drawn here stays quiet; one that could not be read may be, the next time.
+    return answered ? { kind: 'none' } : undefined;
   }
 }
 
@@ -129,90 +137,75 @@ async function readCover(
  * row-visibility decision (the clipped web viewport, or the page's tracked viewport on a phone); this fills its card's
  * nearest positioned box and draws nothing.
  */
-export function DesignCoverInView(props: Readonly<{ coverKey: string; onInView(coverKey: string): void }>) {
+export function DesignCoverInView(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers }>) {
   return (
     <CollectionRowVisibility>
-      <CoverDemand coverKey={props.coverKey} onInView={props.onInView} />
+      <CoverDemand {...props} />
     </CollectionRowVisibility>
   );
 }
 
 /** Mounted only while its card is in view. */
-function CoverDemand(props: Readonly<{ coverKey: string; onInView(coverKey: string): void }>) {
-  const { coverKey, onInView } = props;
-  useEffect(() => { onInView(coverKey); }, [coverKey, onInView]);
+function CoverDemand(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers }>) {
+  const { row, covers } = props;
+  useEffect(() => { covers.request(row); }, [covers, row]);
   return null;
 }
 
-/** The covers of the listed records, read once each as their cards come into view; superseded in-flight reads abort. */
-export function useDesignCovers(
-  hostApi: PluginUiHostApi,
-  rows: readonly DesignCatalogRow[],
-): Readonly<{ covers: ReadonlyMap<string, DesignCover>; onInView(coverKey: string): void }> {
-  const [covers, setCovers] = useState(NO_COVERS);
-  // Only demand not yet dispatched: the request and in-flight bookkeeping below remember what was read.
-  const [demand, setDemand] = useState<ReadonlySet<string>>(NO_DEMAND);
-  const onInView = useCallback((coverKey: string) => {
-    setDemand((current) => (current.has(coverKey) ? current : new Set(current).add(coverKey)));
-  }, []);
-  const live = drawsLive(useSurfaceContext().platform);
-  const requested = useRef(new Set<string>());
-  const inFlight = useRef(new Map<string, AbortController>());
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      for (const controller of inFlight.current.values()) controller.abort();
-      inFlight.current.clear();
-      requested.current.clear();
-    };
-  }, []);
-  const listed = useMemo(() => new Map(rows.map((row) => [designCoverKey(row), row] as const)), [rows]);
-  useEffect(() => {
-    // A record that leaves the list (a search, a scope) stops its read; it is read again only once it comes into view again.
-    for (const [key, controller] of inFlight.current) {
-      if (!listed.has(key)) {
-        controller.abort();
-        inFlight.current.delete(key);
-        requested.current.delete(key);
-      }
-    }
-    if (!demand.size) return;
-    const taken = demand;
-    setDemand((current) => {
-      const next = new Set(current);
-      for (const key of taken) next.delete(key);
-      return next.size ? next : NO_DEMAND;
-    });
-    const wanted = [...taken].filter((key) => listed.has(key) && !requested.current.has(key));
-    if (!wanted.length) return;
-    const batch = wanted.map((key) => {
-      const row = listed.get(key)!;
+function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean) {
+  const read = new Map<string, DesignCover>();
+  const inFlight = new Map<string, AbortController>();
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    get: (coverKey: string) => read.get(coverKey),
+    subscribe(coverKey: string, changed: () => void) {
+      const own = listeners.get(coverKey) ?? new Set();
+      listeners.set(coverKey, own.add(changed));
+      return () => {
+        own.delete(changed);
+        if (!own.size && listeners.get(coverKey) === own) listeners.delete(coverKey);
+      };
+    },
+    request(row: DesignCatalogRow) {
+      const coverKey = designCoverKey(row);
+      if (read.has(coverKey) || inFlight.has(coverKey)) return;
       const controller = new AbortController();
-      requested.current.add(key);
-      inFlight.current.set(key, controller);
-      return { row, key, controller };
-    });
-    const execute = designExecute(hostApi);
-    void Promise.all(
-      batch.map(async ({ row, key, controller }) => {
-        const cover = await readCover(execute, row, live, controller.signal);
-        if (inFlight.current.get(key) === controller) inFlight.current.delete(key);
-        return controller.signal.aborted ? null : ([key, cover] as const);
-      }),
-    ).then((read) => {
-      if (!mounted.current) return;
-      const settled = read.filter((entry): entry is readonly [string, DesignCover] => entry !== null);
-      if (!settled.length) return;
-      setCovers((current) => {
-        const next = new Map(current);
-        for (const [key, cover] of settled) next.set(key, cover);
-        return next;
+      inFlight.set(coverKey, controller);
+      void readCover(execute, row, live, controller.signal).then((cover) => {
+        if (controller.signal.aborted) return;
+        inFlight.delete(coverKey);
+        // A read that failed keeps no answer: its card asks once more when it comes into view again.
+        if (!cover) return;
+        read.set(coverKey, cover);
+        for (const changed of listeners.get(coverKey) ?? []) changed();
       });
-    });
-  }, [demand, hostApi, listed, live]);
-  return { covers, onInView };
+    },
+    /** A record that leaves the list (a search, a scope) stops its read; its card asks again once it is back in view. */
+    keep(listed: ReadonlySet<string>) {
+      for (const [coverKey, controller] of inFlight) {
+        if (listed.has(coverKey)) continue;
+        controller.abort();
+        inFlight.delete(coverKey);
+      }
+    },
+  };
+}
+
+/** The covers of the listed records, read once each as their cards come into view; superseded in-flight reads abort. */
+export function useDesignCovers(hostApi: PluginUiHostApi, rows: readonly DesignCatalogRow[]): DesignCovers {
+  const live = drawsLive(useSurfaceContext().platform);
+  const covers = useMemo(() => createDesignCovers(designExecute(hostApi), live), [hostApi, live]);
+  useEffect(() => { covers.keep(new Set(rows.map(designCoverKey))); }, [covers, rows]);
+  useEffect(() => () => covers.keep(new Set()), [covers]);
+  return covers;
+}
+
+/** One record's cover, once it is read: only the card that calls this redraws when it lands. */
+export function useDesignCover(covers: DesignCovers, row: DesignCatalogRow): DesignCover | undefined {
+  const coverKey = designCoverKey(row);
+  const subscribe = useCallback((changed: () => void) => covers.subscribe(coverKey, changed), [coverKey, covers]);
+  const get = () => covers.get(coverKey);
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 const SWATCH = { cover: 20, band: 18 } as const;

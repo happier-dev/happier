@@ -5,7 +5,7 @@
  */
 import { act } from 'react';
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -22,10 +22,12 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DESIGN_PACKAGE_MIME_V1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { createPricingWork } from '../../testkit/pricingWork.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { readDesignStudioRoute } from '../designStudioRoutes.js';
+import * as designCatalog from './designCatalog.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 import { renderSurface as renderProject } from './ProjectDesignSurface.js';
 import { renderSurface as renderSettings } from './DesignSettingsSurface.js';
@@ -207,11 +209,13 @@ const header = (
   extra: Record<string, unknown> = {},
 ) => ({ artifactId, header: { kind, title, ...extra }, updatedAt: Date.now() });
 
+/** What `artifact.get` returns for a Work saved as a Design package: a reference to its bytes. */
+const packagedBody = { blobId: '00000000-0000-4000-8000-000000000000', mime: DESIGN_PACKAGE_MIME_V1, sizeBytes: 2048, sha256: '0'.repeat(64) };
 const artifactDoc = (artifactId: string, kind: string, title: string, body: unknown) => ({
   artifact: {
     artifactId,
     header: { kind, title },
-    body: JSON.stringify(body),
+    body: body === packagedBody ? body : JSON.stringify(body),
     ownerAccountId: 'person',
     access: 'owner',
     seq: 1,
@@ -374,7 +378,9 @@ describe('Design Home (native)', () => {
       if (input.artifactId === 'northstar')
         return artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', northstar);
       // A packaged Work's bytes reach only the Studio; its card stays quiet.
-      throw new PluginError({ code: 'design_content_unavailable', message: 'The Design package could not be opened.' });
+      if (input.artifactId === 'scratch')
+        return artifactDoc('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch', packagedBody);
+      return { artifact: null };
     }
     throw new Error(id);
   };
@@ -422,6 +428,40 @@ describe('Design Home (native)', () => {
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
   });
 
+  it.each(['grid', 'list'] as const)('shows each cover as its own read ends, redrawing only that design (%s)', async (layout) => {
+    const pricing = Promise.withResolvers<unknown>();
+    let waiting = false;
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.list') {
+        const { items } = catalog(id, input) as ReturnType<typeof list>;
+        return list(items.map((item) => {
+          const { artifactId } = item as ReturnType<typeof header>;
+          return { ...(item as ReturnType<typeof header>), updatedAt: Date.UTC(2026, 0, { pricing: 1, scratch: 2, northstar: 3 }[artifactId]) };
+        }));
+      }
+      if (id === 'artifact.get' && input.artifactId === 'pricing') {
+        waiting = true;
+        return pricing.promise;
+      }
+      return catalog(id, input);
+    });
+    if (layout === 'list') await view.pressStarting('List', 'radio');
+    expect(waiting).toBe(true);
+    // Another design's slow read holds no cover back.
+    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).not.toContain('4 frames');
+    // A card paints its cover from its record's modes and a list row writes its record's date each time it is drawn, so
+    // what they are asked for names the designs drawn again.
+    const drawn = layout === 'grid' ? vi.spyOn(designCatalog, 'designNativeSpecimen') : vi.spyOn(designCatalog, 'designDateLabel');
+    onTestFinished(() => drawn.mockRestore());
+    await act(async () => pricing.resolve(artifactDoc('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', createPricingWork())));
+    await view.settle();
+    expect(view.text()).toContain('4 frames');
+    expect(drawn).toHaveBeenCalled();
+    const own = layout === 'grid' ? createPricingWork().themeModes : Date.UTC(2026, 0, 1);
+    for (const [fact] of drawn.mock.calls) expect(fact).toEqual(own);
+  });
+
   it.each(['light', 'dark'] as const)('keeps two editable Work covers across the phone catalog in %s', async (colorScheme) => {
     const view = await mount(renderHome, catalog, { colorScheme });
     const card = (id: string) => document.querySelector<HTMLElement>(`[data-testid="design.home.work.${id}:card"]`)!;
@@ -463,7 +503,7 @@ describe('Design Home (native)', () => {
     expect(document.querySelector('[data-testid="design.home.cover.pricing.frame"] .dpc-host')).toBeNull();
   });
 
-  it('reads and draws only the records whose cards come into view', async () => {
+  it('reads and draws only the records whose cards come into view, asking again only for one that could not be read', async () => {
     // The browser's visibility observer is the platform boundary: a card reports in view when the page scrolls to it.
     const observed = new Map<Element, IntersectionObserverCallback>();
     vi.stubGlobal('IntersectionObserver', class {
@@ -475,7 +515,12 @@ describe('Design Home (native)', () => {
       takeRecords() { return []; }
     });
     try {
-      const view = await mount(renderHome, catalog);
+      let reachable = false;
+      const view = await mount(renderHome, (id, input) => {
+        if (id === 'artifact.get' && input.artifactId === 'pricing' && !reachable)
+          throw new PluginError({ code: 'home_unreachable', message: 'Your Home is offline.' });
+        return catalog(id, input);
+      });
       const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId);
       const show = async (testId: string, isIntersecting: boolean) => {
         const card = document.querySelector(`[data-testid="${testId}"]`);
@@ -491,12 +536,21 @@ describe('Design Home (native)', () => {
       expect(reads()).toEqual([]);
       await show('design.home.work.pricing:card', true);
       expect(reads()).toEqual(['pricing']);
+      expect(testIds('design.home.cover.pricing.frame')).toEqual([]);
+      // The Home is back: the card asks once more when the page scrolls to it again.
+      reachable = true;
+      await show('design.home.work.pricing:card', false);
+      await show('design.home.work.pricing:card', true);
+      expect(reads()).toEqual(['pricing', 'pricing']);
       expect(document.querySelectorAll('[data-testid="design.home.cover.pricing.frame"] .dpc-host')).toHaveLength(3);
+      // A design this page cannot draw was read all the same, so it is never asked for again.
+      for (const inView of [true, false, true]) await show('design.home.work.scratch:card', inView);
+      expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       // List keeps each record's own facts, under the same rule.
       await view.pressStarting('List', 'radio');
-      expect(reads()).toEqual(['pricing']);
+      expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       await show('design.home.system.northstar', true);
-      expect(reads()).toEqual(['pricing', 'northstar']);
+      expect(reads()).toEqual(['pricing', 'pricing', 'scratch', 'northstar']);
     } finally {
       vi.unstubAllGlobals();
     }
