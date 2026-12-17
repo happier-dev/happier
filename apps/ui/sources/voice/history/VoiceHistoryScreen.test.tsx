@@ -35,6 +35,7 @@ import {
   readMountedSessionTranscriptConsumerSessionIdsForRetention,
 } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { planSessionTranscriptEviction } from '@/sync/engine/sessions/sessionTranscriptRetention';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const { legendListMock, renderHistoryCell } = await vi.hoisted(async () => {
   const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
@@ -406,12 +407,22 @@ describe('VoiceHistoryScreen', () => {
     await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-row-kept')).not.toBeNull());
   });
 
-  it('routes and retains the discovered carrier only while History is mounted', async () => {
-    const consumer = createVoiceHistoryConsumer(createDeps([]));
+  it('pauses realtime transcript routing while the retained History is hidden', async () => {
+    const discoverHistorySession = vi.fn(async () => 'voice-history-session');
+    const consumer = createVoiceHistoryConsumer(createDeps([], { discoverHistorySession }));
     const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
-    const screen = await renderRequestedHistory(
-      <VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />,
-    );
+    const presentationControl = createDeferred<(presented: boolean) => void>();
+    function HistoryFixture() {
+      const [presented, setPresented] = React.useState(true);
+      React.useEffect(() => { presentationControl.resolve(setPresented); }, []);
+      return (
+        <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+          <VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />
+        </PluginSurfaceFocusEligibilityProvider>
+      );
+    }
+    void consumer.search().catch(() => {});
+    const screen = await renderScreen(<HistoryFixture />);
 
     await flushAsyncState();
     expect(readMountedSessionRealtimeTranscriptConsumerSessionIds())
@@ -431,6 +442,18 @@ describe('VoiceHistoryScreen', () => {
       graceMs: 0,
     });
     expect(plan().evictSessionIds).toEqual(['ordinary-session']);
+
+    const setPresented = await presentationControl.promise;
+    await act(async () => { setPresented(false); });
+    expect.soft(readMountedSessionRealtimeTranscriptConsumerSessionIds(), 'hidden realtime destinations')
+      .toEqual([]);
+    expect(readMountedSessionTranscriptConsumerSessionIdsForRetention()).toEqual(['voice-history-session']);
+    expect(plan().evictSessionIds).toEqual(['ordinary-session']);
+
+    await act(async () => { setPresented(true); });
+    expect(readMountedSessionRealtimeTranscriptConsumerSessionIds()).toEqual(['voice-history-session']);
+    expect(discoverHistorySession).toHaveBeenCalledTimes(1);
+    expect(consumer.getReadState()).toBe('ready');
 
     await screen.unmount();
     expect(readMountedSessionRealtimeTranscriptConsumerSessionIds()).toEqual([]);

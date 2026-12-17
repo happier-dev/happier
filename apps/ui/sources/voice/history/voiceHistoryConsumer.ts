@@ -8,7 +8,11 @@ import type { Message } from "@happier-dev/session-core/messages";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { compareVoiceTranscriptOrder } from '@/voice/transcript/voiceTranscriptOrder';
 import type { TranscriptOlderPageLoadResult } from "@happier-dev/session-core/messages";
-import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
+import type { LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import {
+  registerSessionRealtimeTranscriptConsumer,
+  registerSessionTranscriptRetentionConsumer,
+} from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 
 export type VoiceHistoryProviderSource = NonNullable<ConversationTurnOriginV1['source']>;
 
@@ -248,9 +252,9 @@ export type VoiceHistoryConsumer = Readonly<{
    * `getRevision` changes when `read()` or `getReadState()` could answer differently — the
    * bound session, its message revision, provider projections, the pagination
    * ceiling, or the active scope — so an open screen re-reads on a live write
-   * and ignores every unrelated one.
+   * and ignores every unrelated one. Concealed subscribers keep their mounted transcript hold.
    */
-  subscribe(listener: () => void): () => void;
+  subscribe(listener: () => void, presentation?: LayoutPresentationSignal): () => void;
   getRevision(): string;
 }>;
 
@@ -272,7 +276,8 @@ export function createVoiceHistoryConsumer<
   let projectedMessagesRevision: string | number | null = null;
   let projectedRevision: string | number | null = null;
   let projectedRows: readonly VoiceHistoryRow[] = Object.freeze([]);
-  const listeners = new Set<() => void>();
+  const listeners = new Map<() => void, LayoutPresentationSignal | undefined>();
+  let sourceDemandPresented = false;
   let unsubscribeSources: (() => void) | undefined;
 
   /*
@@ -282,16 +287,35 @@ export function createVoiceHistoryConsumer<
    * publish a store change while React is rendering.
    */
   const emit = (): void => {
-    for (const listener of [...listeners]) listener();
+    for (const listener of [...listeners.keys()]) listener();
   };
 
+  const hasPresentedListener = (): boolean => [...listeners.values()].some(presentation => presentation?.get() ?? true);
+
   const updateSourceDemand = (): void => {
-    unsubscribeSources?.();
-    if (!listeners.size) { unsubscribeSources = undefined; return; }
-    const subscriptions = (sessionIds.length ? sessionIds : [null])
-      .flatMap(id => [deps.subscribeHistorySources(emit, id),
-        ...(id ? [registerSessionRealtimeTranscriptConsumer(id)] : [])]);
-    unsubscribeSources = () => { for (const unsubscribe of subscriptions) unsubscribe(); };
+    const releasePrevious = unsubscribeSources;
+    sourceDemandPresented = hasPresentedListener();
+    const subscriptions: (() => void)[] = [];
+    if (sourceDemandPresented) {
+      const notify = () => emit();
+      for (const id of sessionIds.length ? sessionIds : [null]) {
+        subscriptions.push(deps.subscribeHistorySources(notify, id));
+        if (id) subscriptions.push(registerSessionRealtimeTranscriptConsumer(id));
+      }
+    } else if (listeners.size > 0) {
+      for (const id of sessionIds) subscriptions.push(registerSessionTranscriptRetentionConsumer(id));
+    }
+    unsubscribeSources = subscriptions.length === 0 ? undefined : () => {
+      for (const unsubscribe of subscriptions) unsubscribe();
+    };
+    // Transfer the retention hold before releasing the old routing registration.
+    releasePrevious?.();
+  };
+
+  const refreshPresentationDemand = (): void => {
+    if (sourceDemandPresented === hasPresentedListener()) return;
+    updateSourceDemand();
+    if (sourceDemandPresented) emit();
   };
 
   const resetProjection = (): void => {
@@ -517,18 +541,23 @@ export function createVoiceHistoryConsumer<
   };
 
   return Object.freeze({
-    subscribe(listener: () => void) {
-      listeners.add(listener);
+    subscribe(listener: () => void, presentation?: LayoutPresentationSignal) {
+      listeners.set(listener, presentation);
+      const unsubscribePresentation = presentation?.subscribe(refreshPresentationDemand);
       if (listeners.size === 1) updateSourceDemand();
+      else refreshPresentationDemand();
       return () => {
+        unsubscribePresentation?.();
         listeners.delete(listener);
         if (listeners.size === 0) {
-          unsubscribeSources?.();
-          unsubscribeSources = undefined;
           if (capturedScope) {
             operationEpoch += 1;
             resetBinding();
+          } else {
+            updateSourceDemand();
           }
+        } else {
+          refreshPresentationDemand();
         }
       };
     },

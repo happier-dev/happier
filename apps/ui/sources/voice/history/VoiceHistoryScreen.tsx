@@ -11,6 +11,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { Text } from '@/components/ui/text/Text';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Modal } from '@/modal';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -164,9 +165,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
    * returned. The revision changes only for those causes, so an unrelated
    * session write costs one string comparison.
    */
+  const presentation = useLayoutPresentationSignal();
   const subscribeConsumer = React.useCallback(
-    (listener: () => void) => consumer.subscribe(listener),
-    [consumer],
+    (listener: () => void) => consumer.subscribe(listener, presentation),
+    [consumer, presentation],
   );
   const readConsumerRevision = React.useCallback(() => consumer.getRevision(), [consumer]);
   const revision = React.useSyncExternalStore(
