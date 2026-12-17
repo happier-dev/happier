@@ -24,6 +24,7 @@ import {
   COMPUTER_RUNTIME_ACTION_SPEC_FAMILY,
   projectComputerObservationInput,
   computerTargetSelectionNarrowing,
+  COMPUTER_TARGET_APPROVAL_REVIEWS,
 } from './computer.js';
 import {
   LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS,
@@ -221,9 +222,11 @@ function createRuntimeActionSpecFor<
       operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const,
         presentation: { onStart: 'current' as const } },
     } : {}),
-    ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] || RUNTIME_ACTION_APPROVAL_SUMMARIES[actionId] ? { approvalPresentation: {
+    ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] || RUNTIME_ACTION_APPROVAL_SUMMARIES[actionId]
+      || COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] ? { approvalPresentation: {
       summary: RUNTIME_ACTION_APPROVAL_SUMMARIES[actionId] ?? (() => null),
-      ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] ? { technicalInputPaths: RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] } : {}) } } : {}),
+      ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] ? { technicalInputPaths: RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] } : {}),
+      ...COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] } } : {}),
     ...(actionId === 'computer.target.select' ? { approvalNarrowing: computerTargetSelectionNarrowing } : {}),
     ...(serviceCli ? { cli: serviceCli } : {}),
     ...(domainRpc ? { executionPlacement: 'machine' as const, bindings: { rpcMethod: domainRpc.rpcMethod,

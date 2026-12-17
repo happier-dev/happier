@@ -25,6 +25,8 @@ import {
 import type { RuntimeActionSpecFamily } from './common.js';
 import type { ApprovalNarrowing } from '../../approvals/approvalNarrowing.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 
 export const computerTargetSelectionNarrowing: ApprovalNarrowing = {
   narrow(original, chosen) {
@@ -44,6 +46,41 @@ export function projectComputerObservationInput(input: unknown): unknown {
   const { target: _target, sourceId: _sourceId, ...observation } = input as Record<string, unknown>;
   return observation;
 }
+
+/**
+ * An open review names the target an approved computer Action acts on. Observations and
+ * settled receipts keep the narrowed projection; Actions that require a source accept its
+ * absence there through their review schema.
+ */
+function reviewComputerTarget(input: Readonly<{ parse(value: unknown): unknown }>, settled?: z.ZodMiniType) {
+  return { projectInput: (value: unknown) => input.parse(value), ...(settled ? { inputSchema: settled } : {}) };
+}
+const narrowedTarget = { target: true, sourceId: true } as const;
+export const COMPUTER_TARGET_APPROVAL_REVIEWS: Readonly<Partial<Record<string, ReturnType<typeof reviewComputerTarget>>>> = Object.freeze({
+  'computer.target.select': reviewComputerTarget(ComputerTargetSelectRequestV1Schema),
+  'computer.capture': reviewComputerTarget(ComputerTargetRequestV1Schema),
+  'computer.query': reviewComputerTarget(ComputerTargetRequestV1Schema),
+  'computer.input': reviewComputerTarget(ComputerInputRequestV1Schema),
+  'computer.control.status': reviewComputerTarget(ComputerTargetRequestV1Schema),
+  'computer.control.interrupt': reviewComputerTarget(ComputerTargetRequestV1Schema),
+  'computer.control.handBack': reviewComputerTarget(ComputerTargetRequestV1Schema),
+  'computer.target.close': reviewComputerTarget(ComputerTargetRequestV1Schema),
+  'computer.recording.start': reviewComputerTarget(ComputerRecordingStartInputV1Schema),
+  'computer.recording.stop': reviewComputerTarget(ComputerRecordingStopInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingStopInputV1Schema, narrowedTarget))),
+  'computer.recording.cancel': reviewComputerTarget(ComputerRecordingIdInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingIdInputV1Schema, narrowedTarget))),
+  'computer.recording.status': reviewComputerTarget(ComputerRecordingIdInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingIdInputV1Schema, narrowedTarget))),
+  'computer.recording.listForTarget': reviewComputerTarget(ComputerRecordingTargetInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingTargetInputV1Schema, narrowedTarget))),
+  'computer.recording.discard': reviewComputerTarget(ComputerRecordingIdInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingIdInputV1Schema, narrowedTarget))),
+  'computer.recording.cleanupExpired': reviewComputerTarget(ComputerRecordingTargetInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingTargetInputV1Schema, narrowedTarget))),
+  'computer.recording.attachToComposer': reviewComputerTarget(ComputerRecordingAttachInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingAttachInputV1Schema, narrowedTarget))),
+});
 
 const computerRecording = createRecordingActionSpecFamily({ ids: COMPUTER_RECORDING_ACTION_IDS_V1, subject: 'computer', session: ComputerRecordingSessionV1Schema,
   inputs: { start: ComputerRecordingStartInputV1Schema, stop: ComputerRecordingStopInputV1Schema,
