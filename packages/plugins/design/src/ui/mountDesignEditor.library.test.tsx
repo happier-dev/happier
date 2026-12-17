@@ -422,6 +422,25 @@ describe('Studio component library', () => {
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
   });
 
+  it('reopens the selected component library when the first read fails', async () => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    let listingUnavailable = true;
+    const { host } = await mount(createPricingWork(), async (id) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) {
+        if (listingUnavailable) throw new Error('The library is temporarily unavailable.');
+        return { revision, blocks: [{ id: 'hero', revision: 1, title: 'Hero card' }] };
+      }
+      throw new Error(id);
+    });
+    const panel = await openInsertPanel(host, 'components');
+    expect(panel.textContent).toContain('The library is temporarily unavailable.');
+    listingUnavailable = false;
+    await act(async () => insertChoice(panel, 'Try again').click());
+    expect(insertChoice(panel, 'Hero card')).toBeDefined();
+  });
+
   it('reads each placed library once, then updates a placement behind it as one undoable edit', async () => {
     const base = createPricingWork();
     const nodeId = layerIdByName(base, frameId, 'Start a Team');
