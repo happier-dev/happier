@@ -27,6 +27,8 @@ function shouldAutoInstallDepsForRepoLocalCommand(cmd) {
   if (c === 'help' || c === '--help' || c === '-h') return false;
   if (c === 'where') return false;
   if (c === 'stop') return false;
+  // Dev-target subcommands prepare dependencies on their selected host.
+  if (c === 'dev-targets') return false;
   return true;
 }
 

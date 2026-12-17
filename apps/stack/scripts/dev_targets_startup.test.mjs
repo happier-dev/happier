@@ -1,11 +1,62 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 
 const run = promisify(execFile);
+
+test('repo-local dev-target commands resolve placement without installing controller dependencies', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-repo-local-target-startup-' });
+  const configPath = fixture.path('dev-targets.json');
+  const installAttempt = fixture.path('install-attempt');
+  const packageManager = fixture.path('pnpm.mjs');
+  await writeFile(fixture.path('package.json'), JSON.stringify({ name: 'cold-controller', private: true }));
+  await writeFile(configPath, JSON.stringify({ version: 3, targets: [], commandExecution: { mode: 'local' } }));
+  await writeFile(packageManager, `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    if (args.includes('install')) {
+      appendFileSync(${JSON.stringify(installAttempt)}, args.join(' '));
+      process.exitCode = 87;
+    } else if (args.includes('--version')) {
+      console.log('12.28.0');
+    }
+  `);
+  const entry = fileURLToPath(new URL('./repo_local.mjs', import.meta.url));
+  const env = {
+    ...process.env,
+    NODE_OPTIONS: '',
+    npm_execpath: packageManager,
+    HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    HAPPIER_STACK_REPO_DIR: '',
+    HAPPIER_STACK_ENV_FILE: '',
+    HAPPIER_STACK_DISABLE_STACK_ENV_AUTOLOAD: '1',
+    HAPPIER_EXEC_CONFIG_PATH: configPath,
+    // The test's controller fixture owns its own cold dependency tree.
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '',
+    HAPPIER_STACK_DISABLE_REFRESH_DEPS: '',
+    HAPPIER_STACK_REPO_LOCAL_AUTO_INSTALL: '1',
+    HAPPIER_STACK_REPO_LOCAL_PREFLIGHT_ROOT: fixture.root,
+    HAPPIER_STACK_REPO_LOCAL_PREFLIGHT_ONLY: '',
+  };
+  for (const args of [
+    ['exec', 'absent-worker', '--', 'node', '--version'],
+    ['--cwd=.', 'exec', 'absent-worker', '--', 'node', '--version'],
+    ['ssh', 'absent-worker'],
+  ]) {
+    const result = await run(process.execPath, [entry, 'dev-targets', ...args], {
+      cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+      env,
+    }).catch(error => error);
+    assert.equal(result.code, 1, result.stderr || result.stdout);
+    await assert.rejects(access(installAttempt), { code: 'ENOENT' }, result.stderr || result.stdout);
+    assert.match(result.stderr, /target not found: absent-worker/);
+  }
+});
 
 test('dev-targets exec loads only the command controller before dispatch validation', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-dev-targets-startup-' });
