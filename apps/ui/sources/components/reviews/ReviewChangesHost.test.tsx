@@ -325,7 +325,7 @@ it('keeps the viewed marks for one retained comparison across Files and Walkthro
         capture: { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId: comparison.id, source } } satisfies
             ReviewRoundComparisonCaptureV1 } as const;
     const stop = { id: 'saved', title: 'The changed sum', explanationMarkdown: 'The total changed.', changeRefs: ['total-change'] };
-    loadSavedScmDiffSummaryResult({ machineId: 'm1', cwd: '/repo', scope, result: {
+    loadSavedScmDiffSummaryResult({ machineId: 'm1', scope, result: {
         resultId: 'saved-reviewed-comparison', revision: 1, canUndo: false, output: {
             success: true, sourceKey: comparison.id, metadata: { source, sourceKey: comparison.id }, comparison,
             requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'complete',
