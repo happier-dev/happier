@@ -1,5 +1,4 @@
 import { areAccountSettingsJsonValuesEqual } from './accountSettingsStructuralEquality';
-import type { Settings } from './settings';
 
 /**
  * Returns a settings projection whose content is exactly `next`, but which reuses `previous`
@@ -14,7 +13,7 @@ import type { Settings } from './settings';
  * the returned key set always mirrors `next`. Comparison is structural rather than semantic, so
  * a re-sealed secret (fresh ciphertext for the same plaintext) is treated as changed and lands.
  */
-export function reconcileSettingsReferences(previous: Settings | null | undefined, next: Settings): Settings {
+export function reconcileSettingsReferences<T extends object>(previous: T | null | undefined, next: T): T {
     if (!previous || previous === next) return next;
 
     const previousRecord = previous as unknown as Record<string, unknown>;
@@ -37,5 +36,5 @@ export function reconcileSettingsReferences(previous: Settings | null | undefine
         changed = true;
     }
 
-    return changed ? (reconciled as Settings) : previous;
+    return changed ? (reconciled as T) : previous;
 }

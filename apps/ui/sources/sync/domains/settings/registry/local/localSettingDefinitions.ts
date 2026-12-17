@@ -68,6 +68,55 @@ const SessionMruOrderSchema = z.array(z.unknown())
     .transform((ids) => ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim()))
     .catch([]);
 
+const LOCAL_NOTIFICATION_SETTING_DEFINITIONS = defineSettingDefinitions({
+    localNotificationsEnabled: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Enable local notifications on this device',
+        storageScope: 'local',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
+    },
+    localNotificationsShowReady: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Show local notifications for ready events on this device',
+        storageScope: 'local',
+    },
+    localNotificationsShowReadyMessageText: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Include assistant message text in local ready notifications on this device',
+        storageScope: 'local',
+    },
+    localNotificationsShowRequestMessageText: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Include permission commands and questions in local request notifications on this device',
+        storageScope: 'local',
+    },
+    localNotificationsShowPendingPermissionRequests: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Show local notifications for permission requests on this device',
+        storageScope: 'local',
+    },
+    localNotificationsShowPendingUserActionRequests: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Show local notifications for user-action requests on this device',
+        storageScope: 'local',
+    },
+    localNotificationsForegroundBehavior: {
+        schema: z.enum(['full', 'silent', 'off']),
+        default: 'full',
+        description: 'Foreground notification presentation on this device',
+        storageScope: 'local',
+    },
+});
+
+export const LOCAL_NOTIFICATION_SETTING_KEYS = Object.keys(LOCAL_NOTIFICATION_SETTING_DEFINITIONS) as
+    (keyof typeof LOCAL_NOTIFICATION_SETTING_DEFINITIONS)[];
+
 export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
     debugMode: {
         schema: z.boolean(),
@@ -334,49 +383,7 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
         description: 'Allow desktop dock dots for non-numeric inbox attention',
         storageScope: 'local',
     },
-    localNotificationsEnabled: {
-        schema: z.boolean(),
-        default: true,
-        description: 'Enable local notifications on this device',
-        storageScope: 'local',
-        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
-    },
-    localNotificationsShowReady: {
-        schema: z.boolean(),
-        default: true,
-        description: 'Show local notifications for ready events on this device',
-        storageScope: 'local',
-    },
-    localNotificationsShowReadyMessageText: {
-        schema: z.boolean(),
-        default: true,
-        description: 'Include assistant message text in local ready notifications on this device',
-        storageScope: 'local',
-    },
-    localNotificationsShowRequestMessageText: {
-        schema: z.boolean(),
-        default: true,
-        description: 'Include permission commands and questions in local request notifications on this device',
-        storageScope: 'local',
-    },
-    localNotificationsShowPendingPermissionRequests: {
-        schema: z.boolean(),
-        default: true,
-        description: 'Show local notifications for permission requests on this device',
-        storageScope: 'local',
-    },
-    localNotificationsShowPendingUserActionRequests: {
-        schema: z.boolean(),
-        default: true,
-        description: 'Show local notifications for user-action requests on this device',
-        storageScope: 'local',
-    },
-    localNotificationsForegroundBehavior: {
-        schema: z.enum(['full', 'silent', 'off']),
-        default: 'full',
-        description: 'Foreground notification presentation on this device',
-        storageScope: 'local',
-    },
+    ...LOCAL_NOTIFICATION_SETTING_DEFINITIONS,
     petsEnabledOverride: {
         schema: PetEnabledOverrideSchema,
         default: 'inherit',

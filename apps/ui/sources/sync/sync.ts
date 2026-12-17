@@ -617,9 +617,10 @@ export type SyncMessageTransport = Readonly<{
 }>;
 
 type ReadyNotificationProgress = Readonly<{
+    // Transcript materialization can move ahead of delivery of the live socket occurrence.
     seq: number;
     transcriptNotified: boolean;
-    activityState: 'notified' | 'pending_live_transcript' | 'observed_history';
+    activity: Readonly<{ seq: number; pending: boolean }> | null;
 }>;
 
 function createDefaultMessageTransport(): SyncMessageTransport {
@@ -8636,31 +8637,21 @@ class Sync {
         }
         const normalizedSeq = Math.trunc(seq);
         const previous = this.readyNotificationProgressBySessionId[sessionId];
-        if (previous && previous.seq > normalizedSeq) {
+        const notifyVoice = !previous || normalizedSeq > previous.seq;
+        const hasNewActivity = !previous?.activity || normalizedSeq > previous.activity.seq;
+        if (!notifyVoice && !hasNewActivity) {
             return { notifyVoice: false, notifyActivity: false };
         }
-        if (previous && previous.seq === normalizedSeq) {
-            if (previous.activityState === 'observed_history') {
-                this.readyNotificationProgressBySessionId = {
-                    ...this.readyNotificationProgressBySessionId,
-                    [sessionId]: {
-                        ...previous,
-                        activityState: 'notified',
-                    },
-                };
-                return { notifyVoice: false, notifyActivity: true };
-            }
-            return { notifyVoice: false, notifyActivity: false };
-        }
+        const notifyActivity = hasNewActivity && (wantActivity || !notifyVoice);
         this.readyNotificationProgressBySessionId = {
             ...this.readyNotificationProgressBySessionId,
             [sessionId]: {
-                seq: normalizedSeq,
-                transcriptNotified: false,
-                activityState: wantActivity ? 'notified' : 'pending_live_transcript',
+                seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
+                transcriptNotified: !notifyVoice && previous?.transcriptNotified === true,
+                activity: hasNewActivity ? { seq: normalizedSeq, pending: !notifyActivity } : previous?.activity ?? null,
             },
         };
-        return { notifyVoice: true, notifyActivity: wantActivity };
+        return { notifyVoice, notifyActivity };
     }
 
     private advanceReadyFromMessagesProgress(
@@ -8679,34 +8670,21 @@ class Sync {
         if (previous && previous.seq > normalizedSeq) {
             return { notifyVoice: false, notifyActivity: false };
         }
-        if (!previous || previous.seq < normalizedSeq) {
-            this.readyNotificationProgressBySessionId = {
-                ...this.readyNotificationProgressBySessionId,
-                [sessionId]: {
-                    seq: normalizedSeq,
-                    transcriptNotified: options.notifyVoice,
-                    activityState: options.notifyActivity ? 'notified' : 'observed_history',
-                },
-            };
-            return {
-                notifyVoice: options.notifyVoice,
-                notifyActivity: options.notifyActivity,
-            };
-        }
-        const shouldNotifyVoice = options.notifyVoice && previous.transcriptNotified === false;
-        const shouldNotifyActivity = previous.activityState === 'pending_live_transcript';
-        const nextTranscriptNotified = previous.transcriptNotified || shouldNotifyVoice;
-        const nextActivityState = shouldNotifyActivity ? 'notified' : previous.activityState;
+        const advancesTranscript = !previous || previous.seq < normalizedSeq;
+        const shouldNotifyVoice = options.notifyVoice && (advancesTranscript || !previous?.transcriptNotified);
+        const previousActivity = previous?.activity ?? null;
+        const shouldNotifyActivity = previousActivity?.seq === normalizedSeq
+            ? previousActivity.pending
+            : options.notifyActivity && advancesTranscript && (!previousActivity || normalizedSeq > previousActivity.seq);
         if (
-            nextTranscriptNotified !== previous.transcriptNotified
-            || nextActivityState !== previous.activityState
+            advancesTranscript || shouldNotifyVoice || shouldNotifyActivity
         ) {
             this.readyNotificationProgressBySessionId = {
                 ...this.readyNotificationProgressBySessionId,
                 [sessionId]: {
                     seq: normalizedSeq,
-                    transcriptNotified: nextTranscriptNotified,
-                    activityState: nextActivityState,
+                    transcriptNotified: shouldNotifyVoice || (!advancesTranscript && previous?.transcriptNotified === true),
+                    activity: shouldNotifyActivity ? { seq: normalizedSeq, pending: false } : previousActivity,
                 },
             };
         }

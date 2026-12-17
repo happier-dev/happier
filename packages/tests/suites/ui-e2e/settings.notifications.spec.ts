@@ -120,7 +120,7 @@ test.describe('ui e2e: settings notifications', () => {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.addInitScript(() => {
             if (typeof window.Notification !== 'function') return;
-            const observed = { hidden: false, tags: [] as string[] };
+            const observed = { hidden: false, tags: [] as Array<string | null> };
             Object.assign(window, { notificationObservation: observed });
             // Control page visibility in headless Chromium and observe the actual browser
             // notification constructor. The SPA, permission and authenticated socket stay real.
@@ -130,13 +130,13 @@ test.describe('ui e2e: settings notifications', () => {
             window.Notification = new Proxy(window.Notification, {
                 construct(target, args: [string, NotificationOptions?]) {
                     const notification = new target(...args);
-                    if (args[1]?.tag) observed.tags.push(args[1].tag);
+                    observed.tags.push(args[1]?.tag ?? null);
                     return notification;
                 },
             });
         });
 
-        await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
+        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`);
         await waitForInitialAppUi({ page, timeoutMs: 180_000 });
         await ensureAccountReadyForConnect({ page, timeoutMs: 120_000 });
         // Use only the account created by this browser test.
@@ -167,13 +167,12 @@ test.describe('ui e2e: settings notifications', () => {
                 },
             });
             expect(response.status()).toBe(200);
-            const { message } = await response.json() as { message: { seq: number } };
-            return `happier:${sessionId}:ready:seq:${message.seq}`;
+            expect(await response.json()).toMatchObject({ didWrite: true });
         };
         await page.goto('about:blank');
         const marker = 'Transcript present before this browser opened';
         await postEncryptedUiTextMessage({ baseUrl: serverUrl, token: credentials.token, secret, sessionId, text: marker });
-        const historicalTag = await postReady();
+        await postReady();
 
         const sockets: WebSocket[] = [];
         page.on('websocket', (socket) => {
@@ -182,12 +181,19 @@ test.describe('ui e2e: settings notifications', () => {
         await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionId}?happier_hmr=0`);
         await expect(page.getByText(marker, { exact: true })).toBeVisible({ timeout: 60_000 });
         await expect.poll(() => sockets.some((socket) => !socket.isClosed())).toBe(true);
+        expect(await page.evaluate(() => Notification.permission)).toBe('granted');
+
+        // Confirm this loaded transcript receives live traffic before exercising Ready.
+        const liveMarker = 'Transcript updated after this browser opened';
+        await postEncryptedUiTextMessage({ baseUrl: serverUrl, token: credentials.token, secret, sessionId, text: liveMarker });
+        await expect(page.getByText(liveMarker, { exact: true })).toBeVisible();
+
         const readTags = () => page.evaluate(() => {
-            return (window as Window & { notificationObservation?: { tags: string[] } }).notificationObservation?.tags;
+            return (window as Window & { notificationObservation?: { tags: Array<string | null> } }).notificationObservation?.tags;
         });
-        const openSessionTag = await postReady();
-        await expect.poll(readTags).toEqual([openSessionTag]);
-        expect(await readTags()).not.toContain(historicalTag);
+        expect(await readTags()).toEqual([]);
+        await postReady();
+        await expect.poll(readTags).toHaveLength(1);
 
         await page.evaluate(() => {
             const observation = (window as Window & { notificationObservation?: { hidden: boolean } }).notificationObservation;
@@ -195,8 +201,11 @@ test.describe('ui e2e: settings notifications', () => {
             observation.hidden = true;
             document.dispatchEvent(new Event('visibilitychange'));
         });
-        const hiddenTag = await postReady();
-        await expect.poll(readTags).toEqual([openSessionTag, hiddenTag]);
+        await postReady();
+        await expect.poll(readTags).toHaveLength(2);
+        const tags = await readTags();
+        expect(tags).not.toContain(null);
+        expect(new Set(tags).size).toBe(2);
         const socket = [...sockets].reverse().find((candidate) => !candidate.isClosed());
         if (!socket) throw new Error('Missing live socket before document freeze');
         await page.evaluate(() => { document.dispatchEvent(new Event('freeze')); });

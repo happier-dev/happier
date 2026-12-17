@@ -553,7 +553,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
-    it('honors a focused browser tab’s latest preference in hidden tabs of the same server and account', async () => {
+    it('uses device preferences in hidden tabs when a peer in the same server and account is focused', async () => {
         const memoryStorage = new Map<string, string>();
         vi.stubGlobal('localStorage', {
             get length() {
@@ -581,18 +581,11 @@ describe('ActivityLocalNotificationRuntime', () => {
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
         const { notifyActivityAgentRequest, notifyActivityReady } = await import('./activityLocalNotificationBus');
 
-        // Tab A focuses Happier with `off` and publishes its presence to shared localStorage.
+        // A focused tab publishes presence for this Home Account.
         const originalScope = storage.getState().profileScope!;
-        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
         const tabA = await renderScreen(<ActivityLocalNotificationRuntime />);
-        const [focusKey, offSnapshot] = Array.from(memoryStorage.entries())[0]!;
-        expect(offSnapshot).toBeTruthy();
-
-        await act(async () => {
-            storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'silent' });
-        });
-        const silentSnapshot = memoryStorage.get(focusKey);
-        expect(silentSnapshot).toBeTruthy();
+        const [focusKey, focusRecord] = Array.from(memoryStorage.entries())[0]!;
+        expect(focusRecord).toBeTruthy();
 
         await act(async () => {
             storage.setState({ profileScope: null });
@@ -606,9 +599,8 @@ describe('ActivityLocalNotificationRuntime', () => {
         await act(async () => {
             tabA.tree.unmount();
         });
-        // The receiving tab retains its own Full setting while it reads focus in the peer.
-        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'full' });
-        memoryStorage.set(focusKey, offSnapshot);
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
+        memoryStorage.set(focusKey, focusRecord);
         hostDocument.visibilityState = 'hidden';
         hostDocument.hasFocus = () => false;
 
@@ -618,8 +610,8 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
         expect(browser.shown).toHaveLength(0);
 
-        memoryStorage.set(focusKey, silentSnapshot!);
         await act(async () => {
+            storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'silent' });
             notifyActivityReady('session-2', [], 11);
         });
         expect(browser.shown).toHaveLength(1);
@@ -634,7 +626,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         expect(browser.shown[1].options?.silent).toBeUndefined();
 
         // A focused tab must not suppress alerts in another account on its server.
-        memoryStorage.set(focusKey, offSnapshot);
+        memoryStorage.set(focusKey, focusRecord);
         await act(async () => {
             storage.setState({ profileScope: { ...originalScope, accountId: 'account-2' } });
             notifyActivityReady('session-2', [], 13);

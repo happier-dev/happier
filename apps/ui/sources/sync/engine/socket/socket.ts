@@ -377,13 +377,13 @@ function observeSocketReadyProjection(
 ): boolean {
     const seq = normalizeProjectionSeq(updateBody.latestReadyEventSeq);
     const previousReadySeq = normalizeProjectionSeq(previous?.latestReadyEventSeq) ?? 0;
-    if (seq === null || seq === 0 || seq < previousReadySeq) return false;
+    if (seq === null || seq === 0) return false;
     const lastViewedSessionSeq =
         normalizeProjectionSeq(previous?.lastViewedSessionSeq)
         ?? normalizeProjectionSeq(previous?.metadata?.readStateV1?.sessionSeq)
         ?? 0;
-    const advancesUnreadProjection = seq > previousReadySeq && seq > lastViewedSessionSeq;
-    // HTTP can materialize this sequence before its socket Ready arrives.
+    const advancesUnreadProjection = previous != null && seq > previousReadySeq && seq > lastViewedSessionSeq;
+    // The live occurrence may arrive after HTTP has already applied a newer projection.
     onReadyProjection?.(updateBody.id, { seq, advancesUnreadProjection });
     return advancesUnreadProjection;
 }
@@ -1787,6 +1787,9 @@ export async function handleUpdateContainer(params: {
             return;
         }
         if (!session) {
+            if (!isPlainSessionBlockedByClientRequirement(updateData.body.id)) {
+                observeSocketReadyProjection(null, updateData.body, onReadyProjection);
+            }
             requestTargetedSessionHydration({
                 sessionId: updateData.body.id,
                 reason: 'socket-update-unpatchable',

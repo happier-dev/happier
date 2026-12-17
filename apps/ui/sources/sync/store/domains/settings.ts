@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import type { Machine, Session } from '../../domains/state/storageTypes';
 import type { SessionListViewItem } from '../../domains/session/listing/sessionListViewData';
 import type { SessionListRenderableSession } from '../../domains/session/listing/sessionListRenderable';
@@ -5,6 +7,7 @@ import type { MachineDisplayRenderable } from '../../domains/machines/machineDis
 import { applyLocalSettings, type LocalSettings } from '../../domains/settings/localSettings';
 import { applySettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
 import { reconcileSettingsReferences } from '../../domains/settings/reconcileSettingsReferences';
+import { LOCAL_NOTIFICATION_SETTING_KEYS } from '../../domains/settings/registry/local/localSettingDefinitions';
 import {
     loadAccountSettings,
     loadActiveAccountSettingsScope,
@@ -141,6 +144,17 @@ function shouldAcceptScopedSettings(scope: AccountSettingsScope, nextVersion: nu
     return loaded.version == null || loaded.version < nextVersion;
 }
 
+function readLocalSettingsForUpdate(current: LocalSettings): LocalSettings {
+    // A peer may have saved a preference before this tab receives its storage event.
+    return Platform.OS === 'web' && !isTauriDesktop() ? loadLocalSettings() : current;
+}
+
+function persistLocalSettingsUpdate(previous: LocalSettings, delta: Partial<LocalSettings>): LocalSettings {
+    const next = applyLocalSettings(previous, delta);
+    saveLocalSettings(next);
+    return next;
+}
+
 export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDependencies>({
     set,
 }: {
@@ -154,13 +168,17 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
     const localSettings = loadLocalSettings();
     if (!isTauriDesktop()) {
         subscribeToBrowserLocalSettingsChanges(() => {
-            const { localNotificationsEnabled } = loadLocalSettings();
+            const saved = loadLocalSettings();
             set((state) => {
-                if (state.localSettings.localNotificationsEnabled === localNotificationsEnabled) return state;
-                return {
-                    ...state,
-                    localSettings: { ...state.localSettings, localNotificationsEnabled },
-                };
+                const previous = state.localSettings;
+                const changedKeys = LOCAL_NOTIFICATION_SETTING_KEYS.filter((key) => previous[key] !== saved[key]);
+                if (changedKeys.length === 0) return state;
+
+                const localSettings = { ...previous };
+                for (const key of changedKeys) {
+                    Object.assign(localSettings, { [key]: saved[key] });
+                }
+                return { ...state, localSettings };
             });
         });
     }
@@ -210,10 +228,18 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 prepareAccountSettingsScopeForActivation(scope, legacyScopes);
                 prepareAccountProfileScopeForActivation(scope, legacyScopes);
                 const loaded = loadParsedAccountSettings(scope);
-                const localSettings = legacyScopes.some((legacyScope) => areAccountSettingsScopesEqual(
-                    state.localSettings.themeProfileLegacyAccountScope, legacyScope,
-                )) ? applyLocalSettings(state.localSettings, { themeProfileLegacyAccountScope: scope }) : state.localSettings;
-                if (localSettings !== state.localSettings) saveLocalSettings(localSettings);
+                let localSettings = state.localSettings;
+                if (legacyScopes.length > 0) {
+                    const previous = readLocalSettingsForUpdate(state.localSettings);
+                    if (legacyScopes.some((legacyScope) => areAccountSettingsScopesEqual(
+                        previous.themeProfileLegacyAccountScope, legacyScope,
+                    ))) {
+                        localSettings = reconcileSettingsReferences(
+                            state.localSettings,
+                            persistLocalSettingsUpdate(previous, { themeProfileLegacyAccountScope: scope }),
+                        );
+                    }
+                }
                 saveActiveAccountSettingsScope(scope);
                 return {
                     ...buildSettingsProjectionState(state, loaded.settings, loaded.version, scope),
@@ -245,18 +271,15 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
             }),
         applyLocalSettings: (delta, options) =>
             set((state) => {
-                const previousLocalSettings = state.localSettings;
-                const updatedLocalSettings = applyLocalSettings(state.localSettings, delta);
-                saveLocalSettings(updatedLocalSettings);
+                const previousLocalSettings = readLocalSettingsForUpdate(state.localSettings);
+                const updatedLocalSettings = persistLocalSettingsUpdate(previousLocalSettings, delta);
                 emitLocalSettingChangedEvents({
                     previousSettings: previousLocalSettings,
                     nextSettings: updatedLocalSettings,
                     source: options?.source,
                 });
-                return {
-                    ...state,
-                    localSettings: updatedLocalSettings,
-                };
+                const localSettings = reconcileSettingsReferences(state.localSettings, updatedLocalSettings);
+                return localSettings === state.localSettings ? state : { ...state, localSettings };
             }),
     };
 }

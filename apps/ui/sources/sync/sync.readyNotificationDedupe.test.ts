@@ -61,11 +61,7 @@ vi.mock('@/voice/context/voiceHooks', () => ({
     },
 }));
 
-const notifyActivityReadyMock = vi.hoisted(() => vi.fn());
-vi.mock('@/activity/notifications/runtime/activityLocalNotificationBus', () => ({
-    notifyActivityReady: (...args: unknown[]) => notifyActivityReadyMock(...args),
-}));
-
+import { subscribeActivityLocalNotifications } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import type { ApiUpdateContainer } from './api/types/apiTypes';
@@ -75,6 +71,7 @@ import type { Session } from './domains/state/storageTypes';
 import type { NormalizedMessage } from './typesRaw';
 
 const initialStorageState = storage.getState();
+const observedActivityReady = vi.fn();
 
 type SyncReadyNotificationTestAccess = {
     handleUpdate: (update: ApiUpdateContainer) => Promise<void>;
@@ -197,6 +194,8 @@ function plainAssistantApiMessage(seq: number, text: string) {
 }
 
 describe('Sync ready notification dedupe', () => {
+    let unsubscribeActivity: () => void;
+
     beforeEach(async () => {
         clearActiveViewingSessionsForServerScopeReset();
         storage.setState(initialStorageState, true);
@@ -204,13 +203,17 @@ describe('Sync ready notification dedupe', () => {
         apiEmitWithAckMock.mockReset();
         voiceOnReadyMock.mockReset();
         voiceOnMessagesMock.mockReset();
-        notifyActivityReadyMock.mockReset();
+        observedActivityReady.mockReset();
+        unsubscribeActivity = subscribeActivityLocalNotifications((event) => {
+            if (event.kind === 'ready') observedActivityReady(event.sessionId, event.messages, event.readyEventSeq);
+        });
 
         const { sync } = await import('./sync');
         sync.disconnectServer();
     });
 
     afterEach(() => {
+        unsubscribeActivity();
         clearActiveViewingSessionsForServerScopeReset();
     });
 
@@ -223,7 +226,7 @@ describe('Sync ready notification dedupe', () => {
         syncForTest.notifyReadyFromSocketProjection('s1', 2, true);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
         expect(voiceOnReadyMock).toHaveBeenNthCalledWith(1, 's1', []);
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         syncForTest.applyMessages('s1', [
             assistantTextMessage(1, 'Ready with transcript context'),
@@ -232,9 +235,9 @@ describe('Sync ready notification dedupe', () => {
         syncForTest.applyMessages('s1', [readyMessage(3)]);
 
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(3);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(2);
+        expect(observedActivityReady).toHaveBeenCalledTimes(2);
         // Each activity event carries the ready event's own sequence, the identity every tab shares.
-        expect(notifyActivityReadyMock.mock.calls.map((call) => call[2])).toEqual([2, 3]);
+        expect(observedActivityReady.mock.calls.map((call) => call[2])).toEqual([2, 3]);
         expect(voiceOnReadyMock).toHaveBeenNthCalledWith(
             2,
             's1',
@@ -245,7 +248,7 @@ describe('Sync ready notification dedupe', () => {
                 }),
             ]),
         );
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(
+        expect(observedActivityReady).toHaveBeenNthCalledWith(
             1,
             's1',
             expect.arrayContaining([
@@ -265,8 +268,8 @@ describe('Sync ready notification dedupe', () => {
 
         syncForTest.notifyReadyFromSocketProjection('s1', 2, true);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's1', [], 2);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenNthCalledWith(1, 's1', [], 2);
 
         syncForTest.applyMessages('s1', [
             assistantTextMessage(1, 'Ready with transcript context'),
@@ -283,12 +286,12 @@ describe('Sync ready notification dedupe', () => {
                 }),
             ]),
         );
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
 
         syncForTest.applyMessages('s1', [readyMessage(3)]);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(3);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(2);
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(2, 's1', [], 3);
+        expect(observedActivityReady).toHaveBeenCalledTimes(2);
+        expect(observedActivityReady).toHaveBeenNthCalledWith(2, 's1', [], 3);
     });
 
     it('suppresses activity notifications during historical snapshot, incremental catch-up, and tail-reset fetches while notifying for subsequent live ready turns', async () => {
@@ -314,11 +317,11 @@ describe('Sync ready notification dedupe', () => {
         ));
 
         await syncForTest.refreshSessionMessages('s-hist');
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         // Replaying the same historical ready seq must still stay silent.
         syncForTest.applyMessages('s-hist', [readyMessage(2)]);
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         // Incremental catch-up (`fetchNewerPage`) for seq 4 must not notify either.
         syncForTest.sessionMaterializedMaxSeqById['s-hist'] = 2;
@@ -332,7 +335,7 @@ describe('Sync ready notification dedupe', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
         await syncForTest.refreshSessionMessages('s-hist');
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         // Large-gap tail reset (`fetchSnapshotLatestPage`) for seq 600 must not notify either.
         syncForTest.sessionMaterializedMaxSeqById['s-hist'] = 4;
@@ -346,12 +349,12 @@ describe('Sync ready notification dedupe', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
         await syncForTest.refreshSessionMessages('s-hist');
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         // A strictly newer live turn DOES notify once.
         syncForTest.applyMessages('s-hist', [readyMessage(601)]);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's-hist', [], 601);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenNthCalledWith(1, 's-hist', [], 601);
     });
 
     it('notifies once with transcript context when projection precedes an in-flight fetchMessages that returns the ready event (Race A)', async () => {
@@ -366,7 +369,7 @@ describe('Sync ready notification dedupe', () => {
 
         syncForTest.notifyReadyFromSocketProjection('s-race-a', 2, true);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         apiRequestMock.mockResolvedValueOnce(new Response(
             JSON.stringify({
@@ -381,8 +384,8 @@ describe('Sync ready notification dedupe', () => {
         ));
         await syncForTest.refreshSessionMessages('s-race-a');
 
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenNthCalledWith(
             1,
             's-race-a',
             expect.arrayContaining([
@@ -395,7 +398,7 @@ describe('Sync ready notification dedupe', () => {
         );
 
         syncForTest.applyMessages('s-race-a', [readyMessage(2)]);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
     });
 
     it.each([false, true])('notifies once when HTTP applies a live Ready before the socket, with read cursor advanced = %s', async (advanceReadCursor) => {
@@ -422,7 +425,7 @@ describe('Sync ready notification dedupe', () => {
         await syncForTest.refreshSessionMessages('s-race-b');
         expect(storage.getState().sessions['s-race-b'].latestReadyEventSeq).toBe(2);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
         if (advanceReadCursor) {
@@ -443,17 +446,17 @@ describe('Sync ready notification dedupe', () => {
             id: 'unrelated-projection', seq: 11, createdAt: message.createdAt,
             body: { t: 'update-session', id: 's-race-b', active: true },
         });
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
 
         const readyUpdate = readyProjectionUpdate('s-race-b', 2);
         await syncForTest.handleUpdate(readyUpdate);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's-race-b', [], 2);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenNthCalledWith(1, 's-race-b', [], 2);
 
         await syncForTest.handleUpdate(messageUpdate);
         await syncForTest.handleUpdate(readyUpdate);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
     });
 
     it('notifies once from a live socket Ready when a hidden session projection already has its sequence', async () => {
@@ -467,23 +470,31 @@ describe('Sync ready notification dedupe', () => {
         await syncForTest.handleUpdate(readyUpdate);
         await syncForTest.handleUpdate(readyUpdate);
 
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenCalledWith('s-projected', [], 2);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenCalledWith('s-projected', [], 2);
         expect(voiceOnReadyMock).not.toHaveBeenCalled();
         expect(storage.getState().sessionMessages['s-projected']).toBeUndefined();
     });
 
-    it('notifies once when the first live Ready arrives before the session row', async () => {
+    it.each([
+        { requireEncryption: false, outcome: 'notifies once' },
+        { requireEncryption: true, outcome: 'stays quiet with unverified encryption' },
+    ])('$outcome when the first live Ready arrives before the session row', async ({ requireEncryption }) => {
         const { sync } = await import('./sync');
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
         syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
         syncForTest.encryption = { getSessionEncryption: () => null };
+        if (requireEncryption) storage.getState().applySettingsLocal({ clientEncryptionRequirementLocalV1: 'require_e2ee' });
 
         const update = readyProjectionUpdate('s-unloaded', 2);
         await syncForTest.handleUpdate(update);
         await syncForTest.handleUpdate(update);
 
-        expect(notifyActivityReadyMock).toHaveBeenCalledExactlyOnceWith('s-unloaded', [], 2);
+        if (requireEncryption) {
+            expect(observedActivityReady).not.toHaveBeenCalled();
+        } else {
+            expect(observedActivityReady).toHaveBeenCalledExactlyOnceWith('s-unloaded', [], 2);
+        }
         expect(voiceOnReadyMock).not.toHaveBeenCalled();
     });
 
@@ -504,18 +515,19 @@ describe('Sync ready notification dedupe', () => {
         }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
         await syncForTest.refreshSessionMessages('s-multiple-ready');
         expect(storage.getState().sessions['s-multiple-ready'].latestReadyEventSeq).toBe(8);
-        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+        expect(observedActivityReady).not.toHaveBeenCalled();
         syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
 
         for (const sequence of [4, 8, 4, 8]) {
             await syncForTest.handleUpdate(readyProjectionUpdate('s-multiple-ready', sequence));
         }
 
-        expect(notifyActivityReadyMock.mock.calls).toEqual([
+        expect(observedActivityReady.mock.calls).toEqual([
             ['s-multiple-ready', [], 4],
             ['s-multiple-ready', [], 8],
         ]);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
+        expect(storage.getState().sessions['s-multiple-ready'].latestReadyEventSeq).toBe(8);
     });
 
     it('notifies immediately when a deferred hidden ready message is followed by opening the session before update-session arrives', async () => {
@@ -527,8 +539,8 @@ describe('Sync ready notification dedupe', () => {
         markSessionVisible('s-deferred');
 
         syncForTest.notifyReadyFromSocketProjection('s-deferred', 2, true);
-        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
-        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's-deferred', [], 2);
+        expect(observedActivityReady).toHaveBeenCalledTimes(1);
+        expect(observedActivityReady).toHaveBeenNthCalledWith(1, 's-deferred', [], 2);
     });
 
     it('does not send recovered history to live message hooks while queue-dependent output still emits once', async () => {
