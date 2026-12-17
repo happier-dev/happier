@@ -91,8 +91,8 @@ export interface UsageAnalyticsSnapshot {
     messageCountsBySession: ReadonlyMap<string, number> | undefined;
 }
 
-/** Output projection needs only captured message counts after accounting has folded. */
-export type UsageAnalyticsProjectionContext = Pick<UsageAnalyticsSnapshot, 'messageCountsBySession'>;
+/** Output projection borrows captured Session counts and any source facts Coverage still needs. */
+export type UsageAnalyticsProjectionContext = Pick<UsageAnalyticsSnapshot, 'messageCountsBySession' | 'nativeCoverage'>;
 
 /** A captured Session count is admitted only for selected private, unfiltered execution membership. */
 export function selectUsageMessageCounts(

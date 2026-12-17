@@ -631,7 +631,7 @@ describe('consented native accounting collector', () => {
             const batch = UsageNativeEventIngestBatchRequestSchema.parse(body);
             expect(batch.events).toEqual([]);
             expect(batch.sourceCoverage).toMatchObject({ status: 'partial' });
-            return { ok: true, data: { acknowledgedCount: 0 } };
+            return { ok: true as const, data: { acknowledgedCount: 0 } };
         });
         const collector = createNativeUsageCollector({ authority, storage, store: { load: store.load, save }, budgetRegistry: new ExecutionBudgetRegistry(),
             discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },

@@ -123,7 +123,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 const newer = { ...event, tokens: { ...event.tokens, input: 2, total: 2 },
                     accounting: { ...event.accounting, asOfMs: 20 } };
                 const seed = table === 'UsageEvent'
-                    ? await recordNativeUsageEventBatch(account.id, [newer], () => false)
+                    ? await recordNativeUsageEventBatch(account.id, [newer], () => false, 1)
                     : null;
                 if (seed) expect(seed).toEqual({ acknowledgedCount: 1 });
                 const replay = seed ? await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id } }) : null;
@@ -165,7 +165,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                     expect(deleted).toBe(0);
                 } });
                 try {
-                    expect(await recordNativeUsageEventBatch(account.id, events, () => false))
+                    expect(await recordNativeUsageEventBatch(account.id, events, () => false, events.length))
                         .toEqual({ acknowledgedCount: events.length });
                     expect(crossedReadBoundary).toBe(true);
                     expect(Object.fromEntries(readers)).toEqual({
@@ -372,7 +372,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 if (request.model === 'UsageEvent' && request.action === 'findFirst') witnessSelectCount++;
             } });
             try {
-                const result = await recordNativeUsageEventBatch(account.id, events, () => false);
+                const result = await recordNativeUsageEventBatch(account.id, events, () => false, events.length);
                 expect(result).toEqual({ acknowledgedCount: events.length });
             } finally {
                 stop();

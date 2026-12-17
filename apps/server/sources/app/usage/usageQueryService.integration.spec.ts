@@ -115,7 +115,7 @@ describe("usageQueryService scoped aggregation", () => {
         });
         const receipts = [];
         if (ingest === 'batch') {
-            expect(await recordNativeUsageEventBatch(accountId, events, () => false)).toEqual({ acknowledgedCount: events.length });
+            expect(await recordNativeUsageEventBatch(accountId, events, () => false, events.length)).toEqual({ acknowledgedCount: events.length });
         } else {
             for (const event of events) receipts.push(await recordUsageEvent(accountId, event));
         }

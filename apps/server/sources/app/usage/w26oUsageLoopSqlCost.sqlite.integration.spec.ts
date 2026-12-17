@@ -148,7 +148,7 @@ describe('W26-O Server usage/analytics/quota SQL cost contracts (SQLite)', () =>
             },
         });
         try {
-            const result = await recordNativeUsageEventBatch(account.id, events, () => false);
+            const result = await recordNativeUsageEventBatch(account.id, events, () => false, events.length);
             expect(result.acknowledgedCount).toBe(sessionCount);
             expect(result.refusal).toBeUndefined();
             // O(1) batched witness read instead of 12 N+1 findFirst queries.

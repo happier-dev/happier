@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { inTx } from '@/storage/inTx';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { evaluateUsageCoach } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -33,7 +33,12 @@ export function registerNativeUsageCoverageRouteTests() {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machineId = randomUUID();
         try {
-            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: encodePlainMachineStoredContent({ host: 'coverage fixture' }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+            await db.machine.create({ data: {
+                id: machineId,
+                accountId: account.id,
+                metadata: encodePlainMachineStoredContent({ host: 'coverage fixture' }),
+                dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+            } });
             await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
                 const post = (url: string, payload: object) => app.inject({ method: 'POST', url,
                     headers: { 'x-test-user-id': account.id }, payload });
@@ -82,7 +87,7 @@ export function registerNativeUsageCoverageRouteTests() {
 
     it('combines only the newest durable native source fact with history across date windows', async () => {
         await withSource(async ({ send, read, removeRange, revoke }) => {
-            const first = event('first-page', day + 10, day + 10, false);
+            const first = { ...event('first-page', day + 10, day + 10, false), turnId: 'first-page-turn' };
             const terminal = event('terminal-page', nextDay + 10, nextDay + 10, true);
             const gap = event('later-gap', day + 20, nextDay + 10, false);
             const late = event('refused-on-page-one', day + 5, day + 10, false);

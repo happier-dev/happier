@@ -180,7 +180,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const { priceCatalog, counts } = support;
     if (isReaderClosed?.()) throw new Error('Usage reader closed');
     const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
-    const evidenceRows = ('evidence' in events ? events.evidence : events.rows).map(normalizeEvidence);
+    const evidenceRows = ('evidence' in events ? events.evidence : events.rows).map(row => normalizeEvidence(row));
     const preparedPopulations = new Map<string, UsageAnalyticsSnapshot>();
     const selectedEventIds = new Set<string>();
     const populations = new Map<string, UsageAnalyticsQueryRequest>();
