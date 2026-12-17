@@ -256,6 +256,8 @@ export type NativeBackupRepositoryForHostInput = Readonly<{
     directory: string;
     environmentInstanceId: string;
     projectName: string;
+    /** Repository-wide callers can provide keys independent of a Compose project. */
+    keys?: readonly MachineNativeEffectKey[];
     operation: MachineNativeEffectOperation & Readonly<{ signal: AbortSignal }>;
     runtime: Readonly<{ exec: ExecService; nativeIo: ProjectNativeToolchainIo; settleNative(): Promise<void> }>;
     prepareSuccessorDestination?: NativeBackupRepositoryForHostInput['prepareDestination'];
@@ -303,7 +305,7 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
     const platform = normalizeNativeComposePlatform(versionResult.stdout.trim());
     const identity = createNativeComposeImageIdentity({ run, directory: async () => input.directory });
     return machineNativeEffectAdmission.run({ operation: input.operation,
-        keys: resolveNativeBackupProjectKeys(input.operation.kind, [
+        keys: resolveNativeBackupProjectKeys(input.operation.kind, input.keys ?? [
             { kind: 'composeProject', dockerEndpoint: engine.id, projectName: input.projectName },
         ]),
         settleNative: input.runtime.settleNative }, async context => {
