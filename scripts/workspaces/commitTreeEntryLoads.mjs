@@ -1495,45 +1495,56 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
 
 // A retry may have captured entire apps just to resolve imports. Compare the
 // actual merged trees so imports added by the packet participate in replay.
-async function canReuseBundledProducts({ repo, git, base, tree, paths, previous }) {
-  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return false;
+async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
+  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
   const moved = commitChangedPaths({ repo, base: previous.sourceTree, tree })
     .map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
-  if (!moved.length) return true;
+  if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (selectBundledManifestChecks(moved).generatorChanged
-    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return false;
+    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
   // The SDK capture includes rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
   const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path));
   if (recordedGeneratedInputsChanged(direct, other)
-    || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return false;
+    || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
   let bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
   // A new importer of this packet's shared source can change that selection.
   const pluginChanges = moved.filter(isPluginSource);
-  if (pluginChanges.length && !previous.selected) return false;
+  if (pluginChanges.length && !previous.selected) return;
+  let plan, inspect;
   if (previous.selected && (pluginChanges.length || previous.selected.size !== bundled.size)) {
-    const plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true });
-    if (!plan || plan.selected.symmetricDifference(previous.selected).size
-      || recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) return false;
+    plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true });
+    if (!plan || plan.selected.symmetricDifference(previous.selected).size) return { plan };
+    if (recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) {
+      // A full pass with no writes already proved the retained peer declarations.
+      // Reinspect changed plugins and their readers, then rebuild the aggregate.
+      if (previous.files.length || plan.selected.size !== bundled.size || pluginChanges.length !== moved.length
+        || paths.some(isPluginProductOutput) || selectBundledManifestChecks(paths).generatorChanged) return { plan };
+      inspect = selectBundledManifestChecks(pluginChanges).selected;
+      if (!inspect.size || !inspect.isSubsetOf(plan.selected)) return { plan };
+    }
     bundled = new Map([...bundled].filter(([name]) => plan.selected.has(name.replace(/^@happier-dev\//u, ''))));
-    if (bundled.size !== plan.selected.size) return false;
+    if (bundled.size !== plan.selected.size) return { plan };
   }
-  if (!bundled.size) return false;
+  if (!bundled.size) return { plan };
   const affected = await bundledPluginsReadingSharedSource({
     repo, git, base: previous.sourceTree, tree, paths: moved, bundled,
   });
-  return !affected.size;
+  if (!inspect) return { plan, reuse: !affected.size };
+  for (const name of affected) inspect.add(name.replace(/^@happier-dev\//u, ''));
+  return { plan, inspect };
 }
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
   const git = gitAt(repo);
-  if (await canReuseBundledProducts({ repo, git, base, tree, paths, previous })) return previous;
+  const replay = await planBundledReplay({ repo, git, base, tree, paths, previous });
+  if (replay?.reuse) return previous;
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
-  const plan = await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true });
+  const plan = replay?.plan ?? await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true });
   if (!plan && !entryPacket) {
     // Movement in an importer can change an initially empty selection.
     const { sharedRoots } = selectBundledManifestChecks(paths);
@@ -1556,7 +1567,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   // A new parent can retire the selected workspace while admission waits.
   if (scopedOnly && (!scoped || plan.selected.size !== 1)) return { requiresFullPreparation: true };
   const workspaceArgs = scoped
-    ? [...publication.selected].sort().flatMap(name => ['--workspace', name]) : [];
+    ? [...(replay?.inspect ?? publication.selected)].sort().flatMap(name => ['--workspace', name]) : [];
 
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { translations: true }), ...(plan?.capturePaths ?? []),
     'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',

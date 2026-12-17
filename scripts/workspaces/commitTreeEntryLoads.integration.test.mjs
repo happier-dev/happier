@@ -658,7 +658,7 @@ function miniatureRevision(t, files) {
   for (const [name, bytes] of Object.entries(files)) write(name, bytes);
   git('add', '.');
   git('commit', '-qm', 'selected revision');
-  return { repo, tree: git('rev-parse', 'HEAD'), write };
+  return { repo, tree: git('rev-parse', 'HEAD'), write, git };
 }
 
 test('Action DTO publication skips SDK implementation edits but keeps additions and removals of support imports', async t => {
@@ -1380,6 +1380,56 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
   const result = await renderRuntimeGeneratedOutputs({ repo, base: tree, tree, paths: [input], env: process.env });
   assert.deepEqual(result.files, [[output, 'prepared']]);
+});
+
+test('a bundled product render rechecks the changed plugin and its readers after a full pass with no writes', async t => {
+  const shared = 'packages/protocol/src/shared.ts';
+  const design = 'packages/plugins/design/src/manifest.ts';
+  const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
+  const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
+  t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    ...Object.fromEntries(['design', 'reader', 'peer'].map(id =>
+      ['packages/plugins/' + id + '/package.json', JSON.stringify({ name: '@happier-dev/plugins-' + id })])),
+    [shared]: 'export const value = 0;',
+    [design]: 'export const title = "initial";',
+    'packages/plugins/reader/src/manifest.ts': 'export { title } from "../../design/src/manifest.ts";',
+    'packages/plugins/peer/src/manifest.ts': 'export const title = "peer";',
+    [output]: 'initial',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+      import '../../../../packages/protocol/src/shared.ts';
+      import { title } from '../../../../packages/plugins/reader/src/manifest.ts';
+      const selected = process.argv.filter((_, i) => process.argv[i - 1] === '--workspace');
+      appendFileSync(${JSON.stringify(log)}, selected.sort().join(',') + '\\n');
+      const file = ${JSON.stringify(output)};
+      if (title !== readFileSync(file, 'utf8')) writeFileSync(file, title);
+    `,
+  });
+  const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const render = async (file, source, previous) => {
+    write(file, source);
+    git('add', file);
+    return await renderBundledProductOutputs({
+      repo, base, tree: git('write-tree'), paths: [shared], env: process.env, previous,
+    });
+  };
+  const initial = await render(shared, 'export const value = 1;');
+  assert.deepEqual(initial.files, []);
+  const changed = await render(design, 'export const title = "latest";', initial);
+  assert.deepEqual(changed.files, [[output, Buffer.from('latest').toString('base64')]]);
+  const next = await render(design, 'export const title = "next";', changed);
+  assert.deepEqual(next.files, [[output, Buffer.from('next').toString('base64')]]);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
+    'plugins-design,plugins-peer,plugins-reader',
+    'plugins-design,plugins-reader',
+    'plugins-design,plugins-peer,plugins-reader',
+  ]);
 });
 
 test('a bundled product render refusal reports the plugin failure record', async t => {
