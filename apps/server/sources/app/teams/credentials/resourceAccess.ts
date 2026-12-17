@@ -200,7 +200,7 @@ export async function resolveTeamCredentialEntitlementsForResourceInTx(
 /** Read the exact current audience of several requested resource uses in one transaction. */
 export async function resolveTeamCredentialEntitlementsForResourcesInTx(
     tx: Tx,
-    uses: readonly Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>[],
+    uses: readonly Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string; purpose?: TeamCredentialUse }>[],
 ): Promise<readonly TeamCredentialEntitlementDecision[]> {
     const teamAccountKey = (teamId: string, accountId: string) => `${teamId}\u0000${accountId}`;
     const wantedMemberships = new Map<string, { teamId: string; accountId: string }>();
@@ -236,13 +236,14 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
         }
     }
 
-    return uses.map(({ resource, accountId }) => {
+    return uses.map(({ resource, accountId, purpose }) => {
         const key = teamAccountKey(resource.teamId, accountId);
         return projectTeamCredentialEntitlement({
             resource,
             membership: memberships.get(key) ?? null,
             custodianMembership: memberships.get(teamAccountKey(resource.teamId, resource.custodianAccountId)) ?? null,
             groupMemberships: groups.get(key) ?? [],
+            purpose,
         });
     });
 }

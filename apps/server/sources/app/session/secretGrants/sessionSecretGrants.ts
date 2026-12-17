@@ -113,7 +113,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
         const credentials = request.grants.map(grant => grant.credential);
         const saved = credentials.filter(credential => credential.kind === 'savedSecret');
-        if (!await areSavedSecretRevisionsCurrentInTx(tx, actorAccountId, saved)) return failure('grant_invalid');
+        if (!await areSavedSecretRevisionsCurrentInTx(tx, saved.map(credential => ({ ...credential, ownerAccountId: actorAccountId })))) {
+            return failure('grant_invalid');
+        }
         const connected = credentials.filter(credential => credential.kind === 'connectedService');
         const sources = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(({ service, accountId }) => ({
             accountId: actorAccountId, ref: { service, accountId },

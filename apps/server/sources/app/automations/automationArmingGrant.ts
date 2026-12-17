@@ -51,8 +51,8 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
-import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementForResourceInTx } from '@/app/teams/credentials/resourceAccess';
-import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
+import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementsForResourcesInTx } from '@/app/teams/credentials/resourceAccess';
+import { resolveTeamCredentialResourceSourcesInTx } from '@/app/teams/credentials/resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 import { isHostedMachinePresetTargetInTx } from '@/app/machines/managed/machinePresetService';
 import { ManagedMachineError, readManagedAcquisitionDigest, readManagedAdmissionState, sameManagedInput } from '@/app/machines/managed/managedRows';
@@ -64,6 +64,7 @@ import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { prismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
@@ -406,17 +407,9 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
     'automation_resource_consent_required' | 'automation_rearm_required' | null
 > {
     const saved = selected.filter(resource => resource.kind === 'savedSecret');
-    const savedByOwner = new Map<string, typeof saved>();
-    for (const resource of saved) {
-        const selection = savedByOwner.get(resource.ownerAccountId) ?? [];
-        selection.push(resource);
-        savedByOwner.set(resource.ownerAccountId, selection);
-    }
     const shared = saved.filter(resource => resource.ownerAccountId !== accountId);
     if (!await allowSavedSecretAutomationUsesInTx(tx, { accountId, resources: shared })) return 'automation_resource_consent_required';
-    for (const [ownerAccountId, resources] of savedByOwner) {
-        if (!await areSavedSecretRevisionsCurrentInTx(tx, ownerAccountId, resources)) return 'automation_rearm_required';
-    }
+    if (!await areSavedSecretRevisionsCurrentInTx(tx, saved)) return 'automation_rearm_required';
 
     const connected = selected.filter(resource => resource.kind === 'connectedService');
     const owned = connected.filter(resource => resource.teamCredentialResource === undefined);
@@ -427,32 +420,93 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
     if (!identities.every((identity, index) => identity?.status === 'connected'
         && identity.credentialRevision === owned[index]?.credentialRevision)) return 'automation_rearm_required';
 
-    for (const resource of connected) {
-        const pin = resource.teamCredentialResource;
-        if (!pin) continue;
-        const credential = await tx.teamCredentialResource.findUnique({
-            where: { id: pin.resourceId, teamId: pin.teamId, custodianAccountId: resource.ownerAccountId },
-            select: { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, sourceBindingJson: true },
-        });
-        if (!credential) return 'automation_resource_consent_required';
-        if (credential.revision !== pin.resourceRevision) return 'automation_rearm_required';
-        const entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, {
-            resource: credential, accountId, purpose: 'armed_automation',
-        });
-        if (!entitlement.ok || !entitlement.mayBroker) return 'automation_resource_consent_required';
+    type PinnedTeamConnectedResource = (typeof connected)[number] & Readonly<{
+        teamCredentialResource: NonNullable<(typeof connected)[number]['teamCredentialResource']>;
+    }>;
+    const teamConnected = connected.filter(
+        (resource): resource is PinnedTeamConnectedResource => resource.teamCredentialResource !== undefined,
+    );
+    if (teamConnected.length === 0) return null;
 
+    const teamCredentialSelect = { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, sourceBindingJson: true } as const;
+    type LoadedTeamCredential = Prisma.TeamCredentialResourceGetPayload<{ select: typeof teamCredentialSelect }>;
+    const credentialsById = new Map<string, LoadedTeamCredential>();
+    const uniqueCredentialIds = [...new Set(teamConnected.map(resource => resource.teamCredentialResource.resourceId))];
+    for (const chunk of portableQueryChunks({ values: uniqueCredentialIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamCredentialResource.findMany({
+            where: { id: { in: [...chunk] } },
+            select: teamCredentialSelect,
+        });
+        for (const row of rows) credentialsById.set(row.id, row);
+    }
+
+    // Preserve exact left-to-right refusal priority and short-circuit downstream phases.
+    const loadedCandidates: Array<Readonly<{ resource: PinnedTeamConnectedResource; credential: LoadedTeamCredential }>> = [];
+    let loadedPhaseRefusal: 'automation_resource_consent_required' | 'automation_rearm_required' | null = null;
+    for (const resource of teamConnected) {
+        const pin = resource.teamCredentialResource;
+        const credential = credentialsById.get(pin.resourceId);
+        if (!credential || credential.teamId !== pin.teamId || credential.custodianAccountId !== resource.ownerAccountId) {
+            loadedPhaseRefusal = 'automation_resource_consent_required';
+            break;
+        }
+        if (credential.revision !== pin.resourceRevision) {
+            loadedPhaseRefusal = 'automation_rearm_required';
+            break;
+        }
+        loadedCandidates.push({ resource, credential });
+    }
+    if (loadedCandidates.length === 0) return loadedPhaseRefusal;
+
+    const entitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(
+        tx,
+        loadedCandidates.map(({ credential }) => ({
+            resource: credential,
+            accountId,
+            purpose: 'armed_automation' as const,
+        })),
+    );
+    type BoundSourceCandidate = Readonly<{
+        resource: PinnedTeamConnectedResource;
+        credential: LoadedTeamCredential;
+        source: Extract<ReturnType<typeof readTeamCredentialSourceBinding>, { success: true }>['data'];
+    }>;
+    const sourceCandidates: BoundSourceCandidate[] = [];
+    let entitlementPhaseRefusal: 'automation_resource_consent_required' | 'automation_rearm_required' | null = null;
+    for (let index = 0; index < loadedCandidates.length; index += 1) {
+        const { resource, credential } = loadedCandidates[index]!;
+        const entitlement = entitlements[index]!;
+        if (!entitlement.ok || !entitlement.mayBroker) {
+            entitlementPhaseRefusal = 'automation_resource_consent_required';
+            break;
+        }
         const binding = readTeamCredentialSourceBinding(credential.sourceBindingJson);
         if (!binding.success || binding.data.kind !== 'connected_account'
-            || !sameQualifiedConnectedAccountRef(binding.data.target.account, resource.ref)) return 'automation_rearm_required';
-        const source = binding.data;
-        const current = await resolveTeamCredentialResourceSourceInTx(tx, {
-            custodianAccountId: credential.custodianAccountId, source,
-        });
+            || !sameQualifiedConnectedAccountRef(binding.data.target.account, resource.ref)) {
+            entitlementPhaseRefusal = 'automation_rearm_required';
+            break;
+        }
+        sourceCandidates.push({ resource, credential, source: binding.data });
+    }
+    if (sourceCandidates.length === 0) return entitlementPhaseRefusal;
+
+    const sources = await resolveTeamCredentialResourceSourcesInTx(
+        tx,
+        sourceCandidates.map(({ credential, source }) => ({
+            custodianAccountId: credential.custodianAccountId,
+            source,
+        })),
+    );
+    for (let index = 0; index < sourceCandidates.length; index += 1) {
+        const { resource } = sourceCandidates[index]!;
+        const current = sources[index]!;
         if (current.status !== 'current' || current.requestPolicyCurrentness.kind !== 'connected_account'
             || current.requestPolicyCurrentness.identity.status !== 'connected'
-            || current.requestPolicyCurrentness.identity.credentialRevision !== resource.credentialRevision) return 'automation_rearm_required';
+            || current.requestPolicyCurrentness.identity.credentialRevision !== resource.credentialRevision) {
+            return 'automation_rearm_required';
+        }
     }
-    return null;
+    return entitlementPhaseRefusal ?? loadedPhaseRefusal;
 }
 
 export async function hasFullControllerInTx(
@@ -1235,7 +1289,7 @@ async function isCurrentHostedWakeCredentialInTx(tx: Tx, accountId: string,
         || basis.configurationRevision !== (wake.configuration?.revision ?? null)) return false;
     if (!wake.sourceSecret) return basis.savedSecretResourceIds.length === 0;
     return basis.savedSecretResourceIds.length === 1 && basis.savedSecretResourceIds[0] === wake.sourceSecret.resourceId
-        && await areSavedSecretRevisionsCurrentInTx(tx, accountId, [wake.sourceSecret]);
+        && await areSavedSecretRevisionsCurrentInTx(tx, [{ ...wake.sourceSecret, ownerAccountId: accountId }]);
 }
 
 /** Project a credential only for the exact consented linked read and arm-bound allocation. */

@@ -9,19 +9,31 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 /** A stored Saved Secret selection is current only for its exact owner and revision. */
 export async function areSavedSecretRevisionsCurrentInTx(
     tx: Tx,
-    ownerAccountId: string,
-    selected: readonly Readonly<{ resourceId: string; resourceRevision: number }>[],
+    selected: readonly Readonly<{ ownerAccountId: string; resourceId: string; resourceRevision: number }>[],
 ): Promise<boolean> {
-    const revisions = new Map<string, number>();
-    const resourceIds = [...new Set(selected.map(resource => resource.resourceId))];
-    for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const resources = await tx.savedSecretResource.findMany({
-            where: { ownerAccountId, id: { in: [...chunk] } },
-            select: { id: true, revision: true },
-        });
-        for (const resource of resources) revisions.set(resource.id, resource.revision);
+    const resourceIdsByOwner = new Map<string, Set<string>>();
+    for (const { ownerAccountId, resourceId } of selected) {
+        const resourceIds = resourceIdsByOwner.get(ownerAccountId) ?? new Set<string>();
+        resourceIds.add(resourceId);
+        resourceIdsByOwner.set(ownerAccountId, resourceIds);
     }
-    return selected.every(resource => revisions.get(resource.resourceId) === resource.resourceRevision);
+    const ownerQueries = [...resourceIdsByOwner].flatMap(([ownerAccountId, resourceIds]) =>
+        portableQueryChunks({ values: [...resourceIds], bindingsPerValue: 1, fixedBindings: 2 }).map(ids => ({
+            ownerAccountId, id: { in: [...ids] },
+        })),
+    );
+    const rowsById = new Map<string, Readonly<{ ownerAccountId: string; revision: number }>>();
+    for (const chunk of portableQueryChunks({ values: ownerQueries, bindingsPerValue: query => 1 + query.id.in.length, fixedBindings: 1 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { OR: [...chunk] },
+            select: { id: true, ownerAccountId: true, revision: true },
+        });
+        for (const row of rows) rowsById.set(row.id, row);
+    }
+    return selected.every(({ resourceId, ownerAccountId, resourceRevision }) => {
+        const row = rowsById.get(resourceId);
+        return row?.ownerAccountId === ownerAccountId && row.revision === resourceRevision;
+    });
 }
 
 export type EncryptedSavedSecretMaterialStatus =
