@@ -104,9 +104,10 @@ describe('configures a prebound guided deployment and bound health starters', ()
 // Host-owned setup now crosses the Account Action HTTP boundary. The simulated
 // daemon delegates action.invoke to the same external plugin handler replies.
 async function restoreServerAccountForTest(params: Parameters<typeof restoreAccount>[0] & { machineId?: string; peerMachineId?: string }) {
-    if (!params.accountId || !params.serverIdentityId) throw new Error('Expected an identified Health Account');
+    const { accountId, serverIdentityId } = params;
+    if (!accountId || !serverIdentityId) throw new Error('Expected an identified Health Account');
     const createBoundary = (machineId: string) => createExternalActionAccountHttpBoundary({
-        serverUrl: params.serverUrl, serverIdentityId: params.serverIdentityId, accountId: params.accountId,
+        serverUrl: params.serverUrl, serverIdentityId, accountId,
         machineId, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
         failure: value => {
             const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(value);
@@ -125,7 +126,7 @@ async function restoreServerAccountForTest(params: Parameters<typeof restoreAcco
     });
     const boundary = await createBoundary(params.machineId ?? healthSetupFixture().machineId);
     const peer = params.peerMachineId ? await createBoundary(params.peerMachineId) : null;
-    return restoreAccount({ ...params, credentials: { token: createServedHomeAccountToken(params.accountId, true) },
+    return restoreAccount({ ...params, credentials: { token: createServedHomeAccountToken(accountId, true) },
         request: async (input, init) => {
             let response: Response | null;
             try {
@@ -335,6 +336,7 @@ it.each([
         const seed = readWorkflowDefinitionDraftSeed(String(route.params?.definitionDraftSeedId), lifetime.scope);
         const eventSeed = seed?.incompleteTriggers?.pending[0]?.eventSeed;
         if (!eventSeed) throw new Error('Expected the source enrollment intent in the ordinary draft');
+        const { eventRef } = eventSeed;
         expect.soft(seed).toMatchObject({ name: 'Production', initialView: 'sentence',
             incompleteTriggers: { pending: [{ deploymentEvent: { environment: {
                 serverId: connection.serverId, projectSourceId: 'source-checkout', environmentId: setupInput.environmentId,
@@ -345,7 +347,7 @@ it.each([
         });
         function SentenceEventControl() {
             const [when, setWhen] = React.useState<React.ComponentProps<typeof WorkflowTriggerBlock>['when']>({
-                kind: 'pluginEvent', value: null, eventRef: eventSeed.eventRef,
+                kind: 'pluginEvent', value: null, eventRef,
             });
             return <WorkflowTriggerBlock testID="deployment-sentence" title="Production" when={when}
                 enabled incomplete={when?.kind === 'pluginEvent' && when.value === null}
@@ -629,7 +631,8 @@ it.each([
                 serverId: connection.serverId, id: triggerSubject.environmentId, controllerMachineId: machineId,
                 projectSourceId: 'source-production',
             }) });
-            const detail = { ...stored, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(stored), memberVersions: {}, secretRevisions: [] };
+            const detail = { ...stored, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(stored), builtInUrls: null,
+                memberVersions: {}, secretRevisions: [] };
             screen = await renderScreen(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
                 definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {} }}
                 lifetime={accountLifetime} demand={{ mounted: false, visible: false, focused: false }}
@@ -988,27 +991,29 @@ it.each([
 });
 
 it.each([
-    { kind: 'uptime-kuma', field: 'Monitor ID', key: 'monitorId', original: '177', edited: '178',
-        config: { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', observingSince: 1 } },
-    { kind: 'gatus', field: 'Endpoint name', key: 'endpointName', original: 'health', edited: 'health-edited',
-        config: { endpointGroup: 'Production', webhookEndpointId: 'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', observingSince: 1 } },
-    { kind: 'settings-kuma', providerKind: 'uptime-kuma', field: 'Monitor ID', key: 'monitorId', original: '177', edited: '178',
-        config: { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', observingSince: 1 } },
-    { kind: 'settings-gatus', providerKind: 'gatus', field: 'Endpoint name', key: 'endpointName', original: 'health', edited: 'health-edited',
-        config: { endpointGroup: 'Production', webhookEndpointId: 'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', observingSince: 1 } },
-    { kind: 'http', field: 'Endpoint', key: 'endpoint', original: 'https://before.test/health', edited: 'https://after.test/health',
-        config: { expectStatus: 200 } },
-    { kind: 'http cancelled after refused Save', cancelAfterRefusal: true, field: 'Endpoint', key: 'endpoint',
-        original: 'https://before.test/health', edited: 'https://after.test/health', config: { expectStatus: 200 } },
-    { kind: 'legacy-http', field: 'Endpoint', key: 'endpoint', original: 'https://before.test/health', edited: 'https://after.test/health',
-        config: { expectStatus: 200 } },
+    { kind: 'uptime-kuma', edit: { field: 'Monitor ID', key: 'monitorId', original: '177', edited: '178',
+        config: { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', observingSince: 1 } } },
+    { kind: 'gatus', edit: { field: 'Endpoint name', key: 'endpointName', original: 'health', edited: 'health-edited',
+        config: { endpointGroup: 'Production', webhookEndpointId: 'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', observingSince: 1 } } },
+    { kind: 'settings-kuma', providerKind: 'uptime-kuma', edit: { field: 'Monitor ID', key: 'monitorId', original: '177', edited: '178',
+        config: { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', observingSince: 1 } } },
+    { kind: 'settings-gatus', providerKind: 'gatus', edit: { field: 'Endpoint name', key: 'endpointName', original: 'health', edited: 'health-edited',
+        config: { endpointGroup: 'Production', webhookEndpointId: 'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', observingSince: 1 } } },
+    { kind: 'http', edit: { field: 'Endpoint', key: 'endpoint', original: 'https://before.test/health', edited: 'https://after.test/health',
+        config: { expectStatus: 200 } } },
+    { kind: 'http cancelled after refused Save', cancelAfterRefusal: true, edit: { field: 'Endpoint', key: 'endpoint',
+        original: 'https://before.test/health', edited: 'https://after.test/health', config: { expectStatus: 200 } } },
+    { kind: 'legacy-http', edit: { field: 'Endpoint', key: 'endpoint', original: 'https://before.test/health', edited: 'https://after.test/health',
+        config: { expectStatus: 200 } } },
     { kind: 'sentry' },
     { kind: 'posthog' },
 ] as const)('persists a saved $kind edit after the setup Action settles', async fixture => {
     const cancelAfterRefusal = 'cancelAfterRefusal' in fixture;
-    const kind = cancelAfterRefusal ? 'http' : 'providerKind' in fixture ? fixture.providerKind : fixture.kind;
+    const providerKind = 'providerKind' in fixture ? fixture.providerKind : undefined;
+    const edit = 'edit' in fixture ? fixture.edit : undefined;
+    const kind = cancelAfterRefusal ? 'http' : providerKind ?? fixture.kind;
     const legacy = kind === 'legacy-http';
-    const fromCheckSettings = legacy || 'providerKind' in fixture;
+    const fromCheckSettings = legacy || providerKind !== undefined;
     const provider = kind === 'sentry' || kind === 'posthog' ? kind : null;
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
@@ -1074,16 +1079,16 @@ it.each([
             binding: { purpose, account: { service: { pluginId, localId: purpose }, accountId } },
         }, checkPeriodMs: 120_000, investigation: { mode: 'inbox' } });
     })();
-    const sourceConfig = providerConfig ?? ('field' in fixture ? HealthCheckSetupInputV1ProtocolSchema.parse({ v: 1, subject, checks: [{
+    const sourceConfig = providerConfig ?? (edit ? HealthCheckSetupInputV1ProtocolSchema.parse({ v: 1, subject, checks: [{
         checkId: 'saved', kind: { pluginId, localId: legacy ? 'http' : kind }, binding: { kind: 'healthCheck' },
-        config: { ...fixture.config, [fixture.key]: fixture.original }, periodMs: 60000, consecutiveFailuresBeforeAlerting: 1,
+        config: { ...edit.config, [edit.key]: edit.original }, periodMs: 60000, consecutiveFailuresBeforeAlerting: 1,
     }], alerts: { channels: [], phases: ['open', 'recovered'] }, investigation: { mode: 'inbox' } }) : null);
     if (!sourceConfig) throw new Error('Expected saved Event configuration');
     automations.rows.set(automationId, AutomationDefinitionDetailSchema.parse({
         id: automationId, name: 'Production check', description: null, enabled: true, templateVersion: 1,
         workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null, lastRunAt: null,
         createdAt: 1, updatedAt: 1, assignments: [], observationOnly: { kind: 'observationOnly', templateVersion: 1 },
-        triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, { kind: 'new', triggerId,
+        triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, { triggerId,
             trigger: { kind: 'pluginEvent', enabled: true, eventRef: savedEventRef, sourceInstanceId,
                 sourceContractVersion: 1, sourceConfig, displayLabel: 'Saved health checks', filter: null,
                 maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
@@ -1161,9 +1166,9 @@ it.each([
             const { ServiceCheckDetail } = await import('@/components/projects/deployments/ServiceCheckDetail');
             const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
             const definition = automations.rows.get(automationId);
-            if (!definition || !('field' in fixture)) throw new Error('Expected the saved native Check');
+            if (!definition || !edit) throw new Error('Expected the saved native Check');
             const summary = createAutomationDefinitionSummary(definition);
-            const originalAddress = legacy ? fixture.original : null;
+            const originalAddress = legacy ? edit.original : null;
             const scope = lifetime.scope;
             function SavedCheck() {
                 const native = storage(state => state.automations[automationId]) ?? summary;
@@ -1195,11 +1200,12 @@ it.each([
             await pressTestInstanceAsync(screen.findAllByType(HappierPressable).find(candidate => candidate.props.testID === 'automation-event-configure-source'));
         }
         if (cancelAfterRefusal) {
+            if (!edit) throw new Error('Expected the edited Endpoint for the refused Save');
             await waitForHomeGovernance(() => expect(modal).toHaveBeenCalledTimes(1));
             const settle: unknown = Reflect.get(Object(modal.mock.calls[0]?.[0].props), 'onSettle');
             if (typeof settle !== 'function') throw new Error('Expected the saved source sheet settlement');
             const saved = HealthCheckSetupInputV1ProtocolSchema.parse(sourceConfig);
-            const edited = { ...saved, checks: [{ ...saved.checks[0]!, config: { ...fixture.config, endpoint: fixture.edited } }] };
+            const edited = { ...saved, checks: [{ ...saved.checks[0]!, config: { ...edit.config, endpoint: edit.edited } }] };
             let reply: Promise<unknown> | undefined;
             await act(async () => { reply = settle({ kind: 'completed', input: edited }); });
             await waitForHomeGovernance(() => expect(setupInputs).toEqual([edited]));
@@ -1216,15 +1222,15 @@ it.each([
             expect(retained.triggerDefinition).toMatchObject({ triggerId, definition: { sourceConfig } });
             return;
         }
-        const editedConfig = 'field' in fixture ? { checks: [{ config: { [fixture.key]: fixture.edited } }] } : { checkPeriodMs: 180_000 };
-        if ('field' in fixture) {
+        const editedConfig = edit ? { checks: [{ config: { [edit.key]: edit.edited } }] } : { checkPeriodMs: 180_000 };
+        if (edit) {
             const mounted = await presented.promise;
-            const control = document.querySelector(`input[aria-label="${fixture.field}"]`);
-            if (!(control instanceof HTMLInputElement)) throw new Error(`Expected editable ${fixture.field}`);
-            expect(control.value).toBe(fixture.original);
+            const control = document.querySelector(`input[aria-label="${edit.field}"]`);
+            if (!(control instanceof HTMLInputElement)) throw new Error(`Expected editable ${edit.field}`);
+            expect(control.value).toBe(edit.original);
             const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
             if (!setValue) throw new Error('Expected browser input setter');
-            await act(async () => { setValue.call(control, fixture.edited); control.dispatchEvent(new Event('input', { bubbles: true })); });
+            await act(async () => { setValue.call(control, edit.edited); control.dispatchEvent(new Event('input', { bubbles: true })); });
             await act(async () => { await mounted.press(await mounted.getByRole('button', { name: 'Save changes' })); });
             await waitForHomeGovernance(() => expect(setupInputs).toMatchObject([editedConfig]));
         } else {
@@ -1649,7 +1655,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     rpc.respond = request => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             if (refuseProjection) return { protocolVersion: 1 };
-            const selected = peer?.machineId === request.machineId ? peer : { projection, event };
+            const selected = peer && peer.machineId === request.machineId ? peer : { projection, event };
             if (request.machineId) describeMachines.add(request.machineId);
             const currentEvent = catalogRefresh === 'label' && selected !== peer
                 ? { ...selected.event, event: { ...selected.event.event, title: 'Updated health status label' } }
@@ -1957,6 +1963,8 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                 expect(readback.healthSources).toEqual([expect.objectContaining({
                     sourceInstanceId, enabled: true, source: expect.objectContaining({ checks: [firstCheck, secondCheck] }),
                 })]);
+                const savedCheck = readback.healthSources?.[0];
+                if (!savedCheck) throw new Error('Expected the saved Environment Health source');
                 expect(onClose).toHaveBeenCalledTimes(2);
                 expect(workflows.creates).toHaveLength(1);
                 expect(workflows.reconciles).toHaveLength(1);
@@ -1980,7 +1988,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                     serverId: deploymentEnvironment.serverId, id: deploymentEnvironment.environmentId,
                     projectSourceId: deploymentEnvironment.projectSourceId, controllerMachineId: machineId,
                 }) });
-                const detail = { ...stored, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+                const detail = { ...stored, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
                 try {
                     await screen.update(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
                         definitionDocument={{ document: '', change: () => {} }}
@@ -1998,8 +2006,8 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                     const href = vi.mocked(router.push).mock.calls.at(-1)?.[0];
                     if (typeof href !== 'string') throw new Error('Expected the saved check route');
                     const params = Object.fromEntries(new URL(href, 'https://app.test').searchParams);
-                    expect(params).toMatchObject({ automation: readback.healthSources[0]?.automationId,
-                        trigger: readback.healthSources[0]?.triggerId, check: secondCheck.checkId });
+                    expect(params).toMatchObject({ automation: savedCheck.automationId, trigger: savedCheck.triggerId,
+                        check: secondCheck.checkId });
 
                     const CheckRouteContext = ({ children }: React.PropsWithChildren) => (
                         <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider>
