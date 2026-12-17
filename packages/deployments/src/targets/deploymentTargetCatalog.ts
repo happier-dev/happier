@@ -131,7 +131,7 @@ export const { source: OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, actions: OWN_SERV
 /** Resource removal follows the target's declared teardown role; an unlinked record has no workload to stop. */
 export function selectDeploymentTargetTeardownAvailableV1(
     source: DeploymentTargetV1['source'] | undefined,
-    targets: readonly Readonly<{ pluginId: string; targetId: string; teardown?: true }>[],
+    targets: readonly Readonly<{ pluginId: string; targetId: string; teardown?: true; branchTeardown?: true }>[],
 ): boolean {
     if (!source) return true;
     if (source.kind === 'host') return source.id === OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1.id
@@ -140,15 +140,22 @@ export function selectDeploymentTargetTeardownAvailableV1(
         && target.targetId === source.contribution.localId && target.teardown === true);
 }
 
-/** One removal choice owner for app and Action preparation; historical links are adopted. */
+/** One removal choice owner for app and Action preparation; only Happier-created plugin resources or branches allow provider delete. */
 export function selectDeploymentTargetRemovalChoicesV1(
     source: DeploymentTargetV1['source'] | undefined,
     targets: Parameters<typeof selectDeploymentTargetTeardownAvailableV1>[1],
     origin?: DeploymentTargetLinkProviderContentV1['providerResourceOrigin'],
 ): Readonly<{ choices: readonly ('unlink' | 'delete')[]; defaultChoice: 'unlink' | 'delete' }> {
-    const available = selectDeploymentTargetTeardownAvailableV1(source, targets);
-    return { choices: available ? ['unlink', 'delete'] : ['unlink'],
-        defaultChoice: available && origin === 'created' ? 'delete' : 'unlink' };
+    const canDelete = source?.kind === 'plugin'
+        ? origin === 'created'
+            ? selectDeploymentTargetTeardownAvailableV1(source, targets)
+            : origin === 'createdBranch'
+                ? targets.some(target => target.pluginId === source.contribution.pluginId
+                    && target.targetId === source.contribution.localId && target.branchTeardown === true)
+                : false
+        : selectDeploymentTargetTeardownAvailableV1(source, targets);
+    return { choices: canDelete ? ['unlink', 'delete'] : ['unlink'],
+        defaultChoice: canDelete && (origin === 'created' || origin === 'createdBranch') ? 'delete' : 'unlink' };
 }
 
 /**

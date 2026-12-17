@@ -32,8 +32,11 @@ export function managedDataTargets(declarations: readonly Readonly<{ manifest: P
         }) } }];
     });
     // The same delete metadata a runtime platform target carries: whether delete is declared, and its own words.
-    const removal: Pick<DeploymentPlatformTarget, 'teardown' | 'teardownConsequence'> = target.dataV1?.projects?.delete
-      ? { teardown: true, ...readTeardownConsequence(manifest.contributes.actions ?? [], target.dataV1.projects.delete) } : {};
+    const removal: Pick<DeploymentPlatformTarget, 'teardown' | 'teardownConsequence'> & { branchTeardown?: true } = {
+      ...(target.dataV1?.projects?.delete
+        ? { teardown: true as const, ...readTeardownConsequence(manifest.contributes.actions ?? [], target.dataV1.projects.delete) } : {}),
+      ...(target.dataV1?.branches?.delete ? { branchTeardown: true as const } : {}),
+    };
     return [{ key: `${manifest.id}/${target.id}`, pluginId: manifest.id, targetId: target.id, target, ...removal,
       title: readDeploymentTargetDisplayNameV1(target), operations }];
   }));

@@ -66,13 +66,13 @@ const branchSave = { ...save, database: identifier.optional(), role: identifier.
 export type BranchSaveIntent = SaveIntent & { database?: string; role?: string };
 export const createBranchInput = union([object(createBranch, closed), object({ ...createBranch, ...branchSave }, closed)]);
 export type CreateBranchInput = ReturnType<typeof createBranchInput.parse>;
-export const deleteBranchInput = object({ branchId: identifier, correlation: correlationSchema }, closed);
+export const deleteBranchInput = object({ branchId: identifier.optional(), correlation: correlationSchema.optional() }, closed);
 export const deleteProjectInput = object({}, closed);
 export const observeProjectInput = object({}, closed);
 export const mutationResult = object({ status: union([literal('provisioned'), literal('configured'), literal('deleted'), literal('outcome_unknown')]),
   providerProjectId: identifier.optional(), branchId: identifier.optional(), endpointId: identifier.optional(), correlation: correlationSchema.optional(),
   providerIdentity: providerIdentity.optional(), providerEnvironment: linkedEnvironment.optional(),
-  providerResourceOrigin: literal('created').optional(),
+  providerResourceOrigin: union([literal('created'), literal('createdBranch')]).optional(),
   ready: flag.optional(), operationIds: array(identifier).optional(), recovered: flag.optional(),
   engine: literal('postgres').optional(), engineVersion: number({ integer: true }).optional(),
   providerConsole: object({ url: identifier, label: identifier }, closed).optional(),

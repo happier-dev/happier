@@ -32,7 +32,10 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
         targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: targetLinkId, createdByAccountId: credentialPrincipal.accountId,
             role: dataRole ? 'data' : 'runtime', source: { kind: 'plugin',
             contribution: { pluginId: 'acme.alpha', localId: 'platform' } }, targetKind: 'platform', machines: [], members: [] }),
-            content: { credentialPrincipal, providerIdentity, providerEnvironment } }, ...(dataRole ? baseline.targetLinks : [])],
+            content: {
+                ...(role === 'projects.delete' || role === 'teardown' ? { providerResourceOrigin: 'created' as const } : {}),
+                credentialPrincipal, providerIdentity, providerEnvironment,
+            } }, ...(dataRole ? baseline.targetLinks : [])],
     });
     const native = createDeploymentReceiptDetailV1();
     if (native.content.sourceIntent.kind === 'folder') throw new Error('Expected repository or stored source intent');

@@ -101,6 +101,7 @@ export function resultSchema(operation: Operation): PluginJsonSchema {
     case 'branches-list': return resultObject({ branches: array(branchResult),
       previewParent: DeploymentDataPreviewParentV1ProtocolSchema.jsonSchema }, ['previewParent']);
     case 'branches-create': return { anyOf: [resultObject({ ...branchResult.properties, status: literal('provisioned'), providerStatus: s, ready: b,
+      providerResourceOrigin: literal('createdBranch'),
       providerIdentity: identityResult, providerEnvironment: environmentResult }, ['gitBranch']), resultObject({ status: literal('outcome_unknown'), parentProjectRef: s, recovery: s, code: s, projectRef: s }, ['code', 'projectRef'])] };
     case 'branches-delete': return resultObject({ status: { type: 'string', enum: ['deleted', 'outcome_unknown'] }, branchProjectRef: s, code: s }, ['code']);
     case 'connections-save': return { anyOf: [pairResult, resultObject({ status: literal('unavailable'), code: s,

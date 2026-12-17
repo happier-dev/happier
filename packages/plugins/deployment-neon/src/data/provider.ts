@@ -476,7 +476,7 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context,
   if (checkAbsence && !input.cursor && !page.nextCursor && !candidates.length) return { status: 'absent' as const };
   if (input.cursor || candidates.length !== 1 || page.nextCursor) return { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...page };
   return { ...configured(input, selected.providerProjectId, text(candidates[0]!.id), { branch: candidates[0], operations: [] }, true),
-    correlation: input.correlation };
+    correlation: input.correlation, providerResourceOrigin: 'createdBranch' as const };
 }
 // Admission parsed the union; its base branch structurally includes the save branch.
 function hasCreatedSaveIntent(input: CreateBranchInput): input is CreateBranchInput & BranchSaveIntent {
@@ -564,7 +564,8 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
         ...(input.initialization === 'parent-schema' ? { 'happier.sourceBranch': selected.branchId } : {}) } });
     const branchId = mutationResponse(() => branchIdentity(record(body!.branch), selected.providerProjectId));
     known.branchId = branchId;
-    created = { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body!)), correlation: input.correlation };
+    created = { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body!)), correlation: input.correlation,
+      providerResourceOrigin: 'createdBranch' as const };
   } catch (error) {
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;
     if (context.signal.aborted) return { status: 'outcome_unknown' as const, ...known, code: unknownCode(error) };
@@ -597,19 +598,23 @@ export async function createBranch(input: Input & CreateBranchInput, context: Co
     return { ...created, endpointId, code, connectionSave: savedResult(prepared.resource, save, {}, code) };
   }
 }
-export async function deleteBranch(input: Input & { branchId: string; correlation: Correlation }, context: Context) {
+export async function deleteBranch(input: Input & { branchId?: string; correlation?: Correlation }, context: Context) {
   const selected = selection(input);
-  const path = `${projectPath(selected.providerProjectId)}/branches/${segment(input.branchId)}`;
+  const targetBranchId = input.branchId ?? selected.branchId;
+  const path = `${projectPath(selected.providerProjectId)}/branches/${segment(targetBranchId)}`;
   const body = await request(context, path);
   const found = branch(body.branch, selected.providerProjectId);
-  if (found.branchId !== selected.branchId || input.branchId !== selected.branchId || found.isDefault || found.protected
-    || !matches(body.annotation, input.branchId, annotation(input, input.correlation))) throw new PluginError({ code: 'deployment_conflict' });
+  const expectedAnnotation = input.correlation
+    ? annotation(input, input.correlation)
+    : { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input) };
+  if (found.branchId !== selected.branchId || targetBranchId !== selected.branchId || found.isDefault || found.protected
+    || !matches(body.annotation, targetBranchId, expectedAnnotation)) throw new PluginError({ code: 'deployment_conflict' });
   try {
     const deleted = await request(context, path, 'DELETE');
     const observed = mutationResponse(() => operations(deleted));
     const ready = observed.every(item => item.status === 'finished' || item.status === 'skipped');
     return { status: ready ? 'deleted' as const : 'provisioned' as const, providerProjectId: selected.providerProjectId,
-      branchId: input.branchId, ready, operationIds: observed.map(item => item.id) };
+      branchId: targetBranchId, ready, operationIds: observed.map(item => item.id) };
   }
   catch (error) {
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;
@@ -617,11 +622,11 @@ export async function deleteBranch(input: Input & { branchId: string; correlatio
       try { await request(context, path); }
       catch (observed) {
         if (httpStatus(observed, 404)) {
-          return { status: 'deleted' as const, providerProjectId: selected.providerProjectId, branchId: input.branchId, ready: true, operationIds: [] };
+          return { status: 'deleted' as const, providerProjectId: selected.providerProjectId, branchId: targetBranchId, ready: true, operationIds: [] };
         }
       }
     }
-    return { status: 'outcome_unknown' as const, providerProjectId: selected.providerProjectId, branchId: input.branchId, code: unknownCode(error) };
+    return { status: 'outcome_unknown' as const, providerProjectId: selected.providerProjectId, branchId: targetBranchId, code: unknownCode(error) };
   }
 }
 function projectAbsent() {

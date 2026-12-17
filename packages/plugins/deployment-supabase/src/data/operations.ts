@@ -410,6 +410,7 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
         });
         const created = branch(response, selected.projectRef);
         return { ...created, status: 'provisioned', providerStatus: created.status ?? 'unknown', ready: created.status === 'ACTIVE_HEALTHY',
+          providerResourceOrigin: 'createdBranch',
           providerIdentity: { providerAccountId: account(input), providerResourceId: selected.projectRef, providerEnvironment: created.projectRef },
           providerEnvironment: { kind: 'native', selection: { branchId: created.projectRef } } };
       } catch (error) {

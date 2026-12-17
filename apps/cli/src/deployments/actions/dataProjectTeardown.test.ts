@@ -10,6 +10,8 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import * as installationStore from '@/daemon/identity/store';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import * as railway from '../../../../../packages/plugins/deployment-railway/src/index';
+import * as neon from '../../../../../packages/plugins/deployment-neon/src/index';
+import * as supabase from '../../../../../packages/plugins/deployment-supabase/src/index';
 import { actionIds, deleteActionId, observeRemovalActionId } from '../../../../../packages/plugins/deployment-railway/src/actions';
 import { createDataProjectTeardownForHost } from './dataProjectTeardown';
 import type { DataTeardownHost } from './dataTeardown';
@@ -200,6 +202,455 @@ describe('Railway teardown receipt observation', () => {
             expect(settled).toHaveProperty('platform.observation.volumeRemoval', { kind: 'kept-unchecked' });
             if (observeFails) expect(settled).not.toHaveProperty('failure');
             else expect(settled).toHaveProperty('failure', DeploymentProviderTeardownContentV1Schema.parse(deleteFailure.content).failure);
+        } finally {
+            await mounted.dispose();
+            await provider.dispose();
+        }
+    });
+});
+
+describe('provider data teardown provenance enforcement (release blocker)', () => {
+    it.each([
+        { label: 'Neon legacy/unproven linked project', plugin: neon, localId: 'database', targetKind: 'neon', origin: undefined },
+        { label: 'Neon adopted linked project', plugin: neon, localId: 'database', targetKind: 'neon', origin: 'adopted' as const },
+        { label: 'Supabase legacy/unproven linked project', plugin: supabase, localId: 'database', targetKind: 'supabase', origin: undefined },
+        { label: 'Railway legacy/unproven linked database', plugin: railway, localId: 'postgresql', targetKind: 'railway-postgresql', origin: undefined },
+    ])('refuses providerRemoval=delete for $label so linked projects survive teardown', async ({ plugin, localId, targetKind, origin }) => {
+        const runtimePluginIds = plugin === railway ? [railway.manifest.id, 'happier.machine.railway'] : [plugin.manifest.id];
+        const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: runtimePluginIds } });
+        try {
+            const accountId = 'account-owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const base = createDeploymentEnvironmentDetailV1();
+            const serverId = base.environment.serverId;
+            const machineId = base.environment.controllerMachineId!;
+            const targetLink = createDeploymentTargetLinkHeaderV1({
+                environmentId: base.environment.id, role: 'data', targetKind,
+                source: { kind: 'plugin', contribution: { pluginId: plugin.manifest.id, localId } },
+                machines: [], members: [], createdByAccountId: accountId,
+            });
+            const service = plugin === railway
+                ? { pluginId: 'happier.machine.railway', localId: 'railway-account' }
+                : { pluginId: plugin.manifest.id, localId: targetKind };
+            const purposeAction = plugin === railway ? actionIds('postgresql').link : 'projects-link';
+            const purposeName = plugin === railway ? 'cloud-api' : 'deploy-manage';
+            const environment = createDeploymentEnvironmentDetailV1({ ...base, targetLinks: [{
+                targetLink, content: {
+                    ...(origin ? { providerResourceOrigin: origin } : {}),
+                    credentialPrincipal: { kind: 'account', accountId,
+                        purpose: { consumer: { pluginId: plugin.manifest.id, localId: purposeAction }, purpose: purposeName },
+                        target: { kind: 'account', account: { service, accountId: 'connected' } } },
+                    providerIdentity: { providerAccountId: 'org-1', providerResourceId: 'proj-linked', providerEnvironment: 'br-main' },
+                    providerEnvironment: { kind: 'native', selection: { branchId: 'br-main' } },
+                },
+            }] });
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected host operation'); };
+            const owner = createDataProjectTeardownForHost({ machineId, serverId, serverHttpBaseUrl: 'https://home.example',
+                credentials: { token, encryption: null }, resolveRequesterIdentity: unexpected, assertCurrent: async () => {},
+                readEnvironment: async () => environment, readReceipt: unexpected, findReceipt: async () => null,
+                readContent: unexpected, writeTransition: unexpected, createCandidate: unexpected,
+                acquirePluginRuntimeRegistryLease: () => mounted.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => mounted.registry }),
+            });
+            const prepared = await owner.prepareProject({
+                input: { serverId, environmentId: environment.environment.id, targetLinkId: targetLink.id, reason: 'manual', providerRemoval: 'delete' },
+                context: { surface: 'cli', serverId },
+                readWorkflowInvocation: unexpected,
+            }, environment);
+            expect(prepared).toMatchObject({ ok: false, errorCode: 'deployment_target_role_unavailable' });
+        } finally { await mounted.dispose(); }
+    });
+
+    it('stamps createdBranch from real Neon branches-create producer and deletes ONLY the created branch on a standard Environment (never DELETE /api/v2/projects/<id>)', async () => {
+        const installationId = 'fixture-installation';
+        const machineId = 'fixture-machine';
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1,
+            publicKey: encodeBase64(new Uint8Array(32), 'base64url'),
+            privateKey: encodeBase64(new Uint8Array(64), 'base64url'),
+        });
+        const requests: { method: string; path: string }[] = [];
+        const provider = await createPluginTestkit({ manifest: neon.manifest, module: neon, services: {
+            http: createPluginHttpFixture({ async request(req) {
+                const url = new URL(req.url);
+                requests.push({ method: req.method, path: url.pathname });
+                if (req.method === 'DELETE' && url.pathname === '/api/v2/projects/proj-existing') {
+                    throw new Error('MUST NEVER DELETE LINKED NEON PROJECT');
+                }
+                if (req.method === 'POST' && url.pathname === '/api/v2/projects/proj-existing/branches') {
+                    return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                        branch: { id: 'br-child', project_id: 'proj-existing', name: 'env-branch', current_state: 'ready', default: false, protected: false },
+                        operations: [{ id: 'op-create', status: 'finished' }],
+                    })) };
+                }
+                if (req.method === 'GET' && url.pathname === '/api/v2/projects/proj-existing/branches/br-child') {
+                    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                        branch: { id: 'br-child', project_id: 'proj-existing', name: 'env-branch', current_state: 'ready', default: false, protected: false },
+                        annotation: { object: { id: 'br-child' }, value: { 'happier.environment': 'env-std' } },
+                    })) };
+                }
+                if (req.method === 'DELETE' && url.pathname === '/api/v2/projects/proj-existing/branches/br-child') {
+                    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                        operations: [{ id: 'op-1', status: 'finished' }],
+                    })) };
+                }
+                throw new Error(`Unexpected Neon HTTP ${req.method} ${url.pathname}`);
+            } }),
+        } });
+        const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [neon.manifest.id] } });
+        try {
+            const accountId = 'account-owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const base = createDeploymentEnvironmentDetailV1();
+            const serverId = base.environment.serverId;
+            const targetLink = createDeploymentTargetLinkHeaderV1({
+                environmentId: 'env-std', role: 'data', targetKind: 'neon',
+                source: { kind: 'plugin', contribution: { pluginId: neon.manifest.id, localId: 'database' } },
+                machines: [], members: [], createdByAccountId: accountId,
+            });
+            const credentialRef = { service: { pluginId: neon.manifest.id, localId: 'neon' }, accountId: 'connected' };
+            const credentialPrincipal = { kind: 'account' as const, accountId,
+                purpose: { consumer: { pluginId: neon.manifest.id, localId: 'branches-create' }, purpose: 'deploy-manage' },
+                target: { kind: 'account' as const, account: credentialRef } };
+            // Run the real Neon branches-create producer and verify it stamps providerResourceOrigin: 'createdBranch'.
+            const produced = await provider.invokeAction('branches-create', {
+                v: 1, serverId, environmentId: 'env-std', expectedRevision: 1,
+                targetLinkId: targetLink.id, expectedTargetLinkRevision: 1,
+                credentialRef, credentialPrincipal,
+                providerIdentity: { providerAccountId: 'org-1', providerResourceId: 'proj-existing', providerEnvironment: 'br-main' },
+                providerEnvironment: { kind: 'native', selection: { branchId: 'br-main' } },
+                name: 'env-branch', initialization: 'parent-schema',
+                correlation: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' }, pullRequestId: 'std-1' },
+            }) as {
+                providerResourceOrigin?: 'created' | 'adopted' | 'createdBranch';
+                providerIdentity: { providerAccountId: string; providerResourceId: string; providerEnvironment: string };
+                providerEnvironment: { kind: 'native'; selection: { branchId: string } };
+            };
+            expect(produced.providerResourceOrigin).toBe('createdBranch');
+            const linkContent = {
+                providerResourceOrigin: produced.providerResourceOrigin,
+                credentialPrincipal,
+                providerIdentity: produced.providerIdentity,
+                providerEnvironment: produced.providerEnvironment,
+            };
+            const environment = createDeploymentEnvironmentDetailV1({
+                environment: { ...base.environment, id: 'env-std', controllerMachineId: machineId, purpose: 'standard' },
+                targetLinks: [{ targetLink, content: linkContent }],
+            });
+            let capturedContent: unknown;
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected host operation'); };
+            const writeTransition = vi.fn<DataTeardownHost['writeTransition']>().mockResolvedValue({
+                ok: true, environmentId: 'env-std', revision: 2, deploymentId: 'dep-1', deploymentRevision: 2, state: 'succeeded',
+            });
+            const owner = createDataProjectTeardownForHost({ machineId, serverId, serverHttpBaseUrl: 'https://home.example',
+                credentials: { token, encryption: null }, resolveRequesterIdentity: unexpected, assertCurrent: async () => {},
+                readEnvironment: async () => environment, readReceipt: unexpected, findReceipt: async () => null,
+                readContent: unexpected, writeTransition,
+                createCandidate: async (_env, content) => {
+                    capturedContent = content;
+                    return { contentArtifactId: 'cand-1', contentHeaderVersion: 1, contentBodyVersion: 1 };
+                },
+                acquirePluginRuntimeRegistryLease: () => mounted.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => mounted.registry }),
+            });
+            const prepared = await owner.prepareProject({
+                input: { serverId, environmentId: 'env-std', targetLinkId: targetLink.id, reason: 'manual', providerRemoval: 'delete' },
+                context: { surface: 'cli', serverId },
+                readWorkflowInvocation: unexpected,
+            }, environment);
+            expect(prepared).toMatchObject({
+                hostReviewedChildren: { children: [{ action: { pluginId: neon.manifest.id, localId: 'branches-delete' }, role: 'branches.delete' }] },
+            });
+            if (!prepared || !('input' in prepared) || !('contentArtifactId' in prepared.input)) throw new Error(JSON.stringify(prepared));
+            const rawDeployment = createDeploymentReceiptHeaderV1({
+                id: 'dep-1', environmentId: 'env-std', targetLinkId: targetLink.id, operation: 'teardown', state: 'queued',
+                requestKey: prepared.input.requestKey,
+                acceptedExecution: { v: 1, controller: { machineId, installationId } },
+            });
+            const deployment = { ...rawDeployment, contentArtifactId: prepared.input.contentArtifactId };
+            const receipt = createDeploymentReceiptDetailV1({ deployment, content: DeploymentProviderTeardownContentV1Schema.parse(capturedContent) });
+            const context: ActionExecutorContext = { surface: 'cli', serverId,
+                operationAcceptance: { operationId: deployment.actionOperationId, accept() {} } };
+            const hostReviewedChild = createHostReviewedChildPortV1({
+                actionId: 'deployments.teardown', input: prepared.input, context, reviewAdmitted: true,
+                plan: prepared.hostReviewedChildren!,
+                execute: async envelope => {
+                    const { input: child, action } = envelope as { input: unknown; action: { localId: string } };
+                    try {
+                        return { ok: true, result: normalizeStrictJsonValue(await provider.invokeAction(action.localId, StrictJsonValueSchema.parse(child))) };
+                    } catch (error) {
+                        return { ok: false, ...normalizeActionExecutorThrownError(error) };
+                    }
+                },
+            });
+            const executed = await owner.executeProject({
+                actionId: 'deployments.teardown', input: prepared.input,
+                receipt: { ok: true, environmentId: 'env-std', revision: 1, deploymentId: 'dep-1', deploymentRevision: 1, state: 'queued' },
+                context: { ...context, hostReviewedChild },
+            }, receipt, targetLink);
+            expect(executed).toMatchObject({ ok: true, state: 'succeeded' });
+            expect(requests).toEqual([
+                { method: 'POST', path: '/api/v2/projects/proj-existing/branches' },
+                { method: 'GET', path: '/api/v2/projects/proj-existing/branches/br-child' },
+                { method: 'DELETE', path: '/api/v2/projects/proj-existing/branches/br-child' },
+            ]);
+            expect(writeTransition).toHaveBeenCalledWith(expect.objectContaining({
+                state: 'succeeded',
+                teardownProof: expect.objectContaining({ retainedProviderResource: true }),
+            }));
+        } finally {
+            await mounted.dispose();
+            await provider.dispose();
+        }
+    });
+
+    it('deletes a Happier-provisioned whole Neon project cleanly when providerResourceOrigin is created', async () => {
+        const installationId = 'fixture-installation';
+        const machineId = 'fixture-machine';
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1,
+            publicKey: encodeBase64(new Uint8Array(32), 'base64url'),
+            privateKey: encodeBase64(new Uint8Array(64), 'base64url'),
+        });
+        const requests: { method: string; path: string }[] = [];
+        const provider = await createPluginTestkit({ manifest: neon.manifest, module: neon, services: {
+            http: createPluginHttpFixture({ async request(req) {
+                const url = new URL(req.url);
+                requests.push({ method: req.method, path: url.pathname });
+                if (req.method === 'DELETE' && url.pathname === '/api/v2/projects/proj-created') {
+                    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ project: { id: 'proj-created' } })) };
+                }
+                if (req.method === 'GET' && url.pathname === '/api/v2/projects/proj-created') {
+                    return { status: 404, headers: {}, body: new TextEncoder().encode(JSON.stringify({ message: 'not found' })) };
+                }
+                throw new Error(`Unexpected Neon HTTP ${req.method} ${url.pathname}`);
+            } }),
+        } });
+        const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [neon.manifest.id] } });
+        try {
+            const accountId = 'account-owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const base = createDeploymentEnvironmentDetailV1();
+            const serverId = base.environment.serverId;
+            const targetLink = createDeploymentTargetLinkHeaderV1({
+                environmentId: 'env-std', role: 'data', targetKind: 'neon',
+                source: { kind: 'plugin', contribution: { pluginId: neon.manifest.id, localId: 'database' } },
+                machines: [], members: [], createdByAccountId: accountId,
+            });
+            const credentialRef = { service: { pluginId: neon.manifest.id, localId: 'neon' }, accountId: 'connected' };
+            const environment = createDeploymentEnvironmentDetailV1({
+                environment: { ...base.environment, id: 'env-std', controllerMachineId: machineId, purpose: 'standard' },
+                targetLinks: [{
+                    targetLink, content: {
+                        providerResourceOrigin: 'created',
+                        credentialPrincipal: { kind: 'account', accountId,
+                            purpose: { consumer: { pluginId: neon.manifest.id, localId: 'projects-provision' }, purpose: 'deploy-manage' },
+                            target: { kind: 'account', account: credentialRef } },
+                        providerIdentity: { providerAccountId: 'org-1', providerResourceId: 'proj-created', providerEnvironment: 'br-main' },
+                        providerEnvironment: { kind: 'native', selection: { branchId: 'br-main' } },
+                    },
+                }],
+            });
+            let capturedContent: unknown;
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected host operation'); };
+            const writeTransition = vi.fn<DataTeardownHost['writeTransition']>().mockResolvedValue({
+                ok: true, environmentId: 'env-std', revision: 2, deploymentId: 'dep-2', deploymentRevision: 2, state: 'succeeded',
+            });
+            const owner = createDataProjectTeardownForHost({ machineId, serverId, serverHttpBaseUrl: 'https://home.example',
+                credentials: { token, encryption: null }, resolveRequesterIdentity: unexpected, assertCurrent: async () => {},
+                readEnvironment: async () => environment, readReceipt: unexpected, findReceipt: async () => null,
+                readContent: unexpected, writeTransition,
+                createCandidate: async (_env, content) => {
+                    capturedContent = content;
+                    return { contentArtifactId: 'cand-2', contentHeaderVersion: 1, contentBodyVersion: 1 };
+                },
+                acquirePluginRuntimeRegistryLease: () => mounted.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => mounted.registry }),
+            });
+            const prepared = await owner.prepareProject({
+                input: { serverId, environmentId: 'env-std', targetLinkId: targetLink.id, reason: 'manual', providerRemoval: 'delete' },
+                context: { surface: 'cli', serverId },
+                readWorkflowInvocation: unexpected,
+            }, environment);
+            expect(prepared).toMatchObject({
+                hostReviewedChildren: { children: [
+                    { action: { pluginId: neon.manifest.id, localId: 'projects-delete' }, role: 'projects.delete' },
+                    { action: { pluginId: neon.manifest.id, localId: 'projects-observe' }, role: 'projects.observe' },
+                ] },
+            });
+            if (!prepared || !('input' in prepared) || !('contentArtifactId' in prepared.input)) throw new Error(JSON.stringify(prepared));
+            const rawDeployment = createDeploymentReceiptHeaderV1({
+                id: 'dep-2', environmentId: 'env-std', targetLinkId: targetLink.id, operation: 'teardown', state: 'queued',
+                requestKey: prepared.input.requestKey,
+                acceptedExecution: { v: 1, controller: { machineId, installationId } },
+            });
+            const deployment = { ...rawDeployment, contentArtifactId: prepared.input.contentArtifactId };
+            const receipt = createDeploymentReceiptDetailV1({ deployment, content: DeploymentProviderTeardownContentV1Schema.parse(capturedContent) });
+            const context: ActionExecutorContext = { surface: 'cli', serverId,
+                operationAcceptance: { operationId: deployment.actionOperationId, accept() {} } };
+            const hostReviewedChild = createHostReviewedChildPortV1({
+                actionId: 'deployments.teardown', input: prepared.input, context, reviewAdmitted: true,
+                plan: prepared.hostReviewedChildren!,
+                execute: async envelope => {
+                    const { input: child, action } = envelope as { input: unknown; action: { localId: string } };
+                    try {
+                        return { ok: true, result: normalizeStrictJsonValue(await provider.invokeAction(action.localId, StrictJsonValueSchema.parse(child))) };
+                    } catch (error) {
+                        return { ok: false, ...normalizeActionExecutorThrownError(error) };
+                    }
+                },
+            });
+            const executed = await owner.executeProject({
+                actionId: 'deployments.teardown', input: prepared.input,
+                receipt: { ok: true, environmentId: 'env-std', revision: 1, deploymentId: 'dep-2', deploymentRevision: 1, state: 'queued' },
+                context: { ...context, hostReviewedChild },
+            }, receipt, targetLink);
+            expect(executed).toMatchObject({ ok: true, state: 'succeeded' });
+            expect(requests).toEqual([
+                { method: 'DELETE', path: '/api/v2/projects/proj-created' },
+                { method: 'GET', path: '/api/v2/projects/proj-created' },
+            ]);
+            expect(writeTransition).toHaveBeenCalledWith(expect.objectContaining({
+                state: 'succeeded',
+                teardownProof: expect.objectContaining({ retainedProviderResource: false }),
+            }));
+        } finally {
+            await mounted.dispose();
+            await provider.dispose();
+        }
+    });
+
+    it('deletes ONLY the Happier-created Supabase branch on a standard Environment and NEVER calls DELETE /v1/projects/<id>', async () => {
+        const installationId = 'fixture-installation';
+        const machineId = 'fixture-machine';
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1,
+            publicKey: encodeBase64(new Uint8Array(32), 'base64url'),
+            privateKey: encodeBase64(new Uint8Array(64), 'base64url'),
+        });
+        const requests: { method: string; path: string }[] = [];
+        const provider = await createPluginTestkit({ manifest: supabase.manifest, module: supabase, services: {
+            http: createPluginHttpFixture({ async request(req) {
+                const url = new URL(req.url);
+                requests.push({ method: req.method, path: url.pathname });
+                if (req.method === 'DELETE' && url.pathname === '/v1/projects/proj-existing') {
+                    throw new Error('MUST NEVER DELETE LINKED SUPABASE PROJECT');
+                }
+                if (req.method === 'POST' && url.pathname === '/v1/projects/proj-existing/branches') {
+                    return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                        id: 'br-id-1', name: 'env-branch', project_ref: 'child-ref', parent_project_ref: 'proj-existing', persistent: false, status: 'ACTIVE_HEALTHY',
+                    })) };
+                }
+                if (req.method === 'GET' && url.pathname === '/v1/projects/proj-existing/branches') {
+                    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([
+                        { id: 'br-id-1', name: 'env-branch', project_ref: 'child-ref', parent_project_ref: 'proj-existing', persistent: false },
+                    ])) };
+                }
+                if (req.method === 'DELETE' && url.pathname === '/v1/branches/child-ref') {
+                    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ message: 'ok' })) };
+                }
+                throw new Error(`Unexpected Supabase HTTP ${req.method} ${url.pathname}`);
+            } }),
+        } });
+        const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [supabase.manifest.id] } });
+        try {
+            const accountId = 'account-owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const base = createDeploymentEnvironmentDetailV1();
+            const serverId = base.environment.serverId;
+            const targetLink = createDeploymentTargetLinkHeaderV1({
+                environmentId: 'env-std', role: 'data', targetKind: 'supabase',
+                source: { kind: 'plugin', contribution: { pluginId: supabase.manifest.id, localId: 'database' } },
+                machines: [], members: [], createdByAccountId: accountId,
+            });
+            const credentialRef = { service: { pluginId: supabase.manifest.id, localId: 'supabase' }, accountId: 'connected' };
+            const credentialPrincipal = { kind: 'account' as const, accountId,
+                purpose: { consumer: { pluginId: supabase.manifest.id, localId: 'branches-create' }, purpose: 'deploy-manage' },
+                target: { kind: 'account' as const, account: credentialRef } };
+            const produced = await provider.invokeAction('branches-create', {
+                v: 1, serverId, environmentId: 'env-std', expectedRevision: 1,
+                targetLinkId: targetLink.id, expectedTargetLinkRevision: 1,
+                credentialRef, credentialPrincipal,
+                providerIdentity: { providerAccountId: 'org-1', providerResourceId: 'proj-existing', providerEnvironment: 'proj-existing' },
+                providerEnvironment: { kind: 'native', selection: { branchId: 'proj-existing' } },
+                name: 'env-branch', withData: false,
+            }) as {
+                providerResourceOrigin?: 'created' | 'adopted' | 'createdBranch';
+                providerIdentity: { providerAccountId: string; providerResourceId: string; providerEnvironment: string };
+                providerEnvironment: { kind: 'native'; selection: { branchId: string } };
+            };
+            expect(produced.providerResourceOrigin).toBe('createdBranch');
+            const environment = createDeploymentEnvironmentDetailV1({
+                environment: { ...base.environment, id: 'env-std', controllerMachineId: machineId, purpose: 'standard' },
+                targetLinks: [{
+                    targetLink, content: {
+                        providerResourceOrigin: produced.providerResourceOrigin,
+                        credentialPrincipal,
+                        providerIdentity: produced.providerIdentity,
+                        providerEnvironment: produced.providerEnvironment,
+                    },
+                }],
+            });
+            let capturedContent: unknown;
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected host operation'); };
+            const writeTransition = vi.fn<DataTeardownHost['writeTransition']>().mockResolvedValue({
+                ok: true, environmentId: 'env-std', revision: 2, deploymentId: 'dep-3', deploymentRevision: 2, state: 'succeeded',
+            });
+            const owner = createDataProjectTeardownForHost({ machineId, serverId, serverHttpBaseUrl: 'https://home.example',
+                credentials: { token, encryption: null }, resolveRequesterIdentity: unexpected, assertCurrent: async () => {},
+                readEnvironment: async () => environment, readReceipt: unexpected, findReceipt: async () => null,
+                readContent: unexpected, writeTransition,
+                createCandidate: async (_env, content) => {
+                    capturedContent = content;
+                    return { contentArtifactId: 'cand-3', contentHeaderVersion: 1, contentBodyVersion: 1 };
+                },
+                acquirePluginRuntimeRegistryLease: () => mounted.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => mounted.registry }),
+            });
+            const prepared = await owner.prepareProject({
+                input: { serverId, environmentId: 'env-std', targetLinkId: targetLink.id, reason: 'manual', providerRemoval: 'delete' },
+                context: { surface: 'cli', serverId },
+                readWorkflowInvocation: unexpected,
+            }, environment);
+            expect(prepared).toMatchObject({
+                hostReviewedChildren: { children: [{ action: { pluginId: supabase.manifest.id, localId: 'branches-delete' }, role: 'branches.delete' }] },
+            });
+            if (!prepared || !('input' in prepared) || !('contentArtifactId' in prepared.input)) throw new Error(JSON.stringify(prepared));
+            const rawDeployment = createDeploymentReceiptHeaderV1({
+                id: 'dep-3', environmentId: 'env-std', targetLinkId: targetLink.id, operation: 'teardown', state: 'queued',
+                requestKey: prepared.input.requestKey,
+                acceptedExecution: { v: 1, controller: { machineId, installationId } },
+            });
+            const deployment = { ...rawDeployment, contentArtifactId: prepared.input.contentArtifactId };
+            const receipt = createDeploymentReceiptDetailV1({ deployment, content: DeploymentProviderTeardownContentV1Schema.parse(capturedContent) });
+            const context: ActionExecutorContext = { surface: 'cli', serverId,
+                operationAcceptance: { operationId: deployment.actionOperationId, accept() {} } };
+            const hostReviewedChild = createHostReviewedChildPortV1({
+                actionId: 'deployments.teardown', input: prepared.input, context, reviewAdmitted: true,
+                plan: prepared.hostReviewedChildren!,
+                execute: async envelope => {
+                    const { input: child, action } = envelope as { input: unknown; action: { localId: string } };
+                    try {
+                        return { ok: true, result: normalizeStrictJsonValue(await provider.invokeAction(action.localId, StrictJsonValueSchema.parse(child))) };
+                    } catch (error) {
+                        return { ok: false, ...normalizeActionExecutorThrownError(error) };
+                    }
+                },
+            });
+            const executed = await owner.executeProject({
+                actionId: 'deployments.teardown', input: prepared.input,
+                receipt: { ok: true, environmentId: 'env-std', revision: 1, deploymentId: 'dep-3', deploymentRevision: 1, state: 'queued' },
+                context: { ...context, hostReviewedChild },
+            }, receipt, targetLink);
+            expect(executed).toMatchObject({ ok: true, state: 'succeeded' });
+            expect(requests).toEqual([
+                { method: 'POST', path: '/v1/projects/proj-existing/branches' },
+                { method: 'GET', path: '/v1/projects/proj-existing/branches' },
+                { method: 'DELETE', path: '/v1/branches/child-ref' },
+            ]);
+            expect(writeTransition).toHaveBeenCalledWith(expect.objectContaining({
+                state: 'succeeded',
+                teardownProof: expect.objectContaining({ retainedProviderResource: true }),
+            }));
         } finally {
             await mounted.dispose();
             await provider.dispose();

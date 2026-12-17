@@ -68,10 +68,15 @@ function decodePlainStoredContent(value: unknown) {
     return decodePlainArtifactStoredContent(value);
 }
 
-it.each(['provider', 'artifact'] as const)('records a claimed created origin from %s Link input as linked', async form => {
+it.each([
+    { form: 'provider' as const, origin: 'created' as const },
+    { form: 'artifact' as const, origin: 'created' as const },
+    { form: 'provider' as const, origin: 'createdBranch' as const },
+    { form: 'artifact' as const, origin: 'createdBranch' as const },
+])('records a claimed $origin origin from $form Link input as linked', async ({ form, origin }) => {
     const fixture = createPlatformFailureNoticeFixture(true, true);
     const environment = await fixture.host.readEnvironment();
-    const provider = { providerResourceOrigin: 'created' as const, credentialPrincipal: fixture.credentialPrincipal,
+    const provider = { providerResourceOrigin: origin, credentialPrincipal: fixture.credentialPrincipal,
         providerIdentity: { providerAccountId: 'native-owner', providerResourceId: 'existing-native-id', providerEnvironment: 'production' },
         providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' as const } } };
     const artifacts = createCredentialedAccountArtifactStore(fixture.host.credentials);

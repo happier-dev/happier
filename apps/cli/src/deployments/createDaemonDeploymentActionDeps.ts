@@ -2689,7 +2689,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     let intent = DeploymentActionInputSchemasV1[actionId].parse(input);
                     // Only the private, exact child issued by the Create parent can carry a data Create acknowledgment.
                     const createdByParent = readHostReviewedChildOperationV1(context, actionId, input)?.parent.actionId === 'deployments.environments.create';
-                    let acknowledgedCreate = createdByParent && 'provider' in intent && intent.provider.providerResourceOrigin === 'created';
+                    let acknowledgedCreate = createdByParent && 'provider' in intent
+                        && (intent.provider.providerResourceOrigin === 'created' || intent.provider.providerResourceOrigin === 'createdBranch');
                     if ('provider' in intent && intent.provisioned === true) recovery = { ...intent,
                         provider: normalizeDeploymentTargetLinkOriginV1(intent.provider) };
                     if ('providerCreate' in intent && (!context.operationOwnerUpdate || !context.hostReviewedChild)) {

@@ -398,6 +398,12 @@ describe('ordinary preview data teardown composition', () => {
                         ]);
                         return;
                     }
+                    if (scenario === 'project delete linked') {
+                        expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_target_role_unavailable' });
+                        expect(providerRequests).toEqual([]);
+                        expect(transitions).toEqual([]);
+                        return;
+                    }
                     if (scenario === 'project delete denied') {
                         expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
                         expect(providerRequests).toEqual([]);

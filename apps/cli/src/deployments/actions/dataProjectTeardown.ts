@@ -52,12 +52,19 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
         if (!host.acquirePluginRuntimeRegistryLease) return refuse('unsupported_action');
         const lease = await host.acquirePluginRuntimeRegistryLease();
         const target = readDeploymentTargetV1(link.source, lease.registry.contributes.deploymentTargets);
-        const projects = target?.role === 'data' && target.targetKind === link.targetKind ? target.dataV1?.projects : undefined;
+        const data = target?.role === 'data' && target.targetKind === link.targetKind ? target.dataV1 : undefined;
+        const projects = data?.projects;
         const reference = projects?.delete;
         const action = reference?.kind === 'plugin' ? parseQualifiedPluginActionId(reference.actionId) : null;
+        const branchDeleteRef = data?.branches?.delete;
+        const branchDeleteAction = branchDeleteRef?.kind === 'plugin' ? parseQualifiedPluginActionId(branchDeleteRef.actionId) : null;
         const observeAction = projects?.observe?.kind === 'plugin' ? parseQualifiedPluginActionId(projects.observe.actionId) : null;
         const preview = projects?.teardownPreview?.kind === 'plugin' ? parseQualifiedPluginActionId(projects.teardownPreview.actionId) : null;
-        return { lease, action, observeAction, preview, target, declaration: action ? readResolvedActionContribution(lease.registry.contributes, action) : null };
+        return {
+            lease, action, branchDeleteAction, observeAction, preview, target,
+            declaration: action ? readResolvedActionContribution(lease.registry.contributes, action) : null,
+            branchDeleteDeclaration: branchDeleteAction ? readResolvedActionContribution(lease.registry.contributes, branchDeleteAction) : null,
+        };
     }
     return {
         async prepareProject(request: Request, environment: DeploymentEnvironmentDetailV1, preloadedContent?: unknown) {
@@ -68,11 +75,13 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                 if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
                 if ('dataCreation' in input || 'detachKeepRunning' in input) return null;
                 if (input.volumes !== undefined || 'machines' in input && input.machines !== undefined) return failure('deployment_invalid');
-                const { lease, action, observeAction, preview, target, declaration } = await leaseDeclaration(row.targetLink);
+                const { lease, action, branchDeleteAction, observeAction, preview, target, declaration, branchDeleteDeclaration } = await leaseDeclaration(row.targetLink);
                 try {
                     const choices = selectDeploymentTargetRemovalChoicesV1(row.targetLink.source, [{
                         pluginId: row.targetLink.source.contribution.pluginId, targetId: row.targetLink.source.contribution.localId,
-                        ...(action ? { teardown: true as const } : {}) }], row.content?.providerResourceOrigin);
+                        ...(action ? { teardown: true as const } : {}),
+                        ...(branchDeleteAction ? { branchTeardown: true as const } : {}),
+                    }], row.content?.providerResourceOrigin);
                     const removal = 'contentArtifactId' in input ? 'delete'
                         : 'providerRemoval' in input && input.providerRemoval ? input.providerRemoval : choices.defaultChoice;
                     if (!choices.choices.includes(removal)) return failure('deployment_target_role_unavailable');
@@ -84,7 +93,14 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                             requestKey: input.requestKey ?? randomUUID(), reason: input.reason, detachKeepRunning: true }),
                             preview: deploymentTeardownDetachPreview };
                     }
-                    if (!action || !row.content || !target) return failure('deployment_target_role_unavailable');
+                    const isBranchDelete = row.content?.providerResourceOrigin === 'createdBranch';
+                    const selectedAction = isBranchDelete ? branchDeleteAction : action;
+                    const selectedDeclaration = isBranchDelete ? branchDeleteDeclaration : declaration;
+                    const selectedRole = isBranchDelete ? 'branches.delete' as const : 'projects.delete' as const;
+                    if (!selectedAction || !row.content || !target
+                        || (!isBranchDelete && row.content.providerResourceOrigin !== 'created')) {
+                        return failure('deployment_target_role_unavailable');
+                    }
                     const prior = !('contentArtifactId' in input) && input.requestKey ? await host.findReceipt({
                         environmentId: input.environmentId, targetLinkId: row.targetLink.id, requestKey: input.requestKey }, context) : null;
                     const retained = prior ? DeploymentProviderTeardownContentV1Schema.safeParse(prior.content)
@@ -102,7 +118,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                         expectedRevision: 'expectedRevision' in input ? input.expectedRevision : environment.environment.revision,
                         targetLinkId: row.targetLink.id, expectedTargetLinkRevision: content.platform.targetLinkRevision };
                     const child = projectInput(custody, content.platform);
-                    const admittedTarget = declaration?.admittedTarget;
+                    const admittedTarget = selectedDeclaration?.admittedTarget;
                     const executionTarget = admittedTarget?.declaration.execution.target;
                     if (!admittedTarget || executionTarget !== 'account' && executionTarget !== 'daemon') return failure('deployment_target_role_unavailable');
                     const admission = await createDeploymentTargetRoleAdmissionHost(context, {
@@ -111,18 +127,18 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                             serverIdentityId: host.serverId, machineId: host.machineId,
                             isCurrent: async () => { await host.assertCurrent(context); return true; } } });
                     if (!admission) return failure('deployment_access_denied');
-                    await admitDeploymentTargetRoleForHost({ ...action, role: 'projects.delete', phase: 'preparation',
+                    await admitDeploymentTargetRoleForHost({ ...selectedAction, role: selectedRole, phase: 'preparation',
                         bindings: admittedTarget.deploymentTargetRoles ?? [], executionTarget, input: child, context,
                         purposeAuthorization: resolveRegistryConnectedAccountActionCredentialPurposeAuthorization({ registry: lease.registry.contributes,
-                            qualifiedActionId: buildQualifiedPluginContributionKey(action), fieldPath: 'credentialRef', requireSelect: false }) },
+                            qualifiedActionId: buildQualifiedPluginContributionKey(selectedAction), fieldPath: 'credentialRef', requireSelect: false }) },
                     { ...admission, readEnvironment: async () => environment });
-                    const reviewed = preview && request.invokePreview ? await request.invokePreview({
+                    const reviewed = !isBranchDelete && preview && request.invokePreview ? await request.invokePreview({
                         action: preview, input: child,
                     }).catch(() => null) : null;
                     context.signal?.throwIfAborted();
                     const volumePreview = reviewed?.ok ? DeploymentTargetTeardownVolumePreviewV1Schema.safeParse(reviewed.result) : null;
                     const providerScope = volumePreview?.success ? volumePreview.data.providerScope : undefined;
-                    const volumeRemoval = volumePreview?.success ? volumePreview.data.volumeRemoval : preview ? { kind: 'unchecked' } : undefined;
+                    const volumeRemoval = volumePreview?.success ? volumePreview.data.volumeRemoval : !isBranchDelete && preview ? { kind: 'unchecked' } : undefined;
                     const prepared = 'contentArtifactId' in input ? DeploymentTeardownInputV1Schema.parse(input)
                         : DeploymentTeardownInputV1Schema.parse({ ...custody, reason: input.reason,
                             requestKey: input.requestKey ?? randomUUID(), ...(input.removeEnvironment ? { removeEnvironment: true } : {}),
@@ -132,13 +148,13 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
                     const platform = readDeploymentTargetDisplayNameV1(target);
                     return { input: prepared, preview: normalizeStrictJsonValue({
-                        summary: 'Delete this linked resource at its provider.',
+                        summary: isBranchDelete ? 'Delete this created branch at its provider.' : 'Delete this linked resource at its provider.',
                         removal: { subject: { kind: 'platformResource', name: readPlatformResourceName(content.platform) ?? platform, platform },
                             environment: openedEnvironment.content.name, removeEnvironment: input.removeEnvironment === true,
                             ...(providerScope ? { providerScope } : {}), ...(volumeRemoval ? { volumeRemoval } : {}) },
                     }),
-                        hostReviewedChildren: { children: [{ action, role: 'projects.delete', input: child },
-                            ...(observeAction ? [{ action: observeAction, role: 'projects.observe' as const, input: child }] : [])] } };
+                        hostReviewedChildren: { children: [{ action: selectedAction, role: selectedRole, input: child },
+                            ...(!isBranchDelete && observeAction ? [{ action: observeAction, role: 'projects.observe' as const, input: child }] : [])] } };
                 } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_project_teardown.cleanup'); }
             } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
         },
@@ -159,26 +175,35 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
             const port = request.context.hostReviewedChild;
             if (!port) return failure('unsupported_action');
             const content = parsed.data;
+            const isBranchDelete = content.platform.providerResourceOrigin === 'createdBranch';
+            if (!isBranchDelete && content.platform.providerResourceOrigin !== 'created') {
+                return failure('deployment_target_role_unavailable');
+            }
             const deleting = receipt.deployment.state === 'queued';
             let response: ActionExecuteResult;
             try {
-                const { lease, action, observeAction } = await leaseDeclaration(link);
+                const { lease, action, branchDeleteAction, observeAction } = await leaseDeclaration(link);
                 try {
-                    const selected = deleting ? action : observeAction;
+                    const selected = isBranchDelete ? branchDeleteAction : deleting ? action : observeAction;
                     if (!selected) return failure('deployment_target_role_unavailable');
                     response = await port.invoke({ action: selected,
-                        role: deleting ? 'projects.delete' : 'projects.observe',
+                        role: isBranchDelete ? 'branches.delete' : deleting ? 'projects.delete' : 'projects.observe',
                         input: projectInput(request.input, content.platform),
                         invocationServices: { deploymentAcceptedReceipt: acceptedReceiptOperand(receipt) } });
                 } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_project_teardown.cleanup'); }
             } catch (error) { response = { ...projectDeploymentException(error, { signal: request.context.signal }), effectAttempted: true }; }
-            const observation = response.ok ? DeploymentTargetDataRemovalResultV1Schema.safeParse(response.result) : null;
-            const childFailure: ActionExecuteFailure | null = response.ok
-                ? observation?.success ? readProviderTeardownAbsenceFailure(observation.data)
-                    : { ...failure('outcome_unknown'), effectAttempted: true }
-                : response;
+            const branchDeleted = isBranchDelete && response.ok && response.result !== null && typeof response.result === 'object'
+                && !Array.isArray(response.result) && 'status' in response.result && response.result.status === 'deleted';
+            const observation = !isBranchDelete && response.ok ? DeploymentTargetDataRemovalResultV1Schema.safeParse(response.result) : null;
+            const childFailure: ActionExecuteFailure | null = isBranchDelete
+                ? branchDeleted ? null : response.ok ? { ...failure('outcome_unknown'), effectAttempted: true } : response
+                : response.ok
+                    ? observation?.success ? readProviderTeardownAbsenceFailure(observation.data)
+                        : { ...failure('outcome_unknown'), effectAttempted: true }
+                    : response;
             const state = childFailure ? isActionOutcomeUnknownErrorCodeV1(childFailure.errorCode) || childFailure.effectAttempted === true
-                ? 'outcome_unknown' as const : 'failed' as const : observation?.success ? observation.data.state : 'outcome_unknown' as const;
+                ? 'outcome_unknown' as const : 'failed' as const
+                : isBranchDelete ? 'succeeded' as const : observation?.success ? observation.data.state : 'outcome_unknown' as const;
             const { failure: previousFailure, ...withoutFailure } = content;
             const details = childFailure?.details;
             const authored = details && typeof details === 'object' && 'details' in details ? details.details : undefined;
@@ -195,13 +220,13 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     ...(observed ?? content.platform.observation), ...(volumeRemoval ? { volumeRemoval } : {}),
                 } } } : {}),
                 ...(childFailure ? { failure: { ...projectDeploymentReceiptFailure(childFailure, 'teardown'),
-                    ...(!deleting ? { phase: 'observe' as const } : {}) } }
+                    ...(!deleting && !isBranchDelete ? { phase: 'observe' as const } : {}) } }
                     : retainedDeleteFailure ? { failure: retainedDeleteFailure } : {}) };
             try {
                 const written = await host.writeTransition({ environmentId: request.input.environmentId, deploymentId: receipt.deployment.id,
                     receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state, content: nextContent, context: request.context,
                     ...(state === 'succeeded' ? { teardownProof: { targetLinkRevision: request.input.expectedTargetLinkRevision,
-                        machines: [accepted.controller], workloadAbsent: true, retainedProviderResource: false, steps: [...DEPLOYMENT_TEARDOWN_STEPS_V1] } } : {}) });
+                        machines: [accepted.controller], workloadAbsent: true, retainedProviderResource: isBranchDelete, steps: [...DEPLOYMENT_TEARDOWN_STEPS_V1] } } : {}) });
                 return childFailure ?? (written.ok ? written : { ...written, errorCode: 'outcome_unknown', effectAttempted: true });
             } catch (error) {
                 return childFailure ?? { ...projectDeploymentException(error, { signal: request.context.signal }), errorCode: 'outcome_unknown', effectAttempted: true };

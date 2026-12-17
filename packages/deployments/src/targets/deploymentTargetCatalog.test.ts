@@ -59,12 +59,17 @@ it('offers each managed database target as a store choice the suggestion check a
     expect(checked.recommendations).toEqual([recommendation]);
 });
 
-it('defaults linked and legacy resources to unlink and offers provider delete only when declared', () => {
+it('offers provider delete only for Happier-created resources or created branches, never linked/adopted/legacy links', () => {
     const source = { kind: 'plugin', contribution: { pluginId: 'provider', localId: 'runtime' } } as const;
     const targets = [{ pluginId: 'provider', targetId: 'runtime', teardown: true as const }];
-    expect(selectDeploymentTargetRemovalChoicesV1(source, targets)).toEqual({ choices: ['unlink', 'delete'], defaultChoice: 'unlink' });
+    const branchTargets = [{ pluginId: 'provider', targetId: 'runtime', teardown: true as const, branchTeardown: true as const }];
+    expect(selectDeploymentTargetRemovalChoicesV1(source, targets)).toEqual({ choices: ['unlink'], defaultChoice: 'unlink' });
+    expect(selectDeploymentTargetRemovalChoicesV1(source, targets, 'adopted')).toEqual({ choices: ['unlink'], defaultChoice: 'unlink' });
     expect(selectDeploymentTargetRemovalChoicesV1(source, targets, 'created')).toEqual({ choices: ['unlink', 'delete'], defaultChoice: 'delete' });
     expect(selectDeploymentTargetRemovalChoicesV1(source, [], 'created')).toEqual({ choices: ['unlink'], defaultChoice: 'unlink' });
+    expect(selectDeploymentTargetRemovalChoicesV1(source, targets, 'createdBranch')).toEqual({ choices: ['unlink'], defaultChoice: 'unlink' });
+    expect(selectDeploymentTargetRemovalChoicesV1(source, branchTargets, 'createdBranch')).toEqual({ choices: ['unlink', 'delete'], defaultChoice: 'delete' });
+    expect(selectDeploymentTargetRemovalChoicesV1(OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, [])).toEqual({ choices: ['unlink', 'delete'], defaultChoice: 'unlink' });
 });
 
 describe('target teardown availability', () => {

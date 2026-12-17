@@ -1018,6 +1018,43 @@ describe('deployment role host admission', () => {
         fixture.state.environment.environment.capabilities.deploy = false;
         await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).rejects.toMatchObject({ code: 'deployment_access_denied' });
     });
+    it('refuses projects.delete for linked/unproven, adopted, and createdBranch links and admits only Happier-created projects', async () => {
+        for (const origin of [undefined, 'adopted', 'createdBranch'] as const) {
+            const fixture = createDeploymentTargetRoleAdmissionFixture('projects.delete');
+            const row = fixture.state.environment.targetLinks[0]!;
+            const next = { ...row.content };
+            delete next.providerResourceOrigin;
+            if (origin !== undefined) next.providerResourceOrigin = origin;
+            row.content = next;
+            await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        }
+        const created = createDeploymentTargetRoleAdmissionFixture('projects.delete');
+        created.state.environment.targetLinks[0]!.content = { ...created.state.environment.targetLinks[0]!.content, providerResourceOrigin: 'created' };
+        await expect(admitDeploymentTargetRoleForHost(created.request, created.host)).resolves.toMatchObject({ role: 'projects.delete' });
+    });
+
+    it('refuses runtime teardown for linked/unproven and adopted links', async () => {
+        for (const origin of [undefined, 'adopted'] as const) {
+            const fixture = createDeploymentTargetRoleAdmissionFixture('teardown');
+            const row = fixture.state.environment.targetLinks[0]!;
+            const next = { ...row.content };
+            delete (next as Record<string, unknown>).providerResourceOrigin;
+            if (origin !== undefined) (next as Record<string, unknown>).providerResourceOrigin = origin;
+            row.content = next;
+            await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, phase: 'preparation' }, fixture.host))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+        }
+    });
+
+    it('admits branches.delete on a standard Environment only when the link records createdBranch origin', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('branches.delete', { preview: false });
+        fixture.state.environment.targetLinks[0]!.content = {
+            ...fixture.state.environment.targetLinks[0]!.content,
+            providerResourceOrigin: 'createdBranch',
+        };
+        await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).resolves.toMatchObject({ role: 'branches.delete' });
+    });
+
     it('refuses branch deletion from a standard Environment even with caller-asserted preview ownership', async () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('branches.delete', { preview: false });
         await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: {

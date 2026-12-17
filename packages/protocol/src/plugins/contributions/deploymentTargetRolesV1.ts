@@ -119,8 +119,8 @@ export type DeploymentManagedDataPresentationV1 = z.infer<typeof DeploymentManag
 
 /** Protected provider link content; the host remains the sole association writer. */
 export const DeploymentTargetLinkProviderContentV1Schema = lazyZodSchema(() => z.strictObject({
-    /** Create can acknowledge adoption. The host strips that marker before storing the link. */
-    providerResourceOrigin: z.optional(z.enum(['created', 'adopted'])),
+    /** Create can acknowledge adoption or branch-only creation; the host strips unacknowledged markers before storing the link. */
+    providerResourceOrigin: z.optional(z.enum(['created', 'adopted', 'createdBranch'])),
     credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema,
     providerIdentity: DeploymentTargetProviderIdentityV1Schema,
     providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,

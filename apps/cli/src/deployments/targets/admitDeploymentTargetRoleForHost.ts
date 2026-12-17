@@ -323,11 +323,13 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     if (buildsChoice !== undefined && environment.runtimeTargetLinkId !== input.targetLinkId) return refuse('target_mismatch');
     let candidates = matched;
     let executionEnvironment: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }> | undefined;
+    let linkOrigin: DeploymentTargetLinkProviderContentV1['providerResourceOrigin'];
     if (input.targetLinkId) {
         const { targetLink: link, content } = readCurrentDeploymentTargetLinkForHost(detail, input.targetLinkId, host, {
             retainedWorkflow: Boolean(retained),
             retainedProjectCleanup: preparation && request.role === 'projects.delete',
         });
+        linkOrigin = content.providerResourceOrigin;
         candidates = candidates.filter(({ binding }) => link.role === (isDeploymentTargetRuntimeRoleV1(binding.role) ? 'runtime' : 'data')
             && link.source.kind === 'plugin'
             && link.source.contribution.pluginId === request.pluginId && link.source.contribution.localId === binding.targetLocalId
@@ -340,6 +342,10 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             || !isDeepStrictEqual(retained.providerIdentity, input.providerIdentity)
             || !isDeepStrictEqual(retained.providerEnvironment, input.providerEnvironment))) return refuse('target_mismatch');
         if (!retained) assertProviderProvenance('link', content, input);
+        if (candidates.some(({ binding }) => binding.role === 'projects.delete' || binding.role === 'teardown')
+            && content.providerResourceOrigin !== 'created') {
+            return refuse('deployment_access_denied', 'deployment.target.admission.resource_origin');
+        }
         if (variablesRole && (!('owned' in input) || !isDeepStrictEqual(content.ownedVariables ?? [], input.owned)))
             return refuse('deployment_access_denied', 'deployment.target.admission.owned_variables');
         if (variablesRole === 'variables.sync' && environment.runtimeTargetLinkId !== link.id) return refuse('target_mismatch');
@@ -371,8 +377,11 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             ? environment.capabilities.manageTargets : environment.capabilities.deploy
                 || admittedOperation === (binding.role === 'uploadDeploy' ? 'deploy' : binding.role));
     if (!candidates.length) return refuse('deployment_access_denied', 'deployment.target.admission.role_capability');
-    // The existing preview relation plus its manager-authored exact data link is adoption authority.
-    if (candidates.some(({ binding }) => binding.role === 'branches.delete') && environment.purpose !== 'preview') {
+    // The existing preview relation, a retained branch-creation capture, or recorded createdBranch provenance is branch-deletion authority.
+    if (candidates.some(({ binding }) => binding.role === 'branches.delete')
+        && environment.purpose !== 'preview'
+        && linkOrigin !== 'createdBranch'
+        && !retained) {
         return refuse('deployment_access_denied', 'deployment.target.admission.preview_purpose');
     }
     if (candidates.some(({ binding }) => ['deploy', 'uploadDeploy', 'rollback', 'promote'].includes(binding.role))
