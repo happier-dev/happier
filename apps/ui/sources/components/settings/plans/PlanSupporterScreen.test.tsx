@@ -8,9 +8,11 @@ import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type Plan
 import { BILLING_PLAN_CANCEL_PATH_V1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
+import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
 import { renderScreen } from '@/dev/testkit';
@@ -324,6 +326,71 @@ describe('PlanSupporterScreen', () => {
         } finally {
             await homes.reset();
             storage.setState(previousScopes);
+        }
+    });
+
+    it('updates both Supporter ring switches and the avatar from Account Profile without re-reading Plan', async () => {
+        const { SupporterThanksForAccount } = await import('@/components/plans/offer/SupporterThanks');
+        const accountId = 'supporter-ring-profile-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Supporter Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true, paidPlansEnabled: true,
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+        });
+        const binding = await activateStorageAccountScope({ serverId, accountId });
+        const previousProfile = storage.getState().profile;
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        let planReads = 0;
+        homes.answer(serverId, '/v1/account/plan', { select: () => {
+            planReads += 1;
+            return { body: {
+                ...freeOnCloud([]),
+                supporter: { active: true, since: 1, number: 7, recurringSince: null },
+            } };
+        } });
+        homes.answer(serverId, 'PUT /v1/account/supporter/ring', {
+            body: { visible: true, hasPublishedPublicProfile: false },
+        });
+        try {
+            await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'allowed');
+            storage.setState({ profile: { ...previousProfile, supporterRingVisible: false } });
+            const screen = await renderScreen(
+                <>
+                    <AccountAvatar id={accountId} size={24} />
+                    <PlanSupporterScreen plans supporter />
+                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} />
+                </>,
+            );
+            try {
+                const switches = () => screen.root.findAllByType(Switch)
+                    .filter(node => node.props.testID === 'plan-supporter-ring-switch')
+                    .map(node => node.props.value);
+                await vi.waitFor(() => expect(switches()).toEqual([false, false]));
+                expect(screen.findByTestId('account-avatar-supporter-ring')).toBeNull();
+
+                await act(async () => {
+                    storage.setState({ profile: { ...previousProfile, supporterRingVisible: true } });
+                });
+                expect(screen.findByTestId('account-avatar-supporter-ring')).toBeTruthy();
+                expect(switches()).toEqual([true, true]);
+
+                await act(async () => {
+                    storage.setState({ profile: { ...previousProfile, supporterRingVisible: false } });
+                });
+                expect(switches()).toEqual([false, false]);
+                expect(screen.findByTestId('account-avatar-supporter-ring')).toBeNull();
+                expect(planReads).toBe(1);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            storage.setState({ profile: previousProfile });
+            binding.dispose();
+            await homes.reset();
         }
     });
 

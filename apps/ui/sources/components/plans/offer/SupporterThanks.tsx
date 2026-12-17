@@ -14,6 +14,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 import { SupporterPerkRows } from '@/components/settings/plans/SupporterPerkRows';
@@ -133,7 +134,6 @@ export function SupporterThanks(props: Readonly<{
 }
 
 const selectSupporter = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
-const selectRing = (entry: AccountPlanEntry) => entry.data?.supporterRing ?? false;
 const selectIconPerks = (entry: AccountPlanEntry) => hasSupporterPerks(entry.data);
 
 /**
@@ -149,7 +149,7 @@ export function SupporterThanksForAccount(props: Readonly<{
     setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
     const supporter = useAccountPlanValue(selectSupporter);
-    const ring = useAccountPlanValue(selectRing);
+    const ring = useAccountSupporterRingVisible();
     const iconPerks = useAccountPlanValue(selectIconPerks);
     const router = useRouter();
     const { onClose } = props;

@@ -1,4 +1,4 @@
-import { markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, SANDBOX_PLAN_SOURCES, type AccountPlanSource } from "@happier-dev/protocol/plans/accountPlanV1";
 import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
@@ -59,8 +59,8 @@ export async function writeTeamPlanStateInTx(
  *
  * Compares the requested columns with the stored row and writes only real differences: a replayed
  * provider webhook, or several provider events for one change, write nothing and publish nothing.
- * A real change writes once, records one `AccountChange` (`kind: account`, entity `plan`) and uses
- * the Account change feed to wake clients after commit.
+ * A real change writes once and wakes clients after commit through one Account change.
+ * A ring-only consent write uses the Profile (`self`) key. Plan and grant changes use the `plan` key.
  */
 export async function writeAccountPlanStateInTx(
     tx: Tx,
@@ -91,7 +91,13 @@ export async function writeAccountPlanStateInTx(
     await tx.account.update({ where: { id: accountId }, data, select: { id: true } });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, [accountId]);
     if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
-    await markAccountChangedForPlanInTx(tx, accountId, data.supporterRing === undefined ? hints : { supporterRing: true });
+    // Billing can change the Supporter grant in the same transaction. Its hint requires a Plan
+    // wake even when the ring is the only changed Account column.
+    if (!hints && data.supporterRing !== undefined && Object.keys(data).length === 1) {
+        await markAccountChanged(tx, { accountId, kind: 'account', entityId: 'self', hint: { supporterRing: true } });
+    } else {
+        await markAccountChangedForPlanInTx(tx, accountId, data.supporterRing === undefined ? hints : { supporterRing: true });
+    }
     return { changed: true };
 }
 

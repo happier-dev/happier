@@ -57,6 +57,7 @@ import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyVie
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
+import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
 import { type CheckoutOpenResult, canApplySupporterCode, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -127,12 +128,15 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     // The Home projects what it offers. The person's local Voice preference still controls presentation.
     const entry = React.useMemo(() => showVoice || !plan.data ? plan
         : { ...plan, data: withoutHostedVoiceAllowance(plan.data) }, [plan, showVoice]);
+    const supporterRingVisible = useAccountSupporterRingVisible(props.supporter);
     return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} focused={focused} isOfficialCloud={isOfficialCloud}
+        supporterRingVisible={supporterRingVisible}
         loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
 });
 
 export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     entry: AccountPlanEntry;
+    supporterRingVisible: boolean;
     loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
     /** The Home offers paid plans or Team seats. */
     paidPlans: boolean;
@@ -797,7 +801,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {props.supporter && hasSupporterPerks(data) ? (
                 <ItemGroup>
                     <SupporterPerkRows
-                        ring={data.supporterRing}
+                        ring={props.supporterRingVisible}
                         onRingChange={setRing}
                         contributorOnly={contributorOnly}
                         credits={identity !== null}

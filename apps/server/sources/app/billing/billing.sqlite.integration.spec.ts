@@ -11,6 +11,12 @@ import {
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
+import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { eventRouter as liveEventRouter } from '@/app/events/connectionEventRouter';
+import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
 import { registerHomeMonitorRoutes } from "@/app/api/routes/automations/registerHomeMonitorRoutes";
@@ -24,7 +30,7 @@ import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks
 import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
-import { BILLING_PLAN_CANCEL_PATH_V1, BillingPlanCancelResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, BILLING_PLAN_CANCEL_PATH_V1, BillingPlanCancelResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
 const { emitUpdate } = vi.hoisted(() => ({ emitUpdate: vi.fn() }));
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
@@ -1081,6 +1087,88 @@ describe("Polar billing end to end on a real database", () => {
             expect(checkout).toHaveBeenCalledTimes(2);
             expect(await recorded()).toBe(1);
         } finally { await app.close(); }
+    });
+
+    it("checkout emits one Plan wake and the buyer ring follows the Account profile on both sockets", async () => {
+        const fake = createFakePolar();
+        const productId = randomUUID();
+        const checkoutId = randomUUID();
+        const customerId = randomUUID();
+        const { accountId } = await createAccountWithSessions(0);
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, supporter: null, teams: null, plans: [ENTRY, PLUS, {
+                    ...PLUS, id: "pro", name: "Happier Pro", prices: [{ interval: "month", amountMinor: 1900, currency: "usd", polarProductId: productId }],
+                }],
+            }),
+        };
+        const app = await buildApp(env, (input, init) => {
+            if (new URL(String(input)).pathname === `/v1/checkouts/${checkoutId}`) {
+                return Promise.resolve(Response.json({ status: "succeeded", product_id: productId,
+                    external_customer_id: accountId, customer_id: customerId }));
+            }
+            return fake.fetchImpl(input, init);
+        });
+        const connections = ["mounted", "idle"].map(id => {
+            const socket = createAuthenticatedFakeSocket({ id });
+            writeAccountStoredContentCompatibilityForSocket(socket, evaluateAccountStoredContentSocketCompatibility(
+                buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)));
+            const connection: ClientConnection = { connectionType: "user-scoped", userId: accountId,
+                socket: socket as unknown as ClientConnection["socket"] };
+            liveEventRouter.addConnection(accountId, connection);
+            return { connection, socket };
+        });
+        const changeCursors = (entityId: string) => connections.map(({ socket }) => socket.emit.mock.calls.flatMap(([event, payload]) => {
+            if (event !== "update") return [];
+            const { body, seq } = UpdateContainerSchema.parse(payload);
+            return body.t === "account-change" && body.entityIds?.includes(entityId) ? [seq] : [];
+        }));
+        const readPlan = async () => {
+            const response = await app.inject({ url: "/v1/account/plan?includeQuota=1", headers: { "x-test-user-id": accountId } });
+            expect(response.statusCode).toBe(200);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        try {
+            expect((await readPlan()).plan).toBeNull();
+            const providerSubscription = subscription(accountId, "pro", { product_id: productId, customer_id: customerId });
+            fake.state.subscriptions.push(providerSubscription);
+            fake.state.orders.push({ ...order(accountId, "pro", "paid"), paid: true, product_id: productId,
+                subscription_id: providerSubscription.id, checkout_id: checkoutId, customer_id: customerId });
+            const payload = JSON.stringify({ type: "subscription.updated", data: { id: providerSubscription.id,
+                metadata: { reference_id: accountId } } });
+            const settle = () => app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(payload), payload });
+            expect((await settle()).statusCode).toBe(200);
+            const stored = await db.accountChange.findFirstOrThrow({ where: { accountId, kind: "account", entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } });
+            expect(changeCursors(ACCOUNT_PLAN_CHANGE_ENTITY_ID)).toEqual([[stored.cursor], [stored.cursor]]);
+            const paid = await readPlan();
+            expect(paid.plan).toMatchObject({ id: "pro", source: "polar" });
+            expect(paid.supporter.active).toBe(true);
+            expect(paid.quota).toBeDefined();
+            expect((await settle()).statusCode).toBe(200);
+            const receipt = await app.inject({ method: "POST", url: "/v1/billing/refresh",
+                headers: { "x-test-user-id": accountId }, payload: { checkoutId } });
+            expect(receipt.statusCode).toBe(200);
+            expect(receipt.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+            expect(await readPlan()).toMatchObject({ plan: paid.plan, supporter: paid.supporter });
+            expect(changeCursors(ACCOUNT_PLAN_CHANGE_ENTITY_ID)).toEqual([[stored.cursor], [stored.cursor]]);
+            expect(paid.supporterRing).toBe(false);
+            for (const visible of [true, false]) {
+                const ring = await app.inject({ method: "PUT", url: "/v1/account/supporter/ring",
+                    headers: { "x-test-user-id": accountId }, payload: { visible } });
+                expect(ring.statusCode).toBe(200);
+                expect((await readPlan()).supporterRing).toBe(visible);
+                expect(changeCursors(ACCOUNT_PLAN_CHANGE_ENTITY_ID)).toEqual([[stored.cursor], [stored.cursor]]);
+                const profile = await db.accountChange.findFirstOrThrow({ where: { accountId, kind: "account", entityId: "self" } });
+                const profileWakes = changeCursors("self");
+                expect(profileWakes[0]?.at(-1)).toBe(profile.cursor);
+                expect(profileWakes[1]).toEqual(profileWakes[0]);
+            }
+            expect(changeCursors("self")[0]).toHaveLength(2);
+        } finally {
+            for (const { connection } of connections) liveEventRouter.removeConnection(accountId, connection);
+            await app.close();
+        }
     });
 
     it("a paid Plus subscription lifts the pin limit through the webhook, and replays write nothing", async () => {
