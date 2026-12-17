@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, vi } from 'vitest';
-import { Alert } from 'react-native';
-import { connectUiPersonActionClient, TokenStorage } from '@happier-tests/ui-action-client';
+import { expect } from 'vitest';
+import { connectUiPersonActionClient, installUiNativeAlertAcknowledgementForTest, TokenStorage } from '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { db, initDbPostgres, shutdownDbClient } from '../../../../apps/server/sources/storage/db';
 import { inTx } from '../../../../apps/server/sources/storage/inTx';
@@ -42,9 +41,7 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
         accountSecret: account.auth.accountSigningSeed });
       // The native alert renderer is an OS boundary; this person acknowledges
       // the informational completion alert after the real lifecycle settles.
-      const alert = vi.spyOn(Alert, 'alert').mockImplementation((_title, _message, buttons) => {
-        buttons?.[0]?.onPress?.();
-      });
+      const restoreAlert = await installUiNativeAlertAcknowledgementForTest();
       try {
         const before = await TokenStorage.getCredentialsForServerUrl(server.baseUrl, { serverId: ui.serverId });
         if (!before) throw new Error('Signed-in Account omitted its real UI credentials');
@@ -54,7 +51,7 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
         const after = await TokenStorage.getCredentialsForServerUrl(server.baseUrl, { serverId: ui.serverId });
         return { result, before, after };
       } finally {
-        alert.mockRestore();
+        restoreAlert();
         await ui.close();
       }
     };
@@ -87,11 +84,14 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
       const machine = await fixture.enrollDaemon(account);
       await fixture.assertKnownGoodMachineControl(account, machine);
       // The terminal credential is automation; the fixture person approves the real Inbox request.
-      expect(await account.executeReviewed('machines.command.run', { command: 'echo erasure-control' }, {
+      const command = await account.executeReviewed('machines.command.run', { command: 'echo erasure-control' }, {
         presentUserConfirmation: { actionId: 'machines.command.run' },
         externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
           project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
-      })).toMatchObject({ ok: true, result: { exitCode: 0, stdout: expect.stringContaining('erasure-control') } });
+      });
+      const commandError = command.ok ? undefined : `Reviewed Machine command failed before erasure (${command.errorCode})`;
+      expect(command, commandError)
+        .toMatchObject({ ok: true, result: { exitCode: 0, stdout: expect.stringContaining('erasure-control') } });
       console.info(`[account-erasure-journey] ${ingress} daemon command control completed`);
       const before = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } });
       const blobId = randomUUID();

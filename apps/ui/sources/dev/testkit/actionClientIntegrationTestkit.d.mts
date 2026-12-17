@@ -9,6 +9,17 @@ import type { DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServiceLa
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AccountNoticeArtifactHeaderV1, AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginSubjectKindListInputV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
+import type { PluginCollectionLogicalMutationV1, PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import type { PluginCollectionMutationConflictV1, PluginCollectionMutationResultEntryV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import type { AutomationSubjectKind } from '@happier-dev/plugin-sdk/automations';
+import type { DecryptedArtifact } from '../../sync/domains/artifacts/artifactTypes.js';
 import type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
 export type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
 
@@ -16,6 +27,7 @@ export function installBundledPluginUiArtifactsForTests(artifacts: BundledPlugin
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
 export function installPersonFirstUseAnswerBoundary(): () => void;
+export function installUiNativeAlertAcknowledgementForTest(): Promise<() => void>;
 
 export function continueUiRequesterMachineFirstFullUse<T>(
     expected: Readonly<{ serverId: string; machineId: string; memberAccountId: string; owner: string }>,
@@ -143,7 +155,10 @@ export function prepareAuthenticationInventory(packaged: {
     deferDeclaration?: boolean; onDeclarationLoad?: () => void;
 }>): Promise<{ pluginId: string; localId: string }>;
 
-export const readUiBundledClaudeDeclaration: typeof import('./workflowAuthoringIntegrationTestkit.js').readUiBundledClaudeDeclaration;
+export function readUiBundledClaudeDeclaration(): Promise<Readonly<{
+    identity: PluginContributionIdentityV1;
+    acceptsProtocols: AgentProviderRequirementsV1['acceptsProtocols'];
+}>>;
 export function mountUiWorkflowEnginePicker(params: Readonly<{
     serverId: string;
     machineId: string;
@@ -156,7 +171,25 @@ export function mountUiWorkflowEnginePicker(params: Readonly<{
     close(): Promise<void>;
 }>>;
 
-export const mountUiInboxJourney: typeof import('./inboxJourneyIntegrationTestkit.js').mountUiInboxJourney;
+type InboxJourneyNotice = Readonly<{
+    artifact: DecryptedArtifact;
+    header: AccountNoticeArtifactHeaderV1;
+    expectedDuring?: import('@happier-dev/protocol/actions/appShellActionFamily').InboxExpectedHealthOperationV1;
+}>;
+
+export function mountUiInboxJourney(): Promise<Readonly<{
+    getCurrent(): Readonly<{
+        openAccountNotices: readonly InboxJourneyNotice[];
+        items: readonly Pick<ReturnType<typeof import('@happier-dev/protocol/actions/appShellActionFamily').projectInboxReadItemV1>, 'focus' | 'title' | 'view'>[];
+        dismissAccountNotice(entry: InboxJourneyNotice): Promise<void>;
+        noticeInvestigation: Readonly<{
+            readRecoveryChoices(entry: InboxJourneyNotice): readonly AccountNoticeRecoveryChoiceV1[];
+            runRecoveryChoice(entry: InboxJourneyNotice, index: number,
+                options?: Readonly<{ externalActionTarget?: ActionExecutorContext['externalActionTarget'] }>): Promise<ActionExecuteResult>;
+        }>;
+    }>;
+    unmount(): Promise<void>;
+}>>;
 export function readUiTargetedPluginProjection(machineId: string, input: Readonly<{ pluginId: string; serverId: string }>):
     Promise<Readonly<{ supported: true; targetedContributions: import('@happier-dev/protocol/plugins/ui').PluginUiTargetedContributionsV1 }>
         | Readonly<{ supported: false; reason: string }>>;
@@ -176,22 +209,45 @@ export function createUiMachineOutputFixture(serverId: string): Readonly<{
 
 // Cross-app tests resolve the real UI module at runtime, without merging its
 // importer-relative @/* aliases into the CLI-oriented TypeScript program.
-export const mountUiWorkflowActionCatalog: typeof import('./workflowAuthoringIntegrationTestkit.js').mountUiWorkflowActionCatalog;
-
-export function mountUiAutomationSubjectPicker(params: Omit<Extract<
-    import('../../sync/domains/workflows/useAutomationSubjectPicker.js').AutomationSubjectPickerInput,
-    { kind: { kind: 'plugin' } }
->, 'lifetime' | 'demanded' | 'context'> & Readonly<{ machineId: string }>): Promise<Readonly<{
-    read(): import('../../sync/domains/workflows/useAutomationSubjectPicker.js').AutomationSubjectPickerRead;
+export function mountUiWorkflowActionCatalog(params: Readonly<{
+    serverId: string; machineId: string; phase: 'before' | 'after';
+}>): Promise<Readonly<{
+    read(): Readonly<{ phase: string; specs: readonly Readonly<{ id: string }>[] }>;
     waitForSettled(): Promise<void>;
     close(): Promise<void>;
 }>>;
+
+export function mountUiAutomationSubjectPicker(params: Readonly<{
+    machineId: string;
+    kind: Extract<AutomationSubjectKind, { kind: 'plugin' }>;
+    page: Omit<PluginSubjectKindListInputV1, 'cursor'>;
+    subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[];
+}>): Promise<Readonly<{
+    read(): Readonly<{
+        status: string;
+        items: readonly Readonly<{ label: string; subject: AutomationSubjectV1 }>[];
+        hasMore: boolean;
+        coverage: ProjectsListOutputV1['coverage'];
+    }>;
+    waitForSettled(): Promise<void>;
+    close(): Promise<void>;
+}>>;
+
+type MachineProjectionRead = Readonly<{
+    kind: 'ready';
+    inputs: Readonly<{
+        pluginProjectionV2: PluginProjectionV2 | null;
+        pluginUiProjection: Readonly<{
+            subjectKindsById: NonNullable<PluginProjectionV2['familiesById']['subjectKinds']>['entriesById'];
+        }>;
+    }>;
+}> | Readonly<{ kind: 'unsupported' | 'error' }>;
 
 export function readUiMachineProjection(params: Readonly<{
     serverId: string;
     machineId: string;
     sections: readonly string[];
-}>): Promise<import('../../agents/backendCatalog/daemonMergedProjectionCache.js').ProjectionCacheEntry | null>;
+}>): Promise<MachineProjectionRead | null>;
 
 export function createUiTeamSharedSecretReference(teamId: string,
     content: Extract<import('@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1').SavedSecretResourceContentV1, { v: 2 }>,
@@ -270,6 +326,21 @@ export function connectUiPersonActionClient(params: UiPersonSignIn & Readonly<{
     hasActivatedClientAction(identity: PluginContributionIdentityV1): Promise<boolean>;
 }>>;
 
+type CollectionProbeFailure = Readonly<{ status: 'unavailable'; reason: string } | { status: 'rejected'; code: string }>;
+type CollectionProbe = Readonly<{
+    identityTag(request: Readonly<{ field: string; components: readonly string[] }>): Promise<
+        Readonly<{ status: 'ready'; tag: string }> | CollectionProbeFailure>;
+    get(rowId: string): Promise<Readonly<{
+        status: 'ready';
+        row: Readonly<{ rowId: string; revision: number; value: PluginCollectionLogicalValueV1 }> | null;
+        absenceEpoch: number;
+    }> | CollectionProbeFailure>;
+    mutate(operations: readonly PluginCollectionLogicalMutationV1[]): Promise<
+        Readonly<{ status: 'updated'; results: readonly PluginCollectionMutationResultEntryV1[]; changeCursor: number }>
+        | Readonly<{ status: 'conflict'; conflicts: readonly PluginCollectionMutationConflictV1[] }>
+        | CollectionProbeFailure>;
+}>;
+
 export function connectUiTriageActionClient(params: Parameters<typeof connectUiPersonActionClient>[0] & Readonly<{
     additionalPlugins?: readonly Readonly<{
         packageName: string;
@@ -278,7 +349,7 @@ export function connectUiTriageActionClient(params: Parameters<typeof connectUiP
     }>[];
 }>): Promise<Awaited<ReturnType<typeof connectUiActionClient>> & Readonly<{
     collectionClients(contracts: readonly import('@happier-dev/protocol/plugins/data/collectionsV1').NormalizedPluginAccountCollectionContractV1[]):
-        Promise<import('../../sync/api/plugins/data/activePluginCollectionClient.js').ActivePluginCollectionClientV1[]>;
+        Promise<CollectionProbe[]>;
     readConnectedAccountPoolActiveMember(group: import('@happier-dev/protocol/connect/qualified-connected-account-projections').QualifiedConnectedAccountGroupRef): string | null;
     observeMachineTransport(): Promise<Readonly<{
         counts(): { active: number; scoped: number };

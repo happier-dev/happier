@@ -208,6 +208,17 @@ export function installPersonTransientConfirmationBoundary(): () => void {
     return () => { restoreTransfer(); show.mockRestore(); };
 }
 
+async function spyOnNativeAlertForTest(implementation: typeof import('react-native').Alert.alert) {
+    const { Alert } = await import('react-native');
+    return vi.spyOn(Alert, 'alert').mockImplementation(implementation);
+}
+
+/** Acknowledge a native informational alert without replacing the UI lifecycle. */
+export async function installUiNativeAlertAcknowledgementForTest(): Promise<() => void> {
+    const alert = await spyOnNativeAlertForTest((_title, _message, buttons) => buttons?.[0]?.onPress?.());
+    return () => alert.mockRestore();
+}
+
 /**
  * Answer the first Full-use disclosure at the native alert boundary used by the headless client.
  * The actual disclosure callback and Account notice write still go through their owners.
@@ -216,11 +227,11 @@ export async function continueUiRequesterMachineFirstFullUse<T>(
     expected: Readonly<{ serverId: string; machineId: string; memberAccountId: string; owner: string }>,
     execute: () => Promise<T>,
 ): Promise<T> {
-    const [{ Alert }, { t }, { resolveServerScopedMachine }, { keepHyphenatedNameTogether, readDisplayedMachineName }] = await Promise.all([
-        import('react-native'), import('@/text'), import('@/sync/domains/machines/resolveServerScopedMachine'),
+    const [{ t }, { resolveServerScopedMachine }, { keepHyphenatedNameTogether, readDisplayedMachineName }] = await Promise.all([
+        import('@/text'), import('@/sync/domains/machines/resolveServerScopedMachine'),
         import('@/utils/sessions/machineDisplayNames'),
     ]);
-    const alert = vi.spyOn(Alert, 'alert').mockImplementation((title, body, buttons) => {
+    const alert = await spyOnNativeAlertForTest((title, body, buttons) => {
         const record = resolveServerScopedMachine(storage.getState(), expected.serverId, expected.machineId);
         const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? expected.machineId);
         expect(title).toBe(t('machines.sharing.accessClass.firstUseTitle', { owner: expected.owner }));
