@@ -21,7 +21,8 @@ import { renderMutagenProject, resolveMutagenSessionName } from './utils/dev_tar
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
 import { isPidAlive } from './utils/proc/pids.mjs';
-import { brokerAddress, createAdmissionBroker } from './utils/proc/admission_broker.mjs';
+import { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } from './utils/proc/admission_broker.mjs';
+import { requestAdmissionSample } from './utils/proc/admission_client.mjs';
 import { killProcessTree } from './utils/proc/proc.mjs';
 import { terminateProcessPid } from './utils/proc/terminate.mjs';
 import { readProcessInstanceFingerprintSync } from '../../../packages/cli-common/processInstance.mjs';
@@ -3549,6 +3550,47 @@ test('AUTO sizes a heavy command by the floor each worker\'s broker would reserv
     assert.ok(probes.includes(option), `the broker sample names the routed identity (${option})`);
   }
 });
+
+test('S1b AUTO picks the worker that can grant the named compiler before transferring', { skip: process.platform !== 'linux' }, async t => {
+  const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
+    projects: ['.'], floorKiB: gibKiB(17), compilerBudget: { reserveKiB: gibKiB(25) } };
+  const hostAnswer = async (availableGiB, load) => {
+    const root = await mkdtemp('/tmp/s1b-router-');
+    const availableMemoryKiB = gibKiB(availableGiB);
+    const totalMemoryKiB = gibKiB(80);
+    const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old.lock'),
+      readCpuCapacity: () => 128, readCpuPressure: () => 0,
+      sampleResources: ({ slots }) => readAdmissionMemorySample({ slots,
+        readMemory: () => ({ availableMemoryKiB, totalMemoryKiB, hostAvailableMemoryKiB: availableMemoryKiB,
+          hostTotalMemoryKiB: totalMemoryKiB }), readProcesses: () => new Map() }) });
+    t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
+    await broker.start();
+    const answer = await requestAdmissionSample(root, { kind: 'sample', identity });
+    return placementSample({ cores: 128, load, availableKiB: answer.hostAvailableMemoryKiB,
+      totalKiB: totalMemoryKiB, unreservedKiB: answer.unreservedMemoryKiB, ceilingKiB: answer.totalMemoryKiB,
+      achievableKiB: answer.achievableMemoryKiB, identityFloorKiB: answer.identityFloorKiB,
+      expectedStartMs: answer.expectedStartMs ?? 'unknown' })
+      + ` 0 ${Number(answer.identityMemoryCapacityFits)} ${answer.placementFit ?? 'unknown'}`;
+  };
+  const fixture = await placementFleet(t, { tight: await hostAnswer(30, 0), fitting: await hostAnswer(50, 90) });
+  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(25);
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const ssh = join(fixture.binDir, 'ssh');
+  const trace = join(fixture.root, 's1b-samples.log');
+  await executable(`${ssh}.real`, await readFile(ssh, 'utf8'));
+  await executable(ssh, `#!/bin/sh\ncase "$*" in *getconf*) printf '%s\\n' "$*" >> ${JSON.stringify(trace)} ;; esac\nexec ${JSON.stringify(`${ssh}.real`)} "$@"\n`);
+  for (const script of ['compiler.mjs', 'compiler.mjs', 'second-compiler.mjs']) {
+    const result = spawnSync('/bin/sh', [launcher, '--select-git-worker', '--', launcher, '--heavyweight-admission',
+      '--class=compilation', '--identity-cwd=.', '--projects=.', '--identity-arg=node',
+      `--identity-arg=${script}`, '--', 'true'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'fitting\n', `${script}: pick the worker that actually fits the combined reserve and compilation floor`);
+  }
+  assert.match(await readFile(trace, 'utf8'), /--identity-arg=second-compiler\.mjs/u);
+});
+
 
 test('exact compiler placement skips a hard-capacity refusal and keeps a temporarily busy worker', {
   skip: process.platform !== 'linux',

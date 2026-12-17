@@ -1277,10 +1277,11 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
         cpuCost: resolveAdmissionCpuCost(value('class')) }
       // Placement's sample for a routed command: the broker answers the floor it would reserve for this identity.
       : { kind: 'sample', ...(options.includes('--queue-snapshot') ? { includeQueue: true } : {}),
-        ...(identity.entry !== undefined && resourceClass ? {
+        ...(options.includes('--sample') && resourceClass ? {
           arrivedAt: admissionArrival(process.env),
           queueFirst: process.env.HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST === '1',
-          identity: { ...identity, ...workerMemoryPolicy, resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [] },
+          identity: { component: '.', entry: '', ...identity, ...workerMemoryPolicy,
+            resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [] },
         } : {}) });
     if (options.includes('--check')) process.exitCode = sample.kind === 'admitted' ? 0 : 1;
     else {

@@ -2101,7 +2101,7 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
-test('rolling CLI prefers an idle Linux worker and can share UI’s host when needed', async t => {
+test('S1b rolling CLI honors the worker ranking while a different scope is active', async t => {
   const { repo } = await workspace(t);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-placement-'));
@@ -2112,7 +2112,7 @@ test('rolling CLI prefers an idle Linux worker and can share UI’s host when ne
   const cliStarted = Promise.withResolvers();
   const finishCli = Promise.withResolvers();
   const dispatched = [];
-  let ranked = ['nl1'];
+  let ranked = ['nl1', 'windows2-linux'];
   const transport = {
     selectWorker: eligible => ranked.find(worker => eligible.includes(worker)),
     ssh: worker => ({ alias: worker, config: '/dev/null' }),
@@ -2124,7 +2124,7 @@ test('rolling CLI prefers an idle Linux worker and can share UI’s host when ne
       if (scope === 'apps/ui') {
         uiStarted.resolve();
         await finishUi.promise;
-      } else if (scope === 'apps/cli' && worker === 'windows2-linux') {
+      } else if (scope === 'apps/cli' && worker === 'windows2-linux' && ranked[0] === 'mac-host') {
         cliStarted.resolve();
         await finishCli.promise;
       }

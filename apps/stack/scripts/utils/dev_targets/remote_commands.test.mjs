@@ -5653,16 +5653,24 @@ test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime o
   const tail = ['scripts/run-playwright-with-heartbeat.mjs', '--config', 'playwright.ui.config.mjs', 'suites/ui-e2e/x.spec.ts'];
   const options = { cwd: 'packages/tests', repoRoot, env: {} };
   const viaScript = resolveRemoteCommandPolicy(['pnpm', 'run', 'test:ui:e2e', 'suites/ui-e2e/x.spec.ts'], options);
-  assert.equal(viaScript.heavyClass, 'validation');
+  assert.equal(viaScript.heavyClass, 'playwright-ui');
+  assert.ok(commandPolicy.resolveHeavyweightMemoryFloorKiB(viaScript.heavyClass) >= 8 * 1024 * 1024);
+  for (const command of [['node', ...tail], ['pnpm', '--dir', 'packages/tests', 'run', 'test:ui:e2e']]) {
+    const exact = commandPolicy.resolveExactTreeRunnerPlacement(command,
+      { ...options, cwd: command[0] === 'node' ? 'packages/tests' : '.', resourceClass: 'focused-validation' });
+    assert.equal(exact.resourceClass, viaScript.heavyClass);
+  }
   for (const args of [['node', ...tail], ['env', 'HAPPIER_E2E_UI=1', 'node', ...tail], ['pnpm', 'exec', 'node', ...tail]]) {
     const policy = resolveRemoteCommandPolicy(args, options);
     assert.equal(policy.heavyClass, viaScript.heavyClass, args.join(' '));
     assert.equal(policy.kind, 'source-test', 'the UI config registers source resolution and owns runtime preparation');
   }
   const composed = await commandPolicy.resolvePackageCommandPolicy(['pnpm', 'run', 'test:ui:e2e', 'suites/ui-e2e/x.spec.ts'], options);
+  assert.equal(composed.heavyClass, viaScript.heavyClass);
   assert.equal(composed.kind, 'source-test', 'the package script resolves to the same Playwright config');
   const other = resolveRemoteCommandPolicy(['node', tail[0], '--config', 'fixture-artifact.config.mjs'], options);
   assert.equal(other.kind, 'runtime');
+  assert.notEqual(other.heavyClass, viaScript.heavyClass);
 });
 
 test('Playwright journeys without source registration prepare the linked checkout’s workspace packages', async t => {
@@ -5734,7 +5742,7 @@ test('the pinned shell launcher inherits the registered UI e2e validation policy
   const args = ['bash', '-c', launcher, 'session-journey-1213', 'cGF0Y2g='];
   const policy = await commandPolicy.resolvePackageCommandPolicy(args, options);
   assert.equal(policy.commandClass, 'targeted-validation');
-  assert.equal(policy.heavyClass, 'validation');
+  assert.equal(policy.heavyClass, 'playwright-ui');
   assert.equal(policy.kind, 'source-test');
   assert.equal(policy.component, 'packages/tests');
   assert.equal(policy.admissionScript, undefined, 'keep the original launcher and its positional overlay');

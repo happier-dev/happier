@@ -2035,6 +2035,14 @@ Admission records belong to the worker's host-local `/tmp/happier-heavyweight-ad
 
 An explicit routed `hstack-exec --heavyweight-admission --class=... -- ...` carries its class into this same placement policy before committing to a worker. For a finite launcher whose shell body is opaque, put the component, projects, and stable operation name in `--identity-cwd`, `--projects`, and `--identity-arg` before the payload delimiter. Placement probes and books that identity. The resource catalog supplies the cold class floor, and the broker applies the identity's learned working-set history when available. Payload flags after the delimiter do not change the envelope. Native memory observation uses the existing native process-identity owner without installed workspace dependencies, so fresh mirrors can enter admission before their first dependency bootstrap.
 
+For broker-admitted AUTO work in 0.3 development, the Linux worker answers
+whether the named command fits its observed resources and, when possible,
+estimates the wait. The fit includes the compiler reservation and host reserve
+together. The launcher prefers a worker that reports an immediate fit and
+compares broker estimates when workers report a wait. It refreshes the named
+answer on the placement probe. The worker's grant authorizes the payload after
+placement.
+
 Default command scratch teardown runs on normal completion, failure and trappable
 cancellation. After the command group is gone, it nominates only its own root to
 the historical reaper without an age delay. The same tree identity and live
@@ -2500,8 +2508,11 @@ node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --
   -- pnpm exec vitest run --config vitest.integration.config.ts "$test"
 ```
 
-Exact UI and Voice Playwright journeys in `packages/tests` prepare host-native
+UI and Voice Playwright journeys in `packages/tests` prepare host-native
 Session helpers and reserve the CLI tools declared in `apps/cli/package.json`.
+Their configurations can start Expo alongside the browser, so the routed,
+exact and local admission paths share an 8 GiB minimum reservation. The
+worker learns larger peaks from completed runs.
 
 Direct typechecks and package-dist builds use the command policy's class for
 worker selection and admission. This happens before installation, so the controller cannot
@@ -2511,7 +2522,9 @@ runner uses the largest memory class among recognized typechecks and
 package-dist builds. In more complex scripts it can recognize a leading literal command
 before redirection. Other commands default to the component's focused-test
 class. For an opaque script or a heavier prerequisite, specify the heaviest
-step's `--class` before `--`. An explicit class takes precedence. Keep diagnostics
+step's `--class` before `--`. An explicit class takes precedence for those
+commands. Recognized UI and Voice Playwright configurations keep their measured
+minimum even with a smaller explicit class. Keep diagnostics
 and compare them by file, line and code against the baseline. A wrapper that exits
 according to which source it sees cannot establish a RED or GREEN result.
 

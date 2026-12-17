@@ -7,6 +7,7 @@ import {
   resolveSignalExitCode,
 } from './runPlaywrightWithHeartbeat.shared.mjs';
 
+import { resolvePlaywrightUiAdmissionClass } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { exitWithCommandResult, runCommand } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
 import { resolvePlaywrightWrapperTimeoutFallbackMs } from './playwrightWrapperTimeout.mjs';
@@ -38,8 +39,9 @@ if (process.platform === 'linux' && !process.env.CI && !process.env.HAPPIER_HEAV
     || Object.keys(process.env).some(name => hostOptions.test(name) && process.env[name])
     || passThrough.some(arg => isAbsolute(arg) || /^(--headed|--debug|--ui|--last-failed|--output=\/)/u.test(arg));
   if (local) {
+    const resourceClass = resolvePlaywrightUiAdmissionClass(relativeConfig) ?? 'validation';
     exitWithCommandResult(await runCommand(launcher, [
-      '--heavyweight-admission', '--class=validation', '--', process.execPath, ...args,
+      '--heavyweight-admission', `--class=${resourceClass}`, '--', process.execPath, ...args,
     ], options));
   } else {
     // Only launcher discovery and local transport settings enter AUTO.

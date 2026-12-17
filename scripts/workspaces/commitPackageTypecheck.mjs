@@ -2495,17 +2495,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
-      // Prefer idle hosts, but another scope on this host uses a different lock.
+      // A different scope on this host uses a different lock and competes through the broker.
       const eligible = [...remaining].filter(worker => !activeWorkers?.get(worker)?.has(rankingScope));
       if (!eligible.length) break;
-      const idle = activeWorkers ? eligible.filter(worker => !activeWorkers.has(worker)) : eligible;
       const excluded = [...(connections?.keys() ?? pool)].filter(worker => !eligible.includes(worker));
       const ranking = !granted && rankingScope && (!transport || transport.selectWorker);
-      const worker = ranking
-        ? (idle.length < eligible.length && idle.length
-          ? select(idle, [...excluded, ...eligible.filter(worker => activeWorkers.has(worker))])
-          : undefined) ?? select(eligible, excluded)
-        : eligible[0];
+      const worker = ranking ? select(eligible, excluded) : eligible[0];
       if (!remaining.delete(worker)) break;
       const ssh = !granted && transport ? io.ssh(worker) : connections.get(worker);
       if (!ssh) continue;

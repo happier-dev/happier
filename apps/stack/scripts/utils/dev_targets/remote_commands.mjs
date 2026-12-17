@@ -32,7 +32,7 @@ import { resolveRemoteValidationPlacementClass } from './validation_preparation_
 import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection } from './compiler_test_suites.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
 // Both dispatchers evaluate this policy. The native artifact is generated once,
@@ -780,24 +780,49 @@ function applyComponentRules(facts, policy, repoRoot, packageDir) {
   applyCommandRules(facts, FINAL_COMMAND_RULES, policy);
 }
 
-/** Shared demand for the host helpers used by daemon Sessions in composed tests. */
-export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource }) {
-  if (facts.component !== 'packages/tests') return {};
+function playwrightUiClass(facts, repoRoot) {
   const root = 'packages/tests';
   const config = win32.isAbsolute(facts.config)
     ? posix.relative(normalizeCommandPath(repoRoot), facts.config) : posix.join(root, facts.config);
   const nodeRunner = ['node', 'nodejs'].includes(facts.command) || facts.managerNode === '1';
-  const browserJourney = (facts.executableVerb === 'playwright:test'
+  return (facts.executableVerb === 'playwright:test'
     || (nodeRunner && facts.entryRepositoryPath === `${root}/scripts/run-playwright-with-heartbeat.mjs`))
-    && [`${root}/playwright.ui.config.mjs`, `${root}/playwright.voice.config.mjs`].includes(config);
+    ? resolvePlaywrightUiAdmissionClass(config) : undefined;
+}
+
+/** Shared demand for the host helpers used by daemon Sessions in composed tests. */
+export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource }) {
+  const root = 'packages/tests';
+  const packageDir = resolve(repoRoot, facts.component);
+  const inTestPackage = packageDir === resolve(repoRoot, root);
+  let browserClass = inTestPackage ? playwrightUiClass(facts, repoRoot) : undefined;
+  if (!browserClass && facts.script && facts.family === 'test' && (inTestPackage || facts.workspace)) {
+    // Exact placement and the synchronous projection have not expanded the
+    // package alias yet. Resolve a literal runner from its owning manifest.
+    let manifest;
+    try { manifest = readCommandPackageJson(resolve(repoRoot, root)); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const script = manifest?.scripts?.[facts.script];
+    if ((!facts.workspace || facts.workspace === manifest?.name) && typeof script === 'string') {
+      const commands = workspaceBuildCommands(script);
+      if (commands?.length === 1) {
+        const [args] = commands;
+        const payload = /^[A-Za-z_][A-Za-z0-9_]*=/u.test(args[0]) ? ['env', ...args] : args;
+        browserClass = playwrightUiClass(normalizeCommandArguments([...payload, ...facts.scriptArguments], root, repoRoot), repoRoot);
+      }
+    }
+  }
+  if (!browserClass && facts.component !== root) return {};
+  const config = win32.isAbsolute(facts.config)
+    ? posix.relative(normalizeCommandPath(repoRoot), facts.config) : posix.join(root, facts.config);
   const hostPreparation = () => ({
     preparationScope: 'host-native',
     requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', policy.requiredTools),
   });
-  if (browserJourney) {
-    // The Yarn predecessor uses the same config name without registering
-    // the source runtime. Its testkit imports emitted workspace packages.
-    return { ...hostPreparation(), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)) };
+  if (browserClass) {
+    // The Yarn predecessor uses this config without registering source runtime.
+    return { ...hostPreparation(), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
+      resourceClass: browserClass };
   }
   if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
   const sourceEnv = { ...env, ...facts.commandEnvironment };
@@ -891,10 +916,11 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   const { facts, policy, compilerClass } = exactCommandPolicy(args, options);
   // Sparse callers can omit apps/cli. The coordinating launcher supplies
   // the tool declaration used for placement before the judged tree is installed.
-  const { preparationScope, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
+  const { preparationScope, resourceClass, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
     repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
   });
-  return { resourceClass: declaredClass ?? compilerClass ?? validationClass, requiredTools,
+  return { resourceClass: resourceClass ? largestHeavyweightClass(resourceClass, declaredClass)
+    : declaredClass ?? compilerClass ?? validationClass, requiredTools,
     ...exactCompilerPreparation([{ facts, policy }]),
     ...(preparationScope ? { preparationScope } : {}) };
 }
@@ -974,7 +1000,9 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
     policy.preparationScope = sessionPreparation.preparationScope;
     policy.requiredTools = sessionPreparation.requiredTools;
     if (sessionPreparation.sourceTest !== undefined) Object.assign(policy, {
-      kind: sessionPreparation.sourceTest ? 'source-test' : 'runtime', runnerKnown: '1', preparationBuildMode: 'qa-runtime',
+      kind: sessionPreparation.sourceTest ? 'source-test' : 'runtime', runnerKnown: '1',
+      testRunner: '1', browserRunner: '1', preparationBuildMode: 'qa-runtime',
+      heavyClass: largestHeavyweightClass(sessionPreparation.resourceClass, policy.heavyClass),
     });
   }
   if (['node', 'nodejs'].includes(facts.command) && facts.nativeTest === '1' && facts.nativeTestPaths.length) {

@@ -4201,6 +4201,12 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lend
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0 });
+  const identity = { resourceClass: 'focused-validation', component: '.', entry: 'node short.test.mjs',
+    projects: ['.'], floorKiB: 10, autoHostMemoryFloorKiB: 0 };
+  if (resource === 'CPU') {
+    const durationKey = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
+    await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [durationKey]: [500] }));
+  }
   const timed = p99DurationMs => ({ durationClass: 'targeted-validation', p99DurationMs });
   const cpuBlocked = resource === 'CPU';
   await (await acquire(root, 40, t, { ...timed(100_000), cpuCost: 2 })).admit();
@@ -4212,10 +4218,13 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lend
   const reason = cpuBlocked ? 'HSTACK_CPU_BUSY' : 'HSTACK_MEMORY_BUSY';
   const long = await acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true });
   assert.equal((await long.next()).reason, reason, 'a job outliving the head window must wait');
-  const short = await acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true });
+  const placement = cpuBlocked ? await requestAdmissionSample(root, { kind: 'sample', identity }) : undefined;
+  const short = await acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true,
+    ...(cpuBlocked ? { ...identity, className: identity.resourceClass } : {}) });
   if (cpuBlocked) {
     const shortSlot = await short.admit();
     assert.equal(shortSlot.reserved.backfill.headStartInMs, 1_000);
+    assert.equal(placement.expectedStartMs, 0, 'a named sample should recognize the same timed fit as the real grant');
   } else {
     assert.equal((await short.next()).reason, reason, 'duration cannot release pledged memory');
   }
@@ -4747,6 +4756,110 @@ async function samplePlacement(root, identity, env) {
   assert.equal((await close)[0], 0);
   return JSON.parse(Buffer.concat(chunks).toString());
 }
+
+test('S1b does not forecast an immediate compiler grant below the combined host floor', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
+    projects: ['.'], floorKiB: 17 * gib };
+  const host = availableGiB => fixture(t, { readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: availableGiB * gib, totalMemoryKiB: 80 * gib,
+      hostAvailableMemoryKiB: availableGiB * gib, hostTotalMemoryKiB: 80 * gib }),
+  });
+  const blocked = await host(30);
+  const fitting = await host(50);
+  const probe = root => samplePlacement(root, identity, { HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: String(25 * gib) });
+  const offer = root => acquire(root, identity.floorKiB, t, { ...identity, className: 'compilation',
+    noWait: true, compilerBudget: { reserveKiB: 25 * gib } });
+
+  const tightAnswer = await probe(blocked.root);
+  const fittingAnswer = await probe(fitting.root);
+  assert.equal(tightAnswer.identityFloorKiB, 20.5 * gib);
+  assert.equal(tightAnswer.identityMemoryCapacityFits, true);
+  assert.equal(tightAnswer.hostAvailableMemoryKiB, 30 * gib);
+  assert.ok(tightAnswer.unreservedMemoryKiB >= tightAnswer.identityFloorKiB);
+  const refused = await (await offer(blocked.root)).next();
+  assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
+  const granted = await (await offer(fitting.root)).admit();
+  assert.equal(granted.reserved.floorKiB, 20.5 * gib);
+  await granted.release();
+  assert.equal(fittingAnswer.expectedStartMs, 0);
+  assert.equal(tightAnswer.expectedStartMs, null, '30 GiB cannot grant 20.5 GiB plus 25 GiB reserve and no admitted slot can release it');
+  assert.equal(fittingAnswer.placementFit, 'ready');
+  assert.equal(tightAnswer.placementFit, 'waiting');
+});
+
+
+test('S1b forecasts the release that makes a combined compiler floor fit', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const holderPid = 23000;
+  let residentKiB = 0;
+  let freeKiB = 50 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: freeKiB, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: freeKiB, hostTotalMemoryKiB: 125 * gib }),
+    readSlotWorkingSetKiB: pid => pid === holderPid ? residentKiB : null,
+    readCpuPressure: () => 0,
+  });
+  const held = await (await acquire(root, 20 * gib, t, { className: 'validation', durationClass: 'validation',
+    pid: holderPid, p99DurationMs: 2_000 })).admit();
+  residentKiB = 20 * gib;
+  freeKiB = 30 * gib;
+  now += 1_000;
+  const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
+    projects: ['.'], floorKiB: 17 * gib, compilerBudget: { reserveKiB: 25 * gib } };
+  const probe = () => requestAdmissionSample(root, { kind: 'sample', identity });
+  const waiting = await probe();
+  assert.equal(waiting.hostAvailableMemoryKiB, 30 * gib);
+  assert.equal(waiting.achievableHostAvailableMemoryKiB, 50 * gib);
+  assert.equal(waiting.expectedStartMs, 1_000);
+  assert.equal(waiting.placementFit, 'waiting');
+
+  residentKiB = 0;
+  freeKiB = 50 * gib;
+  await held.release();
+  const ready = await probe();
+  assert.equal(ready.expectedStartMs, 0);
+  assert.equal(ready.placementFit, 'ready');
+});
+
+test('S1b refreshes a quiet worker before reporting a named start', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let freeKiB = 50 * gib;
+  const { root } = await fixture(t, { readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: freeKiB, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: freeKiB, hostTotalMemoryKiB: 125 * gib }),
+  });
+  const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
+    projects: ['.'], floorKiB: 17 * gib, compilerBudget: { reserveKiB: 25 * gib } };
+  const probe = () => requestAdmissionSample(root, { kind: 'sample', identity });
+  assert.equal((await probe()).expectedStartMs, 0);
+  // A non-admitted process takes memory while the broker has no resource events.
+  freeKiB = 30 * gib;
+  now += 1_000;
+  const reduced = await probe();
+  assert.equal(reduced.hostAvailableMemoryKiB, 30 * gib);
+  assert.equal(reduced.expectedStartMs, null);
+  assert.equal(reduced.placementFit, 'waiting');
+});
+
+test('S1b reports a wait behind an outstanding protected offer', { ...linux, timeout: 10_000 }, async t => {
+  const { root } = await fixture(t, { readCpuPressure: () => 0 });
+  const held = await acquire(root, 20, t, { queueFirst: true });
+  assert.equal((await held.next()).kind, 'reserved');
+  const identity = { resourceClass: 'focused-validation', component: '.', entry: 'node focused.test.mjs',
+    projects: ['.'], floorKiB: 10, autoHostMemoryFloorKiB: 0 };
+  const offer = await acquire(root, identity.floorKiB, t, { ...identity, className: 'focused-validation', noWait: true });
+  assert.equal((await offer.next()).reason, 'HSTACK_CPU_BUSY');
+  const placement = await requestAdmissionSample(root, { kind: 'sample', identity });
+  assert.equal(placement.expectedStartMs, null);
+  assert.equal(placement.placementFit, 'waiting');
+  held.socket.destroy();
+});
+
 
 test('a named placement sample does not wait behind a workspace-blocked job', { ...linux, timeout: 5_000 }, async t => {
   const { root } = await fixture(t);
