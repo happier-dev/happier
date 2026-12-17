@@ -25,6 +25,7 @@ import {
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
+import { readActionSchemaTopLevelFieldNames } from "@happier-dev/protocol/actions/actionCliProjection";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import type { ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { actionInputValidationFailure } from "@happier-dev/protocol/actions/executor/actionInputValidation";
@@ -127,6 +128,43 @@ function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec
     );
 }
 
+function readRemoteMcpToolInputSchema(spec: ReturnType<typeof getActionSpec>) {
+    const mcpBinding = spec.surfaceBindings?.mcp;
+    return mcpBinding && "inputSchema" in mcpBinding && mcpBinding.inputSchema ? mcpBinding.inputSchema : spec.inputSchema;
+}
+
+/**
+ * Account-placed Actions that Home can't serve for an encrypted Account run on a Machine.
+ * Their named tools take action_execute's optional machineId, so both reach one admission.
+ * Only a plain-object input without its own machineId can carry the selector beside it.
+ */
+function acceptsRemoteMcpMachineSelector(spec: ReturnType<typeof getActionSpec>): boolean {
+    if (spec.executionPlacement !== "account"
+        || resolveHomeAccountRead(spec.id)?.content === "catalog"
+        || (spec.serverTransport !== undefined && isHomeDomainActionIdV1(spec.id))) return false;
+    const fields = readActionSchemaTopLevelFieldNames(readRemoteMcpToolInputSchema(spec));
+    return fields !== null && !fields.has("machineId");
+}
+
+function withRemoteMcpMachineSelector(
+    schema: Readonly<Record<string, unknown>>,
+    machineSelector: unknown,
+): Readonly<Record<string, unknown>> {
+    const properties = schema.properties && typeof schema.properties === "object"
+        ? schema.properties as Readonly<Record<string, unknown>> : {};
+    return Object.freeze({ ...schema, properties: { ...properties, machineId: machineSelector } });
+}
+
+/** Splits a selector-accepting named tool's machineId from its Action input. */
+function readNamedRemoteMcpMachineSelector(
+    args: unknown,
+): Readonly<{ machineId: string; input: Readonly<Record<string, unknown>> }> | undefined {
+    if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+    const { machineId, ...input } = args as Readonly<Record<string, unknown>>;
+    if (typeof machineId !== "string" || machineId.length === 0) return undefined;
+    return { machineId, input };
+}
+
 function getRawMcpBindingIndex(): ReadonlyMap<string, ActionId> {
     if (cachedRawBindingIndex !== null) {
         return cachedRawBindingIndex;
@@ -157,11 +195,7 @@ function resolveStandaloneRemoteMcpActionId(toolName: string): ActionId | undefi
 }
 
 function buildInputJsonSchema(spec: ReturnType<typeof getActionSpec>): Readonly<Record<string, unknown>> {
-    const mcpBinding = spec.surfaceBindings?.mcp;
-    const targetInputSchema =
-        mcpBinding && "inputSchema" in mcpBinding && mcpBinding.inputSchema
-            ? mcpBinding.inputSchema
-            : spec.inputSchema;
+    const targetInputSchema = readRemoteMcpToolInputSchema(spec);
     const cached = cachedInputJsonSchemaByTarget.get(targetInputSchema as object);
     if (cached !== undefined) {
         return cached;
@@ -201,10 +235,12 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<Re
     }
     const build = (async (): Promise<RemoteMcpToolsListCatalog> => {
         const rawBindings = getRawMcpBindingIndex();
+        const executeInputSchema = zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema, { target: "draft-7" });
+        const machineSelector = (executeInputSchema.properties as Readonly<Record<string, unknown>>).machineId;
         const wireTools: RemoteMcpWireTool[] = [{
             name: ACTION_EXECUTE_TOOL_NAME,
             description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. Put the Action arguments inside input.",
-            inputSchema: zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema, { target: "draft-7" }),
+            inputSchema: executeInputSchema,
             annotations: { title: "Execute Action", readOnlyHint: false, destructiveHint: true },
         }];
         let processed = 0;
@@ -219,7 +255,9 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<Re
                 wireTools.push({
                     name: toolName,
                     description: spec.description ?? spec.title ?? spec.id,
-                    inputSchema: buildInputJsonSchema(spec),
+                    inputSchema: acceptsRemoteMcpMachineSelector(spec)
+                        ? withRemoteMcpMachineSelector(buildInputJsonSchema(spec), machineSelector)
+                        : buildInputJsonSchema(spec),
                     annotations: {
                         ...(spec.title ? { title: spec.title } : {}),
                         readOnlyHint,
@@ -307,8 +345,11 @@ function formatMcpToolError(
     };
 }
 
-function formatMcpActionFailure({ ok: _ok, errorCode, error, ...details }: ActionExecuteFailure) {
-    return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }) });
+function formatMcpActionFailure(
+    { ok: _ok, errorCode, error, ...details }: ActionExecuteFailure,
+    recovery?: Readonly<{ retryWith: "machineId" }>,
+) {
+    return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }), ...recovery });
 }
 
 function createRequestAbortSignal(reply: FastifyReply): AbortSignal {
@@ -351,28 +392,35 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
 
     const spec = getActionSpec(actionId);
-    const parsedInput = spec.inputSchema.safeParse(args);
+    const machineSelectable = acceptsRemoteMcpMachineSelector(spec);
+    const namedSelector = generic || !machineSelectable ? undefined : readNamedRemoteMcpMachineSelector(args);
+    const parsedInput = spec.inputSchema.safeParse(namedSelector ? namedSelector.input : args);
     if (!parsedInput.success) {
         return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }
-    const accountPlaced = requestedMachineId === undefined
+    const chosenMachineId = requestedMachineId ?? namedSelector?.machineId;
+    const accountPlaced = chosenMachineId === undefined
         && resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp") === "account";
     const accountRead = accountPlaced ? resolveHomeAccountRead(actionId) : undefined;
     const homeDomain = accountPlaced && !accountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
-    const inputTarget = requestedMachineId !== undefined ? { kind: "machine" as const, machineId: requestedMachineId }
+    const inputTarget = chosenMachineId !== undefined ? { kind: "machine" as const, machineId: chosenMachineId }
         : accountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
     const grant = request.apiTokenPrincipal?.grant;
     const consented = grant !== undefined && hasApiTokenEncryptedContentConsentV1(grant);
-    // Home refuses an encrypted Account's content. With the person's consent, one of their own Machines answers instead.
+    const grantedMachineIds = grant?.targets?.machines;
+    // Home can't serve an encrypted Account's content. With the person's consent, one of their own
+    // online Machines answers; a token limited to exactly one Machine runs there. Never guess.
     let ownMachineId: string | undefined;
     let accountState: HeadlessActionAccountState | null | undefined;
-    if (consented && accountPlaced && !homeDomain && !inputTarget && accountRead?.content !== "catalog") {
+    if (accountPlaced && !homeDomain && !inputTarget && accountRead?.content !== "catalog"
+        && (consented || (machineSelectable && grantedMachineIds?.length === 1))) {
         accountState = await readHeadlessActionAccountState(principal.accountId);
         const mode = accountState ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountState) : null;
         if (mode?.status === "ready" && mode.mode === "e2ee") {
-            const granted = grant.targets?.machines;
-            const selected = await findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
-                ...(granted ? { withinMachineIds: granted } : {}) });
+            const selected = consented
+                ? await findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
+                    ...(grantedMachineIds ? { withinMachineIds: grantedMachineIds } : {}) })
+                : grantedMachineIds?.[0];
             if (!selected) return formatMcpToolError("e2ee_machine_required", OWN_MACHINE_REQUIRED);
             ownMachineId = selected;
         }
@@ -380,6 +428,11 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const tryHome = accountPlaced && ownMachineId === undefined;
     const homeAccountRead = tryHome ? accountRead : undefined;
     const target = ownMachineId !== undefined ? { kind: "machine" as const, machineId: ownMachineId } : inputTarget;
+    const ownMachineRequired = consented ? OWN_MACHINE_REQUIRED : undefined;
+    const e2eeMachineRequired = () => formatMcpToolError("e2ee_machine_required", {
+        ...ownMachineRequired,
+        ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
+    });
     // Machine calls share HTTP dispatcher admission; the receiver opens MCP policy.
     const receiverOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || !tryHome
         || (generic && !homeAccountRead && !homeDomain);
@@ -403,7 +456,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {
             if (admission.encryptionMode !== "plain") {
-                return formatMcpToolError("e2ee_machine_required");
+                return e2eeMachineRequired();
             }
             const nowMs = Date.now();
             const artifactId = randomUUID();
@@ -483,7 +536,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
     if (homeAccountRead) {
         const result = await executeHomeAccountRead(homeAccountRead, admittedInput, request, admission, signal, app);
-        return result.ok ? formatMcpToolSuccess(result.result) : formatMcpActionFailure(result);
+        if (result.ok) return formatMcpToolSuccess(result.result);
+        // Keep the read owner's typed refusal and say how to run it on a Machine instead.
+        return formatMcpActionFailure(result,
+            result.errorCode === "e2ee_machine_required" && machineSelectable ? { retryWith: "machineId" } : undefined);
     }
     // OAuth/API tokens use the same Home-readable request transport as HTTP
     // Actions. Private Account origination still requires a sealed envelope.
@@ -491,12 +547,14 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         accountEncryptionMode: admission.encryptionMode,
         envelopeVersion: 1,
     })) {
-        return formatMcpToolError("e2ee_machine_required");
+        return e2eeMachineRequired();
     }
-    const ownMachineRequired = consented ? OWN_MACHINE_REQUIRED : undefined;
+    // On an encrypted Account only a Machine can run it, and the caller chooses which.
+    if (machineSelectable && target === undefined && admission.encryptionMode !== "plain") {
+        return e2eeMachineRequired();
+    }
     if (!dispatch) {
-        return formatMcpToolError(admission.encryptionMode === "e2ee" ? "e2ee_machine_required" : "target_unavailable",
-            ownMachineRequired);
+        return admission.encryptionMode === "e2ee" ? e2eeMachineRequired() : formatMcpToolError("target_unavailable");
     }
 
     const envelope: ExternalActionRequestEnvelope = {

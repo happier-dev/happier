@@ -1069,17 +1069,19 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }
             expect(received).toHaveLength(5);
 
-            // Without the person's consent, Home still refuses their encrypted list and no Machine is asked.
-            // (`token` is limited to one Machine, so its grant refuses an Account-wide list before this.)
-            expect(await listArtifacts(token)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            // `token` is limited to this one Machine, so the list runs there, as if it named it (act464).
+            expect(await listArtifacts(token)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(received).toHaveLength(6);
+            // Without the person's consent and without one granted Machine, Home still refuses their encrypted
+            // list and no Machine is asked.
             expect(await listArtifacts(await oauthToken(accountId))).toMatchObject({ isError: true,
                 payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(5);
+            expect(received).toHaveLength(6);
             // With it, one of their own online Machines answers a call that names none, once.
             const consented = await oauthToken(accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
             expect(await listArtifacts(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
-            expect(received).toHaveLength(6);
+            expect(received).toHaveLength(7);
             expect(received.at(-1)).toMatchObject({ actionId: "artifact.list", executionAuthorization: { binding: {
                 accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
                 grant: { oauth: { encryptedContent: "via_home", encryptedContentProof: "p".repeat(43) } },
@@ -1094,13 +1096,131 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 accessLevel: "admin", createdByAccountId: accountId } });
             const guestConsented = await oauthToken(guest.accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
             expect(await listArtifacts(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(6);
+            expect(received).toHaveLength(7);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(6);
+            expect(received).toHaveLength(7);
+        } finally {
+            daemon?.disconnect();
+            await new Promise<void>(resolve => io.close(() => resolve()));
+            await app.close();
+        }
+    });
+
+    it("runs named Account-placed tools on the chosen or only granted Machine and never guesses one", async () => {
+        // ORCH-RUNTIME act464: named tools take action_execute's optional machineId.
+        const io = new Server({ transports: ["websocket"] });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        enableAuthentication(typed);
+        registerRemoteMcpRoutes(typed, { dispatch: createExternalActionDaemonDispatcher({ io }) });
+        io.attach(app.server);
+        let daemon: ReturnType<typeof connectSocket> | undefined;
+        try {
+            const { accountId } = await createRotatedE2eeAccount({ seed: 43 });
+            const installationId = crypto.randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId, installationId, metadata: "opaque-machine-content",
+                active: true, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            } });
+            const joined = new Promise<void>((resolve, reject) => io.once("connection", socket => {
+                socket.data.clientType = "machine-scoped";
+                socket.data.userId = accountId;
+                socket.data.machineId = machine.id;
+                socket.data.verifiedMachineInstallationId = installationId;
+                qualifyCurrentAccountStoredContentSocket(socket);
+                Promise.resolve(socket.join(buildRpcMethodRoom({ userId: accountId,
+                    method: `${machine.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }))).then(resolve, reject);
+            }));
+            const address = await app.listen({ port: 0, host: "127.0.0.1" });
+            const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
+            daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
+            // Substitute only the remote daemon process; Home placement and authorization stay real.
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+                const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
+                received.push(request);
+                acknowledge({ kind: "response", body: new TextEncoder().encode(prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: request.actionId, requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { readOn: request.envelope.target } },
+                }).body) });
+            });
+            const connected = once(daemon, "connect");
+            daemon.connect();
+            await Promise.all([connected, joined]);
+            const pat = async (owner: string, grant: ReturnType<typeof ApiTokenGrantV1Schema.parse>, plain = false) => {
+                const tokenId = crypto.randomUUID();
+                const label = plain ? await preparePlainAccountApiTokenLabel(owner, tokenId, "Named MCP placement")
+                    : await prepareCurrentE2eeAccountApiTokenLabel(owner, tokenId, "Named MCP placement");
+                return (await auth.createApiToken({ accountId: owner, tokenId, label, grant })).token;
+            };
+            const input = { serverId: "srv_mcp_test", environmentId: "env_named_mcp" };
+            const call = async (bearer: string, actionId: Parameters<typeof getActionSpec>[0], args: object, generic = false) => {
+                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                        params: generic ? { name: "action_execute", arguments: { actionId, input: args } }
+                            : { name: findMcpToolNameForActionId(actionId), arguments: args } } }));
+                expect(response.statusCode).toBe(200);
+                const { result } = response.json();
+                return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+            };
+            const full = await pat(accountId, API_TOKEN_FULL_GRANT_V1);
+            const onMachine = { isError: undefined, payload: { readOn: { kind: "machine", machineId: machine.id } } };
+            for (const actionId of ["deployments.environments.get", "deployments.domains.list"] as const) {
+                // An unrestricted token without a Machine is told how to recover; no Machine is guessed.
+                expect(await call(full, actionId, input)).toMatchObject({ isError: true,
+                    payload: { errorCode: "e2ee_machine_required", retryWith: "machineId" } });
+                // The chosen Machine admits it with the same binding as action_execute; the
+                // selector is not part of the Action input.
+                expect(await call(full, actionId, { ...input, machineId: machine.id })).toEqual(onMachine);
+                expect(received.at(-1)).toMatchObject({ actionId, executionAuthorization: { binding: {
+                    accountId, machineId: machine.id, homeMcp: true,
+                } } });
+                expect(received.at(-1)!.envelope.input).toEqual(input);
+            }
+            expect(received).toHaveLength(2);
+            // A token scoped to exactly one Machine defaults to it.
+            const scoped = await pat(accountId, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                targets: { machines: [machine.id], sessions: [] } }));
+            expect(await call(scoped, "deployments.environments.get", input)).toEqual(onMachine);
+            expect(received).toHaveLength(3);
+            // A multi-Machine grant needs an explicit target. Preserve the grant owner's refusal and make no dispatch.
+            const anotherMachine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId, installationId: crypto.randomUUID(), active: false, metadata: "opaque-machine-content",
+            } });
+            const twoMachines = await pat(accountId, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                targets: { machines: [machine.id, anotherMachine.id], sessions: [] } }));
+            const noSelection = await call(twoMachines, "deployments.environments.get", input);
+            expect(noSelection).toEqual(await call(twoMachines, "deployments.environments.get", input, true));
+            expect(noSelection).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect(received).toHaveLength(3);
+            expect(await call(twoMachines, "deployments.environments.get", { ...input, machineId: machine.id })).toEqual(onMachine);
+            // A Machine outside the grant gets the typed grant refusal before any receiver runs.
+            const elsewhere = await pat(accountId, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                targets: { machines: [crypto.randomUUID()], sessions: [] } }));
+            expect(await call(elsewhere, "deployments.environments.get", { ...input, machineId: machine.id }))
+                .toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect(received).toHaveLength(4);
+            // An Action's own machineId stays its operand: an invalid input is refused before placement.
+            expect(await call(full, "machines.activity.list", { machineId: machine.id, limit: "many" }))
+                .toMatchObject({ isError: true, payload: { errorCode: "invalid_parameters" } });
+            expect(received).toHaveLength(4);
+            // Plain Accounts keep Home's own read, even for a token limited to one Machine.
+            const plain = await db.account.create({ data: { encryptionMode: "plain" } });
+            for (const grant of [API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                targets: { machines: [crypto.randomUUID()], sessions: [] } })]) {
+                const bearer = await pat(plain.id, grant, true);
+                const named = await call(bearer, "deployments.environments.get", input);
+                expect(named).toEqual(await call(bearer, "deployments.environments.get", input, true));
+                expect(named.payload).not.toHaveProperty("retryWith");
+                expect(named.payload.errorCode).not.toBe("e2ee_machine_required");
+            }
+            expect(received).toHaveLength(4);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));

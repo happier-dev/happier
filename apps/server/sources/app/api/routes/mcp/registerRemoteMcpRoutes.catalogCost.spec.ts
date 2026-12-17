@@ -136,6 +136,16 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             const sendMsgProps = (sendMsg!.inputSchema.properties ?? {}) as Record<string, unknown>;
             expect(sendMsgProps).not.toHaveProperty("observeSessionCommit");
 
+            // Account-placed tools Home can't serve on an encrypted Account take action_execute's
+            // machineId; catalog reads Home serves for every Account do not.
+            const toolProperties = (name: string) => (coldJson.result.tools.find((t) => t.name === name)!
+                .inputSchema.properties ?? {}) as Record<string, unknown>;
+            const machineSelector = toolProperties("action_execute").machineId;
+            expect(machineSelector).toBeDefined();
+            expect(toolProperties("deployments_environments_get").machineId).toEqual(machineSelector);
+            expect(toolProperties("deployments_domains_list").machineId).toEqual(machineSelector);
+            expect(toolProperties("usage_prices_get")).not.toHaveProperty("machineId");
+            expect(toolProperties("action_spec_search")).not.toHaveProperty("machineId");
         } finally {
             await app.close();
         }

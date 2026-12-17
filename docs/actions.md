@@ -5592,7 +5592,19 @@ Action policy for the selected contribution. OAuth/API-token Machine requests
 use the same dispatcher on Plain and E2EE Accounts. An unavailable E2EE target
 returns `e2ee_machine_required`; other typed refusals retain their causes.
 Protected Account reads on Home still require Machine execution: supply
-`machineId` through `action_execute` rather than asking Home to decrypt content.
+`machineId` rather than asking Home to decrypt content. A named tool for an
+Account-placed Action that Home can't serve on an E2EE Account (every one except
+Home-domain Actions and catalog reads) whose input is a plain object without its
+own `machineId` takes the same optional `machineId` and
+goes through the same `executeRemoteMcpToolCall` admission as `action_execute`.
+Without one, on an E2EE Account, one decision in that function names the Machine:
+a token with encrypted-content consent uses one of the person's own online
+Machines within its grant, and any other token whose grant names exactly one
+Machine runs there. A token limited to several Machines needs an explicit
+selection and gets `credential_scope_denied` if it omits one. An unrestricted
+token with no selection gets `e2ee_machine_required` with `retryWith: "machineId"`
+when it needs a Machine. Plain Accounts keep Home's own read when the grant
+allows it and no Machine is given.
 
 Standalone MCP admits External Session Actions through the shared CLI executor before
 calling the addressed Machine's existing ActionSpec RPC method. Discovery, deletion and
