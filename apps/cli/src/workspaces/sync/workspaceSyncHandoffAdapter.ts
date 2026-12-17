@@ -70,6 +70,7 @@ export type WorkspaceSyncPrivateExecution = Readonly<{
   assertTransferCurrent(): Promise<void>;
   onSourceRootReleased?(): Promise<void>;
   retainRelationship?(relationshipId: string): Promise<void>;
+  cleanupRefusedRelationshipCustody?(): Promise<void>;
   release(): Promise<void>;
 }>;
 
@@ -555,9 +556,13 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         }
       } catch (error) {
         const retained = registry.getByOperationId(input.operationId);
+        const confirmedRefusal = error instanceof WorkspaceSyncPreparationRefusal;
         if (!hadPrivateExecution && !preparedOperations.has(input.operationId)
-          && retained !== null && (!retained.relationshipId || error instanceof WorkspaceSyncPreparationRefusal)) {
-          try { await registry.release(input.operationId); } catch (cleanupError) {
+          && retained !== null && (!retained.relationshipId || confirmedRefusal)) {
+          try {
+            await registry.release(input.operationId);
+            if (confirmedRefusal && !input.signal?.aborted) await retained.execution.cleanupRefusedRelationshipCustody?.();
+          } catch (cleanupError) {
             logger.warnLocalFile('[Workspace Sync] Refused private execution cleanup failed', { failureCause: projectActionFailureCauseV1(cleanupError) });
           }
         }

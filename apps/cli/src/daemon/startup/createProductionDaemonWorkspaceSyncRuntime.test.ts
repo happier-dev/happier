@@ -3,7 +3,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -358,7 +359,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(fixture.parentManagedWorkspaceSync!.listRelationships({})).resolves.toMatchObject({ discoveryAvailable: true });
   });
 
-  it.each(['open', 'source'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
+  it.each(['open', 'source', 'source confirmed refusal', 'source uncertain rollback'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
+    const sourceEntry = entry !== 'open';
+    const failNativeCreate = entry === 'source confirmed refusal' || entry === 'source uncertain rollback';
     const settlementLog = vi.spyOn(logger, 'warnLocalFile');
     onTestFinished(() => settlementLog.mockRestore());
     const [requester, settings, signing, execution, installedContent, socketSchemas] = await Promise.all([
@@ -378,8 +381,12 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     const sourceVerificationReads: string[] = [];
     const targetErrorSites: Array<{ phase: string; error: string; sites: string[]; issues?: Array<{ code: string; path: unknown[] }> }> = [];
     let observeSourceVerification = false;
+    let nativeCreateAttempted = false;
+    let rollbackReplyLost = false;
+    let sourceCredentialPath: string | undefined;
+    let sourceCredentialExistedBeforeRefusal = false;
     onTestFinished(() => {
-      if (entry !== 'source') return;
+      if (!sourceEntry) return;
       expect(sourceVerificationReads, JSON.stringify({ sourceReads: sourceVerificationReads.length,
         sourceAdmissions: transport?.observed.sourceAdmissionChecks,
         phases: transport?.observed.phaseOutcomes.map(value => ({ phase: value.phase, errorCode: value.errorCode,
@@ -389,10 +396,19 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       expect(transport?.observed.releaseReasons, JSON.stringify({
         phases: transport?.observed.phaseOutcomes.map(value => ({ phase: value.phase, errorCode: value.errorCode,
           result: value.result && typeof value.result === 'object' && 'kind' in value.result ? value.result.kind : undefined })),
-        sourceReads: sourceVerificationReads.length })).toContain('relationship_committed');
+        sourceReads: sourceVerificationReads.length })).toContain(failNativeCreate ? 'abort' : 'relationship_committed');
     });
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
-      ...(entry === 'source' ? { separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
+      ...(failNativeCreate ? {
+        nativeCreateFailure: new Error('External synchronization agent version handshake failed: version mismatch'),
+        onNativeCreate: async () => {
+          nativeCreateAttempted = true;
+          if (!sourceCredentialPath) throw new Error('Missing fixture Source credential path');
+          await access(sourceCredentialPath);
+          sourceCredentialExistedBeforeRefusal = true;
+        },
+      } : {}),
+      ...(sourceEntry ? { separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
         requesterMachineAdmissionBoundary: { machineId: 'source-parent', get daemonToken() { return sourceDaemonToken; },
           isHomeCurrent: () => true, readInstallation: () => sourceInstallation ?? null },
         callWorkspaceTargetPhase: async (descriptor, context) => {
@@ -416,8 +432,15 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
           : url.endsWith('/v1/account/encryption/currentness') ? { status: 200, data: { mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1 } } : undefined;
       },
-      readAdditionalHttpPostResponse: async (url, body) => url.includes('/v1/account/project-rows/')
-        ? await http(url, body) : await transport?.homeResponse(url, body) });
+      readAdditionalHttpPostResponse: async (url, body) => {
+        if (!url.includes('/v1/account/project-rows/')) return await transport?.homeResponse(url, body);
+        if (entry === 'source uncertain rollback' && nativeCreateAttempted && url.endsWith('/mutate')
+          && ProjectAccountRowMutationRequestV1Schema.parse(body).mutations.some(mutation => mutation.key.kind === 'relationship-graph')) {
+          rollbackReplyLost = true;
+          throw new Error('Relationship rollback acknowledgement is unavailable');
+        }
+        return await http(url, body);
+      } });
     sourceDaemonToken = fixture.credentials.token;
     settingsContent = settings.prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: fixture.credentials, raw: {}, envelopeKind: 'plain' });
     const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) });
@@ -426,7 +449,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await runWithServerHttpBaseUrl('https://bind-child-home.invalid', async () =>
       await readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId, publication: 'installed' }));
     await fixture.settleProjects();
-    const receiver = entry === 'source' ? { machineId: fixture.targetChildRef.machineId, installationId: fixture.targetChildInstallationId }
+    const receiver = sourceEntry ? { machineId: fixture.targetChildRef.machineId, installationId: fixture.targetChildInstallationId }
       : fixture.controller;
     const request = OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: receiver.machineId,
       source: { kind: 'workspace', workspaceId: fixture.sourceRef.id, checkout: { serverId: fixture.serverId,
@@ -435,6 +458,11 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         workspaceAction: { kind: 'create_relationship', mode: 'keep_both_in_sync', contentPolicy, flushBeforeCommit: true } } });
     const envelope = { v: 1 as const, requestId: 'personal-sync-open',
       target: { kind: 'machine' as const, machineId: receiver.machineId }, input: request };
+    sourceCredentialPath = requesterSessionCredentialPath({
+      happyHomeDir: join(fixture.sourcePath, '..', fixture.sourceRef.machineId),
+      sessionId: deriveWorkspaceSyncRelationshipId(envelope.requestId),
+      scope: 'workspace_sync_relationship', endpointRole: 'source', attribution: { serverId: fixture.serverId },
+    });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-personal-project-root', binding: {
       accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: fixture.serverId,
       accountEncryptionMode: 'plain', actionId: 'projects.open', machineId: receiver.machineId,
@@ -475,7 +503,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       originalActionEnvelope: envelope,
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
         installationId: fixture.controller.installationId, role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
-    if (entry === 'source') {
+    if (sourceEntry) {
       expect(receiver.machineId).not.toBe(fixture.sourceRef.machineId);
       const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: envelope.requestId,
         accountServerId: fixture.serverId, sourceMachineId: fixture.sourceRef.machineId, sourceRootPath: fixture.sourceRef.rootPath,
@@ -507,8 +535,24 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     if (entry === 'open') expect(await open(request, { ...context, verifyMachineAdmissionCurrent: async () => false }))
       .toMatchObject({ kind: 'refused', code: 'machine_access_denied' });
     expect(rows).toHaveLength(1);
-    observeSourceVerification = entry === 'source';
+    observeSourceVerification = sourceEntry;
     const result = await open(request, context);
+    if (failNativeCreate) {
+      expect(nativeCreateAttempted).toBe(true);
+      expect(sourceCredentialExistedBeforeRefusal).toBe(true);
+      if (entry === 'source uncertain rollback') {
+        expect(rollbackReplyLost).toBe(true);
+        expect(result).toMatchObject({ kind: 'outcomeUnknown' });
+        await expect(access(sourceCredentialPath)).resolves.toBeUndefined();
+      } else {
+        expect(result).toMatchObject({ kind: 'refused', code: 'engine_unavailable' });
+        const graph = rows.find(row => row.key.kind === 'relationship-graph');
+        expect(graph?.content).toMatchObject({ t: 'plain', v: { value: { relationships: [] } } });
+        expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: envelope.requestId })).toBe(null);
+        await expect(access(sourceCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      return;
+    }
     const diagnostics = settlementLog.mock.calls.map(([message, fields]) => ({ message,
       ...(fields && typeof fields === 'object' && 'code' in fields ? { code: fields.code } : {}),
       ...(fields && typeof fields === 'object' && 'phase' in fields ? { phase: fields.phase } : {}),
@@ -528,6 +572,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       await readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId,
         selection: { kinds: ['workspace-ref', 'relationship-graph'] } }));
     expect(snapshot.relationships).toEqual([expect.objectContaining({ enabled: true, mode: 'keep_both_in_sync' })]);
+    if (entry === 'source') {
+      await fixture.parent.stop();
+      await expect(access(sourceCredentialPath)).resolves.toBeUndefined();
+    }
   });
 
   it.each(['missing endpoint', 'missing graph'] as const)('refreshes receiving target rows before bootstrapping a newly staged remote endpoint (%s)', async missing => {

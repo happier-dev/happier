@@ -1919,6 +1919,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const attribution = { serverId: localProfileId, accountId,
         machineId: admission.machineId, installationId: admission.installationId };
       let relationshipId: string | undefined;
+      let cleanupRelationshipCustody: (() => Promise<void>) | undefined;
       let snapshot = admittedSnapshot;
       executionRegistry()?.retain({ input: request, execution: {
         credentials: requester.credentials,
@@ -1939,11 +1940,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           }
         },
         retainRelationship: async id => {
-          await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir: input.happyHomeDir,
+          const relationshipCustody = await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir: input.happyHomeDir,
             relationshipId: id, attribution, credentials: requester.credentials, homeServerIdentityId: semanticServerId,
             machineAdmission: { custodianAccountId: custodian.custodianAccountId, role: custodian.role } });
+          cleanupRelationshipCustody = relationshipCustody.cleanup;
           relationshipId = id;
         },
+        cleanupRefusedRelationshipCustody: async () => { await cleanupRelationshipCustody?.(); },
         release: custody.release,
       } });
   };
