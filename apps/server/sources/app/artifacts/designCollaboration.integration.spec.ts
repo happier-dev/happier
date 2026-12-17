@@ -288,7 +288,7 @@ describe("Design collaboration", () => {
         expect(await db.artifact.findUnique({ where: { id: work.artifactId } })).toMatchObject({ bodyVersion: 2 });
     });
 
-    it('commits the exact visual proposal disposition and replacement Blob as one edit', async () => {
+    it.each(['first message', 'reply'] as const)('commits an exact visual proposal from a %s and its replacement Blob as one edit', async (placement) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const artifactId = crypto.randomUUID();
         const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
@@ -309,24 +309,30 @@ describe("Design collaboration", () => {
         const canvas = { ref, revision };
         const target = { v: 1, ref, baseRevision: revision, frameId: 'frame', frameRevision: 1, nodeId: 'label' };
         const actor = { actorAccountId: owner.id, authentication: createPresentUserSessionAccessAuthentication() };
+        const proposalContent = { t: 'plain' as const, v: { kind: 'canvas_edit_proposal' as const, proposal: {
+            v: 1 as const, target: { ...target, v: 1 as const },
+            operations: [{ op: 'set_text' as const, nodeId: 'label', text: 'Updated label' }],
+        } } };
         const discussion = await createDiscussion({ ...actor, request: DiscussionCreateRequestV1Schema.parse({
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Edit the label' } },
             anchor: { kind: 'canvas', canvas }, firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [],
-                replyTarget: { kind: 'canvas_node', canvas }, content: { t: 'plain', v: {
+                replyTarget: { kind: 'canvas_node', canvas }, content: placement === 'first message' ? proposalContent : { t: 'plain', v: {
                     kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Change the label' }] },
                 } } },
         }) });
         if (!discussion.ok) throw new Error(discussion.error);
         const discussionId = discussion.value.discussion.id;
-        const proposal = await postDiscussionMessage({ ...actor, discussionId, request: {
-            localId: crypto.randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: discussion.value.firstMessage.id },
-            content: { t: 'plain', v: { kind: 'canvas_edit_proposal', proposal: {
-                v: 1, target, operations: [{ op: 'set_text', nodeId: 'label', text: 'Updated label' }],
-            } } },
-        } });
-        expect(proposal).toMatchObject({ ok: true, value: { message: { docEditProposalDispositionV1: { state: 'open' } } } });
-        if (!proposal.ok) throw new Error(proposal.error);
-        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: ref.serverId, discussionId }, messageId: proposal.value.message.id };
+        let message = discussion.value.firstMessage;
+        if (placement === 'reply') {
+            const proposal = await postDiscussionMessage({ ...actor, discussionId, request: {
+                localId: crypto.randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: message.id },
+                content: proposalContent,
+            } });
+            if (!proposal.ok) throw new Error(proposal.error);
+            message = proposal.value.message;
+        }
+        expect(message.docEditProposalDispositionV1).toEqual({ state: 'open' });
+        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: ref.serverId, discussionId }, messageId: message.id };
         const replacement = blobWithBody('Updated package');
         const accept = { ...actor, proposalRef, kind: 'canvas' as const, decision: 'accept' as const, expectedRevision: revision,
             preparation: { canvas, body: replacement.body }, blob: replacement.blob };
