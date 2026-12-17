@@ -320,11 +320,12 @@ test('parallel CLI, desktop, APK and OTA chains keep their active release runner
   assert.equal(new Set(held.values()).size, reserved.size);
 });
 
-test('the dev iOS dispatcher and shared workers restore Yarn downloads for candidate installs', () => {
+test('the shared worker restores Yarn downloads when an admitted node needs dependencies', () => {
   const { steps } = workflow('release').jobs.release_node_linux_release_shared;
   const restore = steps.find((step) => step.uses === './.github/actions/install-yarn-dependencies');
   assert.equal(restore?.with['restore-only'], 'true');
-  for (const placement of ['dev-ios', 'linux-release-shared']) {
-    assert.equal(evaluate(restore.if ?? '${{ true }}', { placement }), true);
+  for (const needsYarn of ['true', 'false']) {
+    assert.equal(evaluate(restore.if ?? '${{ true }}', {}, {}, {}, { admit: { outputs: { needs_yarn: needsYarn } } }),
+      needsYarn === 'true');
   }
 });

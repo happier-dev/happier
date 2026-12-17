@@ -8,8 +8,6 @@ export function signingDependencyProfile(nodeId) {
   switch (nodeId) {
     case 'ui-web:publish':
       return 'web-publish';
-    case 'stack:sign-darwin':
-    case 'server:sign-darwin':
     case 'ui-web:verify':
     case 'ui-web:promote':
     case 'desktop:promote':

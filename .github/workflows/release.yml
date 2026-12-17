@@ -408,8 +408,15 @@ jobs:
           ref: ${{ steps.admit.outputs.control_sha }}
           persist-credentials: false
           fetch-depth: 1
-      - uses: ./.github/actions/enable-corepack-yarn
-      - *restore_yarn_downloads
+      - &enable_node_yarn
+        if: steps.admit.outputs.needs_yarn == 'true'
+        uses: ./.github/actions/enable-corepack-yarn
+      - &restore_node_yarn
+        if: steps.admit.outputs.needs_yarn == 'true'
+        name: Restore Yarn dependency downloads
+        uses: ./.github/actions/install-yarn-dependencies
+        with:
+          restore-only: 'true'
       - uses: ./.github/actions/setup-xcode
         if: steps.admit.outputs.desktop_darwin == 'true'
         with:
@@ -524,8 +531,8 @@ jobs:
       - *node_actor
       - *node_admit
       - *admitted_node_control
-      - uses: ./.github/actions/enable-corepack-yarn
-      - *restore_yarn_downloads
+      - *enable_node_yarn
+      - *restore_node_yarn
       - uses: ./.github/actions/bootstrap-minisign
       - name: Create scoped release token
         id: app_token

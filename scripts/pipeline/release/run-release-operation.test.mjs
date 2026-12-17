@@ -15,6 +15,7 @@ import { runRelease } from './release-runner.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
 import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedRunIdentity, hostedReleaseRequestFromEnvironment, materialize, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
+import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { prepareHostedRelease } from './prepare-hosted-release.mjs';
 import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
@@ -774,7 +775,7 @@ test('hosted node ingress admits exact source and supplies the placement contrac
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' }).trim();
   git('init', '-b', 'dev');
-  for (const app of ['cli', 'ui']) {
+  for (const app of ['cli', 'server', 'stack', 'ui']) {
     await mkdir(join(root, 'apps', app), { recursive: true });
     await writeFile(join(root, 'apps', app, 'package.json'), '{"version":"1.2.3"}');
     git('add', `apps/${app}/package.json`);
@@ -877,6 +878,43 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       for (const action of ['.github/actions/setup-xcode', 'dtolnay/rust-toolchain', 'oven-sh/setup-bun']) {
         const step = job.steps.find(({ uses }) => uses?.includes(action));
         assert.equal(Boolean(evaluate(step.if, inputs, {}, {}, steps)), enabled, `${id} / ${action}`);
+      }
+    }
+  });
+  await t.test('server and stack Darwin signing skips Yarn while CLI smoke and desktop finalization have it', async () => {
+    const job = workflow.jobs.release_node_darwin;
+    for (const [id, needsYarn] of [
+      ['server:sign-darwin', false], ['stack:sign-darwin', false],
+      ['cli:sign-darwin', true], ['desktop:finalize-darwin-aarch64', true],
+    ]) {
+      const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
+        repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha, ciRunId: '21',
+        operationId: 'rel_signing_setup_fixture', versions: { server: '1.2.3', stack: '1.2.3', cli: '1.2.3', desktop: '1.2.3' },
+      }, () => undefined);
+      const steps = await admitPlacement(inputs);
+      assert.equal(evaluate(job.if, inputs, {}), true);
+      for (const action of ['enable-corepack-yarn', 'install-yarn-dependencies']) {
+        const step = job.steps.find(({ uses }) => uses?.endsWith(action));
+        assert.ok(step);
+        assert.equal(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), needsYarn, `${id} / ${action}`);
+      }
+      if (!needsYarn) assert.equal(signingDependencyProfile(id), undefined, `${id} installs in its control tree`);
+      if (id === 'cli:sign-darwin') assert.equal(signingDependencyProfile(id), 'binary');
+    }
+  });
+  await t.test('release-notes publication skips Yarn and prepared OTA or binary publication keeps it', async () => {
+    const job = workflow.jobs.release_node_linux_release_shared;
+    for (const [id, needsYarn] of [['release-notes:publish', false], ['mobile:publish-ota', true], ['cli:publish', true]]) {
+      const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
+        repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha, ciRunId: '21',
+        operationId: 'rel_shared_setup_fixture', versions: { cli: '1.2.3', mobile: '1.2.3' },
+      }, () => undefined);
+      const steps = await admitPlacement(inputs);
+      assert.equal(evaluate(job.if, inputs, {}), true);
+      for (const action of ['enable-corepack-yarn', 'install-yarn-dependencies']) {
+        const step = job.steps.find(({ uses }) => uses?.endsWith(action));
+        assert.ok(step);
+        assert.equal(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), needsYarn, `${id} / ${action}`);
       }
     }
   });
