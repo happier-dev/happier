@@ -11732,12 +11732,17 @@ describe('deployment children retain their controller Action authority', () => {
             const accepted = await app.inject(signed(root, path, selection));
             expect.soft(accepted.statusCode, accepted.body).toBe(200);
             expect.soft(accepted.json()).toMatchObject({ status: 'listed', rows: [] });
+            const acceptedRead = await app.inject(signed(root, '/v1/account/project-rows/read', { key: { ...key, id: 'other-checkout' } }));
+            expect.soft(acceptedRead.statusCode, acceptedRead.body).toBe(200);
+            expect.soft(acceptedRead.json()).toMatchObject({ status: 'absent' });
             for (const request of [
                 signed(preview, path, selection), signed(stored, path, selection),
                 signed(root, path, { ...selection, serverId: 'foreign-home' }),
                 signed(root, path, { ...selection, kinds: ['workspace-ref', 'relationship-graph'] }),
                 signed(root, path, selection, f.outsider.keys.secretKey),
-                signed(root, '/v1/account/project-rows/read', { key: { ...key, id: 'other-checkout' } }),
+                signed(root, '/v1/account/project-rows/read', { key: { kind: 'relationship-graph' } }),
+                signed(root, '/v1/account/project-rows/read', { key: { ...key, serverId: 'foreign-home' } }),
+                signed(root, '/v1/account/project-rows/read', { key: { ...key, id: 'other-checkout' }, includeAuthoringSession: true }),
             ]) {
                 const denied = await app.inject(request);
                 expect(denied.statusCode, denied.body).toBe(401);
@@ -13029,8 +13034,15 @@ describe('deployment children retain their controller Action authority', () => {
                 headers: headers(path, foreignAccountSelection) });
             expect(malformed.statusCode, malformed.body).toBe(400);
             expect(malformed.json()).toEqual({ error: 'invalid-params' });
+            const readResponse = await app.inject({ method: 'POST', url: '/v1/account/project-rows/read', payload: { key },
+                headers: headers('/v1/account/project-rows/read', { key }) });
+            expect(readResponse.statusCode, readResponse.body).toBe(200);
+            expect(readResponse.json()).toMatchObject({ status: 'present', row: { key, content: {
+                t: 'plain', v: { key, value: { label: f.account.id } },
+            } } });
             for (const [url, body] of [
-                ['/v1/account/project-rows/read', { key }],
+                ['/v1/account/project-rows/read', { key: graphKey }],
+                ['/v1/account/project-rows/read', { key: { ...key, serverId: 'foreign-home' } }],
                 ['/v1/account/project-rows/mutate', { mutations: [{ key, expectedRevision: 0, content: null }],
                     expectedRefs: [], topologyChange: true }],
             ] as const) expect((await app.inject({ method: 'POST', url, payload: body, headers: headers(url, body) })).statusCode).toBe(401);
