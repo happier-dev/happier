@@ -135,6 +135,48 @@ describe('Local History native keep', () => {
         }
     });
 
+    it('starts the requested inventory while the native retention policy read is pending', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const policyEntered = createDeferred();
+        const policyRelease = createDeferred();
+        let inventoryReads = 0;
+        const source: LocalHistorySource = {
+            key: { agentId: 'native', sourceKey: 'main' }, label: 'Native', storage: 'files',
+            async listMetadata() {
+                inventoryReads += 1;
+                return [{ remoteSessionId: 'row', updatedAtMs: 100 }];
+            },
+            async describe() { return []; },
+            retention: {
+                async read() {
+                    policyEntered.resolve();
+                    await policyRelease.promise;
+                    return { currentDays: 30, never: false, defaultDays: 30,
+                        minDays: 1, neverDays: 36500, presets: [30], writable: true };
+                },
+            },
+        };
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory,
+            discover: async () => [source], publishKeptDueAtMs() {},
+        });
+        const result = service.status({ includeTotals: true });
+        try {
+            await policyEntered.promise;
+            expect.soft(inventoryReads, 'inventory starts before policy reply').toBe(1);
+            policyRelease.resolve();
+            await expect(result).resolves.toMatchObject({
+                sources: [{ source: source.key, count: 1, retention: { currentDays: 30 } }],
+            });
+            expect(inventoryReads).toBe(1);
+        } finally {
+            policyRelease.resolve();
+            await result.catch(() => {});
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it('observes native retention edits again after a filesystem watcher error and a refresh', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         const nativeDir = join(directory, 'native');

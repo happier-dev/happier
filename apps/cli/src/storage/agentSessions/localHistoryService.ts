@@ -267,9 +267,11 @@ export function createLocalHistoryService(deps: Readonly<{
         const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
         const discovered = await discover(previewOnly ? [previewOnly.agentId] : undefined, signal);
         const sources = previewOnly ? discovered.filter(source => sameSource(source.key, previewOnly)) : discovered;
-        const retentionRows = await Promise.all(sources.map(source =>
-            readLocalHistorySource(source, () => readRetention(source, signal), signal)));
-        const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources) : [];
+        const [retentionRows, snapshot] = await Promise.all([
+            Promise.all(sources.map(source =>
+                readLocalHistorySource(source, () => readRetention(source, signal), signal))),
+            input.includeTotals ? inventory.readSnapshot(signal, sources) : [],
+        ]);
         // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
         // older included. A longer period removes none, so it has no count.
         let retentionPreviewCount: number | undefined;
