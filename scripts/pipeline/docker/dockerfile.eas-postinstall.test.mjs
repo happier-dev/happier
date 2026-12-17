@@ -8,6 +8,7 @@ import ts from "typescript";
 
 import { collectWorkspacePackageJsonPaths } from "../../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs";
 import { readPluginHostInputManifests } from "../../../packages/protocol/scripts/pluginHostProtocolReferences.mjs";
+import { requiresTypeScriptAdmission } from "../../workspaces/resolveTypeScriptCliInvocation.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 
@@ -122,6 +123,18 @@ test("the webapp builder supplies the workspace compiler source closure before P
   assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
   assertStaticSourceClosure("webapp builder", collectCopiedSources(deps, builder.slice(0, buildIndex)),
     "scripts/workspaces/buildTypeScriptPackageDist.mjs");
+});
+
+test("the webapp image builds Protocol through the standalone CI compiler path", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const deps = extractStageSection(raw, "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
+  assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
+  const env = Object.fromEntries([...`${deps}\n${builder.slice(0, buildIndex)}`.matchAll(/^ENV (\w+)=(.*)$/gm)]
+    .map(([, key, value]) => [key, value]));
+  assert.equal(requiresTypeScriptAdmission({ env, platform: "linux" }), false,
+    "the isolated image builder must use the existing CI compiler path without development host admission");
 });
 
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {
