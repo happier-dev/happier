@@ -68,6 +68,14 @@ it('leads an unfiltered page with its curated sections, even for items the first
     expect(rows.find(row => row.title === 'Curated yankee')?.group).toBe('picks');
 });
 
+it('takes a category from the edition read last, so an item that edition dropped leaves the section', async () => {
+    // Discover's read and the kind's read can each carry an edition of the same source; the later one wins whole.
+    const hook = await renderHook(() => useRegistryRows({ items: [item('a')], curation: [...discovery(['a']), ...discovery([], ['a'])] },
+        () => {}, sourceTitle));
+    expect(hook.getCurrent().groups.map(group => group.title)).toEqual(['From Catalog']);
+    expect(hook.getCurrent().rows.map(row => row.group)).not.toContain('category:["curated","monitoring"]');
+});
+
 it('keeps one row for a curated item once its catalog page arrives, and adds none while a search narrows the list', async () => {
     const curation = discovery(['a']);
     const paged = await renderHook(() => useRegistryRows({ items: [item('a')], curation, curatedKind: 'mcpServer' }, () => {}, sourceTitle));

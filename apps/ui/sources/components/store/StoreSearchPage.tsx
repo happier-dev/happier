@@ -50,7 +50,6 @@ import {
   useProviderRows,
   useRegistryRows,
   useStoreThemeRows,
-  useSourceCatalog,
   STORE_SECTION_PREVIEW_ROWS,
   type DirectoryGroup,
   type DirectoryList,
@@ -187,7 +186,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const addRegistry = useAddRegistryItem();
   const openListing = useOpenStoreListing();
   const go = useGo('StoreSearchPage.plugin');
-  const { sources, sourceTitle } = useSourceCatalog();
+  const { sources, sourceTitle } = state.catalog;
   const pick = <Item,>(items: readonly Item[] | undefined): readonly Item[] =>
     (items ?? []).filter((item) => visible.has(item));
   const mcpItems = React.useMemo(

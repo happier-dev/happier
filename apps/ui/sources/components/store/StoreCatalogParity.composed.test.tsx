@@ -1099,6 +1099,73 @@ it('DJ41 reads a starter listing through its registry owner rather than declarin
     expect(detail.getTextContent()).toContain('Static website');
 });
 
+/** A cold Starters kind page on the route, whose search the test moves the way the route's `q` moves. */
+async function renderStarterPage(suffix: string) {
+    const { answer } = await setup(suffix, 'starter');
+    const { readFileSync } = await import('node:fs');
+    answer('/catalog.json', { body: JSON.parse(readFileSync(new URL('../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8')) });
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const { StoreMachineSelectionProvider } = await import('@/components/settings/plugins/model/useStoreMachineScope');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const navigation = { push: () => {}, replace: () => {}, back: () => {}, setParams: () => {} };
+    const route = { search: (_query: string) => {} };
+    function Host() {
+        const [query, setQuery] = React.useState('');
+        route.search = setQuery;
+        return <DestinationInstanceHost tabId="starters" ref={{ kind: 'plugins', params: { view: 'kind', kind: 'starter', ...(query ? { q: query } : {}) } }}
+            pathname="/plugins" focused visible navigation={navigation}>
+            <AppPaneProvider>
+                <StoreMachineSelectionProvider presented accountScope={storage.getState().settingsScope}>
+                    <StoreKindPage kind="starter" presented />
+                </StoreMachineSelectionProvider>
+            </AppPaneProvider>
+        </DestinationInstanceHost>;
+    }
+    const screen = await renderScreen(<Host />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Expo blank'));
+    await flushHookEffects();
+    return { screen, search: async (query: string) => { await act(async () => route.search(query)); await flushHookEffects(); } };
+}
+
+it('reads the Account’s catalogs once for a cold kind page’s search and filter fields, beside its own kind’s chips', async () => {
+    const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const reads: string[] = [];
+    const createExecute = actionFrontDoor.createFrontDoorActionExecute;
+    // Counts canonical dispatches without replacing Action logic or its prepare port.
+    const observation = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+        const execute = createExecute(...args);
+        return Object.assign((...invocation: Parameters<typeof execute>) => {
+            if (invocation[0] === 'registries.sources.list') reads.push(JSON.stringify(invocation[1]));
+            return execute(...invocation);
+        }, { prepare: execute.prepare, confirmed: execute.confirmed });
+    });
+    onTestFinished(() => observation.mockRestore());
+    await renderStarterPage('cold-source-reads');
+    const byInput = Object.fromEntries([...new Set(reads)].map(input => [input, reads.filter(read => read === input).length]));
+    // The directories below name catalogs from the search's own read. The Account list is read by the search, its filter
+    // fields and Discover's curation above it; only the chips read their kind's catalogs.
+    expect(byInput).toEqual({ '{}': 3, '{"kind":"starter"}': 1 });
+});
+
+it('keeps a kind page’s rows built while typing leaves the same results', async () => {
+    const { screen, search } = await renderStarterPage('typing-row-builds');
+    const community = await import('./catalog/storeCommunityFacts');
+    await search('Static w');
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain('Static website');
+        expect(screen.getTextContent()).not.toContain('Expo blank');
+    });
+    await flushHookEffects();
+    // A row's facts are built once per row build; each keystroke's loading publication must not rebuild them.
+    const builds = vi.spyOn(community, 'storeCommunityFacts');
+    onTestFinished(() => builds.mockRestore());
+    for (const query of ['Static we', 'Static web', 'Static webs']) await search(query);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Static website'));
+    expect(builds).not.toHaveBeenCalled();
+});
+
 // Captured on #164 from the owned supplier (store-rows-malformed-supplier-response.json): metadata is
 // listable, but archive=47 makes its executable declaration unreadable. No install is attempted.
 const capturedAcpRegistry = {

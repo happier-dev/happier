@@ -55,7 +55,7 @@ import {
 } from './StoreKindScreen';
 import { storeEditorialGroupKey } from './catalog/storeColumnAdapter';
 import { useStoreFilterFields } from './catalog/useStoreFilterFields';
-import { StoreDirectory as StoreQueryDirectory, StoreSearch, type StoreSearchState } from './StoreSearch';
+import { StoreDirectory as StoreQueryDirectory, StoreSearch, useSourceCatalogOf, type SourceCatalog, type StoreSearchState } from './StoreSearch';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import { StoreDiscover } from './StoreDiscover';
 import { StoreDiscoverItemMark } from './discover/StoreDirectorySection';
@@ -84,7 +84,7 @@ import { useCreatePetSession } from '@/components/pets/useCreatePetSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useStorage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
 export type StoreDirectoryKind = Exclude<StoreKind, 'plugin' | 'software'>;
 /** The catalog row's mark box draws a bare logo at this size inside it (S10 catalogRow). */
@@ -176,10 +176,23 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     const { source: _source, ...rest } = filters;
     return id ? { ...rest, source: { include: [id], exclude: [] } } : rest;
   }), [filter.setFilters]);
-  const visible = React.useMemo(() => new Set(state.rows), [state.rows]);
+  const visible = React.useMemo(() => new Set<unknown>(state.rows), [state.rows]);
   const registryItems = React.useMemo(() => state.rows.filter((row): row is RegistryCatalogItemSummary => 'kind' in row && 'itemId' in row), [state.rows]);
-  const themeItems = React.useMemo(() => state.lists.theme?.items.filter(item => visible.has(item)) ?? EMPTY_CURATED,
-    [state.lists.theme?.items, visible]);
+  const editorial = React.useMemo(() => ({ curation: props.curation, sourceFailures: props.curationRead.sourceFailures }),
+    [props.curation, props.curationRead.sourceFailures]);
+  // Only the page's own kind has a list; the others stay undefined and cost nothing.
+  const browserExtension = useVisibleKindList(state.lists.browserExtension, visible, editorial);
+  const designSystem = useVisibleKindList(state.lists.designSystem, visible, null);
+  const asset = useVisibleKindList(state.lists.asset, visible, null);
+  const starter = useVisibleKindList(state.lists.starter, visible, editorial);
+  const app = useVisibleKindList(state.lists.app, visible, editorial);
+  const theme = useVisibleKindList(state.lists.theme, visible, null);
+  const pet = useVisibleKindList(state.lists.pet, visible, editorial);
+  const mcpServer = useVisibleKindList(state.lists.mcpServer, visible, editorial);
+  const skill = useVisibleKindList(state.lists.skill, visible, editorial);
+  const agent = useVisibleKindList(state.lists.agent, visible, editorial);
+  const provider = useVisibleKindList(state.lists.provider, visible, null);
+  const { sourceTitle } = state.catalog;
   const browsing = !state.query.trim() && Object.keys(filter.filters).length === 0;
   // Which modes a theme covers narrows the Themes page from its filter row, beside the catalog (lab C1).
   const [themeMode, setThemeMode] = React.useState<ThemeProfileMode | null>(null);
@@ -210,62 +223,66 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
   switch (props.kind) {
     case 'browserExtension':
       // A pasted Chrome Web Store link or ID installs that extension, whether or not the catalog lists it or is reachable.
-      return frame(<><StoreBrowserExtensionLinkResult query={state.query} />{state.lists.browserExtension
-        ? <RegistryDirectory kind="browserExtension" list={{ ...state.lists.browserExtension, curation: [...props.curation, ...state.lists.browserExtension.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.browserExtension.sourceFailures],
-          items: state.lists.browserExtension.items.filter(item => visible.has(item)) }} query={state.query} browsing={browsing} onSeeSource={setSourceId}
+      return frame(<><StoreBrowserExtensionLinkResult query={state.query} />{browserExtension
+        ? <RegistryDirectory kind="browserExtension" list={browserExtension} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId}
           showEmptyState={readWebStoreExtensionId(state.query) === null} />
-        : <Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={null}
+        : <Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle}
           showEmptyState={readWebStoreExtensionId(state.query) === null} />}</>);
     case 'designSystem':
     case 'asset': {
-      const list = state.lists[props.kind];
-      if (list) return frame(<RegistryDirectory kind={props.kind} list={{ ...list,
-        items: list.items.filter(item => visible.has(item)) }} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      const list = props.kind === 'asset' ? asset : designSystem;
+      if (list) return frame(<RegistryDirectory kind={props.kind} list={list} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     }
     case 'starter':
-      if (state.lists.starter) return frame(<RegistryDirectory kind="starter" addLabel={t('capabilities.store.startProject')} list={{ ...state.lists.starter, curation: [...props.curation, ...state.lists.starter.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.starter.sourceFailures],
-          items: state.lists.starter.items.filter(item => visible.has(item)) }} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      if (starter) return frame(<RegistryDirectory kind="starter" addLabel={t('capabilities.store.startProject')} list={starter} catalog={state.catalog}
+        query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'app':
-      if (state.lists.app) return frame(<RegistryDirectory kind="app" list={{ ...state.lists.app, curation: [...props.curation, ...state.lists.app.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.app.sourceFailures],
-        items: state.lists.app.items.filter(item => visible.has(item)) }} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      if (app) return frame(<RegistryDirectory kind="app" list={app} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'theme':
-      if (state.lists.theme) return frame(<ThemeDirectory list={{ ...state.lists.theme, items: themeItems }} query={state.query}
-        mode={themeMode} onModeChange={setThemeMode} />);
+      if (theme) return frame(<ThemeDirectory list={theme} sourceTitle={sourceTitle} query={state.query} mode={themeMode} onModeChange={setThemeMode} />);
       break;
     case 'pet':
-      if (state.lists.pet) return frame(<PetDirectory list={{ ...state.lists.pet, curation: [...props.curation, ...state.lists.pet.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.pet.sourceFailures],
-          items: state.lists.pet.items.filter(item => visible.has(item)) }} query={state.query} presented={props.presented}
+      if (pet) return frame(<PetDirectory list={pet} sourceTitle={sourceTitle} query={state.query} presented={props.presented}
           browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'mcpServer':
-      if (state.lists.mcpServer) return frame(<McpDirectory list={{ ...state.lists.mcpServer, curation: [...props.curation, ...state.lists.mcpServer.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.mcpServer.sourceFailures],
-        items: state.lists.mcpServer.items.filter(item => visible.has(item)) }} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (mcpServer) return frame(<McpDirectory list={mcpServer} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'skill':
-      if (state.lists.skill) return frame(<SkillDirectory list={{ ...state.lists.skill, curation: [...props.curation, ...state.lists.skill.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.skill.sourceFailures],
-        items: state.lists.skill.items.filter(item => visible.has(item)) }} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (skill) return frame(<SkillDirectory list={skill} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'agent':
-      if (state.lists.agent) return frame(<AgentDirectory list={{ ...state.lists.agent, curation: [...props.curation, ...state.lists.agent.curation],
-          sourceFailures: [...props.curationRead.sourceFailures, ...state.lists.agent.sourceFailures],
-        items: state.lists.agent.items.filter(item => visible.has(item)) }} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (agent) return frame(<AgentDirectory list={agent} sourceTitle={sourceTitle} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'provider':
-      if (state.lists.provider) return frame(<ProviderDirectory list={{ ...state.lists.provider,
-        items: state.lists.provider.items.filter(item => visible.has(item)) }} query={state.query} presented={props.presented} />);
+      if (provider) return frame(<ProviderDirectory list={provider} query={state.query} presented={props.presented} />);
       break;
   }
-  return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={null} />);
+  return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle} />);
 }
+
+type KindListEditorial = Readonly<{ curation: readonly unknown[]; sourceFailures: readonly unknown[] }>;
+
+/**
+ * A kind's visible list. Its items, curation and outages keep their arrays across a loading publication (two per kind per
+ * keystroke) and across a rebuilt page of the same items, so the directory's row builders see unchanged inputs.
+ */
+function useVisibleKindList<List extends Readonly<{ items: readonly unknown[]; curation?: readonly unknown[]; sourceFailures?: readonly unknown[] }>>(
+  list: List | undefined, visible: ReadonlySet<unknown>, editorial: KindListEditorial | null): List | undefined {
+  const held = React.useRef<KindListParts | undefined>(undefined);
+  const parts = React.useMemo(() => held.current = retainDeep(held.current, {
+    items: list?.items.filter(item => visible.has(item)),
+    curation: editorial && list?.curation ? [...editorial.curation, ...list.curation] : list?.curation,
+    sourceFailures: editorial && list?.sourceFailures ? [...editorial.sourceFailures, ...list.sourceFailures] : list?.sourceFailures,
+  }), [list?.items, list?.curation, list?.sourceFailures, visible, editorial]);
+  // The spread keeps the kind's own list type; only arrays it already holds are narrowed or prefixed.
+  return React.useMemo(() => list && { ...list, items: parts.items, ...(parts.curation ? { curation: parts.curation } : {}),
+    ...(parts.sourceFailures ? { sourceFailures: parts.sourceFailures } : {}) } as List, [list, parts]);
+}
+type KindListParts = Readonly<{ items: readonly unknown[] | undefined; curation: readonly unknown[] | undefined; sourceFailures: readonly unknown[] | undefined }>;
 
 /** The one decision on whether a kind page waits for curated positions: only while a cold curation is arriving. */
 export function kindPageWaitsForCuration(input: Readonly<{ browsing: boolean; kind: StoreDirectoryKind;
@@ -507,12 +524,12 @@ export function useStoreThemeRows(list: Readonly<{ items: readonly StoreThemeIte
 }
 
 /** The shared directory owns selection, source failures and pagination; UI-B supplies the card anatomy. */
-function ThemeDirectory(props: Readonly<{ list: StoreKindList<'theme'>; query: string; mode: ThemeProfileMode | null;
+function ThemeDirectory(props: Readonly<{ list: StoreKindList<'theme'>; sourceTitle: (sourceId: string) => string; query: string; mode: ThemeProfileMode | null;
   onModeChange: (mode: ThemeProfileMode | null) => void }>) {
   const { mode, onModeChange: setMode } = props;
   const phone = useDeviceType() === 'phone';
   const open = useOpenRegistryItem();
-  const sourceTitle = useSourceTitle();
+  const { sourceTitle } = props;
   const items = React.useMemo(() => props.list.items.filter(item => themeSummaryMatchesMode(item, mode)), [props.list.items, mode]);
   const registry = useStoreThemeRows({ items, curation: props.list.curation }, open, sourceTitle);
   const rows = registry.rows;
@@ -555,12 +572,12 @@ const isRegistryPet = (item: StorePetItem): item is RegistryCatalogItemSummary =
  * Store › Pets (lab r12-store-A): Built-in first with its own All N ›, then one section per pet catalog previewing its
  * first row behind All N ›, all as pet cards on the shared directory (source states, selection, Load more).
  */
-function PetDirectory(props: Readonly<{ list: StoreKindList<'pet'>; query: string; presented: boolean; browsing: boolean;
+function PetDirectory(props: Readonly<{ list: StoreKindList<'pet'>; sourceTitle: (sourceId: string) => string; query: string; presented: boolean; browsing: boolean;
   onSeeSource: (sourceId: string) => void }>) {
   const phone = useDeviceType() === 'phone';
   const openRegistry = useOpenRegistryItem();
   const openListing = useOpenStoreListing();
-  const sourceTitle = useSourceTitle();
+  const { sourceTitle } = props;
   const syncEnabled = useFeatureEnabled('pets.sync');
   usePeripheralFeedDemand('accountPets', props.presented && syncEnabled);
   const accountPetsById = useStorage(state => state.accountPetsById);
@@ -684,6 +701,12 @@ export function useRegistryRows(
         });
       }
     }
+    // A source both Discover's and the kind's reads carry keeps the edition set last, members and heading together.
+    // Only then is an item's category looked up once: the first finished category that lists it, in editorial order.
+    const categoryByIdentity = new Map<string, string>();
+    for (const [key, value] of categories) {
+      for (const identity of value.members) if (!categoryByIdentity.has(identity)) categoryByIdentity.set(identity, key);
+    }
     const nativeAppSources = new Set((list.sources ?? []).filter(source =>
       source.format === 'happier-catalog' && source.kinds.includes('app')).map(source => source.id));
     const nativeAppGroups = new Set<string>();
@@ -697,10 +720,8 @@ export function useRegistryRows(
       ...list.items.filter(item => !curatedByIdentity.has(curatedIdentity(item)))];
     const rows = items.map((item): DirectoryRow => {
       const identity = JSON.stringify([item.sourceId, item.itemId]);
-      const category =
-        item.sourceId === HAPPIER_PICKS_SOURCE_ID
-          ? null
-          : [...categories].find(([, value]) => value.members.has(identity));
+      const categoryKey = item.sourceId === HAPPIER_PICKS_SOURCE_ID ? undefined : categoryByIdentity.get(identity);
+      const category = categoryKey === undefined ? null : [categoryKey, categories.get(categoryKey)!] as const;
       const group: DirectoryGroup =
         item.sourceId === HAPPIER_PICKS_SOURCE_ID || (!category && curatedByIdentity.has(identity))
           ? {
@@ -779,14 +800,8 @@ export function useRegistryRows(
 }
 
 /** Catalog facts and names share the Account's existing source subscription. */
-export function useSourceCatalog(scope?: ServerAccountScope) {
-  const registry = useRegistrySources(undefined, true, scope);
-  const sourceTitle = React.useCallback(
-    (sourceId: string) =>
-      registry.sources.find((source) => source.id === sourceId)?.title ?? t('capabilities.store.unnamedCatalog'),
-    [registry.sources],
-  );
-  return { sources: registry.sources, sourceTitle };
+export function useSourceCatalog(scope?: ServerAccountScope, enabled = true): SourceCatalog {
+  return useSourceCatalogOf(useRegistrySources(undefined, enabled, scope).sources);
 }
 
 /** A catalog's name, from every catalog the Account holds (a failed source may not serve this page's kind). */
@@ -802,7 +817,8 @@ function RegistryDirectory(
     list: RegistryList;
     query: string;
     browsing: boolean;
-    scope?: ServerAccountScope;
+    /** The catalogs its search already reads. */
+    catalog: SourceCatalog;
     isAdded?: (item: RegistryCatalogItemSummary) => boolean;
     showEmptyState?: boolean;
     /** Narrows this page to one catalog: a long catalog section's All N ›. */
@@ -812,7 +828,7 @@ function RegistryDirectory(
   const open = useOpenRegistryItem();
   const add = useAddRegistryItem();
   const openCategory = useOpenStoreCategory();
-  const { sources, sourceTitle } = useSourceCatalog(props.scope);
+  const { sources, sourceTitle } = props.catalog;
   const curated = React.useMemo(() => ({ items: props.list.items, curation: props.list.curation, sources,
     ...(props.browsing ? { curatedKind: props.kind } : {}) }), [props.list.items, props.list.curation, sources, props.browsing, props.kind]);
   const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded,
@@ -875,29 +891,36 @@ const PickerQuery = React.memo(function PickerQuery(props: Readonly<{ demand: Re
   onSelect: (item: RegistryCatalogItemSummary) => void; testID: string }>) {
   const scope = props.lifetime?.scope;
   const fields = useStoreFilterFields(props.curation, props.presented, scope);
-  const copy = kindCopy('app');
   return <StoreSearch kind="app" demand={props.demand} lifetime={props.lifetime} fields={fields} curation={props.curation}
     curationComplete={props.curationComplete} {...(props.initialFilters ? { initialFilters: props.initialFilters } : {})}>
-    {state => {
-      const visible = new Set(state.rows);
-      const registryItems = state.rows.filter((row): row is RegistryCatalogItemSummary => 'kind' in row && 'itemId' in row);
-      return (
-        <StoreRegistryIdentityProvider items={registryItems}>
-          <StoreRegistryItemSelectContext.Provider value={props.onSelect}>
-            <View testID={props.testID}>
-              <CompactSearchField placement="page" testID={`${props.testID}.search`} value={state.query}
-                onChangeText={state.setQuery} placeholder={copy.search} trailing={state.filter.filterButton} />
-              {state.filter.tokenRow ? <View style={styles.tokenRow}>{state.filter.tokenRow}</View> : null}
-              {state.lists.app ? <RegistryDirectory kind="app" list={{ ...state.lists.app, curation: [...props.curation, ...state.lists.app.curation],
-                items: state.lists.app.items.filter(item => visible.has(item)) }} query={state.query} browsing={false} scope={scope} />
-                : <SkeletonRows testID={`${props.testID}.loading`} rows={5} accessibilityLabel={t('common.loading')} />}
-            </View>
-          </StoreRegistryItemSelectContext.Provider>
-        </StoreRegistryIdentityProvider>
-      );
-    }}
+    {state => <PickerResults state={state} curation={props.curation} onSelect={props.onSelect} testID={props.testID} />}
   </StoreSearch>;
 });
+
+const PICKER_EDITORIAL_FAILURES: readonly unknown[] = [];
+
+function PickerResults(props: Readonly<{ state: StoreSearchState; curation: RegistryCuration['curation'];
+  onSelect: (item: RegistryCatalogItemSummary) => void; testID: string }>) {
+  const { state } = props;
+  const copy = kindCopy('app');
+  const visible = React.useMemo(() => new Set<unknown>(state.rows), [state.rows]);
+  const registryItems = React.useMemo(() => state.rows.filter((row): row is RegistryCatalogItemSummary => 'kind' in row && 'itemId' in row), [state.rows]);
+  const editorial = React.useMemo(() => ({ curation: props.curation, sourceFailures: PICKER_EDITORIAL_FAILURES }), [props.curation]);
+  const app = useVisibleKindList(state.lists.app, visible, editorial);
+  return (
+    <StoreRegistryIdentityProvider items={registryItems}>
+      <StoreRegistryItemSelectContext.Provider value={props.onSelect}>
+        <View testID={props.testID}>
+          <CompactSearchField placement="page" testID={`${props.testID}.search`} value={state.query}
+            onChangeText={state.setQuery} placeholder={copy.search} trailing={state.filter.filterButton} />
+          {state.filter.tokenRow ? <View style={styles.tokenRow}>{state.filter.tokenRow}</View> : null}
+          {app ? <RegistryDirectory kind="app" list={app} catalog={state.catalog} query={state.query} browsing={false} />
+            : <SkeletonRows testID={`${props.testID}.loading`} rows={5} accessibilityLabel={t('common.loading')} />}
+        </View>
+      </StoreRegistryItemSelectContext.Provider>
+    </StoreRegistryIdentityProvider>
+  );
+}
 
 /** A row opens its exact listing (S40 §4.5): the pane beside the page, or its own page on a phone. */
 export function useOpenRegistryItem(): (item: RegistryCatalogItemSummary) => void {
@@ -932,14 +955,14 @@ function useSourceSectionPreview<List extends Readonly<{ pages: readonly Readonl
   }, [rows, groups, list, onSeeSource]);
 }
 
-function McpDirectory(props: Readonly<{ list: RegistryList; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
+function McpDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
   const isAdded = useMcpAdded(props.presented);
-  return <RegistryDirectory kind="mcpServer" list={props.list} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
+  return <RegistryDirectory kind="mcpServer" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
 }
 
-function SkillDirectory(props: Readonly<{ list: RegistryList; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
+function SkillDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
   const isAdded = useSkillAdded(props.presented, props.list.items);
-  return <RegistryDirectory kind="skill" list={props.list} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
+  return <RegistryDirectory kind="skill" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
 }
 
 /** The Agents built into Happier: each opens its own Settings page through the Store's open owner (nothing to add). */
@@ -972,11 +995,12 @@ export function useBuiltInAgentRows(items: StoreKindList<'agent'>['items']): rea
 }
 
 function AgentDirectory(
-  props: Readonly<{ list: StoreKindList<'agent'>; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>,
+  props: Readonly<{ list: StoreKindList<'agent'>; sourceTitle: (sourceId: string) => string; query: string; presented: boolean; browsing: boolean;
+    onSeeSource: (sourceId: string) => void }>,
 ): React.ReactNode {
   const openRegistry = useOpenRegistryItem();
   const addRegistry = useAddRegistryItem();
-  const sourceTitle = useSourceTitle();
+  const { sourceTitle } = props;
   const isAdded = useAgentAdded(props.presented);
   const registryItems = React.useMemo(
     () =>
@@ -1139,7 +1163,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   // The one catalog the route narrows to names a failed read that carries no source of its own.
   const narrowed = directoryState.state?.filters.source;
   const catalogId = narrowed?.include.length === 1 && narrowed.exclude.length === 0 ? narrowed.include[0]! : null;
-  const anyCatalogTitle = useSourceTitle();
+  const ownCatalog = useSourceCatalog(undefined, props.sourceTitle === null);
+  const catalogTitle = props.sourceTitle ?? ownCatalog.sourceTitle;
   const onClear = props.onClear ?? (() => clearQuery(''));
   const onOpenChange = React.useCallback(
     (key: string | null) => rows.find((row) => row.key === key)?.open(),
@@ -1221,7 +1246,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           key: failure.sourceId ?? 'index',
           ...(failure.sourceId === null && !catalogId ? { allSources: true } : {}),
           ...registrySourceFailureLine(failure, failure.sourceId
-            ? props.sourceTitle?.(failure.sourceId) ?? anyCatalogTitle(failure.sourceId) : catalogId ? anyCatalogTitle(catalogId) : null),
+            ? catalogTitle(failure.sourceId) : catalogId ? catalogTitle(catalogId) : null),
           onRetry: failure.onRetry,
         }))}
       />

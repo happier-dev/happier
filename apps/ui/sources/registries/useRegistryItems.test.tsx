@@ -38,7 +38,7 @@ const [{ usePluginCatalog }, { usePromptLibraryCatalogValue }] = await Promise.a
     import('@/components/settings/plugins/model/usePluginCatalog'), import('@/sync/store/usePromptLibraryCatalog'),
 ]);
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-const { useRegistrySourceRevision, useRegistrySourceDescriptor } = await import('./useRegistrySourceRevision');
+const { useRegistrySourceRevision, useRegistrySourceDescriptor, useRegistryListSourceSelection } = await import('./useRegistrySourceRevision');
 const { projectPluginRegistrySources } = await import('./pluginRegistrySources');
 const { useRegistrySources } = await import('./useRegistrySources');
 const { useSourceTitle } = await import('@/components/store/StoreKindPage');
@@ -1246,6 +1246,49 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, row.record, row.revision + 1, true));
         expect(renders - before.renders).toBe(1);
         expect(hook.getCurrent()).not.toBe(before.revision);
+        await hook.unmount();
+    });
+    it('reconciles an unchanged source selection without a JSON round trip', async () => {
+        const { sourceId } = await setupHome('source-selection-cost');
+        const hook = await renderHook(({ ids }: { ids: string[] }) => useRegistryListSourceSelection('plugin', true, ids),
+            { initialProps: { ids: [sourceId] } });
+        const scope = storage.getState().settingsScope!;
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().resolving).toBe(false);
+            expect(hook.getCurrent().sourceIds).toEqual([sourceId]);
+        });
+        const received = getPromptLibraryCatalogSnapshot(scope)!;
+        const settled = hook.getCurrent();
+        // Records JSON work whose direct caller is the selection owner. A fingerprint is the consumed configuration's
+        // identity and stays; the selection tuple and the requested ids are never serialised or parsed back.
+        const calls: string[] = [];
+        const ownerFrame = () => {
+            const caller = (new Error().stack ?? '').split('\n').slice(2).find(frame => !frame.includes('useRegistryItems.test'));
+            return caller?.includes('useRegistrySourceRevision.ts') && !caller.includes('at fingerprint (') ? caller.trim() : null;
+        };
+        const { stringify, parse } = JSON;
+        JSON.stringify = ((...args: Parameters<typeof stringify>) => {
+            const at = ownerFrame();
+            if (at) calls.push(`stringify ${at}`);
+            return stringify(...args);
+        }) as typeof JSON.stringify;
+        JSON.parse = ((...args: Parameters<typeof parse>) => {
+            const at = ownerFrame();
+            if (at) calls.push(`parse ${at}`);
+            return parse(...args);
+        }) as typeof JSON.parse;
+        try {
+            for (let i = 0; i < 5; i++) {
+                await act(async () => beginPromptLibraryCatalogRowsLoad(scope, ['registry-sources']));
+                await act(async () => applyPromptLibraryCatalogRowsSnapshot(scope, ['registry-sources'], received, true));
+                await hook.rerender({ ids: [sourceId] });
+            }
+        } finally {
+            JSON.stringify = stringify;
+            JSON.parse = parse;
+        }
+        expect(calls).toEqual([]);
+        expect(hook.getCurrent()).toBe(settled);
         await hook.unmount();
     });
     it('reads the first skills.sh detail through the real mounted Action before the source catalog is warm', async () => {

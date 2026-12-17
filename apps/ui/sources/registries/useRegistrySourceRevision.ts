@@ -7,10 +7,14 @@ import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionSubscriptio
 import { projectPluginRegistrySources } from './pluginRegistrySources';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { registrySourceRevision } from './registrySourceRevision';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentAppShellPluginUiProjection, readCurrentAppShellRegistrySourcesPending, subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 
 const noSubscription = () => () => {};
+
+type RegistrySourceSelection = Readonly<{ fingerprint: string; priorFingerprint: string; consumedIds: readonly string[] | null;
+    resolving: boolean; titles: readonly (readonly [string, string])[] }>;
 
 /** Selected reads retire only with their consumed source; source-list readers consume the whole row. */
 export function useRegistrySourceRevision(enabled = true, sourceIds?: readonly string[], scope?: ServerAccountScope): string {
@@ -67,33 +71,32 @@ function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly strin
     const scopedSources = React.useSyncExternalStore(scope && active ? subscribeCommittedAppShellPluginUiProjection : noSubscription, readSources, readSources);
     const registrySourcesById = scope === undefined ? activeSources : scopedSources;
     const pluginSources = React.useMemo(() => projectPluginRegistrySources(registrySourcesById ? { registrySourcesById } : null), [registrySourcesById]);
-    const sourceIdsKey = JSON.stringify(sourceIds);
-    const selectedIds = React.useMemo(() => sourceIdsKey === undefined ? undefined : JSON.parse(sourceIdsKey) as string[], [sourceIdsKey]);
-    const lifetime = React.useRef<{ sourceIdsKey: string | undefined; fingerprint: string; revision: string; generation: number; sourceIds: string[] | undefined } | null>(null);
-    const priorIdsKey = lifetime.current?.sourceIdsKey;
-    const priorIds = React.useMemo(() => priorIdsKey === undefined ? undefined : JSON.parse(priorIdsKey) as string[], [priorIdsKey]);
+    // The selection reconciles field by field through the structural-sharing owner, so an unchanged
+    // notification or an equal sourceIds array returns the previous values without serialising them.
+    const requestedIds = React.useRef<readonly string[] | undefined>(undefined);
+    const selectedIds = requestedIds.current = retainDeep(requestedIds.current, sourceIds);
+    const lifetime = React.useRef<{ fingerprint: string; revision: string; generation: number; sourceIds: readonly string[] | undefined } | null>(null);
+    const priorIds = lifetime.current?.sourceIds;
+    const held = React.useRef<RegistrySourceSelection | undefined>(undefined);
     const select = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => {
         // Partial plugin membership cannot veto known catalogs; each admitted source reports its own failure.
         const { sources, matching, resolving } = selectRegistrySources({ record: snapshot.value,
             recordLoading: waitForAccountRow && snapshot.value === null && snapshot.status === 'loading', pluginSources, pluginsResolving, kind, selectedIds });
         const fingerprint = (ids: readonly string[] | undefined) => ids === undefined
             ? JSON.stringify([snapshot.revision, pluginSources]) : registrySourceRevision(sources, ids);
-        const matchingIds = matching.map(source => source.id);
-        const consumedIds = kind === undefined ? selectedIds : matchingIds;
-        const titles = kind === undefined ? [] : matching.map(source => [source.id, source.title]);
-        return JSON.stringify([fingerprint(consumedIds), fingerprint(priorIds), consumedIds ?? null, resolving, titles]);
+        const consumedIds = kind === undefined ? selectedIds : matching.map(source => source.id);
+        const titles = kind === undefined ? [] : matching.map((source): [string, string] => [source.id, source.title]);
+        return held.current = retainDeep(held.current, { fingerprint: fingerprint(consumedIds), priorFingerprint: fingerprint(priorIds),
+            consumedIds: consumedIds ?? null, resolving, titles });
     }, [selectedIds, priorIds, pluginSources, kind, pluginsResolving, waitForAccountRow]);
-    const selection = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
-    const [fingerprint, priorFingerprint, consumedIds, resolving, titles] = React.useMemo(
-        () => JSON.parse(selection) as [string, string, string[] | null, boolean, [string, string][]], [selection]);
+    const { fingerprint, priorFingerprint, consumedIds, resolving, titles } = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
     const sourceTitles = React.useMemo(() => new Map(titles), [titles]);
     const previous = lifetime.current;
     // Changing the query's source selection acquires new rows while retaining the
     // former rows inert. Only a change to their consumed configuration retires them.
     const generation = previous ? previous.generation + Number(!resolving && previous.fingerprint !== priorFingerprint) : 0;
     const revision = previous && generation === previous.generation ? previous.revision : JSON.stringify([fingerprint, generation]);
-    if (!resolving) lifetime.current = { sourceIdsKey: kind === undefined ? sourceIdsKey : JSON.stringify(consumedIds ?? undefined),
-        fingerprint, revision, generation, sourceIds: consumedIds ?? undefined };
+    if (!resolving) lifetime.current = { fingerprint, revision, generation, sourceIds: consumedIds ?? undefined };
     // An unanswered source owner cannot retire a hydrated list or certify an empty one.
     const ids = resolving ? previous?.sourceIds : consumedIds ?? undefined;
     return React.useMemo(() => ({ revision, sourceIds: ids, resolving, sourceTitles }), [revision, ids, resolving, sourceTitles]);

@@ -3,7 +3,9 @@ import type { SettingsCollectionFilter } from '@/components/settings/shell/setti
 import { useSettingsColumnFilter, type SettingsColumnFilterField } from '@/components/settings/shell/useSettingsColumnFilter';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { useRegistrySources } from '@/registries/useRegistrySources';
+import { t } from '@/text';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
@@ -22,7 +24,10 @@ export type StoreSearchState = Readonly<{
     query: string;
     setQuery: (query: string) => void;
     filter: StoreFilter;
+    /** The Account's catalogs this search already reads, so the directories below name them without a read of their own. */
+    catalog: SourceCatalog;
 }>;
+export type SourceCatalog = Readonly<{ sources: readonly RegistrySourceDescriptorV1[]; sourceTitle: (sourceId: string) => string }>;
 type StoreSearchProps = Readonly<{
     demand: StoreDemand;
     /** The embedded app picker borrows the Environment's exact Home and Account. */
@@ -60,6 +65,12 @@ export function useStoreDirectorySources(filters: SettingsCollectionFilter, pres
     return { ...sources, sourceIds };
 }
 
+/** A catalog's name, from every catalog the Account holds (a failed source may not serve this page's kind). */
+export function useSourceCatalogOf(sources: readonly RegistrySourceDescriptorV1[]): SourceCatalog {
+    return React.useMemo(() => ({ sources, sourceTitle: (sourceId: string) =>
+        sources.find(source => source.id === sourceId)?.title ?? t('capabilities.store.unnamedCatalog') }), [sources]);
+}
+
 /** Route-backed directory entry; invalid conditions retain their clear/recovery surface. */
 export function StoreDirectory(props: Omit<StoreSearchProps, 'draft' | 'initialQuery' | 'initialFilters'> & Readonly<{
     unavailable: React.ReactNode;
@@ -87,6 +98,7 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     const scope = props.lifetime?.scope;
     const sources = useStoreDirectorySources(filters, props.demand.presented, props.sourceIds, scope);
     const { sourceIds } = sources;
+    const catalog = useSourceCatalogOf(sources.sources);
     const kinds = React.useMemo(() => {
         const matchesKind = compileStoreDemandMatcher(filters, ['kind']);
         const allowsNullSource = sourceIds === undefined && storeDemandMatches(filters, { source: null });
@@ -95,7 +107,7 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     }, [props.kind, filters.kind, filters.source, sourceIds]);
     const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget, scope }), [query, sourceIds, props.softwareTarget, scope]);
     const render = (lists: StoreSearchLists) => <StoreSearchResults {...props} query={query} setQuery={setQuery}
-        draft={{ filters, setFilters }} lists={lists}
+        draft={{ filters, setFilters }} lists={lists} catalog={catalog}
         corpusIncomplete={sources.loading || !sources.hasValue || sources.error !== null} />;
 
     // Only demanded kinds mount. Explicit all-kind search uses these fixed leaves, never runtime hook dispatch.
@@ -133,6 +145,7 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
 
 function StoreSearchResults(props: Omit<StoreSearchProps, 'draft'> & Readonly<{
     lists: StoreSearchLists;
+    catalog: SourceCatalog;
     query: string;
     setQuery: (query: string) => void;
     draft: NonNullable<Parameters<typeof useSettingsColumnFilter<StoreColumnField>>[0]['draft']>;
@@ -179,5 +192,5 @@ function StoreSearchResults(props: Omit<StoreSearchProps, 'draft'> & Readonly<{
     }, [rows, matches]);
     heldRefs.current = visibleRefs;
     const projections = React.useMemo(() => new Map(rows.map(row => [row.summary.ref, row])), [rows]);
-    return props.children({ rows: visibleRefs, projections, lists, query: props.query, setQuery: props.setQuery, filter });
+    return props.children({ rows: visibleRefs, projections, lists, query: props.query, setQuery: props.setQuery, filter, catalog: props.catalog });
 }
