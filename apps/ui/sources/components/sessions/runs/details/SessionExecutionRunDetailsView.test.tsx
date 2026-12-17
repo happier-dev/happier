@@ -61,6 +61,7 @@ import { ReviewFindingsMessageCard } from '@/components/sessions/reviews/message
 import { SessionExecutionRunInfoCard } from './SessionExecutionRunInfoCard';
 import { SessionExecutionRunDetailsView, type SessionExecutionRunDetailsViewHandle } from './SessionExecutionRunDetailsView';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SessionBrowserContextRuntimeProvider, useSessionBrowserContextRuntime,
     type SessionBrowserContextRuntime } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { Modal, ModalProvider } from '@/modal';
@@ -242,7 +243,7 @@ async function setActionPolicy(actionsSettingsV1: NonNullable<typeof settingsDef
     await sync.prepareAccountSettingsForDaemonSpawn();
     expect(getStorage().getState().settings.actionsSettingsV1).toMatchObject(actionsSettingsV1);
 }
-function publishMarker(status: ExecutionRunPublicState['status'] = 'running') {
+function publishMarker(status: ExecutionRunPublicState['status'] | null = 'running') {
     const marker: NormalizedMessage = {
         id: 'tool-msg-1', localId: null, createdAt: 1, seq: 1, role: 'agent', isSidechain: false,
         content: [{ type: 'tool-call', id: 'toolu_1', name: 'SubAgentRun', description: null,
@@ -257,7 +258,7 @@ function publishMarker(status: ExecutionRunPublicState['status'] = 'running') {
         content: [{ type: 'tool-result', tool_use_id: 'toolu_1', content: { ...runState, status },
             is_error: false, uuid: 'run-result', parentUUID: 'run-marker' }],
     };
-    getStorage().getState().applyMessages('s1', [marker, result]);
+    getStorage().getState().applyMessages('s1', status === null ? [marker] : [marker, result]);
     getStorage().getState().applyMessagesLoaded('s1');
 }
 let restorePopoverWebGlobals: (() => void) | undefined;
@@ -1453,6 +1454,76 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(info().run).toEqual(runState);
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)).toHaveLength(0);
         expect(subscribe).toHaveBeenCalledTimes(0);
+    });
+
+    it('defers hidden Run reads and catches up only when a retained Run needs it', async () => {
+        runState = liveRun();
+        const view = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+            <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const reads = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        screen = await renderScreen(view(false));
+        const initiallyHidden = reads();
+
+        await screen.update(view(true));
+        await loaded();
+        const onFirstView = reads() - initiallyHidden;
+        expect(info().run).toEqual(runState);
+
+        await screen.update(view(false));
+        runState = liveRun({ turnInFlight: true });
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run: runState,
+        }));
+        await screen.update(view(true));
+        expect(info().run).toEqual(runState);
+        const afterCompletePush = reads() - initiallyHidden - onFirstView;
+
+        await screen.update(view(false));
+        const beforeHints = reads();
+        await act(async () => notifyExecutionRunActivity({ sessionId: 's1', serverId }, { runId: 'run_1' }));
+        runState = liveRun({ status: 'succeeded' });
+        latestToolResult = { completed: true };
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run: runState,
+        }));
+        const afterHints = reads();
+
+        await screen.update(view(true));
+        await vi.waitFor(() => expect(info().run.status).toBe('succeeded'));
+        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        expect(screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children)
+            .toBe(JSON.stringify(latestToolResult, null, 2));
+        expect({ initiallyHidden, onFirstView, afterCompletePush, whileHidden: afterHints - beforeHints, onReturn: reads() - afterHints })
+            .toEqual({ initiallyHidden: 0, onFirstView: 1, afterCompletePush: 0, whileHidden: 0, onReturn: 1 });
+    });
+
+    it('reuses an attached Run fallback on clean reveal and reloads for a changed transcript marker', async () => {
+        runState = liveRun();
+        publishMarker(null);
+        getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });
+        expect(getStorage().getState().sessions.s1?.active).toBe(true);
+        const view = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+            <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const reads = () => ({
+            run: calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length,
+            daemon: calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST).length,
+        });
+        screen = await renderScreen(view(true));
+        await loaded();
+        expect(info().run.status).toBe('running');
+        const initial = reads();
+        expect(initial.run).toBeGreaterThan(0);
+
+        await screen.update(view(false));
+        await screen.update(view(true));
+        await loaded();
+        expect(reads()).toEqual(initial);
+
+        await act(async () => publishMarker('failed'));
+        await vi.waitFor(() => expect(reads().run).toBeGreaterThan(initial.run));
+        await vi.waitFor(() => expect(info().run.status).toBe('failed'));
     });
 
     it('applies only exact Run activity and preserves the loaded composer through live refresh and completion', async () => {

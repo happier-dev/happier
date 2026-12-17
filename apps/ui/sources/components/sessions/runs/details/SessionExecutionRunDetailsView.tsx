@@ -399,7 +399,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
 
-    const lastAutomaticLoad = React.useRef<typeof load | null>(null);
+    const lastAutomaticLoad = React.useRef<{
+        load: typeof load;
+        source: typeof source;
+        sessionMessagesLoaded: boolean;
+        transcriptFallback: typeof transcriptFallback;
+    } | null>(null);
     const observeRun = props.sessionId !== null || presented;
     const reloadTranscriptFallback = useEventCallback(() => {
         // A live reply owns Run state. Transcript rows can fill the tool view
@@ -408,18 +413,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     });
     React.useEffect(() => {
-        if (!observeRun) {
-            lastAutomaticLoad.current = null;
-            loadControllerRef.current?.abort();
+        if (!presented) {
+            if (!observeRun) {
+                lastAutomaticLoad.current = null;
+                loadControllerRef.current?.abort();
+            }
             return;
         }
-        if (lastAutomaticLoad.current === load) {
+        const previous = lastAutomaticLoad.current;
+        if (previous?.load === load && previous.source === source &&
+            previous.sessionMessagesLoaded === sessionMessagesLoaded && previous.transcriptFallback === transcriptFallback) return;
+        lastAutomaticLoad.current = { load, source, sessionMessagesLoaded, transcriptFallback };
+        if (previous?.load === load) {
             reloadTranscriptFallback();
             return;
         }
-        lastAutomaticLoad.current = load;
         void load();
-    }, [load, observeRun, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
+    }, [load, observeRun, presented, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
     React.useEffect(() => () => {
         lastAutomaticLoad.current = null;
         loadControllerRef.current?.abort();
@@ -438,6 +448,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ? applyExecutionRunActivityState(state, notification) : null;
         if (next) {
             setState(next);
+            return;
+        }
+        if (!presented) {
+            lastAutomaticLoad.current = null;
             return;
         }
         void load();
