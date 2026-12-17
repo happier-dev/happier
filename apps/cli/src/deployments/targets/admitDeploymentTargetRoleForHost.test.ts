@@ -771,6 +771,32 @@ describe('deployment role host admission', () => {
         expect(fixture.state.reads).toBe(0);
     });
 
+    it.each(['projects.list', 'projects.provisionOptions', 'projects.link'] as const)(
+        'admits pre-Environment %s read on its own credential without an Environment read and refuses foreign purpose, targetLinkId, or mutating projects.provision',
+        async role => {
+            const fixture = createDeploymentTargetRoleAdmissionFixture(role);
+            const { environmentId: _environment, expectedRevision: _revision, targetLinkId: _link,
+                expectedTargetLinkRevision: _linkRevision, providerIdentity: _identity, ...draft } = fixture.input;
+            const input = { ...draft, providerAccountId: 'org-noisy-queen-36567643', credentialPrincipal: { ...draft.credentialPrincipal,
+                purpose: fixture.request.purposeAuthorization!.purpose } };
+            await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input }, fixture.host))
+                .resolves.toMatchObject({ role, input: { providerAccountId: 'org-noisy-queen-36567643' } });
+            expect(fixture.state.reads).toBe(0);
+            // Foreign consumer purpose is still refused without an Environment.
+            await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: { ...draft, providerAccountId: 'org-noisy-queen-36567643' } }, fixture.host))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+            // A persisted targetLinkId still requires its Environment for link custody and provenance.
+            const { environmentId: _env2, expectedRevision: _rev2, ...linkedWithoutEnv } = fixture.input;
+            await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: { ...linkedWithoutEnv,
+                credentialPrincipal: input.credentialPrincipal } }, fixture.host))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+            // Mutating projects.provision still requires its Environment.
+            await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input,
+                bindings: [{ ...fixture.request.bindings[0]!, role: 'projects.provision' }] }, fixture.host))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+            expect(fixture.state.reads).toBe(0);
+        });
+
     it('admits the pre-Create notice draft (no provider resource named) as Inspect without an Environment read', async () => {
         // AUTO-LIVE-REVIEW F-NOTICE: Review asks the target what creating a resource means before Create (deploy
         // auto-mode U8; deploy-cloudflare pages-inspect answers with "A Pages source is final at creation"). The draft

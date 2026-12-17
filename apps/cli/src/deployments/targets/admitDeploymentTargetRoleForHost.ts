@@ -133,6 +133,10 @@ const preflightSchema = z.extend(DeploymentTargetRoleCommonInputV1Schema, {
     expectedTargetLinkRevision: DeploymentTargetRoleInputSchemasV1.deploy.shape.expectedTargetLinkRevision,
 });
 type AdmittedRoleInput = DeploymentTargetRoleInputV1 | z.infer<typeof preflightSchema>;
+type PreEnvironmentDraftReadRole = 'inspect' | 'projects.list' | 'projects.provisionOptions' | 'projects.link';
+function isPreEnvironmentDraftReadRole(role: string): role is PreEnvironmentDraftReadRole {
+    return role === 'inspect' || role === 'projects.list' || role === 'projects.provisionOptions' || role === 'projects.link';
+}
 export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1 & Readonly<{ custodianOpenedEnvironmentContent?: boolean }>> = Readonly<{
     input: DeploymentTargetRoleInputV1 | DeploymentTargetRoleCommonInputV1;
     environment: Detail;
@@ -142,7 +146,7 @@ export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTarget
     workloadControl?: MachineNativeEffectOperation;
     /** Actual effect custody selected once at ordinary daemon role admission. */
     executionEnvironment?: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }>;
-}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: 'inspect' | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never;
+}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: PreEnvironmentDraftReadRole | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never;
     /** The accepted teardown receipt its executor handed to this reviewed removal child. */
     acceptedReceipt?: NonNullable<NonNullable<ActionExecutorContext['invocationServices']>['deploymentAcceptedReceipt']> }>;
 /** The accepted receipt an executor hands its reviewed child, read back by the teardown child arm below. */
@@ -295,12 +299,20 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     }
     if (!input.environmentId) {
         if (!await isServerProfileHomeIdentity(input.serverId, host.serverId)) return refuse('server_scope_mismatch');
-        // A draft Check inspects the caller's own provider resource before any Environment exists
+        // Pre-Environment read-only preparation (draft Check, managed data project/option/link reads)
+        // inspects the caller's own provider resource before any Environment exists
         // (DeploymentTargetPreparationBaseV1). Its own credential principal and the Action's declared
-        // purpose, admitted above, are the whole authority; every other role needs its Environment.
-        if (matched.every(entry => entry.binding.role === 'inspect') && isDeepStrictEqual(principal.purpose, authorization.purpose)) {
-            const inspected = DeploymentTargetRoleInputSchemasV1.inspect.safeParse(input);
-            return { input: inspected.success ? inspected.data : DeploymentTargetInspectDraftInputV1Schema.parse(input), role: 'inspect' };
+        // purpose, admitted above, are the whole authority; persisted links and mutating roles need their Environment.
+        if (!input.targetLinkId && isDeepStrictEqual(principal.purpose, authorization.purpose)
+            && matched.every(entry => isPreEnvironmentDraftReadRole(entry.binding.role))) {
+            const draftRole = matched[0]!.binding.role;
+            if (isPreEnvironmentDraftReadRole(draftRole)) {
+                if (draftRole === 'inspect') {
+                    const inspected = DeploymentTargetRoleInputSchemasV1.inspect.safeParse(input);
+                    return { input: inspected.success ? inspected.data : DeploymentTargetInspectDraftInputV1Schema.parse(input), role: 'inspect' };
+                }
+                return { input: DeploymentTargetRoleInputSchemasV1[draftRole].parse(input), role: draftRole };
+            }
         }
         return refuse('deployment_access_denied', 'deployment.target.admission.environment_read');
     }
