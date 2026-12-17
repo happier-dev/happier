@@ -17,6 +17,7 @@ import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFe
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
+import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
@@ -91,8 +92,9 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     account: LazyActionAccountContext;
     runStorage: Pick<ReturnType<typeof createWorkflowRunAccountStorage>, 'execute'>;
     prepareBrokerArm: PrepareArm;
+    observedPreset?: WorkflowTriggerArmingPreset;
 }>): PrepareArm {
-    const { account, runStorage, prepareBrokerArm } = params;
+    const { account, runStorage, prepareBrokerArm, observedPreset } = params;
     return async (input, signal) => {
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             // The Broker's keys are held by Happier too: the same Allow decides before its package is asked for.
@@ -133,9 +135,11 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         }
         const { homeId, presetId } = input.presetTarget;
         if (homeId !== account.serverIdentityId) return null;
+        if (observedPreset && (observedPreset.accountId !== account.accountId || observedPreset.custody !== input.armingCustody
+            || observedPreset.preset.homeId !== homeId || observedPreset.preset.id !== presetId)) return null;
         const hostedSettings = input.armingCustody === 'hosted' ? await readHomeSealedArmingSettings(account, signal) : null;
         const [found, settings, census] = await Promise.all([
-            createMachinePresetActionClient({ request: account.request })
+            observedPreset ? { kind: 'found' as const, preset: observedPreset.preset } : createMachinePresetActionClient({ request: account.request })
                 .execute('machines.presets.get', { homeId, id: presetId }, { signal }),
             hostedSettings ?? account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null,
@@ -159,7 +163,8 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
                 kind: 'device', controller, material: projected, resources: input.resources }, signal);
             return prepared?.grant ?? null;
         }
-        const recipientProjection = selectAdmittedMachinePresetReadProjectionV1(found.preset, account.accountId);
+        const recipientProjection = 'recipientProjection' in found.preset ? found.preset.recipientProjection
+            : selectAdmittedMachinePresetReadProjectionV1(found.preset, account.accountId);
         if (recipientProjection === MACHINE_PRESET_TEAM_KEY_PENDING) return null;
         return await prepareHostedWorkflowAutomationArmV1({
             account,

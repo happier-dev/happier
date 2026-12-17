@@ -100,6 +100,7 @@ import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/ses
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
+import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { disarmHostedDataViewTriggers } from '@/sync/domains/workflows/hostedDataViewBroker';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { parseCompatSessionByIdResponse } from '@/sync/engine/sessions/sessionHttpCompat';
@@ -228,6 +229,7 @@ export type UiWorkflowAction = WorkflowActionExecute
 
 type UiWorkflowActionInput = Readonly<{
     account: LazyActionAccountContext;
+    workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
     readAdmittedSettings?: () => Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
     transport?: AccountActionTransport;
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
@@ -593,7 +595,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
         },
         workflowRequesterCustody,
-        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, prepareBrokerArm: async (input, signal) => {
+        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset, prepareBrokerArm: async (input, signal) => {
             if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
                 || input.presetTarget.homeId !== account.serverIdentityId || input.context.visibleTeamId != null
                 || input.scheduled.trigger.schedule.kind !== 'once') return null;

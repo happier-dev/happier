@@ -10,6 +10,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 import { WorkflowActionError } from './workflowActionError';
+import type { WorkflowTriggerArmingPreset } from './triggerArmingCustody';
 
 /**
  * The one dispatch seam for every workflow Action caller.
@@ -62,6 +63,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
     parseResult: (value: unknown) => TResult;
     /** Host-owned target facts; never merged into caller-authored Action input. */
     context?: Omit<ActionExecutorContext, 'signal'> & Pick<WorkflowActionCallerContext, 'executeChildAction'>;
+    workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
     /** Routed fields use their captured Home binding; undefined preserves incumbent workflow scope. */
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Supplied by tests and by callers that own their executor lifetime. */
@@ -97,6 +99,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
         } : {}),
         // Admitted callers retain their attribution; native callers default to UI.
         surface,
+        ...(params.workflowTriggerArmingPreset ? { workflowTriggerArmingPreset: params.workflowTriggerArmingPreset } : {}),
         ...(actionRequestId === undefined ? {} : { actionRequestId }),
         ...(params.signal === undefined ? {} : { signal: params.signal }),
         ...(params.operationProgress === undefined ? {} : { operationProgress: params.operationProgress }),

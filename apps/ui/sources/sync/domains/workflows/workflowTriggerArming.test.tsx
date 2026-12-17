@@ -515,6 +515,8 @@ describe('saving an unattended trigger held by Happier', () => {
         try {
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
             const before = harness.requestsFor(accountSettingsPath).length;
+            const presetPath = machinePresetActionEndpointPathV1('machines.presets.get');
+            const presetReadsBefore = harness.requestsFor(presetPath).length;
             await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
             }) }, project, trigger: schedule });
@@ -523,6 +525,7 @@ describe('saving an unattended trigger held by Happier', () => {
             // UI preset selection and the trigger Action each have their own admission.
             // Within the trigger Action, feature resolution, consent and arm material share one baseline.
             expect(harness.requestsFor(accountSettingsPath).slice(before)).toHaveLength(3);
+            expect(harness.requestsFor(presetPath).slice(presetReadsBefore)).toHaveLength(1);
         } finally {
             home.encryption.retireAccountMaterial();
         }

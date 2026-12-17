@@ -15,7 +15,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { workflowTriggerQueryKey } from './workflowTriggerQuery';
 import type { AutomationsDomain } from '@/sync/store/domains/automations';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
-import { readTriggerArmingCustody } from './triggerArmingCustody';
+import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } from './triggerArmingCustody';
 
 /**
  * The trigger client: `workflow.trigger.list | add | update | remove`. It names the Action, hands the one workflow Action front door a request the canonical
@@ -81,6 +81,7 @@ async function callTriggerAction<TResult>(
     input: unknown,
     parseResult: (value: unknown) => TResult,
     options: CallOptions,
+    workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset,
 ): Promise<TResult> {
     const scope = options.accountLifetime === undefined ? captureActiveServerAccountScopeCurrentness() : options.accountLifetime;
     const accountScope = options.accountLifetime === undefined ? getActiveServerAccountScope() : options.accountLifetime?.scope ?? null;
@@ -99,6 +100,7 @@ async function callTriggerAction<TResult>(
         ...(options.operationProgress === undefined ? {} : { operationProgress: options.operationProgress }),
         ...(options.execute === undefined ? {} : { execute: options.execute }),
         ...(options.context === undefined ? {} : { context: options.context }),
+        ...(workflowTriggerArmingPreset ? { workflowTriggerArmingPreset } : {}),
     });
     if (!scope?.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
     throwIfAborted(options.signal);
@@ -215,14 +217,15 @@ async function writeTrigger<TRequest extends TriggerWriteRequest>(
     options: CallOptions,
 ): Promise<WorkflowTriggerWriteResult> {
     const accountLifetime = options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
-    const armingCustody = input.armingCustody ?? (arming.enabled
-        ? await readTriggerArmingCustody(arming.project, accountLifetime?.scope ?? null, options.signal) : undefined);
-    const request: TRequest = armingCustody === undefined ? input : { ...input, armingCustody };
+    const observedPreset = arming.enabled && input.armingCustody === undefined
+        ? await readWorkflowTriggerArmingPreset(arming.project, accountLifetime?.scope ?? null, options.signal) : undefined;
+    const request: TRequest = observedPreset ? { ...input, armingCustody: observedPreset.custody } : input;
     return callTriggerAction(
         actionId,
         request,
         (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
         accountLifetime ? { ...options, accountLifetime } : options,
+        observedPreset,
     );
 }
 
