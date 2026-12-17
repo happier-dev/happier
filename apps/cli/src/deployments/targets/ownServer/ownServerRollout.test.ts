@@ -1993,7 +1993,7 @@ it('consumes authoritative writeTransition results directly and keeps reconcilia
                 receipt.content.failure = { code: 'deployment_health_failed', phase: 'activate' };
                 return {
                     ok: false, errorCode: 'deployment_health_failed', error: 'deployment_health_failed',
-                    failureCause: { phase: 'deployment.activate', errorCode: 'deployment_health_failed', errorClass: 'ActionFailure', httpStatus: null },
+                    failureCause: { phase: 'deployment.activate', errorCode: 'deployment_health_failed', errorClass: 'Error', httpStatus: null },
                 };
             },
             runtime: { async acquire() { throw new Error('runtime unused'); } },
