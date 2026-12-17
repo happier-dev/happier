@@ -7,6 +7,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { encodeBase64, encrypt, getRandomBytes } from './encryption';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
 
 const readableSetup = { version: 1, revision: 2, exclusions: [], sources: [{ kind: 'direct', setup: {} }] };
@@ -157,10 +158,11 @@ describe('ApiClient.getMachine capability authority', () => {
     expect(post).toHaveBeenCalledTimes(entry === 'registration' ? 1 : 0);
   });
 
-  it('retains the exact-target snapshot and withdraws revoked, replaced or malformed authority', async () => {
-    const capabilities = { irohMachineEndpoint: {
-      protocolVersions: [1], endpointId: 'b'.repeat(64), directAddresses: ['10.0.0.2:7777'],
-    } };
+  it('withdraws Machine authority on revocation, replacement or invalid revision and isolates a malformed Iroh endpoint', async () => {
+    const capabilities = {
+      irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64), directAddresses: ['10.0.0.2:7777'] },
+      finiteTransferRpc: { protocolVersions: [1] },
+    };
     let machine = {
       id: 'target', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
       revokedAt: null as number | null, replacedByMachineId: null as string | null,
@@ -183,7 +185,6 @@ describe('ApiClient.getMachine capability authority', () => {
       { revokedAt: Date.parse('2026-10-01T00:00:00.000Z') },
       { replacedByMachineId: 'replacement' },
       { operationProtocolCapabilitiesRevision: 0 },
-      { operationProtocolCapabilities: { irohMachineEndpoint: { ...capabilities.irohMachineEndpoint, endpointId: 'invalid' } } },
     ]) {
       machine = { ...original, ...change };
       expect(await api.getMachine('target')).toMatchObject({
@@ -191,5 +192,15 @@ describe('ApiClient.getMachine capability authority', () => {
         operationProtocolCapabilitiesRevision: null,
       });
     }
+
+    machine = { ...original, operationProtocolCapabilities: {
+      ...capabilities, irohMachineEndpoint: { ...capabilities.irohMachineEndpoint, endpointId: 'invalid' },
+    } };
+    const malformed = await api.getMachine('target');
+    expect(malformed.operationProtocolCapabilities).toMatchObject({ finiteTransferRpc: capabilities.finiteTransferRpc });
+    expect(malformed.operationProtocolCapabilitiesRevision).toBe(7);
+    expect(readMachineIrohEndpointAuthorityV1({
+      capabilities: malformed.operationProtocolCapabilities, revision: malformed.operationProtocolCapabilitiesRevision,
+    })).toBeNull();
   });
 });

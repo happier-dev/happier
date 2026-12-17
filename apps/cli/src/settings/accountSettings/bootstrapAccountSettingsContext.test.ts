@@ -542,8 +542,8 @@ describe('bootstrapAccountSettingsContext', () => {
     kind: 'account_settings', material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
     payload: raw, randomBytes: length => new Uint8Array(length).fill(7),
   });
-  const resolveOmittedSelection = () => resolveSessionSpawnConnectedServicesDefaultsPayload({
-    agentId: 'codex', credentials: createCredentialsStub(),
+  const resolveOmittedSelection = (credentials: StoredCredentials = createCredentialsStub()) => resolveSessionSpawnConnectedServicesDefaultsPayload({
+    agentId: 'codex', credentials,
   });
   const validQualifiedDefaults = () => {
     if (!codexScope || !agentSupportsSpawnConnectedServicesDefaults('codex')) {
@@ -556,15 +556,16 @@ describe('bootstrapAccountSettingsContext', () => {
     }] }) };
   };
 
-  it.each([{ withCache: false, encrypted: false }, { withCache: true, encrypted: false },
+  it.each([{ withCache: false, encrypted: false }, { withCache: true, encrypted: true },
     { withCache: false, encrypted: true }])('refuses malformed fetched defaults for omitted qualified selection (cache=$withCache, encrypted=$encrypted)', async ({ withCache, encrypted }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-qualified-default-bootstrap-'));
     Object.assign(mutableConfigurationForTest(), { activeServerDir: directory, clientEncryptionRequirement: 'follow_account' });
     try {
-      const valid = validQualifiedDefaults();
-      if (withCache) await writeAccountSettingsCacheAtomic(resolveAccountSettingsCachePath(createCredentialsStub()), {
+      const credentials = encrypted ? createCredentialsStub() : createTokenOnlyCredentialsStub();
+      vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+      if (withCache) await writeAccountSettingsCacheAtomic(resolveAccountSettingsCachePath(credentials), {
         version: 2, cachedAt: 0, settingsVersion: 1,
-        settingsContent: { t: 'encrypted', c: sealSettings(valid) },
+        settingsContent: { t: 'encrypted', c: sealSettings(validQualifiedDefaults()) },
       });
       // HTTP and persistent storage are genuine boundaries; the qualified catalog/default owner and bootstrap are real.
       const malformed = { connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
@@ -572,12 +573,32 @@ describe('bootstrapAccountSettingsContext', () => {
           'happier.agent.antigravity/antigravity-account': { source: 'connected', selection: 'profile' },
         } },
       } } };
-      vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { version: 2,
-        content: encrypted ? { t: 'encrypted', c: sealSettings(malformed) } : { t: 'plain', v: malformed },
-      } });
-      await expect(resolveOmittedSelection()).rejects.toMatchObject({
-        code: 'connected_services_default_unavailable', reason: 'connected_services_default_settings_invalid',
+      const mode = encrypted ? 'e2ee' : 'plain';
+      const crypto = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(1) } });
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+          mode, version: 1, signingKeyFingerprint: null, updatedAt: 1,
+          contentKeyFingerprint: encrypted
+            ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(crypto.contentPublicKeyFingerprint)
+            : null,
+        } };
+        if (path === '/v1/account/entity-rows/connected-accounts/purposes') return {
+          status: 200, data: { status: 'absent' },
+        };
+        if (path === '/v2/account/settings') return { status: 200, data: {
+          version: 2, content: encrypted ? { t: 'encrypted', c: sealSettings(malformed) } : { t: 'plain', v: malformed },
+        } };
+        throw new Error(`Unexpected defaults Home read: ${path}`);
       });
+      const mutate = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected purpose row activation'));
+      await expect(resolveOmittedSelection(credentials)).rejects.toMatchObject({
+        code: 'connected_services_default_unavailable',
+        details: { reason: 'connected_account_purpose_catalog_unavailable', catalogReason: 'invalid-stored-content' },
+      });
+      expect(mutate).not.toHaveBeenCalled();
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
