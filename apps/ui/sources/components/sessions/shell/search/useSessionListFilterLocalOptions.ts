@@ -60,7 +60,7 @@ const EMPTY_ORGANIZATION_PROJECTIONS = Object.freeze({});
 
 /** Agent choices demand current private target facts only while their value picker is open. */
 export function useSessionListFilterLocalOptions(homes: readonly SessionListFilterHomeOption[], openedFieldId: string | null,
-    hasSelectedSections: boolean, folderTree = false,
+    prepareSectionOptions: boolean, folderTree = false,
     organization: Readonly<Record<string, SessionOrganizationProjection>> = EMPTY_ORGANIZATION_PROJECTIONS): Readonly<{
     agents: readonly SessionListFilterAgentOption[];
     sections: readonly SessionListFilterSectionOption[];
@@ -68,10 +68,10 @@ export function useSessionListFilterLocalOptions(homes: readonly SessionListFilt
     const rowServerIds = React.useMemo(() => openedFieldId === 'agents' ? homes.map(home => home.serverId) : [], [homes, openedFieldId]);
     useSessionListAgentTargetDemand(rowServerIds, openedFieldId === 'agents');
     const agentKeys = useSessionListRowsByServerId(rowServerIds, selectAgentTargets);
+    const sectionOrganization = openedFieldId === 'sections' || prepareSectionOptions ? organization : null;
     return React.useMemo(() => {
         const agents = agentKeys.map(key => ({ agentTargetKey: key, label: readSessionListFilterAgentLabel(key) }));
-        // A visible picked condition still needs its current name after its picker closes.
-        const sections = openedFieldId === 'sections' || hasSelectedSections ? buildSessionListFilterSectionOptions(homes, organization, folderTree) : [];
+        const sections = sectionOrganization ? buildSessionListFilterSectionOptions(homes, sectionOrganization, folderTree) : [];
         return { agents: agents.sort((left, right) => left.label.localeCompare(right.label)), sections };
-    }, [agentKeys, homes, openedFieldId, hasSelectedSections, organization, folderTree]);
+    }, [agentKeys, homes, sectionOrganization, folderTree]);
 }

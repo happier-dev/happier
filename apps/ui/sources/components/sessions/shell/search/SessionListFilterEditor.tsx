@@ -521,9 +521,13 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     [props.baseFilters, props.homes]);
     const baseIncludeInactive = props.baseIncludeInactive ?? true;
     const library = props.teamAudienceContext?.kind === 'sessionsLibrary';
-    const localOptions = useSessionListFilterLocalOptions(props.homes, openedFieldId,
-        Boolean(props.filters.sections && props.filters.sections.include.length + props.filters.sections.exclude.length), library,
-        props.organizationProjectionsByServerId);
+    const sections = props.filters.sections;
+    const hasSelectedSections = (sections?.include.length ?? 0) + (sections?.exclude.length ?? 0) > 0;
+    // The menu exposes Folder when it has choices. Selected folders also need their labels after it closes.
+    const prepareSectionOptions = hasSelectedSections || (library && menuOpen);
+    const localOptions = useSessionListFilterLocalOptions(
+        props.homes, openedFieldId, prepareSectionOptions, library, props.organizationProjectionsByServerId,
+    );
     const handleValuePickerChange = React.useCallback((request: CollectionConditionValueCountRequest | null) => {
         setOpenedFieldId(request?.fieldId ?? null);
         props.onConditionValueCountRequest?.(request);
