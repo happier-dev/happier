@@ -26,7 +26,7 @@ import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequeste
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readApiTokenDeploymentController } from '@/deployments/readApiTokenDeploymentController';
-import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentMoveToRepositoryInputV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { resolveCurrentAccountAdministrationMachine, resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
@@ -1463,12 +1463,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         managedMachineCreationEnabled: provider.getAccountSettings?.()?.managedMachineCreationEnabled,
       });
     };
-    const deliversDeploymentRecipientsOnOriginalCliRoot = (actionId: string) =>
-      actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
-      || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
-      || actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
-      || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
-      || actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1;
     const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,
       context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
       // A Machine-hosted SDK caller defaults to its own host. Retain the plugin
@@ -2311,7 +2305,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const prepareOriginalCliActionInvocation = async (actionId: string, input: unknown,
       context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
       const prepared = await prepareOriginalCliActionInvocationCore(actionId, input, context, credentials, requireDaemonIngress);
-      if (!prepared.invocation || !credentials.encryption || !deliversDeploymentRecipientsOnOriginalCliRoot(actionId)
+      if (!prepared.invocation || !credentials.encryption
         || prepared.context.externalActionExecutionAuthorization || prepared.context.externalActionCredential) {
         return prepared;
       }
@@ -2322,38 +2316,38 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const executed = await inner.run();
           if (!executed.ok) return executed;
           try {
-            const serverHttpBaseUrl = resolveActionServerApiUrl();
-            const serverIdentityId = prepared.context.serverIdentityId ?? params.serverIdentityId;
-            const [{ withDeploymentEnvironmentRecipientDeliveryV1 }, { createCredentialedAccountArtifactStore }] = await Promise.all([
-              import('@happier-dev/deployments'),
-              import('@/api/artifacts/accountArtifactStore'),
-            ]);
-            const artifacts = createCredentialedAccountArtifactStore(credentials, {
-              ...(serverIdentityId ? { serverIdentityId } : {}),
-              ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
-              ...(params.admittedAccountEncryptionMode !== undefined
-                ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}),
-            });
-            const { deploymentAction } = createCliDeploymentActionDeps({
-              serverHttpBaseUrl,
-              admitAccount: async serverId => (serverIdentityId && serverId === serverIdentityId)
-                || await isServerProfileHomeIdentity(approvalServerId, serverId)
-                ? null : actionFailure('server_scope_mismatch'),
-              resolveRequestHeaders: () => ({
-                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-                Authorization: `Bearer ${credentials.token}`,
-              }),
-              dispatchReceipt: async () => actionFailure('deployment_executor_unavailable'),
-            });
-            const ports = {
-              deploymentAction: deploymentAction!,
-              readDefaults: async () => actionFailure('unsupported_action'),
-              prepareArtifactRecipients: (artifactIds: readonly string[], prepareContext: ActionExecutorContext) =>
-                runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.prepareRecipients(artifactIds, prepareContext.signal)),
-            };
+            const { withDeploymentEnvironmentRecipientDeliveryV1 } = await import('@happier-dev/deployments');
             await withDeploymentEnvironmentRecipientDeliveryV1(
               async () => executed.result as never,
-              () => ports,
+              () => {
+                const serverHttpBaseUrl = resolveActionServerApiUrl();
+                const serverIdentityId = prepared.context.serverIdentityId ?? params.serverIdentityId;
+                const { deploymentAction } = createCliDeploymentActionDeps({
+                  serverHttpBaseUrl,
+                  admitAccount: async serverId => (serverIdentityId && serverId === serverIdentityId)
+                    || await isServerProfileHomeIdentity(approvalServerId, serverId)
+                    ? null : actionFailure('server_scope_mismatch'),
+                  resolveRequestHeaders: () => ({
+                    ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                    Authorization: `Bearer ${credentials.token}`,
+                  }),
+                  dispatchReceipt: async () => actionFailure('deployment_executor_unavailable'),
+                });
+                return {
+                  deploymentAction: deploymentAction!,
+                  readDefaults: async () => actionFailure('unsupported_action'),
+                  prepareArtifactRecipients: async (artifactIds: readonly string[], prepareContext: ActionExecutorContext) => {
+                    const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+                    const artifacts = createCredentialedAccountArtifactStore(credentials, {
+                      ...(serverIdentityId ? { serverIdentityId } : {}),
+                      ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
+                      ...(params.admittedAccountEncryptionMode !== undefined
+                        ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}),
+                    });
+                    return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.prepareRecipients(artifactIds, prepareContext.signal));
+                  },
+                };
+              },
             )(actionId, input as never, prepared.context);
           } catch {
             // Committed remote mutation stands; best-effort recipient key delivery never fails it.

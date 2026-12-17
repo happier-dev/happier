@@ -19,7 +19,10 @@ import { DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protoco
 import { EnvironmentSecretClientBindingsInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, projectDeploymentPreparationAdmissionV1,
     createDeploymentCandidatePublicationV1, createDeploymentLinkContentArtifactIdV1,
-    createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    createDeploymentEnvironmentContentArtifactIdV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { prepareRuntimeTargetCreateForHost } from '../../../../cli/src/deployments/runtimeTargetCreateForHost';
 import { auth } from '@/app/auth/auth';
 import type { Server } from 'socket.io';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -723,7 +726,7 @@ describe('reviewed create preparation authority', () => {
         expect(projected.binding.deploymentLinkAdmission).toEqual(authorization.binding.deploymentLinkAdmission);
         // A relay of the same root is admitted with the same reviewed child plan.
         expect(projected.binding.deploymentReviewedChildPlan).toEqual(authorization.binding.deploymentReviewedChildPlan);
-        expect(authorization.binding.deploymentReviewedChildPlan?.map(child => child.role)).toEqual(['target-retention:', 'platform-failure.setup']);
+        expect(authorization.binding.deploymentReviewedChildPlan?.map(child => child.role)).toEqual(['target-retention:', 'platform-failure.setup', 'create']);
         await expect(auth.mintExternalActionExecutionAuthorization({ ...mintInput,
             deploymentLinkAdmission: { environmentId: environment.id, owner: otherOwner } }, { input }))
             .rejects.toMatchObject({ code: 'credential_scope_denied' });
@@ -930,6 +933,104 @@ describe('reviewed create preparation authority', () => {
             ]) {
                 expect.soft(refused.statusCode, 'setup adds no sibling, unreviewed, or mutation authority').toBe(401);
                 expect.soft(refused.json()).toMatchObject({ error: 'invalid_token' });
+            }
+            if (providerIntent === 'created') {
+                expect(f.actor.id).not.toBe(f.owner.id);
+                const createRootInput = DeploymentTargetLinkCreateIntentInputV1Schema.parse(rootInput);
+                const requesterHttpProjection = {
+                    authorizationToken: authorization.token,
+                    createRequestHeaders: async (request: {
+                        effectActionId: string; method: string; path: string; body?: unknown;
+                        reviewedChild?: ReviewedActionChildHttpProofV1;
+                    }) => createExternalActionAuthorizedRequestHeaders({
+                        authorization: { v: 1, token: authorization.token, binding: authorization.binding },
+                        effectActionId: request.effectActionId,
+                        target: envelope.target,
+                        installationId: f.machine.installationId!,
+                        method: request.method,
+                        path: request.path,
+                        ...(request.body !== undefined ? { body: request.body } : {}),
+                        ...(request.reviewedChild ? { reviewedChild: request.reviewedChild } : {}),
+                        privateKey: f.key.secretKey,
+                    }),
+                };
+                const admittedContext: ActionExecutorContext = {
+                    surface: 'cli',
+                    authority: 'present_user',
+                    serverId,
+                    serverIdentityId: serverId,
+                    runtimeAccountId: f.actor.id,
+                    actionRequestId: envelope.requestId,
+                    externalActionTarget: envelope.target,
+                    externalActionExecutionAuthorization: {
+                        v: 1,
+                        token: authorization.token,
+                        binding: authorization.binding,
+                        requesterHttpProjection,
+                    },
+                };
+                for (const localId of ['workers-create', 'pages-create'] as const) {
+                    const target = {
+                        id: `cloudflare-${localId}`,
+                        role: 'runtime' as const,
+                        targetKind: localId === 'workers-create' ? 'cloudflare-workers' : 'cloudflare-pages',
+                        title: localId === 'workers-create' ? 'Cloudflare Workers' : 'Cloudflare Pages',
+                        source: { kind: 'plugin' as const, contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'runtime' } },
+                        sources: { upload: { supported: true as const } },
+                        actions: {
+                            create: {
+                                kind: 'plugin' as const,
+                                actionId: formatQualifiedPluginActionId({ pluginId: 'happier.deploy.cloudflare', localId }),
+                            },
+                        },
+                    } as unknown as Parameters<typeof prepareRuntimeTargetCreateForHost>[1];
+                    const plan = prepareRuntimeTargetCreateForHost(createRootInput, target, { id: environment.id, name: 'Team Link' });
+                    const createChild = plan.children[0]!;
+                    expect(createChild.role).toBe('create');
+                    let invokedCreateChild = false;
+                    const qualifiedCreateActionId = formatQualifiedPluginActionId({ pluginId: 'happier.deploy.cloudflare', localId });
+                    const port = createHostReviewedChildPortV1({
+                        actionId,
+                        input: rootInput,
+                        context: admittedContext,
+                        plan,
+                        policies: [{ action: createChild.action, role: createChild.role, surface: 'cli' }],
+                        reviewAdmitted: true,
+                        execute: async (_childInput, childContext) => {
+                            invokedCreateChild = true;
+                            const childHttp = childContext.externalActionExecutionAuthorization?.requesterHttpProjection;
+                            if (!childHttp) throw new Error('Expected production Create-child HTTP projection');
+                            const childRequest = async (url: string, method: 'GET' | 'POST' = 'GET', payload?: Record<string, unknown>) => {
+                                const childHeaders = await childHttp.createRequestHeaders({
+                                    effectActionId: DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+                                    method,
+                                    path: url,
+                                    ...(payload ? { body: payload } : {}),
+                                });
+                                if (!childHeaders) throw new Error(`Expected signed Create-child headers for ${method} ${url}`);
+                                expect(childHeaders[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(qualifiedCreateActionId);
+                                expect(childHeaders[EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]).toBeDefined();
+                                return app.inject({ method, url, ...(payload ? { payload } : {}), headers: childHeaders });
+                            };
+                            const admittedEnvRead = await childRequest(setupEnvironmentPath);
+                            expect.soft(admittedEnvRead.statusCode, `reviewed ${localId} child reads admitted Environment: ${admittedEnvRead.body}`).toBe(200);
+                            const admittedContentRead = await childRequest(environmentContentPath);
+                            expect.soft(admittedContentRead.statusCode, `reviewed ${localId} child opens admitted Environment content Artifact: ${admittedContentRead.body}`).toBe(200);
+                            for (const refused of [
+                                await childRequest(`/v1/deployments/environments/${otherEnvironment.id}?serverId=${encodeURIComponent(serverId)}`),
+                                await childRequest(siblingContentPath),
+                                await childRequest(environmentContentPath, 'POST', { header: createBody.header, expectedHeaderVersion: 1 }),
+                            ]) {
+                                expect.soft(refused.statusCode, `reviewed ${localId} child refuses unrelated Team Environment or mutation`).toBe(401);
+                                expect.soft(refused.json()).toMatchObject({ error: 'invalid_token' });
+                            }
+                            return { ok: true as const, result: {} };
+                        },
+                    });
+                    const createChildResult = await port.invoke(createChild);
+                    expect(createChildResult).toEqual({ ok: true, result: {} });
+                    expect(invokedCreateChild).toBe(true);
+                }
             }
             const substituted = await link(otherEnvironment);
             expect.soft(substituted.statusCode, 'a sibling Environment Link is outside this admitted job').toBe(401);
