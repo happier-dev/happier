@@ -9,11 +9,13 @@
  */
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { formatExpressionFallbackV1, type DiscussionMessagePartV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
 import { summarizeMessageReactions } from '@happier-dev/plugin-ui/data';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { readableDesignMessage } from '../designMessages.js';
 import { DesignFramePreview } from '../designPanelCard.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
@@ -558,11 +560,7 @@ export function DesignProposalBanner(props: { proposal: DesignProposalReviewItem
 export function designProposedFrame(work: DesignWorkV1, proposal: DesignProposalReviewItem): DesignWorkV1 | null {
     const frame = work.frames[proposal.frameId];
     if (!frame) return null;
-    try {
-        return editDesignWorkLayers(work, proposal.frameId, proposal.operations, frame.frameRevision + 1).work;
-    } catch {
-        return null;
-    }
+    return editDesignWorkLayers(work, proposal.frameId, proposal.operations, frame.frameRevision + 1).work;
 }
 
 export function DesignProposalReview(props: {
@@ -575,15 +573,22 @@ export function DesignProposalReview(props: {
     onRequestTweak?: () => void;
 }) {
     const { proposal } = props;
-    const after = useMemo(() => designProposedFrame(props.work, proposal), [props.work, proposal]);
+    const { after, refusal } = useMemo(() => {
+        try {
+            return { after: designProposedFrame(props.work, proposal), refusal: undefined };
+        } catch (error) {
+            // Preview the edit owner's result; proposal decisions still go through the Action owner.
+            return { after: null, refusal: isPluginError(error) ? error.data : undefined };
+        }
+    }, [props.work, proposal]);
     const stale = proposal.baseRevision !== proposal.currentRevision;
     const [split, setSplit] = useState(50);
     const [selectedChange, setSelectedChange] = useState<number>();
     const sliderRef = useRef<HTMLDivElement>(null);
     const { start, cancel } = useDesignPointerDrag();
     useLayoutEffect(() => {
-        if (props.mode !== 'slider') cancel();
-    }, [cancel, props.mode]);
+        if (props.mode !== 'slider' || !after) cancel();
+    }, [after, cancel, props.mode]);
     const height = 480;
     const viewport = props.work.viewports.find((candidate) => candidate.id === props.work.frames[proposal.frameId]?.viewportId) ?? props.work.viewports[0];
     const width = viewport ? Math.round(height * (viewport.width / viewport.height)) : 236;
@@ -612,20 +617,22 @@ export function DesignProposalReview(props: {
                 {props.mode === 'side' ? (
                     <div className="dce-propside">
                         {frameBox(props.work, <><b>Before</b> · revision {proposal.baseRevision}</>, false)}
-                        {after ? frameBox(after, <><b>After</b> · proposal</>, true) : <p className="dce-none">This proposal no longer applies to the current frame.</p>}
+                        {after ? frameBox(after, <><b>After</b> · proposal</>, true) : null}
                     </div>
                 ) : (
                     <figure className="dce-propfig" style={{ width }}>
-                        <figcaption><span>Before · revision {proposal.baseRevision}</span><span>After · proposal</span></figcaption>
-                        <div ref={sliderRef} className="dce-propframe slider" style={{ width, height }} onPointerDown={drag}>
+                        <figcaption><span>Before · revision {proposal.baseRevision}</span>{after ? <span>After · proposal</span> : null}</figcaption>
+                        <div ref={sliderRef} className={after ? 'dce-propframe slider' : 'dce-propframe'} style={{ width, height }} onPointerDown={after ? drag : undefined}>
                             <DesignFramePreview work={props.work} frameId={proposal.frameId} modeId={props.modeId} height={height} />
                             {after ? <div className="after" style={{ clipPath: `inset(0 0 0 ${split}%)` }}><DesignFramePreview work={after} frameId={proposal.frameId} modeId={props.modeId} height={height} marks={marks} markFloor={split / 100} /></div> : null}
-                            <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label="Compare before and after" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
-                                onKeyDown={(event) => { if (event.key === 'ArrowLeft') setSplit((value) => Math.max(0, value - 5)); if (event.key === 'ArrowRight') setSplit((value) => Math.min(100, value + 5)); }}><DesignIcon name="chevUD" size={13} /></span></div>
+                            {after ? <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label="Compare before and after" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
+                                onKeyDown={(event) => { if (event.key === 'ArrowLeft') setSplit((value) => Math.max(0, value - 5)); if (event.key === 'ArrowRight') setSplit((value) => Math.min(100, value + 5)); }}><DesignIcon name="chevUD" size={13} /></span></div> : null}
                         </div>
                     </figure>
                 )}
                 <aside className="dce-propchanges">
+                    {!after ? <p className="dce-none" role="alert">{readableDesignMessage(refusal?.message)
+                        ?? 'The proposal preview is unavailable.'}</p> : null}
                     <div className="h">{proposal.changes.length === 1 ? '1 change' : `${proposal.changes.length} changes`}</div>
                     {proposal.changes.map((change, index) => (
                         <button key={`${change.nodeId}-${index}`} type="button" className="chg"
@@ -645,7 +652,7 @@ export function DesignProposalReview(props: {
                     <>
                         <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>Reject</button>
                         {props.onRequestTweak ? <button type="button" className="dce-btn secondary" onClick={props.onRequestTweak}>{stale ? `Ask ${proposal.proposer} to update it` : 'Request tweak'}</button> : null}
-                        {stale ? null : <button type="button" className="dce-btn primary" onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />Accept</button>}
+                        {stale ? null : <button type="button" className="dce-btn primary" disabled={refusal?.code === 'design_layer_locked' || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />Accept</button>}
                     </>
                 ) : <span className="dce-none">Only people who can edit this work decide proposals.</span>}
             </footer>

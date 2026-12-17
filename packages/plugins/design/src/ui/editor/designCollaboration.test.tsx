@@ -150,6 +150,44 @@ describe('Design collaboration', () => {
         await viewer.unmount();
     });
 
+    it('keeps decisions available after a browser randomness failure and omits comparison controls without After', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const proposal: DesignProposalReviewItem = {
+            id: 'p1', ref: proposalRef, proposer: 'Agent', frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            baseRevision: 14, currentRevision: 14,
+            operations: [{ op: 'duplicate', nodeId: cta, parentId: null }],
+            changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Duplicate the button' }],
+        };
+        // The real edit succeeds with the real randomness source before the platform fault is introduced.
+        expect(designProposedFrame(work, proposal)).not.toBeNull();
+        const onDecideProposal = vi.fn();
+        const editor = await mount({ work, proposals: [proposal], canEdit: true, onDecideProposal });
+        // Randomness is an OS/browser boundary. Keep the scene reducer and proposal preview real.
+        const randomUUID = vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => {
+            throw new DOMException('The browser random source failed.', 'OperationError');
+        });
+        try {
+            await act(async () => editor.button('proposed a change')!.click());
+            expect(editor.container.querySelector('.dce-propview [role="alert"]')?.textContent).toContain('preview is unavailable');
+            expect(editor.container.querySelectorAll('.dce-propview .dpc-preview')).toHaveLength(1);
+            expect(editor.button('Accept')?.disabled).toBe(false);
+            expect(editor.button('Reject')?.disabled).toBe(false);
+            await act(async () => editor.button('Slider')!.click());
+            expect(editor.container.querySelector('.dce-propview [role="slider"]')).toBeNull();
+            expect(editor.container.querySelector('.dce-propview .rule')).toBeNull();
+            expect(editor.container.querySelector('.dce-propview .slider')).toBeNull();
+            expect(editor.container.querySelector('.dce-propview figcaption')?.textContent).not.toContain('After');
+            expect(editor.button('Accept')?.disabled).toBe(false);
+            await act(async () => editor.button('Accept')!.click());
+            expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'accept');
+            expect(editor.container.querySelector('[aria-label="Proposal"]')).toBeNull();
+        } finally {
+            randomUUID.mockRestore();
+            await editor.unmount();
+        }
+    });
+
     it('a frozen public preview shows its revision and no live room or pins, and Share is offered only when the host can open it', async () => {
         const work = createPricingWork();
         const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Hero'), where: 'Pricing › Hero', resolved: false, parent: null,

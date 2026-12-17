@@ -12,7 +12,7 @@ import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { DiscussionReplyInputV1Schema, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -933,13 +933,18 @@ describe('hosted Design editor mounted observation', () => {
         expect(onImportedFigma).toHaveBeenCalledWith('figma-work', diagnostics);
     });
 
-    it('loads discussion history only on demand and applies local discussion results without rereading history', async () => {
+    it.each(['locked', 'invalid-edit'] as const)('loads discussion history on demand, preserves proposal refusals (%s), and applies local results without rereading', async refusalKind => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const lifetime = new AbortController();
-        const work = createPricingWork();
-        const frame = work.frames['pricing-page']!;
+        const seed = createPricingWork();
+        const frameId = 'pricing-page';
+        // A genuine inherited lock, or an untouched unlocked scene for the wrong-layer-kind proposal.
+        const work = refusalKind === 'locked' ? editDesignWorkLayers(seed, frameId, [{ op: 'set_attributes',
+            nodeId: layerIdByName(seed, frameId, 'Team card'), attributes: { 'data-design-lock': 'full' },
+        }], seed.frames[frameId]!.frameRevision + 1).work : seed;
+        const frame = work.frames[frameId]!;
         const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
         const ref = { serverId: 'home', artifactId: 'work' };
         const target = { v: 1, ref, baseRevision: revision, frameId: frame.frameId, frameRevision: frame.frameRevision,
@@ -950,7 +955,19 @@ describe('hosted Design editor mounted observation', () => {
             producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: id },
         });
         const root = message('comment', 1, { kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Raise contrast here.' }] } });
-        const proposal = { v: 1, target, operations: [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }] };
+        // Both operations are publicly admissible; the scene owner alone decides whether they can apply.
+        const proposal = CanvasEditProposeInputV1Schema.parse({
+            parentMessageRef: root.messageRef, localId: 'proposal-local',
+            proposal: { v: 1, target, operations: refusalKind === 'locked'
+                ? [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }]
+                : [{ op: 'set_text', nodeId: target.nodeId, text: 'Change button text' }] },
+        }).proposal;
+        if (refusalKind === 'invalid-edit') {
+            expect(frame.layerTree.nodes[target.nodeId]?.kind).toBe('element');
+            // Passing control: this same layer accepts a valid edit, so the failing proposal is not locked.
+            expect(() => editDesignWorkLayers(work, frameId, [{ op: 'set_styles', nodeId: target.nodeId,
+                styles: { color: '#000000' } }], frame.frameRevision + 1)).not.toThrow();
+        }
         const reply = message('reply', 2, { v: 1, parts: [{ t: 'text', text: 'Agreed.' }] });
         const sticker = message('sticker', 7, { v: 1, parts: [{ t: 'expression', attachment: {
             v: 1, instanceId: 'wave', attachment: { pluginId: 'happier.core', localId: 'expression' }, key: 'wave',
@@ -1072,6 +1089,35 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
         expect(host.querySelector('[aria-label="Proposal"]')?.textContent).toContain('proposes a change');
         expect(host.textContent).toContain('Increase contrast');
+        // The real edit owner produces the refusal; no error is supplied by the Action boundary fixture.
+        let refusal: unknown;
+        try {
+            editDesignWorkLayers(work, frame.frameId, DesignLayerEditBatchV1Schema.parse(proposal.operations), frame.frameRevision + 1);
+        } catch (error) { refusal = error; }
+        expect(refusal).toMatchObject(refusalKind === 'locked'
+            ? { code: 'design_layer_locked', details: { nodeId: target.nodeId } }
+            : { code: 'design_invalid_edit' });
+        if (!(refusal instanceof PluginError)) throw new Error('The scene owner must produce the canonical PluginError.');
+        const refusalMessage = refusal.message;
+        const expectKnownRefusal = () => {
+            expect(host.querySelector('.dce-propview [role="alert"]')?.textContent).toBe(refusalMessage);
+            expect(host.querySelectorAll('.dce-propview .dpc-preview')).toHaveLength(1);
+            const accept = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept');
+            expect(accept?.disabled).toBe(true);
+            accept!.click();
+            expect(host.querySelector('[aria-label="Proposal"]')).not.toBeNull();
+            expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)).toBe(false);
+            expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Reject')?.disabled).toBe(false);
+            expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Request tweak')?.disabled).toBe(false);
+        };
+        expectKnownRefusal();
+        await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Slider')!.click());
+        expectKnownRefusal();
+        expect(host.querySelector('.dce-propview [role="slider"]')).toBeNull();
+        expect(host.querySelector('.dce-propview .rule')).toBeNull();
+        expect(host.querySelector('.dce-propview figcaption')?.textContent).not.toContain('After');
+        await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Side by side')!.click());
+        expectKnownRefusal();
         const requestTweak = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Request tweak');
         await act(async () => requestTweak!.click());
         expect(host.querySelector('[aria-label="Proposal"]')).toBeNull();
