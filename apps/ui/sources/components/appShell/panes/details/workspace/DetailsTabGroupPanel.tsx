@@ -37,6 +37,7 @@ import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { PopoverScope } from '@/components/ui/popover';
 import { DetailsTabLifetimeScope } from './detailsTabLifetime';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
+import { useDetailsTabTitles } from './detailsTabTitles';
 
 type ScrollPropagationEvent = Readonly<{ stopPropagation?: () => void }>;
 
@@ -193,7 +194,8 @@ export type DetailsTabGroupPanelProps = Readonly<{
     collapseSingleTabStrip?: boolean;
 }>;
 
-function DetailsTabBody(props: Readonly<{
+/** Memoized: a tab's title changing, here or anywhere in the workspace, re-renders the group's chrome and no tab's content. */
+const DetailsTabBody = React.memo(function DetailsTabBody(props: Readonly<{
     scopeId: string;
     tab: DetailsTabState;
     active: boolean;
@@ -202,7 +204,7 @@ function DetailsTabBody(props: Readonly<{
     return <DetailsTabLifetimeScope scopeId={props.scopeId} tabKey={props.tab.key}>
         {props.renderTabContent(props.tab, { active: props.active })}
     </DetailsTabLifetimeScope>;
-}
+});
 
 export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps) => {
     const styles = stylesheet;
@@ -219,10 +221,10 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
         }
     }, []);
 
-    // Content publishes its already-localized heading; every tab title consumer reads this one projection.
-    const [presentedTitles, setPresentedTitles] = React.useState<ReadonlyMap<string, string>>(() => new Map());
+    // Content publishes its already-localized heading.
+    const [publishedTitles, setPublishedTitles] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const publishTitle = React.useCallback((key: string, title: string | null | undefined) => {
-        setPresentedTitles(current => {
+        setPublishedTitles(current => {
             const nextTitle = title || undefined;
             if (current.get(key) === nextTitle) return current;
             const next = new Map(current);
@@ -230,6 +232,8 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
             return next;
         });
     }, []);
+    // Every tab title consumer reads this one projection.
+    const presentedTitles = useDetailsTabTitles(props.group.tabs, props.sessionId, props.serverId, publishedTitles);
     const activeTab = React.useMemo(() => {
         return props.group.tabs.find((tab) => tab.key === props.group.activeTabKey) ?? props.group.tabs.at(-1) ?? null;
     }, [props.group.activeTabKey, props.group.tabs]);

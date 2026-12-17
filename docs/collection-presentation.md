@@ -1301,6 +1301,14 @@ Details tab group owns this ephemeral title and restores the resource title when
 the detail withdraws it. The wide tab strip and phone overflow menu consume that
 same value; no surface-specific title override or persisted setting is needed.
 
+A tab whose record has its own name is titled by `useDestinationInstanceTitles`
+without mounting its page: a Session, a Discussion, and a Board item opened on its
+own. Every tab bar, the window title and the phone's open tabs read that one
+resolver; a Details group reads it once for its strip, overflow rows and commands,
+under any heading its content presents. A Board item tab reads that single record
+and follows a rename. It says Board while the item is loading, locked or removed,
+and for an unnamed plugin or Artifact widget. An unnamed note says Untitled note.
+
 ### Workflow sections
 
 Saved Workflows can be filed into the viewer's existing Account sections through the same organizer as Sessions. Workflow assignments use a sibling relation keyed by Account, entity kind, and entity ID. Session assignments retain their Session foreign key. Runs have no section membership.

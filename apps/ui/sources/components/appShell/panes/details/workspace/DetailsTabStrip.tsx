@@ -9,9 +9,10 @@ import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/deta
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import type { DetailsTabState, DetailsWorkspaceGroupView } from './detailsWorkspaceTypes';
-import { hrefForDestinationRef, useDestinationInstanceTitles, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { buildActiveDetailsRouteParams } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
 import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useWorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { closeMountedDetailsTabs, detailsTabNavigationKey } from './detailsTabLifetime';
@@ -30,6 +31,7 @@ export type DetailsTabStripProps = Readonly<{
     group: DetailsWorkspaceGroupView;
     resolveTabIconName?: ((tab: DetailsTabState) => string | null | undefined) | null;
     resolveTabPresentation?: ((tab: DetailsTabState) => DetailsTabPresentation | null | undefined) | null;
+    /** Each tab's name as its group resolves it (`useDetailsTabTitles`); a tab it leaves out keeps its own title. */
     presentedTitles?: ReadonlyMap<string, string>;
     unsavedTabKeys?: ReadonlySet<string>;
     testIds?: DetailsTabStripTestIds;
@@ -47,7 +49,7 @@ function detailsAriaId(kind: 'tab' | 'panel', paneScopeId: string | undefined, g
     return `details:${kind}:${encodeURIComponent(paneScopeId ?? '')}:${encodeURIComponent(groupId)}:${encodeURIComponent(tabKey)}`;
 }
 
-function detailsTabDestinationRef(tab: DetailsTabState, sessionId: string, serverId: string | null | undefined): DestinationRef {
+export function detailsTabDestinationRef(tab: DetailsTabState, sessionId: string, serverId: string | null | undefined): DestinationRef {
     return {
         kind: tab.kind === 'session' ? 'session' : 'sessionDetails',
         params: { id: sessionId, ...(serverId ? { serverId } : {}), ...buildActiveDetailsRouteParams([tab], tab.key) },
@@ -57,7 +59,7 @@ function detailsTabDestinationRef(tab: DetailsTabState, sessionId: string, serve
 const DETAILS_TAB_GLYPHS: Readonly<Record<string, IconName>> = {
     commit: 'git-commit', scmReview: 'git-diff', scmStash: 'archive',
     scmPullRequest: 'git-pull-request', terminal: 'terminal', executionRunLauncher: 'play',
-    'browser-view': 'globe',
+    'browser-view': 'globe', board: SESSION_BOARD_DESTINATION.icon,
 };
 
 /** The glyph a Details tab's chip carries (a file chip draws its file type instead). */
@@ -91,15 +93,11 @@ export const DetailsTabStrip = React.memo((props: DetailsTabStripProps) => {
     const { sessionId, serverId, resolveTabHref, resolveTabIconName } = props;
     const workspace = useWorkspaceRouterFacts();
     const closeTab = useGuardedDetailsTabClose(props.pane.closeDetailsTab, props.paneScopeId);
-    const entries = React.useMemo(() => sessionId ? props.group.tabs.map(tab => ({
-        key: tab.key, fallbackTitle: tab.title, ref: detailsTabDestinationRef(tab, sessionId, serverId),
-    })) : [], [props.group.tabs, serverId, sessionId]);
-    const titles = useDestinationInstanceTitles(EMPTY_CATALOG, entries);
     const [previousTitleRows] = React.useState<{ current: ReadonlyMap<DetailsTabState, DetailsTabState> }>(() => ({ current: new Map() }));
     const tabs = React.useMemo(() => {
         const nextTitleRows = new Map<DetailsTabState, DetailsTabState>();
         const rows = props.group.tabs.map(tab => {
-            const title = props.presentedTitles?.get(tab.key) ?? titles.get(tab.key);
+            const title = props.presentedTitles?.get(tab.key);
             if (!title || title === tab.title) return tab;
             // Another title changing must not replace an unchanged derived row.
             // Exact source identity keeps every other visual field current.
@@ -110,7 +108,7 @@ export const DetailsTabStrip = React.memo((props: DetailsTabStripProps) => {
         });
         previousTitleRows.current = nextTitleRows;
         return rows;
-    }, [props.group.tabs, props.presentedTitles, titles]);
+    }, [props.group.tabs, props.presentedTitles]);
     const primaryColor = theme.colors.text.primary;
     const secondaryColor = theme.colors.text.secondary;
     const renderLeadingIcon = React.useCallback((tab: DetailsTabState, active: boolean) => {

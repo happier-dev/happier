@@ -14,7 +14,8 @@ import { getDiscussionRepository, retireDiscussionRepository, clearDiscussionRep
 import { useDestinationInstanceTitles, type DestinationInstanceTitleEntry } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
 import { createSessionDiscussionDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { DetailsTabStrip } from './DetailsTabStrip';
+import { DetailsTabGroupPanel } from './DetailsTabGroupPanel';
+import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DetailsTabState } from './detailsWorkspaceTypes';
 
 installPanelCommonModuleMocks();
@@ -45,13 +46,13 @@ afterEach(() => {
     storage.setState(storage.getInitialState(), true);
 });
 
+// The group resolves its tabs' titles for the strip it draws.
+const PANE = { setActiveDetailsTab: vi.fn(), pinDetailsTab: vi.fn(), unpinDetailsTab: vi.fn(), closeDetailsTab: vi.fn() } as unknown as AppPaneScopeApi;
+const NO_CONTENT = () => null;
+
 async function renderStrip(tab: DetailsTabState, sessionId: string, serverId?: string) {
-    const props = {
-        sessionId, serverId,
-        pane: { setActiveDetailsTab: vi.fn(), pinDetailsTab: vi.fn(), unpinDetailsTab: vi.fn(), closeDetailsTab: vi.fn() },
-        group: { id: 'titles', tabKeys: [tab.key], activeTabKey: tab.key, tabs: [tab], isFocused: true },
-    };
-    return renderScreen(<DetailsTabStrip {...props} />);
+    return renderScreen(<DetailsTabGroupPanel sessionId={sessionId} serverId={serverId} pane={PANE} renderTabContent={NO_CONTENT}
+        group={{ id: 'titles', tabKeys: [tab.key], activeTabKey: tab.key, tabs: [tab], isFocused: true }} />);
 }
 
 function text(screen: Awaited<ReturnType<typeof renderScreen>>) {
@@ -77,8 +78,8 @@ describe('Details live instance titles', () => {
         const tab = { ...createSessionDiscussionDetailsTab({ kind: 'discussion', address, discussionId: 'd1', title: 'Saved discussion' }), isPinned: false, isPreview: false };
         const sibling = { ...createSessionDiscussionDetailsTab({ kind: 'discussion', address, discussionId: 'd2', title: 'Saved sibling' }), isPinned: false, isPreview: false };
         const resolveIcon = vi.fn((_tab: DetailsTabState) => 'circle');
-        const screen = await renderScreen(<DetailsTabStrip sessionId={address.sessionId} serverId={address.serverId}
-            pane={{ setActiveDetailsTab: vi.fn(), pinDetailsTab: vi.fn(), unpinDetailsTab: vi.fn(), closeDetailsTab: vi.fn() }}
+        const screen = await renderScreen(<DetailsTabGroupPanel sessionId={address.sessionId} serverId={address.serverId}
+            pane={PANE} renderTabContent={NO_CONTENT}
             group={{ id: 'titles', tabKeys: [tab.key, sibling.key], activeTabKey: tab.key, tabs: [tab, sibling], isFocused: true }}
             resolveTabIconName={resolveIcon} />);
         expect(text(screen)).toContain('Saved discussion');

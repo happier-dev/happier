@@ -53,6 +53,8 @@ import {
 } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { RightSidebarPluginTabDefinition } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
@@ -76,6 +78,7 @@ import { isSessionDetailsWorkspacePath, resolveSessionRoutePathForSurface } from
 import { resolveSettingsRouteTitleKey } from '@/components/settings/navigation/settingsRouteRegistry';
 import { readSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { readDiscussionTitle, useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import { readSessionBoardItemTitle, useSessionBoardItemTitles, type SessionBoardItemTitleAddress } from '@/components/sessions/board/useSessionBoardItemTitles';
 import { matchWorkspaceDestinationRoute, registeredWorkspaceRoutes, workspacePluginAppPageRouteKey, workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
 import { useWorkspaceDestinationTitles, useWorkspaceFocusedRouteSelector, type WorkspaceDestinationTitle, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -1248,7 +1251,7 @@ function resolveSavedInstanceTitle(catalog: readonly CompactAppDestination[], re
 
 /**
  * The title of what is open, without asking any store: a Details target's own title (its file name,
- * "Board", a terminal), a settings page's title, or the catalog's title for a plugin page or an
+ * the whole Board, a terminal), a settings page's title, or the catalog's title for a plugin page or an
  * app area. `null` when only live data can name it (a session or Project) or nothing can.
  */
 function resolveStaticInstanceTitle(ref: DestinationRef, { href, destination, presentation }: DestinationInstanceRoute): string | null {
@@ -1386,6 +1389,11 @@ export function readDestinationInstanceTitle(catalog: readonly CompactAppDestina
         if (details?.kind === 'discussion') {
             const discussion = readDiscussionTitle({ serverId: ref.params.serverId ?? null, discussionId: details.discussionId });
             if (discussion) return discussion;
+        }
+        if (details?.kind === 'board' && details.focusTarget) {
+            const item = readSessionBoardItemTitle({ serverId: ref.params.serverId ?? getActiveServerSnapshot().serverId,
+                sessionId: ref.params.id, itemId: details.focusTarget.itemId });
+            if (item) return item;
         }
     }
     return resolvePublishedOrStaticInstanceTitle(catalog, ref, options, stored);
@@ -1604,14 +1612,15 @@ function createDestinationInstanceTitleProjection(catalog: readonly CompactAppDe
             }
             return settingsTitle;
         },
-        title(value: ReturnType<typeof project>, settings: string | null, discussion: string | null | undefined,
+        /** `content`: the name a Discussion or Board item gives its own destination, from its record's repository. */
+        title(value: ReturnType<typeof project>, settings: string | null, content: string | null | undefined,
             published: WorkspaceDestinationTitle | undefined, catalogPending: boolean) {
-            const nextInputs = [value, settings, discussion, published, catalogPending];
+            const nextInputs = [value, settings, content, published, catalogPending];
             if (!titleInputs || !shallow(titleInputs, nextInputs)) {
                 titleInputs = nextInputs;
                 const fallback = resolvePublishedOrStaticInstanceTitle(catalog, ref, { publishedTitle: published, fallbackTitle },
                     settings ?? value.stored, route, catalogPending);
-                title = value.missing ?? (discussion || null) ?? (value.session || null) ?? value.project ?? fallback;
+                title = value.missing ?? (content || null) ?? (value.session || null) ?? value.project ?? fallback;
             }
             return title;
         },
@@ -1759,7 +1768,14 @@ export function useDestinationInstanceTitleSources(
     // The focused Session page is mounted: its route owner acquires that Session, so demanding it here
     // would read it a second time (on a cold deep link, before the route's own read).
     const focusedSessionPage = useWorkspaceFocusedRouteSelector(selectFocusedSessionPage);
+    const boardItemEntries = React.useMemo(() => entries.flatMap(entry => {
+        if (entry.ref.kind !== 'sessionDetails' || !entry.ref.params.id) return [];
+        const details = parseSessionPaneUrlState(entry.ref.params)?.details;
+        return details?.kind === 'board' && details.focusTarget ? [{ key: entry.key, serverId: entry.ref.params.serverId ?? null,
+            sessionId: entry.ref.params.id, itemId: details.focusTarget.itemId }] : [];
+    }), [entries]);
     const activeServerId = useActiveServerSnapshot(addresses.some(address => !address.serverId)
+        || boardItemEntries.some(entry => !entry.serverId)
         || (focusedSessionPage !== null && !focusedSessionPage.serverId)).serverId;
     const demandedSessions = React.useMemo(() => {
         const focused = focusedSessionPage
@@ -1781,10 +1797,21 @@ export function useDestinationInstanceTitleSources(
             discussionId: details.discussionId }] : [];
     }), [entries]);
     const discussionTitles = useDiscussionTitleProjections(discussionEntries);
+    // Opening, moving or scrolling past another tab keeps these observations: an equal list is the same list.
+    const previousBoardItemAddresses = React.useRef<readonly SessionBoardItemTitleAddress[] | undefined>(undefined);
+    const boardItemAddresses = React.useMemo(() => {
+        const next = retainIfEqual(previousBoardItemAddresses.current, boardItemEntries.map(entry => ({
+            serverId: entry.serverId ?? activeServerId, sessionId: entry.sessionId, itemId: entry.itemId,
+            demanded: !contentDemandKeys || contentDemandKeys.has(entry.key),
+        })));
+        previousBoardItemAddresses.current = next;
+        return next;
+    }, [activeServerId, boardItemEntries, contentDemandKeys]);
+    const boardItemTitles = useSessionBoardItemTitles(boardItemAddresses);
     type TitleSourceEntry = Readonly<{
         projection: ReturnType<typeof createDestinationInstanceTitleProjection>;
         published: WorkspaceDestinationTitle | undefined;
-        discussion: string | null | undefined;
+        content: string | null | undefined;
         pending: boolean;
         source: DestinationInstanceTitleSource;
     }>;
@@ -1792,23 +1819,26 @@ export function useDestinationInstanceTitleSources(
     return React.useMemo(() => {
         const next = new Map<string, TitleSourceEntry>();
         const sources = new Map<string, DestinationInstanceTitleSource>();
-        const discussionsByKey = new Map(discussionEntries.map((entry, index) => [entry.key, discussionTitles[index]]));
+        const contentByKey = new Map([
+            ...discussionEntries.map((entry, index) => [entry.key, discussionTitles[index]] as const),
+            ...boardItemEntries.map((entry, index) => [entry.key, boardItemTitles[index]] as const),
+        ]);
         for (const projection of projections) {
             const entry = projection.entry;
             const address = readDestinationSessionAddress(entry.ref);
             const published = destinationTitles?.[entry.instanceKey ?? entry.key];
-            const discussion = discussionsByKey.get(entry.key);
+            const content = contentByKey.get(entry.key);
             const old = previousSources.current.get(entry.key);
             const pending = catalogPending && !projection.route.destination
                 && (entry.ref.kind === 'plugins' || readWorkspacePluginAppPageAddress(entry.ref) !== null);
             const source: DestinationInstanceTitleSource = old?.projection === projection && old.published === published
-                && old.discussion === discussion && old.pending === pending ? old.source : {
+                && old.content === content && old.pending === pending ? old.source : {
                 href: projection.route.href,
                 icon: projection.route.presentation?.icon,
                 getSnapshot: () => {
                     if (address && !readSessionRecordingVisibility()(address)) return t('session.untitled');
                     const state = readRegisteredStorageState();
-                    return projection.title(projection.read(state, published), projection.readSettings(state), discussion, published, pending);
+                    return projection.title(projection.read(state, published), projection.readSettings(state), content, published, pending);
                 },
                 subscribe: (listener: () => void) => {
                     const stopStore = getStorage().subscribe(listener, {
@@ -1822,10 +1852,10 @@ export function useDestinationInstanceTitleSources(
                     return () => { stopStore(); stopSettings?.(); stopPrivacy?.(); };
                 },
             };
-            next.set(entry.key, { projection, published, discussion, pending, source });
+            next.set(entry.key, { projection, published, content, pending, source });
             sources.set(entry.key, source);
         }
         previousSources.current = next;
         return sources;
-    }, [catalogPending, projections, discussionEntries, discussionTitles, destinationTitles]);
+    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItemTitles, destinationTitles]);
 }
