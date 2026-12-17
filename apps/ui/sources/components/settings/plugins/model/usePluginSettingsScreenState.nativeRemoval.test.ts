@@ -923,7 +923,9 @@ describe('My plugins presented demand and shared Add continuation', () => {
         const screen = await renderSettingsView(React.createElement(ModalProvider, null,
             React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
         { wrapper: CatalogPresentation });
-        await act(async () => { screen.pressByTestId('settings.plugins.add'); });
+        const add = 'settings.plugins.marketplace.installed.empty.add';
+        await waitForControl(screen, add);
+        await screen.pressByTestIdAsync(add);
         await waitForControl(screen, 'plugins.add:collection');
         await vi.waitFor(() => {
             const sourceSelect = screen.findAll(node => node.props.filter?.testID === 'plugins.add.registries.select')[0];
