@@ -13,6 +13,7 @@ import { t } from '@/text';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 
 import type { SessionGettingStartedDecisionKind } from '@/components/sessions/guidance/gettingStartedModel';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTabBarNewSessionPress } from '@/components/ui/navigation/TabBarNewSessionButton';
@@ -70,15 +71,8 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     return (
         <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
             <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
-            {props.surface === 'sidebar' ? (
-                <SessionGettingStartedSummary
-                    testID="sessions-empty-state-summary"
-                    titleTestID="sessions-empty-state-title"
-                    descriptionTestID="sessions-empty-state-description"
-                    kind={props.kind}
-                    targetLabel={props.targetLabel}
-                    surface="sidebar"
-                />
+            {props.kind === 'select_session' ? (
+                <EmptyState layout="line" title={t('sessionsList.queryNoMatchesTitle')} />
             ) : (
                 <SessionGettingStartedSummary
                     testID="sessions-empty-state-summary"
@@ -86,6 +80,7 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                     descriptionTestID="sessions-empty-state-description"
                     kind={props.kind}
                     targetLabel={props.targetLabel}
+                    surface={props.surface}
                 />
             )}
 

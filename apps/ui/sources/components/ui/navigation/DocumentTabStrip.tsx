@@ -14,7 +14,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver, happierHoverPaintTransitionStyle } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, HAPPIER_COLLECTION_SPACES_STRIP_METRICS, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver, happierHoverPaintTransitionStyle } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropAdmissionV1, EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -30,7 +30,7 @@ import { resolveTreeDropAutoscrollTarget } from '@/components/ui/treeDragDrop/au
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { VirtualizedList, type VirtualizedListRef, type VirtualizedListRenderItemInfo } from '@/components/ui/lists/virtualized';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
-import { resolveHorizontalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
+import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
 
 export type DocumentTabEntityDragSource = Readonly<{
     runtime: EntityDragDropRuntime;
@@ -1084,8 +1084,6 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     );
 }
 
-/** The rail's scrolled-edge fade: the bar's 20. */
-const RAIL_EDGE_FADE_PX = 20;
 const RAIL_TAB_HIT_REACH = Object.freeze({ top: RAIL_TAB_REACH_PX, bottom: RAIL_TAB_REACH_PX, left: 0, right: 0 });
 /** The room the rail keeps between a revealed open tab and the screen edge. */
 const RAIL_REVEAL_INSET_PX = 12;
@@ -1114,12 +1112,11 @@ function DocumentRail<T extends DocumentTabItem>(props: Readonly<{
 }>) {
     const styles = stylesheet;
     const { strip, rowProps } = props;
-    const { theme } = useUnistyles();
     const listRef = React.useRef<VirtualizedListRef | null>(null);
-    // A scrolled edge fades out, as the bar's does, instead of cutting a pill hard at the screen edge.
-    const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 2, edgeThreshold: 2 });
-    const webEdgeMask = React.useMemo(() => (Platform.OS === 'web'
-        ? resolveHorizontalScrollEdgeMaskStyle(fades.visibility, { fadeSize: RAIL_EDGE_FADE_PX }) : null), [fades.visibility]);
+    const mask = useHorizontalScrollEdgeMask({
+        fadePx: HAPPIER_COLLECTION_SPACES_STRIP_METRICS.fadePx,
+        keepNativeMaskMounted: true,
+    });
     const mountedKeysRef = React.useRef(new Set<string>());
     const [mountedKeys, setMountedKeys] = React.useState<ReadonlySet<string>>(NO_MOUNTED_RAIL_TABS);
     const onMounted = React.useCallback((key: string, mounted: boolean) => {
@@ -1172,32 +1169,34 @@ function DocumentRail<T extends DocumentTabItem>(props: Readonly<{
             accessibilityLabel={Platform.OS === 'web' ? undefined : strip.accessibilityLabel}>
             <DocumentTabAccessibilityList label={strip.accessibilityLabel} tabIds={mountedTabs.map(tab => strip.tabNativeId(tab.key))} />
             <View style={styles.railScrollFrame}>
-            <VirtualizedList
-                ref={listRef}
-                horizontal
-                data={strip.tabs}
-                keyExtractor={railTabKey}
-                renderItem={renderItem}
-                extraData={strip.activeTabKey}
-                estimatedItemSize={RAIL_TAB_MAX_WIDTH_PX}
-                // Web fades the pills themselves (the header may be translucent); native paints the header's colour.
-                style={[styles.railScroll, webEdgeMask]}
-                contentContainerStyle={styles.railListContent}
-                showsHorizontalScrollIndicator={false}
-                viewabilityConfig={RAIL_VIEWABILITY}
-                onViewableItemsChanged={onViewableItemsChanged}
-                onLayout={(event) => {
-                    fades.onViewportLayout(event);
-                    void strip.entityDragDrop?.runtime.refreshMeasurements();
-                }}
-                onContentSizeChange={fades.onContentSizeChange}
-                onScroll={(event) => {
-                    fades.onScroll(event);
-                    void strip.entityDragDrop?.runtime.refreshMeasurements();
-                }}
-                scrollEventThrottle={32}
-            />
-            {Platform.OS === 'web' ? null : <ScrollEdgeFades color={theme.colors.chrome.header.background} size={RAIL_EDGE_FADE_PX} edges={fades.visibility} />}
+                {mask.wrapScroller(
+                    <View style={mask.scrollerStyle}>
+                        <VirtualizedList
+                            ref={listRef}
+                            horizontal
+                            data={strip.tabs}
+                            keyExtractor={railTabKey}
+                            renderItem={renderItem}
+                            extraData={strip.activeTabKey}
+                            estimatedItemSize={RAIL_TAB_MAX_WIDTH_PX}
+                            style={styles.railScroll}
+                            contentContainerStyle={styles.railListContent}
+                            showsHorizontalScrollIndicator={false}
+                            viewabilityConfig={RAIL_VIEWABILITY}
+                            onViewableItemsChanged={onViewableItemsChanged}
+                            onLayout={(event) => {
+                                mask.onViewportLayout(event);
+                                void strip.entityDragDrop?.runtime.refreshMeasurements();
+                            }}
+                            onContentSizeChange={mask.onContentSizeChange}
+                            onScroll={(event) => {
+                                mask.onScroll(event);
+                                void strip.entityDragDrop?.runtime.refreshMeasurements();
+                            }}
+                            scrollEventThrottle={32}
+                        />
+                    </View>,
+                )}
             </View>
             {strip.railTrailing ? <View style={styles.railTrailing}>{strip.railTrailing}</View> : null}
         </View>

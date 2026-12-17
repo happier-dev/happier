@@ -32,10 +32,12 @@ const FADE_EDGES = { left: true, right: true } as const;
 export function useHorizontalScrollEdgeMask(input: Readonly<{
   fadePx?: number;
   style?: StyleProp<ViewStyle>;
+  /** Keeps a retained or virtual scroller mounted when horizontal overflow changes on native. */
+  keepNativeMaskMounted?: boolean;
   /** Content-coordinate item boxes, in visual order, for bars that keep a half-item peek or hide a sliver. */
   getItems?: () => readonly Readonly<{ x: number; width: number }>[];
 }>): HorizontalScrollEdgeMaskBinding {
-  const { fadePx = DEFAULT_SCROLL_EDGE_MASK_SIZE, style, getItems } = input;
+  const { fadePx = DEFAULT_SCROLL_EDGE_MASK_SIZE, style, getItems, keepNativeMaskMounted } = input;
   const fades = useScrollEdgeFades({ enabledEdges: FADE_EDGES, overflowThreshold: 4, edgeThreshold: 2 });
   const [nativeViewportWidth, setNativeViewportWidth] = React.useState(0);
   const viewport = React.useRef(0);
@@ -78,10 +80,10 @@ export function useHorizontalScrollEdgeMask(input: Readonly<{
     onItemsLayout();
     if (Platform.OS !== 'web') setNativeViewportWidth(event.nativeEvent.layout.width);
   }, [onItemsLayout, onViewportLayout]);
-  const maskedNatively = Platform.OS !== 'web' && fades.canScrollX;
+  const maskedNatively = Platform.OS !== 'web' && (keepNativeMaskMounted || fades.canScrollX);
   return React.useMemo(() => ({
     scrollerStyle: maskedNatively ? null : [style, webMask],
-    // Only an overflowing row has an edge to mask; the wrapper changes with overflow alone, never while scrolling.
+    // The alpha shape stays solid until the row hides content at an edge.
     wrapScroller: (scroller: React.ReactElement) => (maskedNatively
       ? <HorizontalScrollEdgeMask ramps={nativeRamps} width={nativeViewportWidth} style={style}>{scroller}</HorizontalScrollEdgeMask>
       : scroller),

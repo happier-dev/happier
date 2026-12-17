@@ -252,14 +252,16 @@ describe('SessionsListEmptyState', () => {
         expect(routerPushSpy.mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
     });
 
-    it('renders select-session as the browse-style summary without setup actions', async () => {
+    it('describes the empty My work list without asking to select a Session', async () => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const screen = await renderSessions(<SessionsListEmptyState kind="select_session" targetLabel="leeroy-mbp" />);
+        const screen = await renderSessions(
+            <SessionsListEmptyState kind="select_session" targetLabel="leeroy-mbp" surface="sidebar" />,
+        );
+        const texts = screen.findAllByType('Text' as never).map((node) => flattenTextValue(node.props.children));
 
-        expect(screen.findByProps({ testID: 'session-getting-started-kind-select_session' })).toBeTruthy();
-        expect(screen.findByTestId('sessions-empty-state-summary')).not.toBeNull();
-        expect(screen.findByTestId('sessions-empty-state-title')).not.toBeNull();
-        expect(screen.findByTestId('sessions-empty-state-description')).not.toBeNull();
-        expect(screen.findByTestId('sessions-empty-state-open-setup')).toBeNull();
+        expect(texts).toContain('sessionsList.queryNoMatchesTitle');
+        expect(texts).not.toContain('sessionGettingStarted.title.selectSession');
+        expect(texts).not.toContain('sessionGettingStarted.subtitle.selectSession');
+        expect(screen.findByTestId('sessions-empty-state-new-session')).not.toBeNull();
     });
 });

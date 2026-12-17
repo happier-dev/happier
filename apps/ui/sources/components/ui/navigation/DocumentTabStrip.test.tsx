@@ -1259,6 +1259,44 @@ describe('DocumentTabStrip actions', () => {
     );
   });
 
+  it('fades clipped phone tabs at the stationary viewport edges as the virtual list scrolls', async () => {
+    const screen = await renderScreen(
+      <DocumentTabStrip
+        variant="rail"
+        tabs={['a', 'b', 'c'].map((key) => ({ key, title: `Tab ${key}`, isPinned: false, isPreview: false }))}
+        activeTabKey="c"
+        accessibilityLabel="Documents"
+        onActivate={() => {}}
+        onPin={() => {}}
+        onUnpin={() => {}}
+        onClose={() => {}}
+        renderLeadingIcon={() => null}
+        tabNativeId={(id) => id}
+      />,
+    );
+    const railMask = () => screen.root.findAllByType('View' as never)
+      .map((node) => StyleSheet.flatten<{ maskImage?: string }>(node.props.style)?.maskImage)
+      .find((value) => typeof value === 'string');
+    const scroll = async (x: number) => {
+      await act(async () => {
+        legendList.state!.props.onScroll({
+          nativeEvent: {
+            contentOffset: { x, y: 0 },
+            contentSize: { width: 440, height: 44 },
+            layoutMeasurement: { width: 320, height: 44 },
+          },
+        });
+      });
+    };
+
+    await scroll(120);
+    expect(railMask()).toContain('to right, transparent 0px, black');
+    await scroll(0);
+    expect(railMask()).toContain('to right, black 0px, black 0px');
+    expect(railMask()).toContain('transparent 100%');
+    await screen.unmount();
+  });
+
   it('reveals the open rail tab from the side it lies on, only when it is not wholly in view', async () => {
     const keys = ['a', 'b', 'c', 'd', 'e', 'f'];
     const strip = (active: string) => (
