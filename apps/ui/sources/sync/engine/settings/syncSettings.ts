@@ -554,9 +554,13 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     async function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined,
         remainingPendingSettings: Partial<Settings>): Promise<void> {
         if (!theme) return;
+        const pendingBeforeCleanup = loadPendingSettingsForCapturedScope();
         await finishThemeProfileMigration(theme.legacyProfileIds);
-        if (settingsScope) savePendingAccountSettings(settingsScope, remainingPendingSettings, null);
-        clearPendingSettings(remainingPendingSettings);
+        // Keep edits made while clearing the device backup without re-queuing the acknowledgement checkpoint.
+        const editsDuringCleanup = removeCommittedPendingSettings(loadPendingSettingsForCapturedScope(), pendingBeforeCleanup);
+        const nextPendingSettings = { ...remainingPendingSettings, ...editsDuringCleanup };
+        if (settingsScope) savePendingAccountSettings(settingsScope, nextPendingSettings, null);
+        clearPendingSettings(nextPendingSettings);
     }
 
     async function maybeImportLegacySessionOrganization(rawSettings: Record<string, unknown> | null): Promise<void> {

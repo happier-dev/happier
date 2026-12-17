@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { storage } from '@/sync/domains/state/storage';
@@ -162,6 +164,44 @@ describe('account theme library migration', () => {
         await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
             clearPendingSettings: next => savePendingAccountSettings(scope, next) });
         expect(serverLibrary.map(entry => entry.id)).toEqual(['cloud']);
+    });
+
+    it('retains a newer account edit while acknowledged migration waits to clear the device backup', async () => {
+        const pending = queueLibrary([profile('local', 'Edited local')]);
+        let latestPending = pending;
+        const cleanupWaiting = createDeferred<void>();
+        const releaseCleanup = createDeferred<void>();
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('navigator', { locks: { request: async (_name: string, write: () => void) => {
+            cleanupWaiting.resolve();
+            await releaseCleanup.promise;
+            return write();
+        } } });
+
+        try {
+            const encryption = await createEncryptionFromAuthCredentials(credentials);
+            const syncing = syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
+                getLatestPendingSettings: () => latestPending,
+                clearPendingSettings: next => { latestPending = next; savePendingAccountSettings(scope, next); } });
+            await Promise.race([cleanupWaiting.promise, syncing]);
+            expect(loadPendingAccountSettingsState(scope).themeProfileMigration?.acknowledged).toBe(true);
+            applySettingsLocalDelta({ delta: { analyticsOptOut: true }, settingsSecretsKey: null,
+                getPendingSettings: () => latestPending, setPendingSettings: next => { latestPending = next; },
+                schedulePendingSettingsFlush: () => {},
+            });
+            releaseCleanup.resolve();
+            await syncing;
+
+            expect(latestPending).toEqual({ analyticsOptOut: true });
+            expect(loadPendingAccountSettings(scope)).toEqual({ analyticsOptOut: true });
+        } finally {
+            releaseCleanup.resolve();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+            vi.unstubAllGlobals();
+        }
     });
 
     it('rebases a newer in-flight edit and selection through the acknowledged legacy collision map', async () => {

@@ -173,6 +173,10 @@ function buildTokenWithSub(sub: string): string {
     return `hdr.${payload}.sig`;
 }
 
+function restoreSettingsScope(sync: typeof import('./sync').sync, token: string): Promise<void> {
+    return sync.restore({ token, secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url') }, Encryption.createWithoutKeyMaterial());
+}
+
 describe('sync.fetchMessages server-scoped known-session checks', () => {
     beforeEach(() => {
         resetServerFeaturesClientForTests();
@@ -2804,12 +2808,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         savePendingAccountSettings(scope!, { viewInline: false });
 
         const { sync } = await import('./sync');
-        const credentials = {
-            token: buildTokenWithSub('account-settings-user'),
-            secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-        };
-
-        (sync as any).activateAccountSettingsScopeForCredentials(credentials);
+        onTestFinished(() => sync.disconnectServer());
+        await restoreSettingsScope(sync, buildTokenWithSub('account-settings-user'));
 
         expect(storage.getState().settingsScope).toEqual(scope);
         expect(storage.getState().settingsVersion).toBe(7);
@@ -2823,11 +2823,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         setActiveServerId(server.id, { scope: 'device' });
 
         const { sync } = await import('./sync');
-
-        (sync as any).activateAccountSettingsScopeForCredentials({
-            token: buildTokenWithSub('account-a'),
-            secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-        });
+        onTestFinished(() => sync.disconnectServer());
+        await restoreSettingsScope(sync, buildTokenWithSub('account-a'));
         storage.getState().upsertAccountPet({
             accountPetId: 'pet-a',
             packageFormat: 'codex-compatible-atlas-v1',
@@ -2851,10 +2848,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         });
         expect(Object.keys(storage.getState().accountPetsById)).toEqual(['pet-a']);
 
-        (sync as any).activateAccountSettingsScopeForCredentials({
-            token: buildTokenWithSub('account-b'),
-            secret: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
-        });
+        await restoreSettingsScope(sync, buildTokenWithSub('account-b'));
 
         expect(storage.getState().accountPetsById).toEqual({});
     });
@@ -2872,16 +2866,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         try {
             const { sync } = await import('./sync');
-            (sync as any).activateAccountSettingsScopeForCredentials({
-                token: buildTokenWithSub('account-settings-user'),
-                secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-            });
+            onTestFinished(() => sync.disconnectServer());
+            await restoreSettingsScope(sync, buildTokenWithSub('account-settings-user'));
 
             process.env.EXPO_PUBLIC_HAPPIER_DEBUG_SETTINGS_SYNC = '1';
-            expect((sync as any).activateAccountSettingsScopeForCredentials({
-                token: 'not-a-token',
-                secret: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
-            })).toBeNull();
+            await expect(restoreSettingsScope(sync, 'not-a-token')).rejects.toThrow('Invalid auth token');
 
             expect(storage.getState().settingsScope).toBeNull();
             expect(storage.getState().settingsVersion).toBeNull();
@@ -2916,10 +2905,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         try {
             const { sync } = await import('./sync');
-            (sync as any).activateAccountSettingsScopeForCredentials({
-                token: buildTokenWithSub('account-settings-user'),
-                secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-            });
+            onTestFinished(() => sync.disconnectServer());
+            await restoreSettingsScope(sync, buildTokenWithSub('account-settings-user'));
             storage.getState().upsertAccountPet({
                 accountPetId: 'pet-a',
                 packageFormat: 'codex-compatible-atlas-v1',
@@ -2946,11 +2933,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             await expect(sync.create({
                 token: buildTokenWithSub(''),
                 secret: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
-            }, {
-                anonID: 'anon-empty-sub',
-                initializeSessions: async () => undefined,
-                getContentPrivateKey: () => new Uint8Array(32).fill(5),
-            } as any)).rejects.toThrow('Invalid auth token');
+            }, Encryption.createWithoutKeyMaterial())).rejects.toThrow('Invalid auth token');
 
             expect(storage.getState().settingsScope).toBeNull();
             expect(storage.getState().settingsVersion).toBeNull();

@@ -49,7 +49,7 @@ describe('theme selection commit', () => {
             settings: { ...settingsDefaults, themeProfiles: [selected] }, localSettings: { ...localSettingsDefaults } });
         const themes: Record<'light' | 'dark', Theme> = { light: lightTheme, dark: darkTheme };
         boundary.updateTheme.mockImplementation((name, update) => { themes[name] = update(themes[name]); });
-        let commit: (() => void) | undefined;
+        let commit: (() => void | Promise<void>) | undefined;
         unregister = registerNativeThemePreferenceTransitionController({ run: mutation => { commit = mutation; } });
         const hook = await renderHook(useSelection);
         try {
@@ -70,14 +70,14 @@ describe('theme selection commit', () => {
     it('keeps appearance preference unchanged when a delayed profile write is rejected after account switching', async () => {
         storage.setState({ settingsScope: { serverId: 'server', accountId: 'first' },
             settings: { ...settingsDefaults }, localSettings: { ...localSettingsDefaults, themePreference: 'light' } });
-        let commit: (() => void) | undefined;
+        let commit: (() => void | Promise<void>) | undefined;
         unregister = registerNativeThemePreferenceTransitionController({ run: mutation => { commit = mutation; } });
         const hook = await renderHook(useSelection);
         try {
             const captured = hook.getCurrent();
             await act(async () => captured.apply('dark', captured.themeProfiles));
             await act(async () => storage.setState({ settingsScope: { serverId: 'server', accountId: 'second' } }));
-            await act(async () => { expect(() => commit?.()).toThrow(); });
+            await act(async () => { await expect(commit?.()).rejects.toThrow(); });
             expect(storage.getState().localSettings.themePreference).toBe('light');
         } finally { await hook.unmount(); }
     });
