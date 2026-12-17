@@ -764,7 +764,8 @@ it('keeps Fresh opinions from asking until it knows where to run, and surfaces t
       { selection: { kind: 'session', session: { serverId, sessionId: 'unopened-session' } } }] } });
   await controller.preview();
   const refused = await controller.ask({ project: null });
-  expect(refused).toEqual({ kind: 'failed', errorCode: 'target_unavailable' });
+  // The owner's typed refusal passes through with the Action's request ID for diagnosis (`discussionClientFailure`).
+  expect(refused).toEqual({ kind: 'failed', errorCode: 'target_unavailable', requestId: expect.any(String) });
   expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
   await screen.unmount();
 });
