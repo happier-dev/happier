@@ -35,7 +35,9 @@ export type MemoryExternalTranscriptSourcesSnapshot = Readonly<{
 }>;
 
 /** Configured topology and executable source readiness have distinct authority. */
-export async function discoverMemoryExternalTranscriptSources(input: Parameters<typeof DiscoverNativeUsageSourceMetadata>[0]) {
+export async function discoverMemoryExternalTranscriptSources(input: Omit<Parameters<typeof DiscoverNativeUsageSourceMetadata>[0], 'resolveBoundary'> & Readonly<{
+  resolveBoundary(agentId: string): Promise<NativeUsageSourceBoundary | null>;
+}>) {
   const [{ discoverNativeUsageSourceMetadata }, {
     materializeConfiguredExternalSessionSourceCandidates, resolveConfiguredExternalSessionSourceAtAdmission,
   }] = await Promise.all([import('@/usage/collector/nativeUsageSourceDiscovery'), import('@/session/external/configuredSourceMaterializer')]);
@@ -253,20 +255,21 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
             refreshController.signal.throwIfAborted();
             const resolved = await resolveNativeUsageSourceMetadata({ agents: selected, agentId,
               source: descriptor.source, boundary, activeServerDir: configuration.activeServerDir, signal: refreshController.signal });
-            if (!resolved) return null;
             refreshController.signal.throwIfAborted();
-            const sourceObservation = resolved.metadata.accountingSource;
+            if (!resolved.ok) return null;
+            const { descriptor: admittedSource, metadata } = resolved.value;
+            const sourceObservation = metadata.accountingSource;
             const demand = sourceObservation ? await activeObservation.registerAccountingSource({
               resource: { pluginId: descriptor.agent.pluginId, agentLocalId: descriptor.agent.localId,
                 occurrenceId: boundary.occurrenceId, resourceKey: sourceObservation.resourceKey,
                 retirementSignal: AbortSignal.any([lifetime.signal, boundary.retirementSignal]) },
-              source: resolved.descriptor.source, changeObservation: sourceObservation.changeObservation,
+              source: admittedSource.source, changeObservation: sourceObservation.changeObservation,
               ...(sourceObservation.watchFileChanges ? { watchFileChanges: sourceObservation.watchFileChanges } : {}),
               onChange: ({ reason, changedNativeSessionIds }) => changed({ agentId, sourceKey,
                 refreshSources: reason !== 'file_changed', ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) }),
             }) : null;
             if (demand) createdDemands.push(demand);
-            return { descriptor: { agentId, sourceKey, source: resolved.descriptor.source, occurrenceId: boundary.occurrenceId }, demand };
+            return { descriptor: { agentId, sourceKey, source: admittedSource.source, occurrenceId: boundary.occurrenceId }, demand };
           } catch (error) {
             if (!refreshController.signal.aborted) refreshController.abort(error);
             throw error;

@@ -136,7 +136,9 @@ describe('connected-home acquired catalog convergence', () => {
             expect(fixture.runtime.registry.contributes.agents.find(agent => agent.id === 'codex')
                 ?.catalogEntry?.connectedAccountNativeHome).toBeUndefined();
             expect(await resolveNativeUsageSourceMetadata({ ...fixture.input, agentId: 'codex',
-                source: fixture.source, boundary })).toMatchObject({ descriptor: { root: fixture.homePath } });
+                source: fixture.source, boundary })).toMatchObject({
+                    ok: true, value: { descriptor: { root: fixture.homePath } },
+                });
             expect(boundary.catalogEntry?.connectedAccountNativeHome).toBeDefined();
         } finally { await fixture.runtime.dispose(); }
     });

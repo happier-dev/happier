@@ -43,11 +43,16 @@ export function memoryExternalSourceFailure(error: unknown): Pick<MemoryIndexSou
     errorReason: reason.success ? reason.data : 'external_sessions_operation_rejected' };
 }
 
-const unreadableTranscriptFailure = { errorCode: 'unsupported', errorReason: 'external_sessions_transcript_read_failed' } as const;
+const unreadableTranscriptReason = 'external_sessions_transcript_read_failed';
 
 /** The existing opaque frontier also retains an unavailable read across child lifetimes. */
 export function readExternalMemoryUnavailableFailure(cursor: string | null | undefined) {
-  return cursor && (JSON.parse(cursor) as { type?: unknown }).type === 'unavailable' ? unreadableTranscriptFailure : undefined;
+  const frontier = cursor ? JSON.parse(cursor) as Frontier : null;
+  if (frontier?.type !== 'unavailable') return undefined;
+  return {
+    errorCode: frontier.errorCode === 'agent_error' ? 'agent_error' : 'unsupported',
+    errorReason: unreadableTranscriptReason,
+  } as const;
 }
 
 export function resolveExternalMemoryIndexPolicy(settings: MemorySettingsV1): Readonly<{
@@ -88,7 +93,8 @@ export type MemoryExternalSourceReader = Readonly<{
   readObservation?(): AgentExternalSessionsPageTranscriptRequest['observation'];
 }>;
 
-type Frontier = Readonly<{ type: 'page' | 'tail' | 'unavailable'; cursor?: string; tailCursor?: string }>;
+type Frontier = Readonly<{ type: 'page' | 'tail'; cursor?: string; tailCursor?: string }>
+  | Readonly<{ type: 'unavailable'; errorCode?: 'agent_error' | 'unsupported' }>;
 
 /** Runs only the candidates already selected by the worker's shared tick budget. */
 export async function syncExternalMemoryTranscriptsBatch(input: Readonly<
@@ -201,12 +207,16 @@ export async function syncExternalMemoryTranscriptOnce(input: Readonly<{
       ? { type: 'page', cursor: result.value.nextCursor, ...(tailCursor ? { tailCursor } : {}) }
       : { type: 'tail', ...(tailCursor ? { cursor: tailCursor } : {}) };
   }
-  if (diagnostics?.some(diagnostic => diagnostic.severity === 'required')) {
-    // This decoder cannot represent the conversation. A scan uses the same
-    // decoder, so expose an unavailable read, not incomplete indexed coverage.
+  const requiredDiagnostic = diagnostics?.find(diagnostic => diagnostic.severity === 'required');
+  if (requiredDiagnostic) {
+    // Invalid source bytes are a read failure. An unsupported decoder is a
+    // capability refusal. Neither establishes usable indexed coverage.
+    const errorCode = requiredDiagnostic.code === 'malformed_source_utf8' || requiredDiagnostic.code === 'malformed_source_json'
+      ? 'agent_error' : 'unsupported';
+    const unavailable: Frontier = { type: 'unavailable', errorCode };
     input.db.deleteSessionIndexData({ sessionId });
-    input.db.setExternalSourceState({ sessionId, source: input.source, cursor: JSON.stringify({ type: 'unavailable' }), nextOrdinal: 1 });
-    throw memoryExternalSourceReadError(input.source, { code: unreadableTranscriptFailure.errorCode, message: unreadableTranscriptFailure.errorReason });
+    input.db.setExternalSourceState({ sessionId, source: input.source, cursor: JSON.stringify(unavailable), nextOrdinal: 1 });
+    throw memoryExternalSourceReadError(input.source, { code: errorCode, message: unreadableTranscriptReason });
   }
   // Preserve the previous searchable snapshot when the boundary read fails.
   // Once a replacement page is available, retire its old text and cursor as

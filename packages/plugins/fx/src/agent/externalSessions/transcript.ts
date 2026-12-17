@@ -466,7 +466,7 @@ export async function readFxTranscriptIncremental(
   if (beforeSize === prior.eventsSize && eventsMtimeNs === prior.eventsMtimeNs && eventsCtimeNs === prior.eventsCtimeNs && !prior.partial) {
     const currentSidecarWitness = await fxSidecarWitness(store, signal);
     if (currentSidecarWitness === prior.sidecarWitness) return { kind: 'already_current' };
-    return { kind: 'fallback_full' };
+    return { kind: 'gap_or_cursor_expired' };
   }
 
   if (prior.partial || beforeSize === prior.eventsSize) return { kind: 'fallback_full' };
@@ -505,9 +505,9 @@ export async function readFxTranscriptIncremental(
 
     const currentSidecarWitness = await fxSidecarWitness(store, signal);
     if (currentSidecarWitness !== prior.sidecarWitness) {
-      if (newSidecarNames.size === 0) return { kind: 'fallback_full' };
+      if (newSidecarNames.size === 0) return { kind: 'gap_or_cursor_expired' };
       const priorOnlyWitness = await fxSidecarWitness(store, signal, newSidecarNames);
-      if (priorOnlyWitness !== prior.sidecarWitness) return { kind: 'fallback_full' };
+      if (priorOnlyWitness !== prior.sidecarWitness) return { kind: 'gap_or_cursor_expired' };
     }
 
     const after = await stat(path, { bigint: true });

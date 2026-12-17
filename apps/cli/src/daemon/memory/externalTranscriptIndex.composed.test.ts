@@ -1,7 +1,7 @@
 import { appendFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createClaudeExternalSessionsContribution } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
@@ -27,14 +27,23 @@ import { MemoryIndexSourceStatusV1Schema } from '@happier-dev/protocol/memory/me
 import { SearchConversationsResultV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
 
-// Only cross-device transports are replaced; ingestion, SQLite, readiness and
-// the unified automatic-search decision remain real.
+// Replace external transports only. This suite searches daemon-native history;
+// it has no Personal Home Session index or app runtime.
 const transports = vi.hoisted(() => ({
+  home: vi.fn(async () => { throw new Error('Unexpected Personal Home search in the daemon fixture'); }),
   rpc: vi.fn<(request: { method: string }) => Promise<unknown>>(),
   list: vi.fn<() => Promise<unknown>>(),
 }));
 vi.mock('../../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transports.rpc }));
 vi.mock('../../../../../apps/ui/sources/sync/ops/machineExternalSessions', () => ({ machineExternalSessionsCandidatesList: transports.list }));
+vi.mock('../../../../../apps/ui/sources/sync/http/client', () => ({ serverFetch: transports.home }));
+vi.mock('../../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
+  runWithServerRequestAuthorityForServerAccountScope: transports.home,
+}));
+
+afterEach(() => {
+  expect(transports.home).not.toHaveBeenCalled();
+});
 
 describe('external memory transcript ingestion', () => {
   it.each(['unknown event', 'torn tail'] as const)('reports an undecodable Copilot %s as unavailable without rescanning or hiding readable siblings', async defect => {
@@ -464,10 +473,11 @@ describe('external memory transcript ingestion', () => {
         agentId: 'codex', code: 'agent_error', reason,
       });
       if (failure === 'malformed') {
-        expect(diagnostic).toHaveBeenCalledWith('[codex] Native transcript read failed', {
-          exceptionClass: 'Error', code: 'CODEX_TRANSCRIPT_MALFORMED_UTF8', phase: 'page_scan',
-          sourceItemId: id, fileBasename: `rollout-2026-10-21T00-00-00-${id}.jsonl`, byteOffset: expect.any(Number),
-        });
+        const restarted = createMemoryExternalTranscriptTraversal();
+        restarted.replace([candidate, good]);
+        expect(restarted.getIndexSources(db)).toMatchObject([{
+          state: 'error', errorCode: 'agent_error', errorReason: reason,
+        }]);
       }
       expect(MemoryIndexSourceStatusV1Schema.safeParse({ source: { type: 'external_transcript', agentId: 'codex', sourceKey: 'local' },
         state: 'error', errorReason: `/private/${id}/transcript text` }).success).toBe(false);
@@ -884,6 +894,11 @@ describe('external memory transcript ingestion', () => {
       activeServerId: 'home', activeServerDir: '/fixture/home', signal: new AbortController().signal,
       resolveBoundary: async () => ({ catalogEntry: null, externalSessions: live, occurrenceId: 'live', retirementSignal: liveRetirement.signal,
         isCurrent: () => true }) });
+    const unavailable = await discoverMemoryExternalTranscriptSources({ agents, account: { connectedServicesV2: [] },
+      activeServerId: 'home', activeServerDir: '/fixture/home', signal: new AbortController().signal,
+      resolveBoundary: async () => null });
+    expect(unavailable.descriptors).toEqual([expect.objectContaining({ error: 'agent_unavailable', root: null })]);
+    expect(unavailable.configuredSourceKeys).toEqual(available.configuredSourceKeys);
     expect(available.descriptors).toHaveLength(1);
     expect(available.configuredSourceKeys.has(JSON.stringify(['claude', available.descriptors[0]?.configuredSourceKey]))).toBe(true);
     expect((await discoverMemoryExternalTranscriptSources({ agents: [], account: { connectedServicesV2: [] },
