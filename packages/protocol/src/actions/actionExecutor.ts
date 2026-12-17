@@ -94,7 +94,7 @@ import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateRev
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
-import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
+import { resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
 import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
@@ -3911,13 +3911,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         for (const [requestIndex, requestStart] of starts.requests.entries()) {
           let start = requestStart.kind === 'execution_run' && attachedRunMachineId
             ? { ...requestStart, facts: { ...requestStart.facts, machineId: attachedRunMachineId } } : requestStart;
-          if (start.kind === 'session_target' && !sessionTargetGroup) {
+          if (start.kind === 'session_target' && !sessionTargetGroup && startContext) {
             // A Review can name several Sessions. Its outer placement witness
             // belongs only to that outer Session, never to the next reviewer.
             const targetContext = start.targetSessionId === resolveSessionIdFromInput(admittedInput, ctx) ? ctx
               : { ...ctx, expectedSessionMachineId: undefined, expectedSessionAddress: undefined };
-            const target = startContext ? await resolveActionAgentMachineReachTargetV1(deps, targetContext, startContext, { sessionId: start.targetSessionId })
-              : await resolveSessionControlTarget(deps, targetContext, start.targetSessionId);
+            const target = await resolveActionAgentMachineReachTargetV1(deps, targetContext, startContext, { sessionId: start.targetSessionId });
             if (!target.ok) return target;
             start = { ...start, targetMachineId: target.machineId };
           }

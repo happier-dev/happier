@@ -287,16 +287,21 @@ describe('Action completion contract', () => {
 
   it('refuses an Agent wake before dispatch when canonical start authority is unavailable', async () => {
     let effects = 0;
+    let statusReads = 0;
     const executor = createActionExecutor({
       sessionGoalSet: async () => { effects++; return { ok: true }; },
+      sessionStatusGet: async () => { statusReads++; return { ok: false, errorCode: 'unavailable', error: 'unavailable' }; },
     } as ActionExecutorDeps);
-    expect(await executor.execute('session.goal.set', { sessionId: 'goal-session', objective: 'Finish',
-      resumeInactiveWithInitialGoal: true }, { surface: 'agent', defaultSessionId: 'goal-session', authority: 'account_automation', callerPermissionMode: 'default' }))
-      .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    const refusal = await executor.execute('session.goal.set', { sessionId: 'goal-session', objective: 'Finish',
+      resumeInactiveWithInitialGoal: true }, { surface: 'agent', defaultSessionId: 'goal-session', authority: 'account_automation', callerPermissionMode: 'default' });
     expect(effects).toBe(0);
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { code: 'target_unavailable', reason: 'agent_start_context_unavailable' } });
+    expect(statusReads).toBe(0);
     expect(await executor.execute('session.goal.set', { sessionId: 'goal-session', objective: 'Save for later',
       resumeInactiveWithInitialGoal: false }, { surface: 'agent', defaultSessionId: 'goal-session', authority: 'account_automation', callerPermissionMode: 'default' }))
       .toMatchObject({ ok: true });
+    expect(effects).toBe(1);
   });
 
   it('refuses contradictory detached and explicit session targets before starting a run', async () => {
