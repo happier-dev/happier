@@ -7,7 +7,7 @@ import { availableParallelism, hostname } from 'node:os';
 import { promisify } from 'node:util';
 import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
-import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
+import { appendExecutionProvenance, diagnosticRequester, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
 import { admitWorkerDiskBudget, createWorkerFilesystemSweep, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memory.mjs';
@@ -17,6 +17,8 @@ import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from
 import { createHostCpuObserver, createJobScopeCpuObserver, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
+// An already-loaded placement caller may still resolve the projection here.
+export { diagnosticRequester };
 
 // Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations
 // (2026-11-13 provenance census; includes preparation/admission). Give backfills
@@ -236,23 +238,6 @@ function identityEntry(item) {
 // Systemic 20:31Z: class + component + script/entry + sorted projects, never argv.
 const identityKey = item => typeof item.entry === 'string' && item.entry && typeof item.component === 'string'
   ? JSON.stringify(normalizeIdentityTuple(item.resourceClass ?? item.className, item.component, identityEntry(item), identityProjects(item))) : null;
-
-const safeDiagnosticPath = value => /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(value)
-  && !value.split('/').includes('..');
-export function diagnosticRequester(component, entry) {
-  if (component === undefined) return null;
-  // An interpreter's identity can be an opaque inline program. Report only
-  // recognizable repository script paths and package script names.
-  const [program, argument, script, ...extra] = entry.split(' ');
-  let command = /^[A-Za-z0-9_.@-]+$/.test(program) ? program : null;
-  if (command && extra.length === 0 && argument === 'run' && /^[A-Za-z0-9_.:@-]+$/.test(script ?? '')) {
-    command = entry;
-  } else if (command && script === undefined && argument && (argument === '--test'
-    || (safeDiagnosticPath(argument) && (argument.includes('/') || /\.(?:[cm]?[jt]s|sh)$/.test(argument))))) {
-    command = entry;
-  }
-  return { component: safeDiagnosticPath(component) ? component : null, entry: command };
-}
 
 const socketGone = error => error.code === 'ECONNREFUSED' || error.code === 'ENOENT';
 const validDuration = value => (value.p99DurationMs === undefined && value.durationClass === undefined)

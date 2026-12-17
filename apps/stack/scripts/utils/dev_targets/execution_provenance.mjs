@@ -13,6 +13,23 @@ export const EXECUTION_DURATION_PROJECTION_FILENAME = 'duration-projection.json'
 // read only this projection (the log reached 811 MB / 1.91M lines, 2026-11-14).
 export const DURATION_WINDOW = 200;
 
+const safeDiagnosticPath = value => /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(value)
+  && !value.split('/').includes('..');
+export function diagnosticRequester(component, entry) {
+  if (component === undefined) return null;
+  // An interpreter's identity can be an opaque inline program. Report only
+  // recognizable repository script paths and package script names.
+  const [program, argument, script, ...extra] = entry.split(' ');
+  let command = /^[A-Za-z0-9_.@-]+$/.test(program) ? program : null;
+  if (command && extra.length === 0 && argument === 'run' && /^[A-Za-z0-9_.:@-]+$/.test(script ?? '')) {
+    command = entry;
+  } else if (command && script === undefined && argument && (argument === '--test'
+    || (safeDiagnosticPath(argument) && (argument.includes('/') || /\.(?:[cm]?[jt]s|sh)$/.test(argument))))) {
+    command = entry;
+  }
+  return { component: safeDiagnosticPath(component) ? component : null, entry: command };
+}
+
 const nativeDirectory = stackBaseDir => join(stackBaseDir, 'dev-target-command-load-native');
 
 // Audit retention. Writers append to the active `provenance.jsonl`; the first row

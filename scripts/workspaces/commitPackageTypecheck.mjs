@@ -2477,7 +2477,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       // Only the chosen worker receives the command. Candidates get the same
       // compact identity as admission, with opaque interpreter bodies omitted.
       const { admissionCommandIdentity } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
-      const { diagnosticRequester } = await import('../../apps/stack/scripts/utils/proc/admission_broker.mjs');
+      const { diagnosticRequester } = await import('../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs');
       const [command, ...args] = request.command;
       const { entry } = admissionCommandIdentity({ command, args, forPlacement: true });
       const requester = diagnosticRequester(request.component, entry);

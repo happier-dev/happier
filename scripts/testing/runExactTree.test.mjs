@@ -1397,7 +1397,10 @@ workerTest('prepares the Server run-local Prisma clients for every tree whose te
 workerTest('the public exact runner shares UI pair preparation and asks for scoped endpoints for a single phase', t => {
   const { repo, baseTree, patch, greenPatch } = fixture(t, {
     component: 'apps/ui', changeLayout: false,
-    setupSource(repo) { writeFileSync(join(repo, 'apps/ui/check.mjs'), 'process.exitCode = 0;\n'); },
+    setupSource(repo) {
+      writeFileSync(join(repo, 'apps/ui/check.mjs'), 'process.exitCode = 0;\n');
+      writeFileSync(join(repo, 'apps/ui/check with private-argument.mjs'), 'process.exitCode = 0;\n');
+    },
   });
   const launcher = join(repo, 'apps/stack/bin/hstack-exec');
   mkdirSync(dirname(launcher), { recursive: true });
@@ -1408,28 +1411,75 @@ case "$1" in
   --execution-workers-with-resource-floors=*)
     printf '%s\\0' nl1 linux-fixture /dev/null /tmp/fixture-cli /bin 0 0
     ;;
+  --select-git-worker)
+    for argument do
+      case "$argument" in
+        --identity-arg=*) printf '%s\\n' "$argument" ;;
+      esac
+    done > placement-identity.log
+    ;;
 esac
 `, { mode: 0o700 });
   const sourceLoader = new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  const bridge = new URL('../../packages/cli-common/workspaceBundleLock.mjs', import.meta.url);
+  const placementModule = new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url);
+  const preloadModule = source => `--import=data:text/javascript,${encodeURIComponent(source)}`;
+  // Model an already-linked prepublication lock module. The live loader
+  // resumes serving current source after the initial link.
+  const cachedPriorBridge = preloadModule(`
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { registerHooks } from 'node:module';
+    const bridge = ${JSON.stringify(bridge.href)};
+    const source = readFileSync(new URL(bridge), 'utf8').replace(
+      'export function readWorkspaceBundleLockPriorityState(', 'function readWorkspaceBundleLockPriorityState(');
+    const hooks = registerHooks({ load(url, context, next) {
+      if (url !== bridge) return next(url, context);
+      return { format: 'module', source, shortCircuit: true };
+    } });
+    try { assert.equal('readWorkspaceBundleLockPriorityState' in await import(bridge), false); }
+    finally { hooks.deregister(); }
+  `);
+  // Only the import operand changed. Link the original placement caller's
+  // broker edge against the currently reconciled broker module.
+  const legacyProjection = preloadModule(`
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (context.parentURL === ${JSON.stringify(placementModule.href)}
+        && specifier === '../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs') {
+        console.log('fixture: legacy broker projection');
+        return next('../../apps/stack/scripts/utils/proc/admission_broker.mjs', context);
+      }
+      return next(specifier, context);
+    } });
+  `);
   const runner = new URL('./runExactTree.mjs', import.meta.url);
-  function placement({ worker = 'nl1', paired = false } = {}) {
+  function placement({ worker = 'nl1', paired = false, preload, script = 'check.mjs' } = {}) {
     writeFileSync(join(repo, 'placement.log'), '');
-    const result = spawnSync(process.execPath, ['--conditions=happier-source', `--import=${sourceLoader.href}`, runner.pathname,
+    const result = spawnSync(process.execPath, ['--conditions=happier-source', `--import=${sourceLoader.href}`,
+      ...(preload ? [preload] : []), runner.pathname,
       '--foreground', '--base', baseTree, '--component', 'apps/ui', '--class=focused-validation-ui',
-      ...(paired ? ['--red-patch', patch] : []), '--patch', greenPatch, '--', process.execPath, 'check.mjs'], {
+      ...(paired ? ['--red-patch', patch] : []), '--patch', greenPatch, '--', process.execPath, script], {
       cwd: repo, encoding: 'utf8', env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: worker,
         HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'state') },
     });
+    if (preload === legacyProjection) assert.match(result.stdout, /^fixture: legacy broker projection$/mu);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /worker-unavailable/u);
     assert.doesNotMatch(result.stdout, /phaseRequestedAt=/u);
     return readFileSync(join(repo, 'placement.log'), 'utf8').trim().split('\n');
   }
   const ordinary = ['--execution-workers-with-resource-floors=focused-validation-ui', '--select-git-worker'];
+  const placementIdentity = () => readFileSync(join(repo, 'placement-identity.log'), 'utf8').trim().split('\n');
   assert.deepEqual(placement({ paired: true }), ordinary);
+  assert.deepEqual(placementIdentity(), ['--identity-arg=node', '--identity-arg=check.mjs']);
   // An empty scoped inventory must not cause another attempt through the old selector.
   assert.deepEqual(placement(), ['--execution-worker-endpoints=focused-validation-ui']);
   assert.deepEqual(placement({ worker: 'nl3' }), ['--execution-worker-endpoints=focused-validation-ui']);
+  for (const preload of [cachedPriorBridge, legacyProjection]) {
+    assert.deepEqual(placement({ paired: true, preload, script: 'check with private-argument.mjs' }), ordinary);
+    assert.deepEqual(placementIdentity(), ['--identity-arg=node']);
+  }
 });
 
 workerTest('exact UI pairs share preparation custody and only prepare Server when requested', async t => {
