@@ -12,6 +12,7 @@ import type { TargetActionApprovalRequestV1} from '@happier-dev/protocol/approva
 import { ApprovalExecutionV1Schema, isApprovalRequestV2TerminalStatus, LIVE_CLI_APPROVAL_DECIDE_METHOD, resolveApprovalExecutor, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { TeamInvitationCreateResultV1Schema, TeamInvitationReissueResultV1Schema } from '@happier-dev/protocol/teams';
 import { MachinePairingCreateOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 
@@ -89,7 +90,9 @@ export function presentApprovalFailure(
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
-    const diagnosticCode = typeof code === 'string' && /^[a-z][a-z0-9_]*$/.test(code) ? code : null;
+    const diagnosticCode = typeof code === 'string'
+        && (/^[a-z][a-z0-9_]*$/.test(code) || Object.values(RPC_ERROR_CODES).some(rpcCode => rpcCode === code))
+        ? code : null;
     const providerCode = ProviderErrorCodeV1Schema.safeParse(code);
     if (providerCode.success && providerCode.data.startsWith('provider_')) {
         return { reason: t(presentProviderError(providerCode.data).descriptionKey), code: null };

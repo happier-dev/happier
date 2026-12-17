@@ -4,6 +4,9 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { t } from '@/text';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -24,6 +27,7 @@ let prepareGate: ReturnType<typeof createDeferred<void>> | undefined;
 let prepareStarted: ReturnType<typeof createDeferred<void>>;
 let preparedLocalId: string;
 let rejectPreparation = false;
+let denyGuestPreparation = false;
 let includeCleanup = false;
 let failSettlement = false;
 let preparedMedia: Pick<Extract<SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>, 'stagedMediaHandles' | 'stagedMediaReleaseIntents' | 'sessionMediaMetadata' | 'sessionAttachmentMetadata'> | undefined;
@@ -45,6 +49,10 @@ installDisconnectedServerSocketBoundary(socket => {
             preparedLocalId = String(Reflect.get(input, 'localId'));
             prepareStarted.resolve(undefined);
             await prepareGate?.promise;
+            // Home refuses submitAgentInput before forwarding the RPC for a view-only guest.
+            if (denyGuestPreparation) {
+                return { ok: false, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+            }
             return { ok: true, result: SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse(rejectPreparation
                 ? { ok: false, errorCode: 'composer_attachment_unavailable', error: 'composer_attachment_unavailable' }
                 : { ok: true, text: Reflect.get(input, 'text'), structuredInput: Reflect.get(input, 'structuredInput'),
@@ -68,6 +76,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { Modal } = await import('@/modal');
+const { presentApprovalFailureOutcome } = await import('@/components/tools/shell/approvals/approvalFailureOutcome');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { executePendingMessageEditWithActionApproval } = await import('@/components/sessions/composer/pendingMessageEditAction');
 const { createPendingMessageComposerDocumentOwner } = await import('@/components/sessions/composer/pendingMessageComposerDocumentOwner');
@@ -91,6 +100,7 @@ beforeEach(async () => {
     prepareStarted = createDeferred<void>();
     preparedLocalId = '';
     rejectPreparation = false;
+    denyGuestPreparation = false;
     includeCleanup = false;
     failSettlement = false;
     preparedMedia = undefined;
@@ -290,6 +300,41 @@ describe('Pending content edit Action composition', () => {
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'queued-input' } });
         expect(homes.requestsFor(path)).toMatchObject([{ serverId: targetServerId }]);
         expect(settlement).toEqual(['queued-input']);
+    });
+
+    it('shows a permission refusal when an approved queued edit belongs to a view-only guest', async () => {
+        const actionId = ActionIdSchema.parse('session.pending.edit');
+        const caller = createSessionFixture({ id: 'guest-agent-caller', serverId, encryptionMode: 'plain' });
+        homes.answer(serverId, `GET /v2/sessions/${caller.id}`, { body: createPlainSessionByIdResponseFixture(caller) });
+        const app = createDefaultActionExecutor();
+        const agent = new AbortController();
+        let outcome: unknown;
+        const pending = app.execute(actionId, {
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'Approved content', structuredInput: { v: 1 },
+        }, { surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: caller.id,
+            actionRequestId: 'guest-agent-rewrites-queued-message', signal: agent.signal,
+            actionCaller: { kind: 'session', sessionId: caller.id, starterDepth: 0, turnDepth: 0 },
+        }).then(result => { outcome = result; });
+        try {
+            await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list().length > 0 || outcome !== undefined).toBe(true));
+            const [row] = homes.artifacts(serverId).list();
+            expect(row, JSON.stringify(outcome)).toBeDefined();
+            const stored = () => ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(row!.id)!));
+            expect(stored()).toMatchObject({ status: 'open', actionId });
+            denyGuestPreparation = true;
+            const decision = await app.execute('approval.request.decide', { artifactId: row!.id, decision: 'approve' }, {
+                surface: 'ui', authority: 'present_user', serverId,
+            });
+            const failed = stored();
+            expect(failed, JSON.stringify(decision)).toMatchObject({ status: 'failed', execution: {
+                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            } });
+            expect(homes.requestsFor(path)).toEqual([]);
+            expect(storage.getState().sessionPending['pending-edit-session']?.messages[0]?.text).toBe('Before');
+            expect(presentApprovalFailureOutcome(failed, readApprovalExecutionFailure(failed)!)).toMatchObject({
+                reason: t('errors.permissionDenied'), code: RPC_ERROR_CODES.FORBIDDEN,
+            });
+        } finally { agent.abort(); await pending; }
     });
 
     it('retains the original queued input when the daemon refuses structured-input admission', async () => {
