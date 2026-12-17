@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createSharedBoardReader } from './sharedReader.mjs';
 import { postBoardEntry } from './postBoardEntry.mjs';
 
 const watcher = fileURLToPath(new URL('./watchBoard.mjs', import.meta.url));
@@ -516,6 +517,20 @@ test('active action watchers read only canonical prepends and share streamed cat
   assert.ok(bytes(catchUpReads) <= baselineBytes + appendedBytes, 'fresh watchers share one catch-up read');
   assert.ok(Math.max(...activeReads, ...catchUpReads) < Buffer.byteLength(body), 'fallback scans stream the Markdown');
 
+});
+
+test('cold and shared recovery select only subscribed headings in board order, once per post', async t => {
+  const f = await fixture(t);
+  const group = heading('Team (QUÉBEC, LANE), Programme (act)', 'ASK', 'multiple matches');
+  const hold = heading('aLL LEADS', 'HOLD', 'maintenance');
+  const direct = heading('Programme (info)', 'CLAIM', 'progress');
+  const unrelated = heading('Other', 'ASK', 'mentions LANE in the subject');
+  await fs.writeFile(f.board, [unrelated, group, hold, 'affects: NL3', direct, ''].join('\n'));
+  const read = (...names) => createSharedBoardReader(new Set(names))(f.board, new AbortController().signal);
+  const subjects = rows => rows.map(({ heading, affects }) => [heading, affects]);
+  assert.deepEqual(subjects(await read('Other')), [[unrelated, undefined], [hold, 'nl3']]);
+  assert.deepEqual(subjects(await read('Programme', 'LANE')), [[group, undefined], [hold, 'nl3'], [direct, undefined]]);
+  assert.deepEqual(subjects(await read('QUÉBEC')), [[group, undefined], [hold, 'nl3']]);
 });
 
 test('a rearmed watcher ignores a failed replacement and resumes through truncation and rotation', { timeout: 15000 }, async (t) => {

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { watch } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { defaultBoard } from './postBoardEntry.mjs';
+import { defaultBoard, isAllLeads } from './postBoardEntry.mjs';
 import { createSharedBoardReader } from './sharedReader.mjs';
 
 const usage = 'Usage: node scripts/board/watchBoard.mjs [--board <path> (default: the canonical BOARD.md; the archived handoff board only when named)] --name <caller> [--name <watched-lane>] [--self-name <sender-alias>] --seen <caller.jsonl> --heartbeat-ms <ms> [--reports <directory-or-*.md>] [--action-only] [--wake-regex <regex>] [--wake-on-backlog] [--affects <host|resource> ...]';
@@ -85,7 +85,7 @@ async function main() {
   };
   const watchers = new Map();
   const observedRoots = new Set();
-  const readBoard = createSharedBoardReader();
+  const readBoard = createSharedBoardReader(names);
   const expiry = new AbortController();
   let pending = new Map();
   let notify;
@@ -171,7 +171,7 @@ async function main() {
         // Exact names only: a post that merely mentions a lane never reaches it.
         const addressed = (entry) => entry !== undefined && [...entry.names].some((name) => names.has(name));
         const directlyAddressed = entries.some(addressed);
-        const broadcast = entries.some((entry) => entry.raw.toLowerCase() === 'all leads') && ['URGENT', 'RULING', 'HOLD'].includes(kind);
+        const broadcast = entries.some(isAllLeads) && ['URGENT', 'RULING', 'HOLD'].includes(kind);
         if (!broadcast && !directlyAddressed) continue;
         if (seen.has(heading)) continue;
         await record({ heading });

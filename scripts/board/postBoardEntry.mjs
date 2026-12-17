@@ -98,25 +98,23 @@ function* boardEntries(content, continuation = {}, includeBody = true) {
 const lineEnd = (content, start, newline, end) => newline > start && content[newline - 1] === '\r' ? end - 1 : end;
 
 /** Decode only one chunk and an unfinished line at a time, using the writer's Markdown parser. */
-export async function readBoardHeadingChunks(chunks) {
+export async function readBoardHeadingChunks(chunks, emit) {
   const parser = createBoardParser({}, false);
   const decoder = new StringDecoder('utf8');
-  const headings = [];
   let tail = '';
   for await (const chunk of chunks) {
     const content = tail + decoder.write(chunk);
     let start = 0;
     for (let newline; (newline = content.indexOf('\n', start)) !== -1; start = newline + 1) {
       const entry = parser.push(content.slice(start, lineEnd(content, start, newline, newline)));
-      if (entry) headings.push(entry);
+      if (entry) emit(entry);
     }
     tail = content.slice(start);
   }
   const previous = parser.push(tail + decoder.end());
-  if (previous) headings.push(previous);
+  if (previous) emit(previous);
   const last = parser.finish();
-  if (last) headings.push(last);
-  return headings;
+  if (last) emit(last);
 }
 
 export function readBoardEntries(content, continuation) {
@@ -165,7 +163,7 @@ export function addresseeEntries(to) {
   });
 }
 
-const isAllLeads = (entry) => entry.raw.toLowerCase() === 'all leads';
+export const isAllLeads = (entry) => entry.raw.toLowerCase() === 'all leads';
 const nameKey = (name) => name.replace(/\s*\([^()]*\)$/, '').replace(/\/.*$/, '').trim().toLowerCase();
 
 function editDistance(a, b) {
