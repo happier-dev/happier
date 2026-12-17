@@ -1032,6 +1032,7 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       }],
       savedChecks: [{
         environmentId: env.id,
+        sourceInstanceId: 'check-source',
         checkId: 'check-p95',
         automationId: 'auto-p95',
         triggerId: 'trig-p95',

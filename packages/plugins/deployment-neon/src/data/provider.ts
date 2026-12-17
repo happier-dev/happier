@@ -482,7 +482,7 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context,
 function hasCreatedSaveIntent(input: CreateBranchInput): input is CreateBranchInput & BranchSaveIntent {
   return 'id' in input;
 }
-type CreatedBranch = ReturnType<typeof configured> & { correlation: Correlation };
+type CreatedBranch = ReturnType<typeof configured> & { correlation: Correlation; providerResourceOrigin: 'createdBranch' };
 
 async function prepareBranchConnections(created: CreatedBranch, body: RecordValue | undefined, input: BranchSaveIntent, context: Context) {
   const { providerProjectId, branchId } = created;
