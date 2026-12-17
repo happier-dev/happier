@@ -7,13 +7,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { encryptWithDataKey, decryptWithDataKey } from "../../../../../../cli/src/api/encryption";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { decodeMachineStoredContent } from "@/storage/sessionMachineStoredContent";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount, signAccountPqModeConversion } from "@/testkit/accountEncryption";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { machinesRoutes } from "./machinesRoutes";
 import { registerAccountEncryptionMigrateRoutes } from "../account/registerAccountEncryptionMigrateRoutes";
-import { attachAccountEncryptionMigrateProofSignatureV1, createAccountEncryptionMigrateProofSigningInputV1, type AccountEncryptionMigrateUnsignedRequest } from "@happier-dev/protocol/account/encryptionMigrate";
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from "@happier-dev/protocol/account/encryptionKeyFingerprintV1";
-import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { type AccountEncryptionMigrateUnsignedRequest } from "@happier-dev/protocol/account/encryptionMigrate";
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAccountEncryptionMode";
 
 describe("machinesRoutes canonical repeated registration (SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -101,7 +102,7 @@ describe("machinesRoutes canonical repeated registration (SQLite)", () => {
             const stored = await db.machine.findUniqueOrThrow({ where: { id } });
             const winner = proposals.find((proposal) => proposal.dataEncryptionKey === Buffer.from(stored.dataEncryptionKey!).toString("base64"));
             expect(winner).toBeDefined();
-            expect(stored).toMatchObject({ metadata: winner!.metadata, daemonState: winner!.daemonState, metadataVersion: 1, daemonStateVersion: 1 });
+            expect(decodeMachineStoredContent(stored)).toMatchObject({ metadata: winner!.metadata, daemonState: winner!.daemonState, metadataVersion: 1, daemonStateVersion: 1 });
             responses.forEach((response) => expect(response.json().machine).toMatchObject({
                 metadata: winner!.metadata, daemonState: winner!.daemonState, dataEncryptionKey: winner!.dataEncryptionKey,
                 metadataVersion: 1, daemonStateVersion: 1,
@@ -132,29 +133,35 @@ describe("machinesRoutes canonical repeated registration (SQLite)", () => {
     });
 
     it("rejects a plaintext registration whose Account enabled E2EE after the registration mode read", async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" });
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const account = await db.account.create({ data: {
-            publicKey: encodeHex(signing.publicKey), encryptionMode: "plain",
-        } });
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://machine-migration.example.test",
+        });
+        const recoverySecret = randomBytes(32);
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const identity = {
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, signing),
+            publicKey: encodeHex(signing.publicKey),
+        };
+        const { id } = await db.account.create({ data: { ...identity, encryptionMode: "e2ee" } });
+        const enrollment = await enrollE2eeFixtureAccount(id, recoverySecret);
+        // Produce the retained recipient by actually opting out before this race starts.
+        expect(await updateAccountEncryptionMode({ accountId: id, mode: "plain" })).toMatchObject({ status: "updated", mode: "plain" });
+        const account = await db.account.findUniqueOrThrow({ where: { id } });
+        expect(account.encryptionMode).toBe("plain");
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
         const request: AccountEncryptionMigrateUnsignedRequest = {
             toMode: "e2ee", expectedAccountVersion: account.seq,
-            expectedSigningKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(signing.publicKey),
-            expectedContentKeyFingerprint: null, expectedSettingsVersion: 0, settingsContent: null,
+            expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+            expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+            expectedSettingsVersion: account.settingsVersion, settingsContent: null,
             connectedServices: { action: "assert_empty" }, automations: { action: "assert_empty" },
             machines: { action: "assert_empty" }, todos: { action: "assert_empty" },
             artifacts: { action: "assert_empty" }, sessions: { action: "assert_empty" },
             reviewComments: { action: "assert_empty" }, sessionOrganization: { action: "assert_empty" }, pets: { action: "assert_empty" },
-            keyProof: { v: 1, publicKey: Buffer.from(signing.publicKey).toString("base64"),
-                contentPublicKey: Buffer.from(content.publicKey).toString("base64"),
-                contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey })).toString("base64"),
-            },
         };
-        const signingInput = createAccountEncryptionMigrateProofSigningInputV1({ request, accountId: account.id, sourceMode: "plain" });
-        const migration = attachAccountEncryptionMigrateProofSignatureV1({ request,
-            signature: Buffer.from(tweetnacl.sign.detached(signingInput, signing.secretKey)).toString("base64"),
-        });
+        const migration = await signAccountPqModeConversion(request, { id, signing, identity, enrollment, recoverySecret, randomBytes });
         await withAuthenticatedTestApp((app) => {
             machinesRoutes(app);
             registerAccountEncryptionMigrateRoutes(app);

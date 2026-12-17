@@ -18,7 +18,9 @@ import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 
 import { machinesRoutes } from "./machinesRoutes";
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { encryptWithDataKey } from "../../../../../../cli/src/api/encryption";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -166,6 +168,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             expect(response.statusCode).toBe(200);
             expect(response.json()).toEqual([{
                 id: "machine-1",
+                managedMachineRef: null,
                 active: false,
                 revokedAt: 1234,
                 replacedByMachineId: "machine-2",
@@ -195,20 +198,27 @@ describe("machinesRoutes API-token admission (integration)", () => {
     });
 
     it("carries the Runner content-key facts a protected SDK request seals against", async () => {
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const recipientPublicKey = tweetnacl.box.keyPair().publicKey;
+        const identity = createSignedAccountContentBinding(recipientPublicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
         const account = await db.account.create({
-            data: { publicKey: null, encryptionMode: "e2ee" },
+            data: { ...identity, encryptionMode: "e2ee" },
             select: { id: true },
         });
-        const recipientPublicKey = tweetnacl.box.keyPair().publicKey;
+        await enrollE2eeFixtureAccount(account.id, recoverySecret);
+        const runnerKey = tweetnacl.randomBytes(32);
+        const persistentKey = tweetnacl.randomBytes(32);
+        const sealMetadata = (host: string, key: Uint8Array) =>
+            Buffer.from(encryptWithDataKey({ host }, key)).toString("base64");
         const sealedEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
             purpose: 'machine',
             suite: 'legacy',
-            dataKey: new Uint8Array(32).fill(7), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
+            dataKey: runnerKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const persistentEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
             purpose: 'machine',
             suite: 'legacy',
-            dataKey: new Uint8Array(32).fill(3), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
+            dataKey: persistentKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const binding = {
             v: 1,
@@ -226,14 +236,14 @@ describe("machinesRoutes API-token admission (integration)", () => {
             {
                 id: "persistent-1",
                 accountId: account.id,
-                metadata: "encrypted",
+                metadata: sealMetadata("persistent-host", persistentKey),
                 dataEncryptionKey: persistentEnvelope,
                 installationId: "installation-persistent",
             },
             {
                 id: "runner-1",
                 accountId: account.id,
-                metadata: "encrypted",
+                metadata: sealMetadata("runner-host", runnerKey),
                 kind: "ephemeral_session_runner",
                 dataEncryptionKey: sealedEnvelope,
                 installationId: "installation-1",
@@ -302,10 +312,11 @@ describe("machinesRoutes API-token admission (integration)", () => {
                 claim,
             },
         });
+        const tokenId = crypto.randomUUID();
         const pat = await auth.createApiToken({
             accountId: account.id,
-            tokenId: crypto.randomUUID(),
-            label: await preparePlainAccountApiTokenLabel(account.id, "Runner discovery"),
+            tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Runner discovery"),
         });
         const app = createTestApp();
         await app.ready();
@@ -322,6 +333,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             expect(rows.map((row) => row.id).sort()).toEqual(["persistent-1", "runner-1"]);
             expect(rows.find((row) => row.id === "runner-1")).toEqual({
                 id: "runner-1",
+                managedMachineRef: null,
                 active: true,
                 revokedAt: null,
                 replacedByMachineId: null,
@@ -332,7 +344,12 @@ describe("machinesRoutes API-token admission (integration)", () => {
                 dataEncryptionKey: Buffer.from(sealedEnvelope).toString("base64"),
                 runnerContentKeyBinding: binding,
             });
-            expect(rows.find((row) => row.id === "persistent-1")).toMatchObject({
+            expect(rows.find((row) => row.id === "persistent-1")).toEqual({
+                id: "persistent-1",
+                managedMachineRef: null,
+                active: true,
+                revokedAt: null,
+                replacedByMachineId: null,
                 kind: "persistent",
                 runnerClaim: null,
                 installationId: "installation-persistent",

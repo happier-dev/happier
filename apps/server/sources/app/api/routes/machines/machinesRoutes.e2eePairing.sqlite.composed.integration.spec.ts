@@ -18,12 +18,12 @@ import { db } from '@/storage/db';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { encrypt } from '../../../../../../cli/src/api/encryption';
 import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
 import { machineUpdateHandler } from '../../socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../socket/machineSocketInstallationProof';
-import { prepareE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -40,7 +40,8 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
     ] as const)('registers, discovers and publishes a $mode Machine (restartBinding=$restartBinding)', async ({ mode, restartBinding }) => {
         // All key material is generated in this disposable fixture, never read from an Account or daemon file.
         const content = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(content.publicKey);
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const binding = createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
         const account = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
         const dataKey = tweetnacl.randomBytes(32);
         const encryptionVariant = mode === 'resource-envelope' ? 'dataKey' : 'legacy';
@@ -107,11 +108,12 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             expect(reRegistered.statusCode, routeError?.stack ?? reRegistered.body).toBe(200);
             expect(reRegistered.json()).toMatchObject({ machine: { id: machineId, metadata, daemonState } });
             if (!restartBinding) {
+                await enrollE2eeFixtureAccount(account.id, recoverySecret);
                 const apiTokenId = randomUUID();
                 const pat = await auth.createApiToken({
                     accountId: account.id,
                     tokenId: apiTokenId,
-                    label: await prepareE2eeAccountApiTokenLabel(account.id, apiTokenId, 'Pairing bootstrap'),
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, apiTokenId, 'Pairing bootstrap'),
                 });
                 const bootstrap = await app.inject({ method: 'GET', url: '/v1/machines', headers: { ...headers, authorization: `Bearer ${pat.token}` } });
                 expect(bootstrap.statusCode, routeError?.stack ?? bootstrap.body).toBe(200);

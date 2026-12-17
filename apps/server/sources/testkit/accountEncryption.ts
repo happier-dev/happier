@@ -1,7 +1,7 @@
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -25,8 +25,9 @@ import { accountSettingsSnapshotToContent } from "@/app/accountSettings/accountS
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { db } from "@/storage/db";
-import { inReadSnapshot } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { readAccountSettingsEncryptionMigrationInventoryInTx } from "@/app/accountSettings/migrateAccountSettingsEncryptionInTx";
 import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAccountEncryptionMode";
@@ -48,6 +49,25 @@ export function createSignedAccountContentBinding(
             contentPublicKey,
         }),
     };
+}
+
+/** Enroll a disposable E2EE Account through the production proof and persistence owners. */
+export async function enrollE2eeFixtureAccount(accountId: string, recoverySecret: Uint8Array): Promise<AccountPqEnrollmentV1> {
+    let enrollment: AccountPqEnrollmentV1 | undefined;
+    await enrollAccountFromRecoverySecretV1({
+        accountId,
+        homeId: await getOrCreateServerIdentityId(),
+        recoverySecret,
+        randomBytes: tweetnacl.randomBytes,
+        credentialIsCurrent: async () => true,
+        mutate: async (request) => {
+            const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, accountId, request));
+            if (result.status === "enrolled") enrollment = result.enrollment;
+            return result.status === "ready" || result.status === "enrolled" ? result : null;
+        },
+    });
+    if (!enrollment) throw new Error("Missing enrolled E2EE fixture Account");
+    return enrollment;
 }
 
 export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
@@ -73,7 +93,8 @@ export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' 
 
 export async function signAccountPqModeConversion(
     unsigned: AccountEncryptionMigrateUnsignedRequest,
-    owner: Awaited<ReturnType<typeof createAccountPqMigrationRecipient>>,
+    owner: Pick<Awaited<ReturnType<typeof createAccountPqMigrationRecipient>>,
+        "id" | "signing" | "identity" | "enrollment" | "recoverySecret" | "randomBytes">,
 ): Promise<AccountEncryptionMigrateRequest> {
     const keyProof = {
         v: 1 as const,
