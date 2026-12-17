@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Socket } from "socket.io";
 
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc";
@@ -17,6 +17,11 @@ import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/pee
 
 import { db } from "@/storage/db";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { auth } from '@/app/auth/auth';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 
 import { createAuthenticatedFakeSocket, createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from "../../testkit/socketHarness";
@@ -44,7 +49,7 @@ import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions
 import { createCliSessionHandoffActionDeps } from '../../../../../../cli/src/session/handoff/cliActionDeps';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readMachineRecipientCensusInTx, commitMachineRecipientKeyEnvelopesInTx } from '@/app/machines/machineAccess';
-import { computeContentPublicKeyFingerprint, encodeBase64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { encodeBase64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { encryptWithDataKey, decryptWithDataKey } from '../../../../../../cli/src/api/encryption';
 import { authorizeMachineRpcRequest } from '../../../../../../cli/src/api/machine/machineRpcAuthorization';
@@ -273,6 +278,8 @@ describe("Session RPC final access admission on SQLite", () => {
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}) } });
         const actor = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(actorKeys.publicKey) : {}) } });
+        // Another person's Machine key is sealed to their current post-quantum recipient, never the classical one.
+        if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: actor.id });
         const dataKey = tweetnacl.randomBytes(32);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
             installationId: randomUUID(), metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
@@ -284,12 +291,14 @@ describe("Session RPC final access admission on SQLite", () => {
         if (mode === 'e2ee') {
             const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
             if ('kind' in census) throw new Error(census.code);
-            await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [actor.id]))).get(actor.id);
+            if (!current) throw new Error('Expected the signed current recipient');
+            const envelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey,
+                recipient: { kind: 'other', recipient: current.recipient }, randomBytes: tweetnacl.randomBytes });
+            expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
                 expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
                 expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
-                expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [{ recipientAccountId: actor.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: actorKeys.publicKey,
-                        randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(actorKeys.publicKey) }] }));
+                expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [envelope] }))).toMatchObject({ appliedRecipientAccountIds: [actor.id] });
         }
         const content: SocketRpcContent = mode === 'plain' ? { mode } : { mode, cipher: {
             encryptRaw: async value => encodeBase64(encryptWithDataKey(value, dataKey)),
@@ -494,17 +503,35 @@ describe("Session RPC final access admission on SQLite", () => {
         const target = { id: 'skill-session', data: { clientType: 'session-scoped', sessionPublisherAuthority: publisherAuthority },
             timeout: () => ({ emitWithAck: effect }) };
         let sourceBindingReads = 0;
-        let invalidateDuringFinalSourceRead: (() => Promise<unknown>) | undefined;
+        let invalidateAtTargetDiscovery: (() => Promise<unknown>) | undefined;
         const peers = async (room: string) => {
             if (room === `session:${session.id}:${owner.id}`) {
                 sourceBindingReads += 1;
-                if (sourceBindingReads === 2) await invalidateDuringFinalSourceRead?.();
                 return [{ data: { sessionPublisherAuthority: publisherAuthority } }];
             }
-            return room === target.id || room === `rpc:${owner.id}:${method}` ? [target] : [];
+            if (room === `rpc:${owner.id}:${method}`) {
+                const invalidate = invalidateAtTargetDiscovery;
+                invalidateAtTargetDiscovery = undefined;
+                await invalidate?.();
+                return [target];
+            }
+            return room === target.id ? [target] : [];
         };
         const io = createSocketRoomDiscoveryHarness(peers);
         registerSocketRpcHandlers({ userId: owner.id, socket: source as unknown as Socket, io, sessionPublisherPresence: presence });
+        // Credential revocation closes the Account's live sockets through the event router's eviction owner.
+        const connection = { connectionType: 'machine-scoped' as const, userId: owner.id, machineId: machine.id,
+            socket: Object.assign(source, { disconnect: () => { source.connected = false; } }) as unknown as Socket };
+        eventRouter.addConnection(owner.id, connection);
+        onTestFinished(() => eventRouter.removeConnection(owner.id, connection));
+        const revokeSignIn = async () => {
+            await auth.signOutEverywhere(owner.id);
+            eventRouter.disconnectAccountSockets(owner.id);
+        };
+        const signInAgain = async () => {
+            source.handshake.auth.token = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation' });
+            source.connected = true;
+        };
         const origin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 1 },
             sourceTurnId: 'admitted-turn', requestId: 'skill-read', callerPermissionMode: 'read-only' as const,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const } };
@@ -522,25 +549,27 @@ describe("Session RPC final access admission on SQLite", () => {
                 : { kind: 'session.permission.respond', sessionId: session.id,
                     actor: { kind: 'accountUser', accountId: owner.id, relationship: 'owner' } },
         }));
-        await db.account.update({ where: { id: owner.id }, data: { tokenEpoch: { increment: 1 } } });
+        await revokeSignIn();
         expect(readRpcErrorCode(await read().catch((error: unknown) => error))).toBe(RPC_ERROR_CODES.FORBIDDEN);
-        source.handshake.auth.token = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation' });
+        await signInAgain();
         await db.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } });
         expect(readRpcErrorCode(await read().catch((error: unknown) => error))).toBe(RPC_ERROR_CODES.FORBIDDEN);
         await db.machine.update({ where: { id: machine.id }, data: { installationId: machine.installationId } });
         expect(await read()).toEqual({ sourceAdmitted: true });
-        // The source proof resolves a live Socket.IO publisher after token
-        // admission. Revocation during that boundary must still precede effect.
+        // Authority withdrawn during target discovery must be visible to the
+        // existing final source guard before it admits the effect.
         for (const invalidate of [
-            () => db.account.update({ where: { id: owner.id }, data: { tokenEpoch: { increment: 1 } } }),
+            revokeSignIn,
             () => db.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } }),
             () => db.accessKey.deleteMany({ where: { accountId: owner.id, sessionId: session.id, machineId: machine.id } }),
         ]) {
             sourceBindingReads = 0;
-            invalidateDuringFinalSourceRead = invalidate;
+            const withdraw = vi.fn(invalidate);
+            invalidateAtTargetDiscovery = withdraw;
             expect(readRpcErrorCode(await read().catch((error: unknown) => error))).toBe(RPC_ERROR_CODES.FORBIDDEN);
-            expect(sourceBindingReads).toBe(2);
-            source.handshake.auth.token = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation' });
+            expect(withdraw).toHaveBeenCalledOnce();
+            expect(sourceBindingReads).toBe(1);
+            await signInAgain();
             await db.machine.update({ where: { id: machine.id }, data: { installationId: machine.installationId } });
         }
         expect(effect).toHaveBeenCalledTimes(2);
@@ -663,6 +692,20 @@ describe("Session RPC final access admission on SQLite", () => {
         expect(ScmBranchListResponseSchema.parse(result)).toMatchObject({ success: false, errorCode: 'NOT_REPOSITORY' });
     });
 
+    /** Starting agent work needs the Session's committed host and its owner's access to that Machine. */
+    async function seedSessionHost(accountId: string, sessionId: string) {
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, active: true,
+            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId, data: 'opaque' } });
+        await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+            homeId: await getOrCreateServerIdentityId(), accountId, sessionId, machineId: machine.id,
+            installationId: machine.installationId!,
+        } } });
+    }
+
     async function seedDirectEditor() {
         const owner = await db.account.create({
             data: { publicKey: `owner-${randomUUID()}`, encryptionMode: "plain" },
@@ -690,6 +733,7 @@ describe("Session RPC final access admission on SQLite", () => {
                 canApprovePermissions: false,
             },
         });
+        await seedSessionHost(owner.id, session.id);
         return { owner, editor, session };
     }
 
@@ -727,6 +771,7 @@ describe("Session RPC final access admission on SQLite", () => {
                 effectiveAt: new Date(0),
             },
         });
+        await seedSessionHost(owner.id, session.id);
         return { owner, editor, session, team };
     }
 
