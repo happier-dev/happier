@@ -1,6 +1,7 @@
 import type { ActionExecutorContext, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -24,6 +25,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   automationCause?: AutomationRunCause;
   approvalProfileId?: string | null;
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
+  workflowDefaultApprovalProfileId?: string | null;
   workspace?: Readonly<{ machineId: string; workspaceRefId?: string }>;
   sessionAttentionProjectId?: string | null;
   signal?: AbortSignal;
@@ -37,6 +39,15 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const starterSurface = execution.origin?.actionPolicy?.surface;
   const originSessionId = execution.origin?.originSessionId;
   const newSessionApprovalProfileId = execution.origin?.newSessionApprovalProfileId;
+  const outsideSourceKind = execution.origin?.outsideStartSourceKind;
+  const admittedApprovalPolicy = execution.origin?.actionPolicy;
+  const inheritedApproval = outsideSourceKind === undefined ? undefined : resolveWorkflowApprovalProfileSelectionV1({
+    workflow: execution.workflowDefaultApprovalProfileId,
+    admitted: {
+      profileId: admittedApprovalPolicy?.approvalProfileId,
+      from: admittedApprovalPolicy?.approvalProfileSource ?? 'none',
+    },
+  });
   const approvalProfileId = execution.approvalProfileId !== undefined
     ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
   const approvalProfileTeamOrGroupDerived = execution.approvalProfileId === undefined
@@ -90,6 +101,11 @@ export function buildWorkflowActionContext(execution: Readonly<{
     },
     executionRunWorkflowRunId: execution.runId,
     ...(execution.automationCause ? { workflowAutomationCause: execution.automationCause } : {}),
+    ...(outsideSourceKind === undefined ? {} : { workflowOutsideOrigin: {
+      sourceKind: outsideSourceKind,
+      ...(inheritedApproval?.profileId !== undefined && (inheritedApproval.from === 'workflow' || inheritedApproval.from === 'trigger')
+        ? { approvalProfileId: inheritedApproval.profileId, approvalProfileSource: inheritedApproval.from } : {}),
+    } }),
     ...(sessionAttentionProjectId !== undefined ? { sessionAttentionProjectId } : {}),
     ...(execution.invocationRecordId ? { workflowSessionInput: {
       purpose: 'invocation' as const, runId: execution.runId, invocationRecordId: execution.invocationRecordId,
@@ -111,7 +127,7 @@ export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'newSessionApprovalProfileId'
   | 'workflowApprovalProfileSource'
-  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause'
+  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'workflowOutsideOrigin'
   | 'sessionAttentionProjectId' | 'agentStartContext' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
 
@@ -168,6 +184,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     ...(context.signal ? { signal: context.signal } : {}),
     ...(accepted.origin ? { origin: accepted.origin } : {}),
     ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
+    workflowDefaultApprovalProfileId: structure.definition.defaults.approvalProfileId,
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
   const policy = input.phase === 'approval_replay'
     ? await input.resolveContext(executionContext) : buildWorkflowActionContext(executionContext);
@@ -183,6 +200,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
       callerPermissionMode: policy.callerPermissionMode,
       workflowSessionInput: policy.workflowSessionInput,
       ...(policy.workflowAutomationCause ? { workflowAutomationCause: policy.workflowAutomationCause } : {}),
+      ...(policy.workflowOutsideOrigin ? { workflowOutsideOrigin: policy.workflowOutsideOrigin } : {}),
       ...(policy.sessionAttentionProjectId !== undefined ? { sessionAttentionProjectId: policy.sessionAttentionProjectId } : {}),
       ...(policy.agentStartContext ? { agentStartContext: policy.agentStartContext } : {}),
       ...(policy.machineDriveReach ? { machineDriveReach: policy.machineDriveReach } : {}),
@@ -221,6 +239,7 @@ export function createWorkflowActionContextResolver(
   automationCause?: AutomationRunCause;
   approvalProfileId?: string | null;
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
+  workflowDefaultApprovalProfileId?: string | null;
   role?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['role'];
   minSettingsVersion?: number | null;
   signal?: AbortSignal;

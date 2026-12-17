@@ -700,6 +700,12 @@ export type ActionExecutorContext = Readonly<{
   actionAutomationAdmission?: import('./actionSettlement.js').ActionAutomationInvocationV1;
   /** Admitted Run cause carried privately to its child Actions. */
   workflowAutomationCause?: import('../../automations/automationRunCause.js').AutomationRunCause;
+  /** Accepted outside provenance and inheritable approval choice for a new child Run. */
+  workflowOutsideOrigin?: Readonly<{
+    sourceKind: import('../approvalProfileIdV1.js').OutsideWorkflowStartSourceKindV1;
+    approvalProfileId?: string | null;
+    approvalProfileSource?: 'workflow' | 'trigger';
+  }>;
   /** Host-only admitted Workflow default for new Sessions, background agents, and contained Actions. */
   newSessionApprovalProfileId?: string;
   /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */

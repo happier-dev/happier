@@ -1030,6 +1030,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     : undefined;
   const workflowRunStorageHost = createCliWorkflowRunStorage(params, resolveCurrentSessionValue, resolveServerRequestHeaders, normalizeStringValue);
   const workflowFamilyHost: CliWorkflowFamilyHost = {
+    readReviewPorts: () => readEffectiveDeps?.() ?? actionDeps,
     listContributedActionDefinitions: async (selection, caller) => {
       const definitions = (readEffectiveDeps?.() ?? actionDeps).listContributedActionDefinitions?.(selection);
       if (definitions?.length) return definitions;

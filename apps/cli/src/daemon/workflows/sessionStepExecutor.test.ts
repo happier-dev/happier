@@ -1717,12 +1717,61 @@ describe('workflow Session step executor', () => {
           const childId = child.ok ? readRecord(readRecord(child.result).run).id : undefined;
           if (typeof childId !== 'string') throw new Error('Review start did not admit its child Run');
           const childStorage = stores.get(childId)!;
-          expect(open(childId, childStorage).origin).not.toHaveProperty('outsideStartSourceKind');
-          // Home stores the Review's terminal state. The accepted Review bytes were written by the real start owner.
+          expect(open(childId, childStorage).origin).toMatchObject({
+            outsideStartSourceKind: 'plugin_event',
+            actionPolicy: { approvalProfileId: triggerProfile, approvalProfileSource: 'trigger' },
+            newSessionApprovalProfileId: 'builtin:external_restricted',
+          });
+          const acceptedChild = open(childId, childStorage);
+          const descendantId = randomUUID();
+          const descendant = await replayExecutor.execute(actionId, WorkflowRunStartRequestV1Schema.parse({
+            runId: descendantId, source: { kind: 'inline', definition: {
+              version: 1, defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+                kind: 'step', id: 'read-only-child', document: { text: 'Read the repository.', references: [], attachments: [] },
+              }],
+            } },
+          }), {
+            ...context,
+            ...await action.buildContext({ ...acceptedChild, runId: childId, workspace: acceptedChild.workspaceTarget.project }),
+            actionRequestId: 'outside-review-starts-descendant',
+          });
+          expect(descendant, JSON.stringify(descendant)).toMatchObject({ ok: true, result: { admission: 'created' } });
+          expect(open(descendantId, stores.get(descendantId)!).origin).toMatchObject({
+            outsideStartSourceKind: 'plugin_event',
+            actionPolicy: { approvalProfileId: triggerProfile, approvalProfileSource: 'trigger' },
+            newSessionApprovalProfileId: 'builtin:external_restricted',
+          });
+          // Home stores the Review's terminal state. Its accepted run bytes were written by Review start.
           childStorage.requestControl('cancelled');
-          const nextRound = await replayExecutor.execute('review.new_round', { runId: childId },
-            { ...context, actionRequestId: 'ordinary-review-child-new-round' });
+          const admittedCount = () => [...stores.values()].filter(store => store.acceptedEnvelope() !== null).length;
+          const beforeRepeat = admittedCount();
+          const repeat: ActionExecutorContext = {
+            ...signedPerson('ui', 'review.new_round', 'outside-review-child-new-round'),
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+              'review.new_round': ['agent', 'ui'], 'workflow.run.start': ['agent', 'ui'],
+            } }),
+          };
+          const freeAgent = await replayExecutor.execute('review.new_round', { runId: childId }, {
+            ...repeat, surface: 'agent', authority: 'account_automation',
+            externalActionExecutionAuthorization: undefined, actionCaller: agentStartContext.caller, agentStartContext,
+          });
+          expect(freeAgent, JSON.stringify(freeAgent)).toMatchObject({
+            ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false,
+          });
+          expect(admittedCount()).toBe(beforeRepeat);
+          const unrelatedWorkflow = await replayExecutor.execute('review.new_round', { runId: childId }, {
+            ...context,
+            ...await action.buildContext({ ...open(descendantId, stores.get(descendantId)!), runId: descendantId,
+              workspace: original.workspaceTarget.project }),
+            actionRequestId: 'outside-unrelated-workflow-new-round',
+          });
+          expect(unrelatedWorkflow, JSON.stringify(unrelatedWorkflow)).toMatchObject({
+            ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false,
+          });
+          expect(admittedCount()).toBe(beforeRepeat);
+          const nextRound = await replayExecutor.execute('review.new_round', { runId: childId }, repeat);
           expect(nextRound, JSON.stringify(nextRound)).toMatchObject({ ok: true, result: { admission: 'created' } });
+          expect(admittedCount()).toBe(beforeRepeat + 1);
         }
         for (const mode of ['whole', 'chosen', 'test_step'] as const) {
           await replay(runId, mode, 'agent');

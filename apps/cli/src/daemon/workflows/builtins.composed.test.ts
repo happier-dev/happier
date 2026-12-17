@@ -58,7 +58,8 @@ import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/session
 import { DiscussionOpenedMessageV1Schema, DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessagesQueryV1Schema } from '@happier-dev/protocol/discussions/api';
 import historicalReviewAndConvergeV1 from '../../../../../packages/protocol/src/workflows/fixtures/historicalReviewAndConvergeV1.json';
-import { createReviewRecordPortV1, ReviewMetadataV1Schema, ReviewRoundBindingV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { projectReviewNeedsYouV1, type ReviewRequestedReviewerV1, type ReviewVerdictV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { reviewReviewerIdsForStartV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -153,6 +154,7 @@ type Fixtures = {
   judgeVerdicts?: JsonValue[];
   commentWrite?: (actionId: string, input: unknown) => Promise<unknown>;
   actionsSettings?: ActionsSettingsV1;
+  approvalsCreate?: ActionExecutorDeps['approvalsCreate'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
   prepareWorkspace?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['prepareWorkspace'];
   reviewSessionAccess?: (observation: number) => boolean;
@@ -165,25 +167,9 @@ type Fixtures = {
 function harness(fixtures: Fixtures = {}) {
   // Artifact storage and the admitted Home aggregate read are boundaries. The
   // real Review record port owns start, coverage projection and settlement.
-  const reviewRows = new Map<string, NonNullable<Awaited<ReturnType<ReviewArtifactTransportV1['read']>>>>();
-  const reviewMetadata = new Map<string, ReturnType<typeof ReviewMetadataV1Schema.parse>>();
-  const reviewRecords = createReviewRecordPortV1({
-    read: async reviewId => reviewRows.get(reviewId) ?? null,
-    create: async value => {
+  const reviewRecords = createInMemoryReviewRecordPortV1({
+    beforeCreate: () => {
       if (fixtures.reviewCreateFailure) throw createActionExecuteFailureError(fixtures.reviewCreateFailure);
-      const row = { artifactId: value.artifactId, header: value.header, body: value.body,
-        revision: { headerVersion: 1, bodyVersion: 1 } };
-      reviewRows.set(value.artifactId, row);
-      reviewMetadata.set(value.artifactId, ReviewMetadataV1Schema.parse(value.reviewMetadata));
-      return row;
-    },
-    update: async value => {
-      const row = reviewRows.get(value.artifactId);
-      if (!row || row.revision.bodyVersion !== value.expectedRevision.bodyVersion) return { ok: false, errorCode: 'version_mismatch' };
-      const revision = { headerVersion: row.revision.headerVersion + 1, bodyVersion: row.revision.bodyVersion + 1 };
-      reviewRows.set(value.artifactId, { artifactId: value.artifactId, header: value.header, body: value.body, revision });
-      reviewMetadata.set(value.artifactId, ReviewMetadataV1Schema.parse({ ...reviewMetadata.get(value.artifactId), ...value.reviewMetadata }));
-      return { ok: true, revision };
     },
   });
   const aggregateReads: string[] = [];
@@ -195,13 +181,15 @@ function harness(fixtures: Fixtures = {}) {
   const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'account', visibleTeamId: null,
     encryptionMode: 'plain', access: 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
+  const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
   const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,
     attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
-    origin: { kind: 'direct' }, state: 'running', revision: 1, machineId: workspace.machineId,
+    origin: { kind: 'direct' }, state: terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: workspace.machineId,
     workflowCustodyState: 'pending', originDeliveryAckRevision: null,
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
   const runOwner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => 'account',
+    readReviewPorts: (): Pick<ActionExecutorDeps, 'homeDomainAction' | 'reviewRecords'> => nativeDeps,
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
     prepareWorkspace: fixtures.prepareWorkspace ?? (async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } } })),
@@ -300,11 +288,12 @@ function harness(fixtures: Fixtures = {}) {
   let sessionAccessObservations = 0;
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    ...(fixtures.approvalsCreate ? { approvalsCreate: fixtures.approvalsCreate } : {}),
     ...(fixtures.reviewCounts ? {
       homeDomainAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
         if (actionId !== 'review.get') throw new Error('Unexpected Home aggregate Action');
         const reviewId = String((input as { reviewId: string }).reviewId);
-        const metadata = reviewMetadata.get(reviewId);
+        const metadata = reviewRecords.readMetadata(reviewId);
         if (!metadata) throw new Error('Review not admitted');
         const counts = typeof fixtures.reviewCounts === 'function' ? fixtures.reviewCounts() : fixtures.reviewCounts!;
         aggregateReads.push(reviewId);
@@ -575,6 +564,7 @@ function harness(fixtures: Fixtures = {}) {
         const run = await coordinator().run({ ...snapshot, runId: target.runId,
           ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
             ? { originSessionId: snapshot.origin.originSessionId } : {}) });
+        terminalWorkflows.set(target.runId, run);
         return { observation: 'terminal', matchedCondition: 'terminal', result: run.finalOutput,
           run: { ...runSummary(target.runId), state: run.state, ...(run.reason ? { errorCode: run.reason } : {}) } };
       },
@@ -595,7 +585,7 @@ function harness(fixtures: Fixtures = {}) {
   });
   let goalInitialized = false;
   return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, aggregateReads,
-    readReviewMetadata: (reviewId: string) => reviewMetadata.get(reviewId),
+    readReviewMetadata: reviewRecords.readMetadata,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
@@ -1074,6 +1064,67 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       }) },
     })).rejects.toThrow('policy_denied_field');
     expect(h.launches).toEqual([]);
+  });
+
+  it('admits an authored outside Workflow repeat of the exact Review it created', async () => {
+    const parentRunId = '00000000-0000-4000-8000-000000000a12';
+    const reviewers = [engine, otherEngine].map(engineId => ({ kind: 'engine', engineId }));
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+      'review.start': ['agent'], 'review.new_round': ['agent'], 'workflow.run.start': ['agent'],
+    } });
+    let reviewRound: ReturnType<typeof ReviewRoundBindingV1Schema.parse> | undefined;
+    const unexpectedApprovals: string[] = [];
+    const h: ReturnType<typeof harness> = harness({ actionsSettings: settings, reviewCounts: { total: 0, needsDecision: 0 },
+      approvalsCreate: async ({ request }) => {
+        unexpectedApprovals.push(request.actionId);
+        throw new Error('Unexpected approval in the authored Review journey');
+      },
+      session: async () => {
+        // The native Session returns an exact Run link from the Review the coordinator just finished.
+        const launches = h.launches.filter(({ request }) => request.intent === 'review');
+        expect(launches).toHaveLength(2);
+        const binding = ReviewRoundBindingV1Schema.parse(
+          (launches[0]?.request.intentInput as { reviewRound?: unknown }).reviewRound);
+        expect(launches[1]?.request.intentInput).toMatchObject({ reviewRound: binding });
+        reviewRound = binding;
+        expect(h.readReviewMetadata(binding.reviewId)).toMatchObject({ workflowRunId: parentRunId });
+        const record = await h.readReview(binding.reviewId);
+        const round = record?.rounds.find(candidate => candidate.ordinal === binding.roundOrdinal);
+        const roundRun = round?.runs.find(run => run.kind === 'workflow');
+        if (!roundRun) throw new Error('Review did not record its round Workflow');
+        return { runId: roundRun.runId };
+      },
+    });
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
+      defaults: { agentTarget, approvalProfileId: null, permissionMode: 'read-only', conversation: { kind: 'origin_session' } },
+      blocks: [
+        { kind: 'action', id: 'initial-review', actionId: 'review.start', input: {
+          target: { kind: 'literal', value: { kind: 'detached' } },
+          cwd: { kind: 'literal', value: workspace.directory },
+          scope: { kind: 'literal', value: 'repository' },
+          instructions: { kind: 'literal', value: 'Review the repository' },
+          reviewers: { kind: 'literal', value: reviewers },
+        } },
+        { kind: 'step', id: 'choose-repeat', document: { text: 'Select the completed Review Run.', references: [], attachments: [] },
+          input: [{ kind: 'result', producer: { blockId: 'initial-review', scope: { kind: 'current' } }, path: [] }],
+          result: { kind: 'json', schema: { type: 'object', properties: { runId: { type: 'string' } },
+            required: ['runId'], additionalProperties: false } } },
+        { kind: 'action', id: 'repeat-review', actionId: 'review.new_round', input: {
+          runId: { kind: 'result', producer: { blockId: 'choose-repeat', scope: { kind: 'current' } }, path: ['runId'] },
+        } },
+      ],
+    });
+    const parent = await accepted(definition);
+    const outcome = await h.runAccepted({ ...parent, origin: { kind: 'direct',
+      ...parent.origin, outsideStartSourceKind: 'plugin_event', actionPolicy: { authority: 'account_automation',
+        approvalProfileId: null, approvalProfileSource: 'workflow' } } }, true, parentRunId);
+    const steps = h.store.list().filter(row => row.runId === parentRunId);
+    const diagnostic = JSON.stringify({ state: outcome.state, reason: outcome.reason, unexpectedApprovals,
+      steps: steps.map(({ blockId, lifecycle, reason, failureCause }) => ({ blockId, lifecycle, reason, failureCause })) });
+    expect(h.launches.filter(({ request }) => request.intent === 'review').length, diagnostic).toBeGreaterThanOrEqual(2);
+    expect(reviewRound, diagnostic).toBeDefined();
+    expect(steps.find(row => row.blockId === 'repeat-review'), diagnostic).toMatchObject({ lifecycle: 'completed' });
+    expect(outcome, diagnostic).toMatchObject({ state: 'succeeded' });
   });
 
   it('admits an unresolved Review roster at invocation through the ordinary depth policy', async () => {

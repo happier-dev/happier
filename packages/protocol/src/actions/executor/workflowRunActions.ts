@@ -15,7 +15,7 @@ export { DeploymentShaApprovalInputV1Schema, WorkflowApprovedOperationStepV1Sche
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 export { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
-import { deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
+import { deriveActionChildRequestIdV1, deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
@@ -40,6 +40,8 @@ import type { WorkflowAuthoredResultReference } from '../../workflows/workflowRe
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
+import { ReviewGetResponseV1Schema } from '../../reviews/reviewListV1.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
@@ -593,6 +595,7 @@ type WorkflowRepositoryRunSourceV1 = Readonly<{
 
 export type WorkflowAccountRunActionDeps = Readonly<{
   readCombinedRunHost?: ReadCombinedRunHostV1;
+  readReviewPorts?: () => Pick<ActionExecutorDeps, 'homeDomainAction' | 'reviewRecords'>;
   approveRepositoryReview?: (review: WorkflowRepositoryRunReviewCustodyV1, context: ActionExecutorContext) => Promise<void>;
   /** Private authenticated local ingress; never derived from Action input or Run ownership. */
   resolveLocalAuthenticatedStarter?: (context: ActionExecutorContext) => Promise<NonNullable<
@@ -1247,6 +1250,54 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     execute: (context: ActionExecutorContext) => ReturnType<WorkflowRunActionOwner['execute']> }>;
   type CloudApproval = Readonly<{ cloudApproval: HostReviewedChildrenPreparationV1 }>;
 
+  async function isAuthoredReviewRepeat(
+    args: WorkflowActionExecuteArgs<'workflow.run.start'>,
+    roundRun: Awaited<ReturnType<typeof readAccepted>>,
+  ): Promise<boolean> {
+    const { context } = args;
+    const caller = context.actionCaller;
+    const sessionInput = context.workflowSessionInput;
+    const parent = readHostReviewedChildOperationV1(context, args.actionId, args.input)?.parent;
+    if (caller?.kind !== 'workflowRun' || sessionInput?.purpose !== 'invocation' || sessionInput.runId !== caller.runId
+      || parent?.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1
+      || readRecord(parent.input).runId !== roundRun.snapshot.run.id) return false;
+
+    const binding = ReviewRoundBindingV1Schema.safeParse(roundRun.accepted.inputs.reviewRound);
+    const ports = deps.readReviewPorts?.();
+    if (!binding.success || binding.data.roundOrdinal !== 1 || !ports?.homeDomainAction || !ports.reviewRecords) return false;
+
+    const creator = await readAccepted(caller.runId, context.signal);
+    if (creator.accountId !== roundRun.accountId || creator.snapshot.run.id !== caller.runId
+      || (creator.snapshot.run.state !== 'running' && creator.snapshot.run.state !== 'claimed')
+      || creator.snapshot.run.workflowCustodyState !== 'pending'
+      || !sameStrictJsonValue(caller.authorization, creator.accepted.authorization)) return false;
+    const invocation = await readPriorProgress(caller.runId, sessionInput.invocationRecordId, creator, context.signal);
+    const execution = invocation.progress.execution;
+    if (invocation.index.runId !== caller.runId || invocation.index.id !== sessionInput.invocationRecordId
+      || invocation.index.lifecycle !== 'admitting' || invocation.progress.blockKind !== 'action'
+      || execution?.kind !== 'action' || execution.actionId !== parent.actionId
+      || !sameStrictJsonValue(execution.input, parent.input)
+      || context.actionRequestId !== deriveActionChildRequestIdV1({ parentRequestId: execution.actionRequestId,
+        parentActionId: parent.actionId, childActionId: args.actionId, position: 0 })) return false;
+
+    const structure = await resolveWorkflowInvocationStructureV1({ definition: creator.accepted.definition,
+      frozenChildren: creator.accepted.frozenChildren, inputs: creator.accepted.inputs, invocation,
+      keyOfInvocation: row => row.index.id, readInvocation: id => readPriorProgress(caller.runId, id, creator, context.signal) });
+    if (structure?.leaf.kind !== 'action' || structure.leaf.actionId !== parent.actionId) return false;
+
+    // Home projects the creator from the first Review link. The sealed first
+    // round names its composed Run and excludes later prepare_round links.
+    const { reviewId } = binding.data;
+    const review = ReviewGetResponseV1Schema.safeParse(await ports.homeDomainAction({
+      actionId: 'review.get', input: { reviewId }, context, signal: context.signal,
+    }));
+    if (!review.success || review.data.review.reviewId !== reviewId
+      || review.data.review.sourceKind !== 'workflow' || review.data.review.workflowRunId !== caller.runId) return false;
+    const record = await ports.reviewRecords(context).read(reviewId, context.signal);
+    return record?.rounds.find(round => round.ordinal === 1)?.runs.some(run => run.kind === 'workflow'
+      && run.runId === roundRun.snapshot.run.id) === true;
+  }
+
   const readStartDefinition = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>,
     inputSource: WorkflowActionExecuteArgs<'workflow.run.start'>['input']['source'],
     ingressContext: WorkflowIngressContextV1 | undefined,
@@ -1392,8 +1443,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
     const previousRunOrigin = previous?.snapshot.run.origin;
+    const parentOutsideOrigin = !previous && args.context.actionCaller?.kind === 'workflowRun'
+      ? args.context.workflowOutsideOrigin : undefined;
     const outsideStartSourceKind = previousOrigin?.outsideStartSourceKind
-      ?? (previousRunOrigin?.kind === 'automation' ? resolveWorkflowOutsideStartSourceKindV1(previousRunOrigin.cause ?? null) : undefined);
+      ?? (previousRunOrigin?.kind === 'automation' ? resolveWorkflowOutsideStartSourceKindV1(previousRunOrigin.cause ?? null) : undefined)
+      ?? parentOutsideOrigin?.sourceKind;
     const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
       : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
@@ -1409,7 +1463,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (previous && outsideStartSourceKind !== undefined) {
       if (seededSource) assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
         project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
-      if (usesAgentApprovalDefault(args.context)) {
+      if (usesAgentApprovalDefault(args.context)
+        && !(replayRequest?.intent === 'another_round' && replaySource && await isAuthoredReviewRepeat(args, replaySource))) {
         const errorCode = 'workflow_outside_replay_requires_person';
         throw createActionExecuteFailureError({ ok: false, errorCode, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1[errorCode].text,
           effectAttempted: false });
@@ -2009,13 +2064,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : !callerAuthorization ? await deps.resolveLocalAuthenticatedStarter?.(args.context) : undefined
         : undefined;
       let replaySnapshot = replaySource?.accepted;
-      const outsidePolicy = previousOrigin?.actionPolicy?.approvalProfileSource === undefined
-        ? undefined : previousOrigin.actionPolicy;
+      const outsidePolicy = parentOutsideOrigin ?? (previousOrigin?.actionPolicy?.approvalProfileSource === undefined
+        ? undefined : previousOrigin.actionPolicy);
       const approvalProfileId = outsideStartSourceKind === undefined ? args.context.approvalProfileId : outsidePolicy?.approvalProfileId;
       const approvalProfileSource = outsideStartSourceKind === undefined
         ? args.context.workflowApprovalProfileSource : outsidePolicy?.approvalProfileSource;
       const approvalProfileTeamOrGroupDerived = outsideStartSourceKind === undefined ? args.context.approvalProfileTeamOrGroupDerived : undefined;
-      const newSessionApprovalProfileId = outsideStartSourceKind === undefined ? args.context.newSessionApprovalProfileId
+      const newSessionApprovalProfileId = parentOutsideOrigin ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
+        : outsideStartSourceKind === undefined ? args.context.newSessionApprovalProfileId
         : approvalProfileId === undefined ? previousOrigin?.newSessionApprovalProfileId ?? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined;
       if (replaySnapshot) {
         // A new Run reuses the frozen program, not its previous

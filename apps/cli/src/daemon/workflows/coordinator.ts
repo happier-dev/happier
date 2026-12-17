@@ -362,6 +362,7 @@ export type WorkflowActionExecutor = Readonly<{
     automationCause?: AutomationRunCause;
     approvalProfileId?: string | null;
     workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
+    workflowDefaultApprovalProfileId?: string | null;
     role?: WorkflowMaterializedLeafV1['role'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
@@ -2666,6 +2667,7 @@ async function executeCodeBlock(
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(frozenLeaf?.approvalProfileSource ? { workflowApprovalProfileSource: frozenLeaf.approvalProfileSource } : {}),
+      workflowDefaultApprovalProfileId: context.definition.defaults.approvalProfileId,
       ...(frozenRole ? { role: frozenRole } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }));
@@ -3172,6 +3174,7 @@ async function executeActionBlock(
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }),
       ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
+      workflowDefaultApprovalProfileId: context.definition.defaults.approvalProfileId,
       ...(selected.role ? { role: selected.role } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),

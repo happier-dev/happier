@@ -84,6 +84,7 @@ import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 
 export type CliWorkflowFamilyHost = Readonly<{
   readLocalActionSpec: ReadLocalWorkflowActionSpec;
+  readReviewPorts?: Parameters<typeof createWorkflowRunActionOwner>[0]['readReviewPorts'];
   listContributedActionDefinitions?: Parameters<typeof createCliWorkflowTriggerActions>[0]['listContributedActionDefinitions'];
   nativeAccount?: Parameters<typeof createCliWorkflowTriggerActions>[0]['nativeAccount'];
   deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>;
@@ -593,6 +594,7 @@ export function createCliWorkflowFamily(
         ...(workflowTriggers ? { triggers: workflowTriggers } : {}),
         runs: (() => {
           const owner = createWorkflowRunActionOwner({
+          readReviewPorts: host.readReviewPorts,
           ...(combinedRun ? { readCombinedRunHost } : {}),
           approveRepositoryReview: async (review, context) => {
             const approval = context.presentUserApproval;
