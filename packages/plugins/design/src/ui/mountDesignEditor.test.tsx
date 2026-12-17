@@ -432,11 +432,17 @@ describe('hosted Design editor mounted observation', () => {
             mime: 'image/png' as const, digest, byteSize: 64 };
         const altText = 'Plans that grow with your agents. Start free on your own machines. Bring your Team when sessions get shared.';
         let missingAlt = hasHeadline && !carousel;
-        const storageRead = vi.fn(async () => { throw new Error('An exact receipt needs no Artifact read'); });
+        const storageRead = vi.fn(async () => { throw new Error('An exact receipt needs no Design storage read'); });
+        /** Social's own read of the captured revision: its recorded body only, never the image bytes. */
+        const artifactGet = vi.fn(async (id: string, request: { artifactId: string; revision: unknown }, options?: { artifactBinaryTransfer?: unknown }) => {
+            expect([id, request.revision, options?.artifactBinaryTransfer]).toEqual(['artifact.get', revision, undefined]);
+            return { artifact: { artifactId: request.artifactId, revision,
+                body: { blobId: '00000000-0000-4000-8000-000000000001', mime: capture.mime, sizeBytes: capture.byteSize, sha256: digest } } };
+        });
         const { manifest, plugin } = await import('../../../social/src/manifest.js');
         const { default: surface } = await import('../../../social/src/ui/SocialPostsSurface.js');
         const social = await createPluginTestkit({ manifest, module: plugin, services: {
-            actions: { execute: storageRead },
+            actions: { execute: artifactGet },
         } as never });
         let composer: PluginUiTestkit | undefined;
         const effects: DesignRenderEffects = {
@@ -559,6 +565,7 @@ describe('hosted Design editor mounted observation', () => {
                 expect(field?.value).toBe(alt);
             }
             expect(effects.persist).toHaveBeenCalledTimes(3);
+            expect(artifactGet).toHaveBeenCalledTimes(3);
             expect(storageRead).not.toHaveBeenCalled();
             return;
         }
@@ -589,6 +596,7 @@ describe('hosted Design editor mounted observation', () => {
                 .toContain('The text backdrop could not be measured.');
         }
         expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 2 : 1);
+        expect(artifactGet).toHaveBeenCalledTimes(1);
         expect(storageRead).not.toHaveBeenCalled();
         const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
             .map(([, request]) => typeof request === 'object' && request && 'scale' in request ? request.scale : 1);

@@ -1906,18 +1906,23 @@ describe('Social surface: Send to Social', () => {
     expect(shown()?.textContent).toContain('2 / 3');
   });
 
-  it('opens the exact captured pixels only on request without reading the attachment on admission', async () => {
+  it('opens the exact captured pixels only on request; admission reads the recorded body, not the bytes', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2QAAAAASUVORK5CYII=';
     const bytes = Buffer.from(base64, 'base64');
     const exact = { ...capture, size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') };
     const reads: unknown[] = [];
+    const binaryReads: unknown[] = [];
     const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
       actions: { execute: async (id: string, input: unknown, options?: ActionExecutionOptions) => {
         expect(id).toBe('artifact.get');
         reads.push(input);
-        options?.artifactBinaryTransfer?.opened?.(capture.artifactId, bytes);
-        return { artifact: { artifactId: capture.artifactId, revision: capture.artifactRevision } };
+        if (options?.artifactBinaryTransfer?.opened) {
+          binaryReads.push(input);
+          options.artifactBinaryTransfer.opened(capture.artifactId, bytes);
+        }
+        return { artifact: { artifactId: capture.artifactId, revision: capture.artifactRevision,
+          body: { blobId: '00000000-0000-4000-8000-000000000001', mime: exact.mimeType, sizeBytes: exact.size, sha256: exact.sha256 } } };
       } },
     } as never });
     onTestFinished(() => host.dispose());
@@ -1929,14 +1934,16 @@ describe('Social surface: Send to Social', () => {
         return { items: [], nextCursor: null };
       },
     }, { compose: { media: [exact] } });
-    expect(reads).toEqual([]);
+    const exactRead = { artifactId: capture.artifactId, revision: capture.artifactRevision };
+    expect(reads).toEqual([exactRead]);
+    expect(binaryReads).toEqual([]);
     await page.press(await page.getByRole('button', { name: 'Preview images' }));
     await vi.waitFor(() => {
       const image = byTestId('social.thread-part-0-media-0')?.querySelector('img');
       expect(image?.getAttribute('alt')).toBe(exact.altText);
       expect(image?.getAttribute('src')).toBe('data:image/png;base64,' + base64);
     });
-    expect(reads).toEqual([{ artifactId: capture.artifactId, revision: capture.artifactRevision }]);
+    expect(binaryReads).toEqual([exactRead]);
   });
 
   it('reviews a captured image before a publishing account has been connected', async () => {

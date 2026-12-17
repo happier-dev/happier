@@ -44,8 +44,8 @@ export const prepareMediaInput = defineProtocolObject({
     project: scheduledProject.optional(),
     /**
      * The digest, MIME type and size the capture that wrote this exact Artifact revision reported (Design's `screenshot`).
-     * Attaching trusts them without reading the bytes; every publish and schedule reads the bytes and refuses
-     * `media_changed` when they differ.
+     * Attaching compares them with that revision's own recorded body, without reading the bytes; every publish and
+     * schedule reads the bytes. Either refuses `media_changed` when they differ.
      */
     sha256: sha256.optional(), mimeType: mimeType.optional(), size: timestamp.optional(),
 }, closed);
@@ -56,8 +56,15 @@ export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.pa
     if (input.sha256 || input.mimeType || input.size !== undefined) {
         const { artifactRevision: revision, sha256: digest, mimeType: type, size } = input;
         if (!artifactId || !revision || !digest || !type || path !== undefined || project) throw refusal('invalid_input');
+        const name = 'attachment.' + mediaSuffix[type];
+        const opened = await context.services.actions.execute('artifact.get', { artifactId, revision }, { signal: context.signal });
+        if (isPluginActionApprovalRequestCreated(opened)) throw refusal('approval_required');
+        if (!opened.artifact) throw refusal('media_file_missing', { path: name });
+        const { body } = opened.artifact;
+        if (!body || typeof body !== 'object' || body.sha256 !== digest || body.mime !== type ||
+            (size !== undefined && body.sizeBytes !== size)) throw refusal('media_changed', { path: name });
         return {
-            path: 'attachment.' + mediaSuffix[type], ...(altText === undefined ? {} : { altText }),
+            path: name, ...(altText === undefined ? {} : { altText }),
             artifactId, artifactRevision: revision, sha256: digest, mimeType: type, ...(size === undefined ? {} : { size }),
         };
     }

@@ -964,7 +964,7 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
-    it('attaches a captured Artifact from its trusted digest without reading it, and the publish read still verifies it', async () => {
+    it('attaches a captured Artifact by its recorded body without reading its bytes, and refuses a claim the body contradicts', async () => {
         const fixture = harness();
         const host = await fixture.actionHost();
         const artifactId = 'design-capture';
@@ -972,29 +972,39 @@ describe('Social scheduled publication', () => {
         const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
         const sha256 = '4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6';
         const execute = fixture.trigger.getMockImplementation()!;
-        let reads = 0;
+        let binaryReads = 0;
+        let bytes = png;
         fixture.removeFile();
         fixture.trigger.mockImplementation(async (id, raw, options) => {
             if (id !== 'artifact.get') return execute(id, raw, options);
-            reads++;
-            options?.artifactBinaryTransfer?.opened?.(artifactId, png);
-            return { artifact: { artifactId, revision: artifactRevision } };
+            if (options?.artifactBinaryTransfer?.opened) {
+                binaryReads++;
+                options.artifactBinaryTransfer.opened(artifactId, bytes);
+            }
+            return { artifact: { artifactId, revision: artifactRevision,
+                body: { blobId: '00000000-0000-4000-8000-000000000001', mime: 'image/png', sizeBytes: png.length, sha256 } } };
         });
         try {
             const captured = { artifactId, artifactRevision, sha256, mimeType: 'image/png', size: png.length, altText: 'Launch card' };
             const attachment = await host.invokeAction('media/prepare', captured, fixture.context(1000));
             expect(attachment).toEqual({ path: 'attachment.png', ...captured });
-            expect(reads).toBe(0);
+            expect(binaryReads).toBe(0);
+            for (const claim of [{ sha256: 'f'.repeat(64) }, { mimeType: 'image/jpeg' }, { size: png.length + 1 }]) {
+                await expect(host.invokeAction('media/prepare', { ...captured, ...claim }, fixture.context(1000)))
+                    .rejects.toMatchObject({ code: 'media_changed' });
+            }
+            expect(binaryReads).toBe(0);
 
             const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, scheduledAt: 2000,
                 parts: [part.parse({ text: 'Launch', media: [attachment] })] }, fixture.context(1000));
-            expect(reads).toBeGreaterThan(0);
+            expect(binaryReads).toBeGreaterThan(0);
             await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
                 .resolves.toMatchObject({ status: 'published' });
 
-            const wrong = await host.invokeAction('media/prepare', { ...captured, sha256: 'f'.repeat(64) }, fixture.context(1000));
+            // The bytes themselves are still checked when the post is scheduled.
+            bytes = Uint8Array.of(...png, 1);
             await expect(social.actions['post-schedule'].run({ account, project, scheduledAt: 2000,
-                parts: [part.parse({ text: 'Launch', media: [wrong] })] }, fixture.context(1000))).rejects.toMatchObject({ code: 'media_changed' });
+                parts: [part.parse({ text: 'Launch', media: [attachment] })] }, fixture.context(1000))).rejects.toMatchObject({ code: 'media_changed' });
         } finally { await host.dispose(); }
     });
 
