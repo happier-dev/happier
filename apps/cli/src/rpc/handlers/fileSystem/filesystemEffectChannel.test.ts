@@ -1,15 +1,19 @@
 import { chmod, readdir, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
+import tweetnacl from 'tweetnacl';
 import { DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
 
-import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair,
+import { bindTransferEnvelope } from '@happier-dev/transfers';
+import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender, createTransferRecipientKeyPair,
   decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { configuration } from '@/configuration';
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferImportSessionManager } from '@/machines/transfer/directTransferImportSession';
 import { createDirectPeerTransferApp, requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
@@ -18,9 +22,12 @@ import { createFilesystemEffectChannel, createFilesystemEffectImportAdapter,
   initializeFilesystemEffectChannel, openFilesystemEffectDownload, openFilesystemEffectEntryExport,
   openFilesystemEffectWorktreeCheckout, prepareFilesystemEffectEntryDestination } from './filesystemEffectChannel';
 import { readInlineFilesystemWriteLimit } from './writeFileForRpc';
-import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
+import { createBufferTransferPayloadSource, createFileTransferPayloadSource, readTransferPayloadChunk, resolveTransferPayloadManifestHash,
+  resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { FilesystemEffectConfiguration } from './filesystemEffectOperation';
+
+const nativeTransferAdmission = { homeId: 'native-home', accountId: 'native-member', grantId: 'native-operation' };
 
 async function openNativePipe(root: string, configuration: Partial<FilesystemEffectConfiguration> = {},
   onDirectoryPreflightRefused?: (diagnostic: unknown) => void) {
@@ -35,7 +42,7 @@ async function openNativePipe(root: string, configuration: Partial<FilesystemEff
   const channel = createFilesystemEffectChannel({ input: stdin, output: stdout, onDirectoryPreflightRefused, dispose: async () => {
     const result = await running;
     if (!result.ok) throw result.error;
-  }, privateUploadAdmission: { homeId: 'native-home', accountId: 'native-member', grantId: 'native-operation' } });
+  }, privateUploadAdmission: nativeTransferAdmission });
   try {
     await initializeFilesystemEffectChannel(channel, { workingDirectory: root,
       accessPolicy: { kind: 'restrictedRoots', roots: [root] }, ...configuration });
@@ -153,8 +160,16 @@ describe('native filesystem mounted byte corridor', () => {
       await mkdir(member); await mkdir(neighbor);
       const channel = await openNativePipe(member, { sessionAttachment: { sessionId: 'session-a' } });
       const foreign = await openNativePipe(neighbor, { sessionAttachment: { sessionId: 'session-b' } });
-      const invoke = (method: string, input: unknown) => channel.request({ kind: 'rpc', method, input });
-      const bytes = Buffer.from([255, 0, 128, 13, 10]);
+      const boxKeys = vi.spyOn(tweetnacl.box.keyPair, 'fromSecretKey');
+      const openBoxes = vi.spyOn(tweetnacl.box, 'open');
+      const phases: string[] = [];
+      const invoke = (method: string, input: unknown) => {
+        phases.push(method);
+        return channel.request({ kind: 'rpc', method, input });
+      };
+      const chunkSize = configuration.filesTransferChunkBytes;
+      const bytes = Buffer.alloc(2 * chunkSize + 1, 0x80);
+      bytes[chunkSize] = 0xff;
       const request = { t: 'session_attachment_upload_v1', sessionId: 'session-a',
         messageLocalId: 'message-a', attachmentId: 'attachment-a', fileName: 'notes.dat', sizeBytes: bytes.length,
         uploadLocation: 'os_temp', workspaceRelativeDir: '.happier/attachments',
@@ -169,14 +184,22 @@ describe('native filesystem mounted byte corridor', () => {
           .resolves.toMatchObject({ response: { success: false } });
 
         // Caller workspace hints cannot replace the host-fixed Session directory.
+        phases.length = 0;
+        boxKeys.mockClear();
+        openBoxes.mockClear();
         const opened = z.object({ response: z.object({ success: z.literal(true), uploadId: z.string(),
-          recipientPublicKeyBase64: z.string() }), expiresAt: z.number() }).parse(
+          recipientPublicKeyBase64: z.string(), chunkSizeBytes: z.number() }), expiresAt: z.number() }).parse(
           await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { ...request,
             workingDirectory: neighbor, workspaceRootPath: neighbor }));
-        const encrypted = createEncryptedTransferChunkEnvelope({ transferId: opened.response.uploadId, sequence: 0,
-          payload: bytes, recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64 });
-        await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
-          { uploadId: opened.response.uploadId, index: 0, ...encrypted })).resolves.toMatchObject({ response: { success: true } });
+        expect(opened.response.chunkSizeBytes).toBe(chunkSize);
+        expect(boxKeys).toHaveBeenCalledTimes(1);
+        for (let index = 0; index < 3; index++) {
+          const encrypted = createEncryptedTransferChunkEnvelope({ transferId: opened.response.uploadId, sequence: index,
+            payload: bytes.subarray(index * chunkSize, (index + 1) * chunkSize), recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64 });
+          expect(encrypted.encryptedDataKeyEnvelopeBase64).toEqual(expect.any(String));
+          await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: opened.response.uploadId, index, ...encrypted }))
+            .resolves.toMatchObject({ response: { success: true } });
+        }
         const finalized = z.object({ response: z.object({ success: z.literal(true), attachmentHandle: SessionAttachmentHandleV1Schema }),
           issuedAttachment: z.object({ handle: SessionAttachmentHandleV1Schema, filePath: z.string(),
             displayPath: z.string(), name: z.string(), sizeBytes: z.number(), attachmentId: z.string() }) }).parse(
@@ -185,6 +208,10 @@ describe('native filesystem mounted byte corridor', () => {
           name: 'notes.dat', sizeBytes: bytes.length, attachmentId: 'attachment-a' });
         expect(finalized.issuedAttachment.filePath.startsWith(join(member, '.happier', 'attachments'))).toBe(true);
         expect(await readFile(finalized.issuedAttachment.filePath)).toEqual(bytes);
+        expect(phases).toEqual([RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
+          ...Array(3).fill(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK), RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE]);
+        expect(boxKeys).toHaveBeenCalledTimes(4);
+        expect(openBoxes.mock.results.filter(result => result.type === 'return' && result.value instanceof Uint8Array)).toHaveLength(3);
 
         const recipient = createTransferRecipientKeyPair();
         const preview = { t: 'session_attachment_download_v1', attachmentHandle: finalized.response.attachmentHandle,
@@ -201,20 +228,79 @@ describe('native filesystem mounted byte corridor', () => {
           input: { ...preview, attachmentHandle: { ...preview.attachmentHandle, sessionId: 'session-b' } } }))
           .resolves.toMatchObject({ response: { success: false } });
 
-        // Finalizing one preview must leave the issued handle with this Session owner.
-        for (let index = 0; index < 2; index++) {
-          const download = z.object({ response: z.object({ success: z.literal(true), downloadId: z.string() }) })
-            .parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, preview));
-          const chunk = z.object({ response: z.object({ success: z.literal(true), payloadBase64: z.string(),
-            encryptedDataKeyEnvelopeBase64: z.string(), isLast: z.literal(true) }) }).parse(
-            await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: download.response.downloadId, index: 0 }));
-          expect(decryptEncryptedTransferChunkEnvelope({ transferId: download.response.downloadId, sequence: 0,
-            payloadBase64: chunk.response.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.response.encryptedDataKeyEnvelopeBase64,
-            recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
-          await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.response.downloadId }))
+        const filePath = finalized.issuedAttachment.filePath;
+        const replacement = Buffer.from(bytes);
+        replacement[chunkSize] = 0x42;
+        const originalDigest = await resolveTransferPayloadManifestHash(createFileTransferPayloadSource({ filePath }));
+        const canceledDownload = z.object({ response: z.object({ success: z.literal(true), downloadId: z.string() }) })
+          .parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, preview));
+        const canceledId = canceledDownload.response.downloadId;
+        await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT, { downloadId: canceledId }))
+          .resolves.toMatchObject({ response: { success: true } });
+        await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: canceledId, index: 0 }))
+          .resolves.toMatchObject({ response: { success: false } });
+        const openedDownloads = new Set([canceledId]);
+        // Retry the issued handle after abort, then preview it after a same-size edit.
+        for (const expected of [bytes, replacement]) {
+          if (expected === replacement) await writeFile(filePath, replacement);
+          phases.length = 0;
+          boxKeys.mockClear();
+          openBoxes.mockClear();
+          const { response: { downloadId, chunkSizeBytes } } = z.object({ response: z.object({ success: z.literal(true),
+            downloadId: z.string(), chunkSizeBytes: z.number() }) }).parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, preview));
+          expect(chunkSizeBytes).toBe(chunkSize);
+          openedDownloads.add(downloadId);
+          const received: Uint8Array[] = [];
+          for (let index = 0; index < 3; index++) {
+            const { response } = z.object({ response: z.object({ success: z.literal(true), payloadBase64: z.string(),
+              encryptedDataKeyEnvelopeBase64: z.string(), isLast: z.boolean() }) }).parse(
+              await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId, index }));
+            expect(response.isLast).toBe(index === 2);
+            received.push(decryptEncryptedTransferChunkEnvelope({ transferId: downloadId, sequence: index,
+              payloadBase64: response.payloadBase64, encryptedDataKeyEnvelopeBase64: response.encryptedDataKeyEnvelopeBase64,
+              recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+          }
+          expect(Buffer.concat(received)).toEqual(expected);
+          await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId }))
             .resolves.toMatchObject({ response: { success: true } });
+          expect(phases).toEqual([RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
+            ...Array(3).fill(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK), RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE]);
+          expect(boxKeys).toHaveBeenCalledTimes(3);
+          expect(openBoxes.mock.results.filter(result => result.type === 'return' && result.value instanceof Uint8Array)).toHaveLength(3);
         }
-      } finally { await foreign.dispose(); await channel.dispose(); }
+        expect(openedDownloads.size).toBe(3);
+        const editedSource = await openFilesystemEffectDownload(channel, { path: relative(member, filePath), asZip: false });
+        try {
+          const digest = await resolveTransferPayloadManifestHash(editedSource);
+          expect(digest).toBe(await resolveTransferPayloadManifestHash(createFileTransferPayloadSource({ filePath })));
+          expect(digest).not.toBe(originalDigest);
+        } finally { await editedSource.dispose?.(); }
+
+        const zipRoot = join(member, 'zip-fixture');
+        await mkdir(zipRoot);
+        await writeFile(join(zipRoot, 'notes.dat'), replacement);
+        const zipSource = await openFilesystemEffectDownload(channel, { path: relative(member, zipRoot), asZip: true });
+        try {
+          const sizeBytes = await resolveTransferPayloadSizeBytes(zipSource);
+          const archive = await readTransferPayloadChunk({ source: zipSource, offset: 0, length: sizeBytes });
+          expect(archive).toHaveLength(sizeBytes);
+          expect(await resolveTransferPayloadManifestHash(zipSource))
+            .toBe(await resolveTransferPayloadManifestHash(createBufferTransferPayloadSource(archive)));
+        } finally { await zipSource.dispose?.(); }
+
+        const savedEntries = (await readdir(dirname(filePath))).sort();
+        const aborted = z.object({ response: z.object({ success: z.literal(true), uploadId: z.string() }) }).parse(
+          await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
+            { ...request, messageLocalId: 'message-b', attachmentId: 'attachment-b', fileName: 'cancelled.dat' }));
+        await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, { uploadId: aborted.response.uploadId }))
+          .resolves.toMatchObject({ response: { success: true } });
+        await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: aborted.response.uploadId }))
+          .resolves.toMatchObject({ response: { success: false } });
+        expect((await readdir(dirname(filePath))).sort()).toEqual(savedEntries);
+      } finally {
+        boxKeys.mockRestore(); openBoxes.mockRestore();
+        await foreign.dispose(); await channel.dispose();
+      }
     });
   });
 
@@ -315,11 +401,12 @@ describe('native filesystem mounted byte corridor', () => {
             workingDirectory: member, path: 'entry-payload', sizeBytes, overwrite: false });
           if (!opened.success) throw new Error(opened.error);
           const bytes = await readTransferPayloadChunk({ source: payload.source, offset: 0, length: sizeBytes });
-          const encrypted = createEncryptedTransferChunkEnvelope({ transferId: opened.response.uploadId, sequence: 0,
-            payload: bytes, recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64 });
-          await expect(destination.importSession.writeImportTransferChunk({ uploadId: opened.response.uploadId, index: 0,
-            payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 })).resolves.toMatchObject({ success: true });
-          await expect(destination.importSession.finalizeImportTransferSession({ uploadId: opened.response.uploadId })).resolves.toMatchObject({ success: true });
+          const uploadId = opened.response.uploadId;
+          const sender = createFiniteUploadSender(opened.response, nativeTransferAdmission);
+          await expect(destination.importSession.writeImportTransferChunk({ uploadId, index: 0,
+            admission: nativeTransferAdmission, ...await sender.prepareChunk(0, bytes) })).resolves.toMatchObject({ success: true });
+          await expect(destination.importSession.finalizeImportTransferSession({ uploadId, admission: nativeTransferAdmission }))
+            .resolves.toMatchObject({ success: true });
           imported.push({ transferId: payload.transferId, uploadId: opened.response.uploadId });
         }
         await expect(destination.apply(imported)).resolves.toMatchObject({ status: 'installed' });
@@ -340,19 +427,20 @@ describe('native filesystem mounted byte corridor', () => {
       const channel = await openNativePipe(member);
       const nativeImport = createFilesystemEffectImportAdapter(channel);
       const manager = createDirectTransferImportSessionManager({ accessPolicy: { kind: 'osUser' } });
-      const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
-      const scope = { rootPath: member, requesterAccountId: 'member-a', nativeImport };
+      const admission = { ...nativeTransferAdmission, accountId: 'member-a' };
+      const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager,
+        readTransferEnvelope: () => bindTransferEnvelope(admission) });
+      const scope = { rootPath: member, requesterAccountId: admission.accountId, nativeImport };
       try {
         const bytes = Buffer.from([0, 255, 128, 10]);
         const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: member,
           path: 'binary.dat', sizeBytes: bytes.length, overwrite }, scope);
         if (!prepared.success) throw new Error(prepared.error);
         const settlement = manager.waitForImportTransferSettlement(prepared.response.uploadId, scope);
-        const encrypted = createEncryptedTransferChunkEnvelope({ transferId: prepared.response.uploadId, sequence: 0,
-          payload: bytes, recipientPublicKeyBase64: prepared.response.recipientPublicKeyBase64 });
+        const sender = createFiniteUploadSender(prepared.response, admission);
         const chunk = await app.inject({ method: 'PUT',
           url: `/machine-transfers/direct/imports/${prepared.response.uploadId}/chunks/0`,
-          payload: { payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 } });
+          payload: await sender.prepareChunk(0, bytes) });
         expect(chunk.statusCode).toBe(200);
         const finalized = await app.inject({ method: 'POST', url: `/machine-transfers/direct/imports/${prepared.response.uploadId}/finalize` });
         expect(finalized.statusCode).toBe(200);
@@ -379,16 +467,27 @@ describe('native filesystem mounted byte corridor', () => {
       await symlink(join(neighbor, 'private.dat'), join(member, 'link.dat'));
       const channel = await openNativePipe(member);
       const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+      const { homeId, accountId, grantId } = nativeTransferAdmission;
+      const signal = new AbortController().signal;
+      let carrier: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
       try {
         const source = await openFilesystemEffectDownload(channel, { path: 'binary.dat', asZip: false });
         const published = await lifecycle.publishTransferWhenReady({ transferId: 'native-member-download', payloadSource: source });
         const destinationPath = join(root, 'received.dat');
-        await requestDirectPeerTransferToFile({ transferId: published.transferId,
-          endpointCandidates: published.endpointCandidates, destinationPath });
+        const envelope = bindTransferEnvelope(nativeTransferAdmission);
+        const admittedCarrier = await startAdmittedTransferTcpProxy(() =>
+          lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, { homeId, accountId }));
+        carrier = admittedCarrier;
+        const endpointCandidates = published.endpointCandidates.map(candidate => {
+          const url = new URL(candidate.url);
+          url.port = String(admittedCarrier.localPort);
+          return { ...candidate, url: url.toString() };
+        });
+        await requestDirectPeerTransferToFile({ envelope, transferId: published.transferId, endpointCandidates, destinationPath });
         expect(await readFile(destinationPath)).toEqual(bytes);
         await expect(openFilesystemEffectDownload(channel, { path: join(neighbor, 'private.dat'), asZip: false })).rejects.toThrow();
         await expect(openFilesystemEffectDownload(channel, { path: 'link.dat', asZip: false })).rejects.toThrow();
-      } finally { await lifecycle.stop(); await channel.dispose(); }
+      } finally { await carrier?.close(); await lifecycle.stop(); await channel.dispose(); }
     });
   });
 

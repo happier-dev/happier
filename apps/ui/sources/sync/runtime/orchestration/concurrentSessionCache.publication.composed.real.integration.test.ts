@@ -1,5 +1,15 @@
 // Cross-package Server→UI composition uses the integration runner's scoped aliases.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
+    AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
+import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
+import { createEmbedSessionRuntime } from '@/embed/runtime/createEmbedSessionRuntime';
+import { registerAccountApiTokenManagementRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
+import { registerSessionMessageRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
+import { plainPrivateLabel } from '../../../../../server/sources/testkit/privateLabelFixture';
 import { Server, type Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
@@ -15,6 +25,10 @@ import { machinesRoutes } from '../../../../../server/sources/app/api/routes/mac
 import { sessionPendingRoutes } from '../../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { changesRoutes } from '../../../../../server/sources/app/api/routes/changes/changesRoutes';
 import { registerSessionListingRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
+import { registerAccountEncryptionRoutes } from '../../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
+import { initializeServerIdentityCache } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { registerSessionReadBatchRoute } from '../../../../../server/sources/app/api/routes/session/registerSessionReadBatchRoute';
 import { startSocket } from '../../../../../server/sources/app/api/socket';
 import { removeMachineAccessGrantInTx } from '../../../../../server/sources/app/machines/machineAccess';
@@ -254,6 +268,119 @@ it.each(['secondary', 'focused'] as const)('delivers real grant and activation-f
         await h.cleanup();
         await vi.dynamicImportSettled();
         await Promise.allSettled([...activeReads]);
+        await app.close();
+    }
+});
+
+// HTTP transport is replaced by Fastify inject. The bearer, Home identity,
+// Session detail, and Sync hydration are produced by their normal owners.
+it('opens an off-Home Session from the authenticated Home while the other Home stays focused', async () => {
+    const home = h.homeB;
+    const requester = await db.account.upsert({ where: { id: home.accountId }, update: {},
+        create: { id: home.accountId, encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
+    await h.network.addHome(home.serverUrl, requester.id, { credentials: { token } });
+    const session = await db.session.create({ data: { accountId: requester.id, tag: 'secondary-attachment-view',
+        encryptionMode: 'plain', metadata: JSON.stringify({ name: 'Attachment from the other Home', path: '/test', host: 'secondary' }) } });
+    await initializeServerIdentityCache();
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    featuresRoutes(app, { resolveHomeHostFact: async () => ({ kind: 'unknown' }) });
+    registerAccountEncryptionRoutes(app);
+    registerSessionListingRoutes(app);
+    registerSessionReadBatchRoute(app);
+    await app.ready();
+    let detailReads = 0;
+    h.setResponder(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== home.serverUrl) return null;
+        if (!url.pathname.startsWith('/v2/sessions') && !url.pathname.startsWith('/v1/features')
+            && url.pathname !== '/v1/account/encryption/currentness') return null;
+        const isDetail = url.pathname === `/v2/sessions/${session.id}` || (url.pathname === '/v2/sessions/read-batch'
+            && typeof init?.body === 'string' && init.body.includes(JSON.stringify(session.id)));
+        const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET',
+            url: `${url.pathname}${url.search}`, headers: Object.fromEntries(new Headers(init?.headers)),
+            ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+        if (isDetail && response.statusCode === 200) detailReads++;
+        return new Response([204, 304].includes(response.statusCode) ? null : new Uint8Array(response.rawPayload), { status: response.statusCode,
+            headers: { 'content-type': String(response.headers['content-type'] ?? 'application/json'),
+                ...(response.headers['etag'] ? { etag: String(response.headers['etag']) } : {}) } });
+    });
+    try {
+        await h.startFocused();
+        const sync = getSyncSingleton();
+        await expect(getServerFeaturesSnapshot({ serverId: home.id, force: true }))
+            .resolves.toMatchObject({ status: 'ready', serverIdentityId: homeId });
+        const readsBeforeOpen = detailReads;
+        await expect(sync.ensureSessionVisibleForMessageRoute(session.id, { serverId: home.id, fresh: true, hydrateMessages: false }))
+            .resolves.toMatchObject({ kind: 'available', sessionId: session.id });
+        expect(detailReads).toBeGreaterThan(readsBeforeOpen);
+        expect(h.storage.getState().sessions[session.id]).toMatchObject({ serverId: homeId,
+            metadata: { name: 'Attachment from the other Home' } });
+        expect(sync.getSessionAttachmentTransferContext(session.id, { purpose: 'attachmentPreview' })).toBeDefined();
+        expect(h.profiles.getActiveServerId()).toBe(h.homeA.id);
+    } finally { h.setResponder(null); await app.close(); }
+});
+
+it('bootstraps a cold Embed from the same Home that minted the SDK child', async () => {
+    const home = h.homeB;
+    const requester = await db.account.upsert({ where: { id: home.accountId }, update: {},
+        create: { id: home.accountId, encryptionMode: 'plain' } });
+    const signedPerson = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(),
+        encryptionMode: 'plain', metadata: JSON.stringify({ name: 'Cold attachment view', path: '/test', host: 'secondary' }) } });
+    await initializeServerIdentityCache();
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    featuresRoutes(app, { resolveHomeHostFact: async () => ({ kind: 'unknown' }) });
+    registerAccountApiTokenManagementRoutes(app);
+    registerSessionListingRoutes(app);
+    registerSessionMessageRoutes(app);
+    sessionPendingRoutes(app);
+    changesRoutes(app);
+    const parentOrigin = 'https://embed-parent.example.test';
+    const encryption = await createEmbedEncryption();
+    const runtime = createEmbedSessionRuntime({ endpointUrl: home.serverUrl, encryption });
+    try {
+        const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+        const created = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+            headers: { authorization: `Bearer ${signedPerson}` }, payload: {
+                tokenId: randomUUID(), label: plainPrivateLabel('Cold viewer parent'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, origins: [parentOrigin] },
+                embedConfig: { v: 1, ui: { attachments: true }, newChat: null,
+                    organization: { folderId: null, tagIds: [] }, style: null },
+            } });
+        expect(created.statusCode).toBe(200);
+        const parentToken = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+        const { connect } = await import('../../../../../../packages/sdk/src/connect');
+        const parent = connect({ endpoint, token: parentToken.token });
+        const child = await parent.embed.createCredential({ sessionId: session.id,
+            embedPublicKey: encryption.embedPublicKey, expiresInSeconds: 30 }).finally(() => parent.close());
+        const frameReads: string[] = [];
+        h.setResponder(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== home.serverUrl) return null;
+            const headers = new Headers(init?.headers);
+            const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}`,
+                headers: Object.fromEntries(headers) });
+            if (response.statusCode === 200 && (url.pathname === '/v1/features'
+                || headers.get('authorization') === `Bearer ${child.token}`)) frameReads.push(url.pathname);
+            return new Response([204, 304].includes(response.statusCode) ? null : new Uint8Array(response.rawPayload), { status: response.statusCode,
+                headers: { 'content-type': String(response.headers['content-type'] ?? 'application/json'),
+                    ...(response.headers['etag'] ? { etag: String(response.headers['etag']) } : {}) } });
+        });
+        expect(h.storage.getState().sessions[session.id]).toBeUndefined();
+        await runtime.initialize({ parentOrigin, credential: projectEmbedCredentialV1(child), sessionId: session.id });
+        const opened = runtime.getSnapshot();
+        expect(opened.phase).toBe('ready');
+        expect(opened.displayedSessionId).toBe(session.id);
+        expect(opened.self?.accountId).toBe(requester.id);
+        expect(opened.self?.parentTokenId).toBe(parentToken.apiToken.tokenId);
+        expect(frameReads).toEqual(expect.arrayContaining([
+            ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, '/v1/features', `/v2/sessions/${session.id}`,
+        ]));
+        expect(getSyncSingleton().getSessionAttachmentTransferContext(session.id, { purpose: 'attachmentPreview' })).toBeDefined();
+    } finally {
+        runtime.dispose();
+        h.setResponder(null);
         await app.close();
     }
 });

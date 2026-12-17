@@ -1,5 +1,6 @@
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
+import tweetnacl from "tweetnacl";
 import { Server } from "socket.io";
 import { io as ioClient } from "socket.io-client";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
@@ -13,8 +14,9 @@ import { startSocket } from "./socket";
 import type { Fastify as AppFastify } from "./types";
 import { enableAuthentication } from './utils/enableAuthentication';
 import { registerAccountApiTokenManagementRoutes } from './routes/auth/registerAccountApiTokenManagementRoutes';
+import { registerSessionListingRoutes } from './routes/session/registerSessionListingRoutes';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe("API-token Session viewer", () => {
     let harness: LightSqliteHarness;
@@ -35,31 +37,47 @@ describe("API-token Session viewer", () => {
             accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
         const parentToken = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "viewer"),
-            expiresAt: new Date(Date.now() + 60_000), grant: {
+            expiresAt: new Date(Date.now() + 60_000), embedConfig: {
+                v: 1, ui: { attachments: true }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null,
+            }, grant: {
                 v: 1, actions: { families: ["session_transcripts"], ids: [] },
                 targets: { sessions: [session.id, otherSession.id], machines: [] }, approve: false,
                 origins: [], models: null, permissionModes: null, create: null,
             } });
-        const verifications = vi.spyOn(auth, "verifyTokenForRoute");
         const app = Fastify({ logger: false }) as AppFastify;
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);
         registerAccountApiTokenManagementRoutes(app);
+        registerSessionListingRoutes(app);
         startSocket(app);
         const io = app.machineDaemonPresence;
         if (!(io instanceof Server)) throw new Error("Missing socket test server");
         await app.listen({ port: 0, host: "127.0.0.1" });
         const address = app.server.address();
         if (!address || typeof address === "string") throw new Error("Missing socket test address");
-        const minted = await app.inject({ method: 'POST', url: '/v1/auth/api-tokens/children/create',
-            headers: { authorization: `Bearer ${parentToken.token}` }, payload: {
-                tokenId: randomUUID(), label: 'viewer child', expiresAt: new Date(Date.now() + 30_000).toISOString(),
-                grant: { ...parentToken.grant, targets: { sessions: [session.id], machines: [] } },
-            } });
-        expect(minted.statusCode, minted.body).toBe(200);
-        const token = { token: minted.json().token as string, tokenId: minted.json().apiToken.tokenId as string };
-        const client = ioClient(`http://127.0.0.1:${address.port}`, {
+        // Consume the same parent-side mint as an Embed application. The Home
+        // computes the admitted child from the SDK request and its parent row.
+        const { connect } = await import('../../../../../packages/sdk/src/connect');
+        const endpoint = `http://127.0.0.1:${address.port}`;
+        const parent = connect({ endpoint, token: parentToken.token });
+        let token: Awaited<ReturnType<typeof parent.embed.createCredential>>;
+        try {
+            token = await parent.embed.createCredential({ sessionId: session.id,
+                embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString('base64url'), expiresInSeconds: 30 });
+            const child = connect({ endpoint, token: token.token });
+            try {
+                const self = await child.apiTokens.self();
+                expect(self.accountId).toBe(account.id);
+                expect(self.grant.targets).toEqual({ sessions: [session.id], machines: [] });
+            } finally { await child.close(); }
+        } catch (error) {
+            await io.close(); await app.close();
+            throw error;
+        } finally { await parent.close(); }
+        const verifications = vi.spyOn(auth, "verifyTokenForRoute");
+        const client = ioClient(endpoint, {
             path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
             auth: { token: token.token, clientType: "session-scoped", sessionId: session.id },
         });
@@ -88,7 +106,7 @@ describe("API-token Session viewer", () => {
             expect(ping).toBeDefined();
             expect(verifications.mock.calls.length).toBe(1);
             expect(updates).toHaveLength(1);
-            const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const signed = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             const presentationChanges: unknown[] = [];
             client.on('ephemeral', payload => {
                 if (payload.type === 'api-token-embed-config-changed') presentationChanges.push(EphemeralUpdateSchema.parse(payload));
@@ -104,7 +122,7 @@ describe("API-token Session viewer", () => {
             await vi.waitFor(() => expect(presentationChanges).toEqual([{ type: 'api-token-embed-config-changed' }]));
             expect(client.connected).toBe(true);
             expect((await edit({ tokenId: parentToken.tokenId, embedConfig })).statusCode).toBe(200);
-            expect((await edit({ tokenId: parentToken.tokenId, label: 'Renamed' })).statusCode).toBe(200);
+            expect((await edit({ tokenId: parentToken.tokenId, label: plainPrivateLabel('Renamed') })).statusCode).toBe(200);
             await client.timeout(5_000).emitWithAck('ping');
             expect(presentationChanges).toHaveLength(1);
             const disconnected = new Promise<void>(resolve => client.once("disconnect", () => resolve()));
