@@ -227,7 +227,12 @@ test('source-bundle maintenance protects HEAD and named cuts over a newer unrela
 
 async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false, uiLoadsDependency = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-revision-install-links-' });
-  const repoDir = fixture.path('checkout');
+  // Exercise an aliased checkout on every host, as with /var on macOS.
+  const parent = fixture.path('physical');
+  const alias = fixture.path('alias');
+  await mkdir(parent);
+  await symlink(parent, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const repoDir = join(alias, 'checkout');
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
   await mkdir(join(repoDir, ...workspaceDirs), { recursive: true });
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ name: 'fixture', private: true,
@@ -337,7 +342,7 @@ test('a cold revision can load tools from the published install after UI prepara
   await mount();
   const require = createRequire(join(baseDir, 'apps', 'ui', 'tools', 'postinstall',
     'verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs'));
-  assert.equal(await realpath(require.resolve('typescript')), join(dir, 'node_modules', 'typescript', 'tool.cjs'));
+  assert.equal(await realpath(require.resolve('typescript')), join(await realpath(dir), 'node_modules', 'typescript', 'tool.cjs'));
 });
 
 test('hoisted revision installs resolve app tools and rebuild incomplete publications', async t => {
@@ -372,8 +377,9 @@ test('snapshot and frozen install mount the same workspace links for the same cu
   const { prepare } = await createWorkspace(t);
   const resolved = async ({ baseDir, workspaceLinks, mount }) => {
     await mount();
+    const root = await realpath(baseDir);
     return Object.fromEntries(await Promise.all(Object.keys(workspaceLinks)
-      .map(async link => [link, relative(baseDir, await realpath(join(baseDir, link)))])));
+      .map(async link => [link, relative(root, await realpath(join(root, link)))])));
   };
   const snapshot = await resolved(await prepare('snapshot'));
   const frozen = await resolved(await prepare('frozen', 'different-checkout-install'));

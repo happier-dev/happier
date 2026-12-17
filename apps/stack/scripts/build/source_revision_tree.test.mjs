@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { SOURCE_REVISION_TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { installNativeAdmissionFixture, buildNativeAdmissionFixtureEnv } from '../testkit/core/native_admission_fixture.mjs';
 import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
@@ -20,6 +21,7 @@ import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
 import { resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { emitSourceRuntimeSourceTimes, parseSourceRuntimeSourceCapturesLine, readSelectedSourceRuntimeRecord } from '../runtime/shared/source_bundle_record.mjs';
@@ -688,11 +690,8 @@ test('an overlay changed during description refuses before its bytes are shipped
 // runs the newest built base plus that commit's changes as overlay; only a change
 // to the installed-dependency shape needs a new base.
 test('reloads at later commits run the existing base plus the commit diff; a dependency change builds one new base', async t => {
-  const { fixture, repoDir } = await createRevisionFixture(t);
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
   const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
-  // Discard the moving-checkout edits from the shared fixture; this test moves HEAD.
-  await gitIn('checkout', '--quiet', '--', '.');
-  await gitIn('clean', '-fdq');
   const treesRoot = fixture.path('trees');
   const controllerTreesRoot = fixture.path('controller-trees');
   let reloads = 0;
@@ -731,11 +730,22 @@ test('reloads at later commits run the existing base plus the commit diff; a dep
   assert.equal(await readFile(join(third.treeDir, 'apps/server/sources/main.light.ts'), 'utf8'), 'export const marker = "third-commit";');
   assert.equal(await readFile(join(first.baseDir, 'packages/shared/src/index.ts'), 'utf8'), COMMITTED_SHARED, 'the base keeps its own revision');
   // The installed dependency closure is part of the base: a manifest change rebases.
-  await commitEdit('packages/shared/package.json', JSON.stringify({ name: '@happier-dev/shared', type: 'module', dependencies: { esbuild: '*' },
-    exports: { '.': { 'happier-source': './src/index.ts', default: './dist/index.js' } } }));
+  await mkdir(join(repoDir, 'vendor/rebase-dep'), { recursive: true });
+  await writeFile(join(repoDir, 'vendor/rebase-dep/package.json'), JSON.stringify({ name: 'rebase-dep', version: '1.0.0', main: 'index.cjs' }));
+  await writeFile(join(repoDir, 'vendor/rebase-dep/index.cjs'), 'module.exports = "rebased";');
+  const sharedManifest = join(repoDir, 'packages/shared/package.json');
+  const manifest = JSON.parse(await readFile(sharedManifest, 'utf8'));
+  manifest.dependencies = { 'rebase-dep': 'file:../../vendor/rebase-dep' };
+  await writeFile(sharedManifest, JSON.stringify(manifest));
+  const lockfile = resolvePnpmCommandInvocation(['install', '--lockfile-only', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
+  await promisify(execFile)(lockfile.command, lockfile.args, { cwd: repoDir,
+    windowsVerbatimArguments: lockfile.windowsVerbatimArguments });
+  await gitIn('add', 'packages/shared/package.json', 'pnpm-lock.yaml', 'vendor/rebase-dep');
+  await gitIn('commit', '--quiet', '-m', 'Change the dependency closure');
   const fourth = await reload();
   assert.equal(fourth.baseBuilt, true);
   assert.notEqual(fourth.baseDir, first.baseDir);
+  assert.equal(createRequire(join(fourth.treeDir, 'packages/shared/package.json'))('rebase-dep'), 'rebased');
 });
 
 test('an explicit earlier revision reuses a compatible already-built newer base', async t => {
@@ -1276,9 +1286,8 @@ test('HEAD moves and the checkout reinstalls: a running tree keeps its packages 
   await writeFile(join(repoDir, 'node_modules/fixture-dep/index.js'), 'module.exports = "install-2";');
   await writeFile(join(repoDir, 'node_modules/.happier-stack-dependencies-ready'), JSON.stringify({ version: 7, identity: 'install-2' }));
   assert.equal(await readFile(join(treeDir, 'node_modules/fixture-dep/index.js'), 'utf8'), 'module.exports = "install-1";');
-  const { assertSourceRuntimeDependenciesCurrent } = await import('../../../../packages/cli-common/sourceRuntimeDependencies.mjs');
-  assert.equal(await assertSourceRuntimeDependenciesCurrent({ entrypoint: daemon.entrypoint, env: {} }), null,
-    'a launch on the running tree is admitted after HEAD moved and the checkout reinstalled');
+  const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: daemon });
+  assert.equal(launch.entrypoint, daemon.entrypoint, 'a launch still selects the running tree after HEAD moves and the checkout reinstalls');
 });
 
 // P03-TREE-GENERATED (P03-PLACEMENT-FINISH nl1 11-16 23:52Z): serialized package

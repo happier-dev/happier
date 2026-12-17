@@ -134,16 +134,18 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
           preparation.snapshotUnavailable = `checkout-publishes-${String(publication.state.identity).slice(0, 12)}`;
           return false;
         }
-        const generation = readCurrentDependencyGeneration(repoDir);
-        const installedRoot = generation ? join(resolveDependencyGenerationContainer(repoDir), generation) : repoDir;
+        // Compare link targets and their owning roots in the same path spelling.
+        const checkoutRoot = await realpath(repoDir);
+        const generation = readCurrentDependencyGeneration(checkoutRoot);
+        const installedRoot = generation ? join(resolveDependencyGenerationContainer(checkoutRoot), generation) : checkoutRoot;
         for (const workspaceDir of ['', ...workspaceDirs]) {
-          const installed = await realpath(join(repoDir, workspaceDir, 'node_modules')).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+          const installed = await realpath(join(checkoutRoot, workspaceDir, 'node_modules')).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
           if (!installed) continue;
           const target = join(staging, workspaceDir, 'node_modules');
           await cloneTree(installed, target, { base: installed, clone: target,
             skip: ['@happier-dev', '.pnpm-task-run-state-v1', CURRENT_GENERATION_LINK],
             projectedRoot: generation && workspaceDir === '' ? join(installedRoot, 'node_modules') : null,
-            rewriteLink: (from, to, value) => layRevisionInstallLink({ ...linkLayout, from, to, value, roots: [installedRoot, repoDir] }) });
+            rewriteLink: (from, to, value) => layRevisionInstallLink({ ...linkLayout, from, to, value, roots: [installedRoot, checkoutRoot, repoDir] }) });
         }
         await publication.assertCurrent();
         return true;
