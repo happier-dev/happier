@@ -1707,7 +1707,8 @@ async function executeClientContributedAction(
     const activeOwnMountedUi = (projectedAction.execution.target === 'account' || projectedAction.personOnly === true)
         && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
     const hostTarget = hostContext?.externalActionTarget;
-    const explicitMachine = input.contributedAction !== undefined || hostTarget?.kind === 'machine'
+    const mountedMachineBinding = input.contributedAction;
+    const explicitMachine = mountedMachineBinding !== undefined || hostTarget?.kind === 'machine'
         || hostContext?.executionRunTargetMachineId !== undefined;
     const machineId = hostTarget?.kind === 'machine' ? hostTarget.machineId
         : hostContext?.executionRunTargetMachineId ?? hostContext?.defaultSessionMachineId;
@@ -2095,6 +2096,10 @@ async function executeClientContributedAction(
                                 if ('ok' in acquired) throw pluginActionDispatchFailureError(acquired, input.actionRequestId);
                                 nestedInput = acquired;
                             }
+                        }
+                        // The live transport reader belongs to the inherited Machine binding.
+                        if (mountedMachineBinding && nestedInput.contributedAction === mountedMachineBinding) {
+                            nestedInput = { ...nestedInput, isContributedActionAvailable: input.isContributedActionAvailable };
                         }
                         const outcome = await dispatchPluginSurfaceAction(nestedInput);
                         if (!outcome.ok) throw pluginActionDispatchFailureError(outcome, input.actionRequestId);
