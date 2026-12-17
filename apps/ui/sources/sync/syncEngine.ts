@@ -607,6 +607,7 @@ import {
 import { runWithServerAccountScopeRequestGuard } from './runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { artifactInventorySelectionOptions, doesArtifactInventorySelectionCover, isApprovalSessionInventorySelection, isApprovalStateInventorySelection, isArtifactInventoryLoaded, type ArtifactInventoryReadWindow, type ArtifactInventorySelection } from './domains/artifacts/artifactInventory';
 import { selectArtifactInventoryRows } from './store/domains/artifactInventoryIndex';
+import { EMPTY_WORKFLOW_TRIGGER_CHANGES } from './store/domains/automations';
 import { createThemeProfileArtifactAdapter } from '@/theme/profiles/themeProfileArtifactAdapter';
 import { createThemeProfileLibrary, createThemeProfileSourceAdapter, readThemeProfileCardRedo, retainThemeProfileCardRedo,
     type ThemeProfileCardRedo, type ThemeProfileLibraryContext, type ThemeProfileSourceAdapter, type ThemeProfileUndoState } from '@/theme/profiles/themeProfileLibrary';
@@ -4043,6 +4044,7 @@ class Sync {
             artifactInventoryKindsLoaded: [],
             artifactInventoryKindsPartial: [],
             automations: {},
+            workflowTriggerChanges: EMPTY_WORKFLOW_TRIGGER_CHANGES,
             automationDefinitionNextCursor: null,
             automationDefinitionWindowExtended: false,
             // The shared Run bodies and every window that references them are

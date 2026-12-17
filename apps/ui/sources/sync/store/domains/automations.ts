@@ -139,56 +139,115 @@ export function createWorkflowTriggerSetSelector(queryKey: string, includeEmpty 
     };
 }
 
-export const EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL: readonly AutomationDefinition[] = [];
+export const EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL = 0;
+const UNKNOWN_MANAGED_QUERY = 'managed:unknown';
 
-/** Automation sync is the invalidation signal, not a second opened-content owner. */
+type TriggerChanges = Readonly<{
+    version: number;
+    byQuery: Readonly<Record<string, number>>;
+    managedRestatements: Readonly<Record<string, number>>;
+}>;
+
+export const EMPTY_WORKFLOW_TRIGGER_CHANGES: TriggerChanges = { version: 0, byQuery: {}, managedRestatements: {} };
+function readTriggerChange(changes: TriggerChanges, queryKey: string): number {
+    const exact = changes.byQuery[queryKey] ?? EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
+    return queryKey.startsWith('managed:') ? Math.max(exact,
+        changes.managedRestatements[queryKey] ?? changes.byQuery[UNKNOWN_MANAGED_QUERY] ?? EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL)
+        : exact;
+}
+
+/** Opened reads consume only the Automation producer's signal for their query. */
 export function createWorkflowTriggerChangeSelector(sessionId: string | null, workflow: string | null = null,
     scope: Extract<WorkflowTriggerListRequestV1, { scope: string }>['scope'] = 'account_inline',
     managedTarget?: Readonly<{ homeId: string; managedId: string }>) {
-    let previous: AutomationsDomain['automations'] | null = null;
-    let observed = new Map<string, AutomationDefinition>();
-    let signal = EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
     const queryKey = workflowTriggerQueryKey(managedTarget ? { managedTarget }
         : sessionId !== null ? { lifetimeSession: { sessionId } } : workflow !== null ? { workflow } : { scope });
-    return (state: Pick<AutomationsDomain, 'automations' | 'workflowTriggerSetsById' | 'workflowTriggerSetIdsByQuery'>) => {
-        if (previous === state.automations) return signal;
-        const relevant = Object.values(state.automations)
-            .filter((automation) => managedTarget ? automation.managedTarget === undefined
-                || (automation.managedTarget?.homeId === managedTarget.homeId && automation.managedTarget.managedId === managedTarget.managedId)
-                : scope === 'account_all' || (sessionId === null
-                ? !automation.scopeSessionId && (workflow === null ? scope === 'account_source_unavailable'
-                    ? Boolean(automation.workflowDefinitionId) : !automation.workflowDefinitionId : automation.workflowDefinitionId === workflow)
-                : automation.scopeSessionId === sessionId));
-        const next = new Map(relevant.map(automation => [automation.id, automation]));
-        const listedIds = new Set(state.workflowTriggerSetIdsByQuery[queryKey]);
-        const changed = [...observed.keys()].some(id => !next.has(id)) || relevant.some(automation => {
-            const known = observed.get(automation.id);
-            if (known === automation) return false;
-            if (known) return known.updatedAt !== automation.updatedAt || known.lastRunAt !== automation.lastRunAt
-                || known.templateVersion !== automation.templateVersion || known.enabled !== automation.enabled
-                // Schedule/lifecycle progress does not rewrite the authored Automation.
-                || !sameStrictJsonValue(known.triggers, automation.triggers);
-            // Initial Sync may arrive after this exact query's opened read.
-            // It adds no information when that read already has every revision.
-            const opened = state.workflowTriggerSetsById[automation.id];
-            if (!listedIds.has(automation.id) || !opened || opened.health !== 'available'
-                || opened.revision !== automation.templateVersion || opened.enabled !== automation.enabled
-                || (opened.scopeSessionId ?? null) !== (automation.scopeSessionId ?? null)
-                || opened.triggers.length !== automation.triggers.length) return true;
-            const triggers = new Map(opened.triggers.map(trigger => [trigger.id, trigger]));
-            return automation.triggers.some(trigger => {
-                const current = triggers.get(trigger.id);
-                if (!current) return true;
-                // Public status fields can change without a private trigger revision.
-                const fields = new Map<string, unknown>(Object.entries(current));
-                return Object.entries(trigger).some(([key, value]) => !sameStrictJsonValue(fields.get(key), value));
-            });
-        });
-        if (previous === null || changed) signal = relevant;
-        previous = state.automations;
-        observed = next;
-        return signal;
+    return (state: Pick<AutomationsDomain, 'workflowTriggerChanges'>) => readTriggerChange(state.workflowTriggerChanges, queryKey);
+}
+
+function automationTriggerQueryKeys(automation: AutomationDefinition | undefined): string[] {
+    if (!automation) return [];
+    const keys = ['account_all'];
+    if (automation.scopeSessionId) {
+        keys.push(workflowTriggerQueryKey({ lifetimeSession: { sessionId: automation.scopeSessionId } }));
+    } else if (automation.workflowDefinitionId) {
+        keys.push(workflowTriggerQueryKey({ workflow: automation.workflowDefinitionId }), 'account_source_unavailable');
+    } else {
+        keys.push('account_inline');
+    }
+    if (automation.managedTarget === undefined) keys.push(UNKNOWN_MANAGED_QUERY);
+    else if (automation.managedTarget) keys.push(workflowTriggerQueryKey({ managedTarget: automation.managedTarget }));
+    return keys;
+}
+
+function agreesWithOpenedTriggerSet(automation: AutomationDefinition, opened: WorkflowTriggerSetV1 | undefined): boolean {
+    if (!opened || opened.health !== 'available' || opened.revision !== automation.templateVersion
+        || opened.enabled !== automation.enabled || (opened.scopeSessionId ?? null) !== (automation.scopeSessionId ?? null)
+        || opened.triggers.length !== automation.triggers.length) return false;
+    const triggers = new Map(opened.triggers.map(trigger => [trigger.id, trigger]));
+    return automation.triggers.every(trigger => {
+        const current = triggers.get(trigger.id);
+        if (!current) return false;
+        // Public status fields can change without a private trigger revision.
+        const fields = new Map<string, unknown>(Object.entries(current));
+        return Object.entries(trigger).every(([key, value]) => sameStrictJsonValue(fields.get(key), value));
+    });
+}
+
+function publishAutomationTriggerChanges(state: AutomationsDomain, automations: AutomationsDomain['automations'],
+    changedIds: Iterable<string>): TriggerChanges {
+    const previous = state.workflowTriggerChanges;
+    const changedQueries = new Set<string>();
+    const openedMemberships = new Map<string, Set<string>>();
+    const isListed = (key: string, id: string) => {
+        let membership = openedMemberships.get(key);
+        if (!membership) {
+            membership = new Set(state.workflowTriggerSetIdsByQuery[key]);
+            openedMemberships.set(key, membership);
+        }
+        return membership.has(id);
     };
+    let managedRestatements: Record<string, number> | undefined;
+    for (const id of changedIds) {
+        const before = state.automations[id];
+        const after = automations[id];
+        const oldKeys = automationTriggerQueryKeys(before);
+        const newKeys = automationTriggerQueryKeys(after);
+        const changedFields = before && after && (before.updatedAt !== after.updatedAt || before.lastRunAt !== after.lastRunAt
+            || before.templateVersion !== after.templateVersion || before.enabled !== after.enabled
+            || !sameStrictJsonValue(before.triggers, after.triggers));
+        for (const key of oldKeys) {
+            if (changedFields || !newKeys.includes(key)) {
+                changedQueries.add(key);
+                if (key === UNKNOWN_MANAGED_QUERY) managedRestatements = {};
+            }
+        }
+        // A late Sync row adds no information to an exact opened query that already holds it.
+        const addedKeys = newKeys.filter(key => !oldKeys.includes(key));
+        if (!after || addedKeys.length === 0) continue;
+        const restatesOpened = agreesWithOpenedTriggerSet(after, state.workflowTriggerSetsById[id]);
+        for (const key of addedKeys) {
+            if (key === UNKNOWN_MANAGED_QUERY) {
+                // Older summaries without a target can affect any managed query. Only an
+                // opened answer already holding this exact row can ignore the wake.
+                if (restatesOpened) {
+                    managedRestatements = Object.fromEntries(Object.keys(managedRestatements ?? state.workflowTriggerSetIdsByQuery)
+                        .filter(query => query.startsWith('managed:') && isListed(query, id))
+                        .map(query => [query, readTriggerChange(previous, query)]));
+                } else {
+                    managedRestatements = {};
+                }
+                changedQueries.add(key);
+            } else if (!restatesOpened || !isListed(key, id)) {
+                changedQueries.add(key);
+            }
+        }
+    }
+    if (changedQueries.size === 0) return previous;
+    const version = previous.version + 1;
+    const byQuery = { ...previous.byQuery };
+    for (const key of changedQueries) byQuery[key] = version;
+    return { version, byQuery, managedRestatements: managedRestatements ?? previous.managedRestatements };
 }
 
 function retainCurrentDefinitionDetail(params: Readonly<{
@@ -242,6 +301,7 @@ export type AutomationsDomain = {
     invalidateFocusedAccountTriggerRead: () => void;
     upsertWorkflowTriggerSet: (input: Readonly<{ queryKey?: string; set: WorkflowTriggerSetV1 }>) => void;
     automations: Record<string, AutomationDefinition>;
+    workflowTriggerChanges: TriggerChanges;
     automationDefinitionNextCursor: string | null;
     automationDefinitionWindowExtended: boolean;
     automationDefinitionTraversal: AutomationDefinitionTraversal | null;
@@ -405,8 +465,23 @@ function reconcileAutomationRecords<T>(previous: Record<string, T>, incoming: Re
 function commitAutomationRunWindows<S extends AutomationsDomain & AutomationRunsSlice>(
     previous: S,
     next: S,
+    changedAutomationCandidates?: Iterable<string>,
 ): S {
-    const automations = reconcileAutomationRecords(previous.automations, next.automations);
+    let automations = next.automations;
+    let workflowTriggerChanges = previous.workflowTriggerChanges;
+    if (automations !== previous.automations) {
+        const changed = new Set<string>();
+        const candidates = changedAutomationCandidates ?? new Set([...Object.keys(previous.automations), ...Object.keys(automations)]);
+        for (const id of candidates) {
+            const known = previous.automations[id];
+            const incoming = automations[id];
+            if (known === incoming) continue;
+            if (known && incoming && sameStrictJsonValue(known, incoming)) automations[id] = known;
+            else changed.add(id);
+        }
+        if (changed.size === 0) automations = previous.automations;
+        else workflowTriggerChanges = publishAutomationTriggerChanges(previous, automations, changed);
+    }
     const automationRunIdsByAutomationId = reconcileAutomationRecords(previous.automationRunIdsByAutomationId, next.automationRunIdsByAutomationId);
     const automationRunNextCursorByAutomationId = reconcileAutomationRecords(previous.automationRunNextCursorByAutomationId, next.automationRunNextCursorByAutomationId);
     const automationRunTraversalsByAutomationId = reconcileAutomationRecords(previous.automationRunTraversalsByAutomationId, next.automationRunTraversalsByAutomationId);
@@ -439,7 +514,7 @@ function commitAutomationRunWindows<S extends AutomationsDomain & AutomationRuns
         && next.workflowTriggerSetsById === previous.workflowTriggerSetsById
         && next.workflowTriggerSetIdsByQuery === previous.workflowTriggerSetIdsByQuery
         && next.focusedAccountDetailCensus === previous.focusedAccountDetailCensus) return previous;
-    return { ...next, automations, workflowRunsById, automationRunIdsByAutomationId,
+    return { ...next, automations, workflowTriggerChanges, workflowRunsById, automationRunIdsByAutomationId,
         automationRunNextCursorByAutomationId, automationRunTraversalsByAutomationId, automationDefinitionTraversal };
 }
 
@@ -628,6 +703,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
             });
         },
         automations: {},
+        workflowTriggerChanges: EMPTY_WORKFLOW_TRIGGER_CHANGES,
         automationDefinitionNextCursor: null,
         automationDefinitionWindowExtended: false,
         automationDefinitionTraversal: null,
@@ -698,7 +774,8 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 ) return state;
                 const traversal = state.automationDefinitionTraversal;
                 if (!traversal || traversal.nextCursor !== expectedCursor) return state;
-                const traversedAutomations = { ...traversal.automations, ...indexAutomations(automations) };
+                const freshPage = indexAutomations(automations);
+                const traversedAutomations = { ...traversal.automations, ...freshPage };
                 accepted = true;
                 if (nextCursor === null) {
                     definitionTraversalToken = null;
@@ -745,7 +822,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         automations: traversedAutomations,
                     },
                     focusedAccountDetailCensus: null,
-                });
+                }, Object.keys(freshPage));
             });
             return accepted;
         },
@@ -766,7 +843,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                         },
                     }
                     : null,
-            })),
+            }, [automation.id])),
         applyAutomationDefinitionDetail: (detail, options) => {
             const state = get();
             const current = state.automations[detail.id];
@@ -816,7 +893,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     automationRunNextCursorByAutomationId: nextRunCursorsByAutomationId,
                     automationRunTraversalsByAutomationId: nextRunTraversalsByAutomationId,
                     automationDefinitionTraversal: nextDefinitionTraversal,
-                });
+                }, [automationId]);
             });
         },
         setAutomationRuns: (automationId, runs, nextCursor) => {

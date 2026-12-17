@@ -43,6 +43,7 @@ vi.mock('@/components/navigation/connectionStatus/HomeReachabilityGate', () => (
 vi.mock('@/sync/domains/state/storageStore', async () => {
     const { create } = await import('zustand');
     const store = create(() => ({
+        automations: {},
         workflowTriggerSetIdsByQuery: {},
         workflowTriggerSetsById: {},
         workflowTriggerChanges: { version: 0, byQuery: {}, managedRestatements: {} },

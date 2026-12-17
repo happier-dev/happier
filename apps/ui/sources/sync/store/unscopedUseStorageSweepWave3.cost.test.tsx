@@ -10,6 +10,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createServiceHealthNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { profileDefaults, profileParse } from '@/sync/domains/profiles/profile';
@@ -199,41 +200,48 @@ function createDeploymentNoticeArtifact(params: Readonly<{
     serverId: string;
     accountId: string;
     environmentId: string;
+    title?: string;
+    healthPhase?: 'open' | 'recovered';
     version?: number;
 }>): Extract<DecryptedArtifact, { isDecrypted: true }> {
     const version = params.version ?? 1;
-    const kind = deploymentNoticeIndexedKindV1(params.environmentId);
-    const header = {
-        v: 1,
-        kind,
-        type: 'info',
-        status: 'open',
-        title: 'Deployment notice',
-        createdAt: 100,
-        source: { kind: 'host', topic: 'service_health' },
-        page: {
-            kind: 'deployment_environment',
-            environment: { serverId: params.serverId, environmentId: params.environmentId },
-        },
-    };
-    return {
+    const healthPhase = params.healthPhase ?? 'open';
+    const service = {
+        kind: 'deployment',
+        machineId: 'machine-1',
+        environmentId: params.environmentId,
+        environmentInstanceId: 'instance-1',
+        composeService: 'web',
+        serviceId: 'instance-1/web',
+    } as const;
+    return createServiceHealthNoticeArtifactFixture(params.serverId, {
         id: params.id,
-        header: header as unknown as DecryptedArtifact['header'],
-        rawHeader: header,
-        kindHint: kind,
-        title: 'Deployment notice',
-        body: undefined,
-        isDecrypted: true,
+        ownerAccountId: params.accountId,
+        sourceServerId: params.serverId,
+        kindHint: deploymentNoticeIndexedKindV1(params.environmentId),
         headerVersion: version,
-        bodyVersion: 0,
+        bodyVersion: version,
         seq: version,
         updatedAt: 100 + version,
         createdAt: 100,
-        ownerAccountId: params.accountId,
-        access: 'owner',
-        publicAudience: 'none',
-        sourceServerId: params.serverId,
-    };
+        header: {
+            title: params.title ?? 'Deployment notice initial',
+            source: { kind: 'host', topic: 'service_health', subject: service },
+            page: {
+                kind: 'host',
+                page: 'machine_service',
+                machine: { serverId: params.serverId, machineId: service.machineId },
+                service,
+                environment: {
+                    serverId: params.serverId,
+                    projectSourceId: 'project-1',
+                    environmentId: params.environmentId,
+                },
+            },
+            healthPhase,
+            type: healthPhase === 'open' ? 'blocked' : 'update',
+        },
+    });
 }
 
 function createTriggerSetFixture(id: string, title: string): WorkflowTriggerSetV1 {
@@ -495,7 +503,10 @@ describe('unscoped useStorage & useProfile sweep wave 3 cost contracts', () => {
             renders += 1;
             return useDeploymentNoticeHeaders(scope, 'env-1', true);
         });
-        expect(hook.getCurrent()).toBeDefined();
+        expect(hook.getCurrent().items).toHaveLength(1);
+        expect(hook.getCurrent().items[0]?.artifact.id).toBe(noticeId);
+        expect(hook.getCurrent().items[0]?.header.title).toBe('Deployment notice initial');
+        expect(hook.getCurrent().items[0]?.header.healthPhase).toBe('open');
 
         renders = 0;
         let noticeReads = 0;
@@ -525,6 +536,27 @@ describe('unscoped useStorage & useProfile sweep wave 3 cost contracts', () => {
         }
         expect(noticeReads).toBe(0);
         expect(renders).toBe(0);
+
+        const updatedNotice = createDeploymentNoticeArtifact({
+            id: noticeId,
+            serverId: scope.serverId,
+            accountId: scope.accountId,
+            environmentId: 'env-1',
+            title: 'Deployment notice recovered',
+            healthPhase: 'recovered',
+            version: 2,
+        });
+        await act(async () => {
+            const prev = storage.getState().artifacts;
+            const next: Record<string, DecryptedArtifact> = { ...rawArtifacts, [noticeId]: updatedNotice };
+            markChangedStorageKeys(next, prev, [noticeId]);
+            const nextIndex = projectArtifactInventoryIndex(storage.getState().artifactInventoryIndex, rawArtifacts, next, [noticeId]);
+            storage.setState({ artifacts: next, artifactInventoryIndex: nextIndex });
+        });
+        expect(hook.getCurrent().items).toHaveLength(1);
+        expect(hook.getCurrent().items[0]?.artifact.id).toBe(noticeId);
+        expect(hook.getCurrent().items[0]?.header.title).toBe('Deployment notice recovered');
+        expect(hook.getCurrent().items[0]?.header.healthPhase).toBe('recovered');
         await hook.unmount();
     });
 

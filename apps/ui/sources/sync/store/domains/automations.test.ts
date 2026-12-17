@@ -283,6 +283,21 @@ describe('shared workflow trigger observations', () => {
         expect(select(h.get())).not.toBe(current);
     });
 
+    it('keeps a matching opened managed query quiet for late predecessor summaries but wakes it on removal', () => {
+        const h = createHarness();
+        const target = { homeId: 'home-one', managedId: 'managed-one' };
+        const row = createAutomationDefinitionSummary(eventDefinitionSummary);
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: row.id, revision: row.templateVersion, enabled: row.enabled,
+            health: 'available', triggers: eventDefinitionDetail.triggers });
+        h.get().applyWorkflowTriggerSetPage({ queryKey: `managed:${JSON.stringify([target.homeId, target.managedId])}`, sets: [set] });
+        const select = createWorkflowTriggerChangeSelector(null, null, 'account_inline', target);
+        const before = select(h.get());
+        h.get().applyAutomations([row], null);
+        expect(select(h.get())).toBe(before);
+        h.get().removeAutomation(row.id);
+        expect(select(h.get())).not.toBe(before);
+    });
+
     it('invalidates only the requested workflow rather than Account inline triggers', () => {
         const h = createHarness();
         const workflowDefinitionId = '00000000-0000-4000-8000-000000000001';
@@ -314,6 +329,46 @@ describe('shared workflow trigger observations', () => {
         expect(after).not.toBe(before);
         h.get().upsertAutomation(structuredClone(updated));
         expect(select(h.get())).toBe(after);
+    });
+
+    it('reads no Account Automation rows from mounted exact queries after a one-row update', () => {
+        const h = createHarness();
+        const routedIds = new Set<string>();
+        const rows = Array.from({ length: 128 }, (_, index) => new Proxy(createAutomationDefinitionSummary({
+            ...eventDefinitionSummary, id: `automation-${index}`, scopeSessionId: `session-${index}`,
+        }), {
+            get(target, key, receiver) {
+                if (key === 'scopeSessionId') routedIds.add(target.id);
+                return Reflect.get(target, key, receiver);
+            },
+        }));
+        h.get().applyAutomations(rows, null);
+        const readers = ['session-0', 'session-1', 'session-2'].map(id => createWorkflowTriggerChangeSelector(id));
+        const before = readers.map(select => select(h.get()));
+        routedIds.clear();
+        h.get().upsertAutomation({ ...rows[0]!, lastRunAt: 10 });
+        expect([...routedIds]).toEqual(['automation-0']);
+        let inventoryReads = 0;
+        const current = {
+            ...h.get(),
+            automations: new Proxy(h.get().automations, {
+                get(target, key, receiver) {
+                    inventoryReads++;
+                    return Reflect.get(target, key, receiver);
+                },
+            }),
+        };
+        const after = readers.map(select => select(current));
+        expect(after[0]).not.toBe(before[0]);
+        expect(after.slice(1)).toEqual(before.slice(1));
+        expect(inventoryReads).toBe(0);
+
+        // A scope move wakes both the reader losing the row and the one gaining it.
+        h.get().upsertAutomation({ ...h.get().automations['automation-0']!, scopeSessionId: 'session-1' });
+        const moved = readers.map(select => select(h.get()));
+        expect(moved[0]).not.toBe(after[0]);
+        expect(moved[1]).not.toBe(after[1]);
+        expect(moved[2]).toBe(after[2]);
     });
 
     it('does not invalidate an opened query when initial Sync restates its exact trigger revisions', () => {
