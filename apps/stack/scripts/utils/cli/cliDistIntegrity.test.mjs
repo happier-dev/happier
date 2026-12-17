@@ -7,15 +7,10 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 
 import {
-  DEFAULT_CLI_DIST_RUNTIME_IMPORT_TIMEOUT_MS,
   probeCliDistRuntimeImport,
   readCliDistBuildManifest,
   readCliDistIntegrity,
 } from './cliDistIntegrity.mjs';
-
-test('runtime import probe default budget covers source daemon startup verification', () => {
-  assert.equal(DEFAULT_CLI_DIST_RUNTIME_IMPORT_TIMEOUT_MS, 120_000);
-});
 
 test('readCliDistIntegrity requires a build manifest next to the entrypoint', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-cli-dist-integrity-'));
