@@ -343,6 +343,30 @@ describe('activate', () => {
       expect(readStructuredOutput(events)).toMatchObject({ error: { code: diagnostic.code }, diagnostics: [diagnostic] });
     } finally { await opened.dispose(); }
   });
+  it('retains the selected account endpoint refusal through the finite review runtime', async () => {
+    const fixture = createRuntimeContext();
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open({ ...createOpenRequest(),
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      runnerConnectedAccountPurposes: ['openai-api-key'],
+      runnerConnectedAccountMaterialization: { v: 1, kind: 'engineConfig', engineConfig: {
+        modelProvider: 'selected', config: {
+          'model_providers.selected': { base_url: 'https://provider.example.test/v2', env_key: 'SELECTED_KEY', wire_api: 'responses' },
+        },
+      } },
+      modelSelection: { modelId: 'selected-model' },
+      launchEnvironment: { values: { SELECTED_KEY: 'selected-key' }, unset: [] },
+    }, fixture.context);
+    if (!opened) throw new Error('Expected DeepSec execution');
+    try {
+      const events = await watchToTerminal(opened);
+      expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: {
+        code: 'deepsec_provider_endpoint_unsupported',
+        message: 'DeepSec Responses endpoint must end in /v1 without a query or fragment',
+      } });
+      expect(fixture.run).not.toHaveBeenCalled();
+    } finally { await opened.dispose(); }
+  });
   it.each([
     { runner: 'claude', purpose: 'model_upstream_api_key', values: { ANTHROPIC_API_KEY: 'selected-key' }, baseUrl: 'https://api.anthropic.com' },
     { runner: 'claude', purpose: 'kimi-code-api-key', values: { ANTHROPIC_API_KEY: 'selected-key', ANTHROPIC_BASE_URL: 'https://api.kimi.com/coding' }, baseUrl: 'https://api.kimi.com/coding' },

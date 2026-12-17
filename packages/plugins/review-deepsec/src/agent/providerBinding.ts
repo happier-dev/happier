@@ -113,6 +113,5 @@ export function readDeepSecConnectedAccountLaunch(
     binding = { model: { id: model, name: model },
       upstream: { protocol: 'openai-responses', normalizedUrl: provider.base_url, credential: 'apiKey' }, materialization };
   } else throw unsupported();
-  try { return readDeepSecProviderLaunch(binding, environment); }
-  catch (error) { if (error instanceof PluginError) throw unsupported(); throw error; }
+  return readDeepSecProviderLaunch(binding, environment);
 }
