@@ -324,6 +324,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
 
     type Snapshot = Awaited<ReturnType<typeof readEnvironment>> & Readonly<{ content: OwnServerDeploymentReceipt['content'];
         deployment?: OwnServerDeploymentReceipt['deployment']; servingReceipt?: OwnServerDeploymentReceipt | null;
+        retainedRollbackReceipt?: OwnServerDeploymentReceipt;
         retainedSourceIntent?: OwnServerDeploymentReceipt['content']['sourceIntent'] | null }>;
     type StageOutput = Awaited<ReturnType<typeof openOwnServerDeploymentStageLog>>;
     async function openMemberStageOutput(request: OwnServerDeploymentRequest, receipt: OwnServerDeploymentReceipt,
@@ -373,8 +374,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             imageTargetLinkId = retained.deployment.targetLinkId;
         } else if (request.actionId === 'deployments.rollback') {
             if (!('deploymentId' in request.input)) refuse('invalid_parameters');
-            const retained = await host.readReceipt({ environmentId: environment.environment.id,
-                deploymentId: request.input.deploymentId, context: request.context });
+            const retained = snapshot.retainedRollbackReceipt ?? (snapshot.servingReceipt?.deployment.id === request.input.deploymentId
+                ? snapshot.servingReceipt : await host.readReceipt({ environmentId: environment.environment.id,
+                    deploymentId: request.input.deploymentId, context: request.context }));
             signal.throwIfAborted();
             if (retained.deployment.id !== request.input.deploymentId
                 || retained.deployment.environmentId !== environment.environment.id
@@ -1198,15 +1200,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const current = await readEnvironment(request, request.input.expectedRevision, undefined, request.environment);
         const snapshot = { ...current, environment: candidateEnvironmentContent
             ? { ...current.environment, content: candidateEnvironmentContent } : current.environment, content };
-        const servingReceipt = current.link.activeDeploymentId ? await host.readReceipt({
-            environmentId: current.environment.environment.id, deploymentId: current.link.activeDeploymentId, context: request.context,
-        }) : null;
+        const { retainedRollbackReceipt } = request;
+        const activeDeploymentId = current.link.activeDeploymentId;
+        const servingReceipt = !activeDeploymentId ? null : retainedRollbackReceipt?.deployment.id === activeDeploymentId
+            ? retainedRollbackReceipt : await host.readReceipt({ environmentId: current.environment.environment.id,
+                deploymentId: activeDeploymentId, context: request.context });
         if (servingReceipt && (servingReceipt.deployment.id !== current.link.activeDeploymentId
             || servingReceipt.deployment.environmentId !== current.environment.environment.id
             || !getDeploymentTargetLinkLineageV1(current.link, current.environment.targetLinks.map(item => item.targetLink))
                 .has(servingReceipt.deployment.targetLinkId))) refuse('target_mismatch');
         const prepared = await prepare({ ...request, materialization: { kind: 'review', contentArtifactId: request.input.contentArtifactId } },
-            { ...snapshot, servingReceipt });
+            { ...snapshot, servingReceipt, retainedRollbackReceipt });
         try {
             const native = await prepared.project.render({ signal: snapshot.signal });
             // A reviewed restriction cannot start dependencies outside its explicit set.

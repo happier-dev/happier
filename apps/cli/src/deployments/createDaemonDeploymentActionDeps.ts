@@ -3366,7 +3366,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         return { input: effectInput, preview: carriedReview, ...reviewedRecovery(basis) };
                     }
                 }
+                const retainedRollbackReceipt = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                    && retainedSource && retainedSource.content.platform === undefined
+                    ? { ...retainedSource, content: retainedSource.content } : undefined;
                 const reviewed = await target.review({ ...request, input: effectInput, content, environment,
+                    ...(retainedRollbackReceipt ? { retainedRollbackReceipt } : {}),
                     ...(candidateEnvironmentContent ? { candidateEnvironmentContent } : {}) });
                 const preview = promotionReview ? { deployment: reviewed.reviewedEffect, promotion: promotionReview }
                     : request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1

@@ -1,3 +1,4 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -5412,15 +5413,16 @@ describe('installed deployment storage and target composition', () => {
             try { return requester.identity; } finally { await requester.dispose(); }
         };
         {
-            // Saved-profile persistence is the OS boundary. Keep profile/Home
-            // resolution real, with the exact Home used by this native fixture.
+            // Both saved-profile readers use the same test Home at the persistence boundary.
             const settings = await persistence.readSettings();
-            vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
+            const settingsWithHome: typeof settings = { ...settings, servers: { home: {
                 id: 'home', name: 'Home', serverUrl: 'https://home.test', webappUrl: 'https://home.test',
                 createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
                 homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_preparation_home',
                     canonicalServerUrl: 'https://home.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] }),
-            } } });
+            } } };
+            vi.spyOn(persistence, 'readSettings').mockResolvedValue(settingsWithHome);
+            vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue(settingsWithHome);
         }
         const templateSelection = selection.startsWith('template install');
         const rollbackSelection = selection.startsWith('retained rollback');
@@ -5518,7 +5520,17 @@ describe('installed deployment storage and target composition', () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
             const machineKey = new Uint8Array(32).fill(7);
             const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
-                : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+                : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey),
+                    contentRoot: deriveAccountContentRootV2(machineKey) } };
+            const sealCurrentness = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(credentials, homeServerIdentityId) : null;
+            if (sealCurrentness) {
+                const previousFetch = globalThis.fetch;
+                vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+                    if (String(input) !== 'https://home.test/v1/features/authenticated') return previousFetch(input, init);
+                    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } });
+                });
+            }
             const memberToken = `header.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature`;
             const requesterCredentials: StoredCredentials = teamReceiptHistory ? { token: memberToken, encryption: null } : credentials;
             // Use the same production key/envelope facades as the Team promotion
@@ -5582,6 +5594,9 @@ describe('installed deployment storage and target composition', () => {
                     access: 'owner', changed: true, grants } };
             });
             vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                if (sealCurrentness && url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) {
+                    return { status: 200, data: sealCurrentness };
+                }
                 if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
                 if (new URL(url).pathname === '/v1/machines/machine-a') return { status: 200, data: { machine: {
@@ -6682,6 +6697,7 @@ describe('installed deployment storage and target composition', () => {
             if (mode === 'e2ee') {
                 // Enter the real Action executor with only the compact intent;
                 // native preparation, candidate encryption and review stay real.
+                const receiptReadsBeforeReview = historicalReads.headers;
                 const invocation = await executor.prepare('deployments.rollback', compactRollbackInput, {
                     ...preparationContext, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                     serverId: 'home', runtimeAccountId: 'owner',
@@ -6689,6 +6705,8 @@ describe('installed deployment storage and target composition', () => {
                 if (invocation.kind === 'settled') throw new Error(`Rollback preparation settled: ${JSON.stringify(invocation.result)}`);
                 expect(invocation).toMatchObject({ kind: 'ready', operation: { actionId: 'deployments.rollback' } });
                 if (invocation.kind !== 'ready' || !invocation.operation) throw new Error('Expected reviewed rollback Action');
+                expect(historicalReads.headers - receiptReadsBeforeReview,
+                    'signed rollback preparation and local review open the selected release once').toBe(1);
                 preparation.input = DeploymentActionInputSchemasV1['deployments.rollback'].parse(invocation.operation.normalizedInput);
             }
             const prepared = await deps.prepareDeploymentAction({ ...preparation, context: preparationContext });

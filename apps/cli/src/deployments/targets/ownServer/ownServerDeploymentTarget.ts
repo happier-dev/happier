@@ -35,6 +35,8 @@ export type OwnServerDeploymentReviewRequest = Omit<OwnServerDeploymentRequest, 
     /** This preparation's opened input; never transported to another Machine. */
     environment?: DeploymentEnvironmentDetailV1;
     candidateEnvironmentContent?: DeploymentEnvironmentContentV1;
+    /** The selected release this review already opened on this Machine. */
+    retainedRollbackReceipt?: OwnServerDeploymentReceipt;
 }>;
 export type OwnServerDeploymentMaterialization = Readonly<
     { kind: 'review'; contentArtifactId: string } | { kind: 'deployment'; deploymentId: string }
