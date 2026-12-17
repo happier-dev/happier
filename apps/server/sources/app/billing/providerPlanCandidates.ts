@@ -1,5 +1,4 @@
 import { z } from "zod/mini";
-import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
@@ -8,6 +7,7 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
+import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
 import { isYearlyPlusRenewalNoticeDue, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
@@ -91,7 +91,12 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
     return Number.isFinite(next) ? next : null;
 }
 
-async function readDueAccountBillingPage(afterId: string | undefined, nowMs: number, canVerifyPolar: boolean) {
+export type DiscoveredPolarAccountProduct = MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>;
+
+async function readDueAccountBillingPage(
+    afterId: string | undefined, nowMs: number, canVerifyPolar: boolean,
+    discovered: Map<string, Set<DiscoveredPolarAccountProduct>>,
+) {
     const accounts = await db.account.findMany({
         where: {
             ...(afterId ? { id: { gt: afterId } } : {}),
@@ -116,6 +121,16 @@ async function readDueAccountBillingPage(afterId: string | undefined, nowMs: num
     const upcomingRenewals = new Map<string, number>();
     const accountIds = new Set(accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
+        const products = discovered.get(id);
+        if (products) {
+            discovered.delete(id);
+            const currentPolarPlan = planSource === "polar" && (planEndsAt === null || planEndsAt.getTime() > nowMs);
+            // Monthly Polar candidates historically omit the interval in the stored snapshot.
+            const matches = currentPolarPlan && [...products].every(product => product.planId !== null
+                && snapshot?.candidates.some(candidate => candidate.source === "polar"
+                    && candidate.planId === product.planId && (candidate.interval ?? "month") === product.interval));
+            if (!matches) return true;
+        }
         if (canVerifyPolar && snapshot?.verified) {
             const yearly = snapshot.candidates.find(candidate => candidate.source === "polar" && candidate.interval === "year"
                 && candidate.renews && candidate.nextInterval !== "month");
@@ -165,7 +180,8 @@ async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
 
 /** Select each Account for one provider reconciliation even when several billing facts are due. */
 export async function* readDueAccountBillingIds(
-    now: Date, canVerifyPolar: boolean, discoverPaidAccounts?: () => Promise<ReadonlyMap<string, 'plan' | 'vault'>>,
+    now: Date, canVerifyPolar: boolean,
+    discoverPaidAccounts?: () => Promise<Map<string, Set<DiscoveredPolarAccountProduct>>>,
 ): AsyncGenerator<string> {
     const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
@@ -182,28 +198,24 @@ export async function* readDueAccountBillingIds(
         }
     }
 
+    const discovered = await discoverPaidAccounts?.() ?? new Map<string, Set<DiscoveredPolarAccountProduct>>();
+    for (const id of visitedAccountIds) discovered.delete(id);
     let afterId: string | undefined;
     const nowMs = now.getTime();
     do {
-        const page = await readDueAccountBillingPage(afterId, nowMs, canVerifyPolar);
+        const page = await readDueAccountBillingPage(afterId, nowMs, canVerifyPolar, discovered);
         for (const id of page.accountIds) {
             if (visitedAccountIds.has(id)) continue;
-            if (discoverPaidAccounts) visitedAccountIds.add(id);
             yield id;
         }
         afterId = page.nextAfterId;
     } while (afterId);
 
-    if (!discoverPaidAccounts) return;
-    const discovered = await discoverPaidAccounts();
-    const candidates = [...discovered.keys()].filter(id => isAccountIdForStorageKey(id) && !visitedAccountIds.has(id));
+    // Discovery can find a first checkout before the Home has a plan to page.
+    const candidates = [...discovered.keys()];
     for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
-        // A checkout may outlive its Account. Current Polar plans already use the due path; an ended one may have been bought again.
-        const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, planSource: true, planEndsAt: true } });
-        for (const { id, planSource, planEndsAt } of accounts) {
-            const currentPolarPlan = planSource === "polar" && (planEndsAt === null || planEndsAt > now);
-            if (!currentPolarPlan || discovered.get(id) === 'vault') yield id;
-        }
+        const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true } });
+        for (const { id } of accounts) yield id;
     }
 }
 

@@ -11,6 +11,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 
 import { createPolarClient } from "./polarClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
+import { reconcileTeamBilling } from "./reconcileTeamBilling";
 
 const DAY_MS = 86_400_000;
 const teamProductId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
@@ -87,27 +88,76 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
     }
 });
 
-it("recovers a returning Polar subscriber whose webhook failed without rereading a current one", async () => {
+it("keeps the newer Team billing state when an older Polar response finishes last", async ({ onTestFinished }) => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const team = await db.team.create({ data: { name: "Team with reordered billing reads", paidSeats: 1 } });
+    onTestFinished(async () => {
+        await db.team.delete({ where: { id: team.id } });
+        await db.account.delete({ where: { id: owner.id } });
+    });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+    const oldEnd = new Date(Date.now() - 86_400_000);
+    const newEnd = new Date(Date.now() + 30 * 86_400_000);
+    const subscription = (status: string, periodEnd: Date) => ({
+        id: "reordered-team-subscription", status, product_id: teamProductId, recurring_interval: "month",
+        current_period_end: periodEnd.toISOString(), units: 1, metadata: { team_id: team.id },
+        product: { metadata: { happier_kind: "team" } },
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async url => {
+        const path = new URL(String(url)).pathname;
+        if (path !== "/v1/subscriptions/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+        const older = ++reads === 1;
+        if (older) {
+            entered.resolve();
+            await release.promise;
+        }
+        return Response.json({ items: [older ? subscription("past_due", oldEnd) : subscription("active", newEnd)],
+            pagination: { max_page: 1, total_count: 1 } });
+    });
+    const reconcile = () => reconcileTeamBilling(team.id, { env, polar });
+    const read = () => db.team.findUniqueOrThrow({ where: { id: team.id } });
+    const older = reconcile();
+    try {
+        await Promise.race([entered.promise, older.then(() => { throw new Error("Older reconciliation skipped Polar"); })]);
+        await reconcile();
+        expect(await read()).toMatchObject({ planEndsAt: newEnd, planVoiceBillingBlocked: false });
+    } finally {
+        release.resolve();
+        await older;
+    }
+    expect(await read()).toMatchObject({ planEndsAt: newEnd, planVoiceBillingBlocked: false });
+});
+
+it("recovers missed returns and plan switches without rereading an unchanged Polar subscriber", async () => {
     const plusProductId = "22222222-2222-4222-8222-222222222202";
+    const memberProductId = "22222222-2222-4222-8222-222222222203";
     const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
-    plans.plans[0].prices[0].polarProductId = plusProductId;
+    const [plus] = plans.plans;
+    plus.prices[0].polarProductId = plusProductId;
+    plans.plans.push({ ...plus, id: "member", name: "Member", prices: [
+        { ...plus.prices[0], polarProductId: memberProductId },
+    ] });
     const mappedEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) };
     const dayStart = Math.floor(Date.now() / DAY_MS) * DAY_MS;
     const at = (hour: number) => new Date(dayStart + hour * DAY_MS / 24);
     const periodEnd = new Date(dayStart + 30 * DAY_MS);
     const returning = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const current = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-    const ids = [returning.id, current.id];
-    const live = new Set(ids);
+    const switching = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const ids = [returning.id, current.id, switching.id];
+    const live = new Map(ids.map(id => [id, plusProductId]));
     const reads: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
         const url = new URL(String(input));
         const ref = url.searchParams.get("metadata[reference_id]");
-        const listsPlus = !ref && url.searchParams.getAll("product_id").includes(plusProductId);
-        const owners = url.pathname !== "/v1/subscriptions/" ? [] : ref ? [ref] : listsPlus ? ids : [];
+        const productIds = url.searchParams.getAll("product_id");
+        const owners = url.pathname !== "/v1/subscriptions/" ? [] : ref ? [ref] : ids.filter(id => productIds.includes(live.get(id) ?? ""));
         if (ref && url.pathname === "/v1/subscriptions/") reads.push(ref);
         const items = owners.filter(id => live.has(id)).map(id => ({
-            id: `subscription-${id}`, status: "active", product_id: plusProductId, recurring_interval: "month",
+            id: `subscription-${id}`, status: "active", product_id: live.get(id), recurring_interval: "month",
             current_period_end: periodEnd.toISOString(), metadata: { reference_id: id },
         }));
         return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
@@ -130,12 +180,17 @@ it("recovers a returning Polar subscriber whose webhook failed without rereading
 
         // The person subscribes again, and no webhook reaches the Home before the daily sweep.
         vi.setSystemTime(at(3));
-        live.add(returning.id);
+        live.set(returning.id, plusProductId);
+        live.set(switching.id, memberProductId);
         reads.length = 0;
         worker = startBillingReconciliationWorker({ env: mappedEnv, fetchImpl });
         await vi.waitFor(async () => expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS), { timeout: 10_000 });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd, planRenews: true });
-        expect(reads).toEqual([returning.id]);
+        await expect(db.account.findUniqueOrThrow({ where: { id: switching.id } })).resolves.toMatchObject({
+            plan: "member", planSource: "polar", planEndsAt: periodEnd, planRenews: true,
+        });
+        expect(new Set(reads)).toEqual(new Set([returning.id, switching.id]));
+        expect(reads).toHaveLength(2);
     } finally {
         await worker?.stop();
         vi.useRealTimers();

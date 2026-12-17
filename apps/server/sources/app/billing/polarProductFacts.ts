@@ -3,8 +3,19 @@ import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVa
 import { isMonthlyBillingPeriod, isPolarAccountPlanInterval, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
 
-export function listMappedPolarAccountPlanProductIds(config: PlansConfigV1 | null): string[] {
-    return config?.plans.flatMap(plan => plan.prices.flatMap(({ polarProductId }) => polarProductId ? [polarProductId] : [])) ?? [];
+export type MappedPolarAccountPlanProduct = Readonly<{ productId: string; planId: string; interval: PlanIntervalV1 }>;
+
+export function listMappedPolarAccountPlanProducts(config: PlansConfigV1 | null): MappedPolarAccountPlanProduct[] {
+    const products = new Map<string, MappedPolarAccountPlanProduct>();
+    for (const { id: planId, prices } of config?.plans ?? []) {
+        for (const { polarProductId, interval } of prices) {
+            // Subscription reconciliation resolves a configured product to its first plan and price.
+            if (polarProductId && !products.has(polarProductId)) {
+                products.set(polarProductId, { productId: polarProductId, planId, interval });
+            }
+        }
+    }
+    return [...products.values()];
 }
 
 export function productKind(item: PolarSubscription | PolarOrder): string | null {

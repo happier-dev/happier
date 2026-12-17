@@ -1,3 +1,4 @@
+import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDelivery";
@@ -14,8 +15,8 @@ import { log } from "@/utils/logging/log";
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
-import { listMappedPolarAccountPlanProductIds } from "./polarProductFacts";
-import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary } from "./providerPlanCandidates";
+import { listMappedPolarAccountPlanProducts } from "./polarProductFacts";
+import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary, type DiscoveredPolarAccountProduct } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
@@ -117,22 +118,29 @@ export function startBillingReconciliationWorker(input: Readonly<{
 
         const vault = polar ? readBackupVaultConfig(env) : null;
         const plans = polar ? readPlansConfig(env, now) : null;
-        const vaultProductIds = new Set(vault?.ok ? listBackupVaultPolarProductIds(vault.config) : []);
-        const planProductIds = plans?.ok ? listMappedPolarAccountPlanProductIds(plans.config) : [];
-        const accountProductIds = [...new Set([...vaultProductIds, ...planProductIds])];
-        const discoverPaidAccounts = polar && accountProductIds.length > 0 ? async () => {
-            const accounts = new Map<string, 'plan' | 'vault'>();
+        const accountProducts = new Map<string, DiscoveredPolarAccountProduct>();
+        for (const product of plans?.ok ? listMappedPolarAccountPlanProducts(plans.config) : []) {
+            accountProducts.set(product.productId, product);
+        }
+        for (const productId of vault?.ok ? listBackupVaultPolarProductIds(vault.config) : []) {
+            accountProducts.set(productId, { productId, planId: null });
+        }
+        const discoverPaidAccounts = polar && accountProducts.size > 0 ? async () => {
+            const accounts = new Map<string, Set<DiscoveredPolarAccountProduct>>();
             try {
                 const subscriptions = await polar.listSubscriptionOwnersForProducts(
-                    accountProductIds, "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
+                    [...accountProducts.keys()], "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
                 );
                 for (const { productId, ownerId } of subscriptions) {
-                    if (vaultProductIds.has(productId)) accounts.set(ownerId, 'vault');
-                    else if (!accounts.has(ownerId)) accounts.set(ownerId, 'plan');
+                    const product = accountProducts.get(productId);
+                    if (!product || !isAccountIdForStorageKey(ownerId)) continue;
+                    const products = accounts.get(ownerId) ?? new Set<DiscoveredPolarAccountProduct>();
+                    products.add(product);
+                    accounts.set(ownerId, products);
                 }
             } catch (error) {
                 sweepComplete = false;
-                log({ module: "billing", level: "warn" }, "Daily first Account payment discovery deferred",
+                log({ module: "billing", level: "warn" }, "Daily Account product discovery deferred",
                     error instanceof Error ? error.name : "Error");
             }
             return accounts;

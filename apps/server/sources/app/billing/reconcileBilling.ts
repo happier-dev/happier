@@ -34,6 +34,7 @@ import {
 } from './customerReferralRewards';
 import { combineBillingFacts, deriveRevenueCatFacts, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickActiveProviderBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
+import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
@@ -53,37 +54,9 @@ export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscrip
 /** Orders whose money remains paid (a partial refund changes nothing). */
 const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
 const SUPPORTER_PRODUCT_KIND = "supporter";
-const RECONCILE_EPOCH_PREFIX = "billing.reconcile-epoch.v1:";
 const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
 
-function parseReconcileEpoch(raw: string | undefined): { issued: number; applied: number } {
-    if (!raw) return { issued: 0, applied: 0 };
-    try {
-        const parsed = JSON.parse(raw) as { issued?: unknown; applied?: unknown };
-        const issued = typeof parsed.issued === "number" && Number.isSafeInteger(parsed.issued) && parsed.issued >= 0 ? parsed.issued : 0;
-        const applied = typeof parsed.applied === "number" && Number.isSafeInteger(parsed.applied) && parsed.applied >= 0 ? parsed.applied : 0;
-        return { issued, applied };
-    } catch {
-        return { issued: 0, applied: 0 };
-    }
-}
-
-async function readReconcileEpochInTx(tx: Tx, ref: string) {
-    const key = `${RECONCILE_EPOCH_PREFIX}${ref}`;
-    const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
-    return parseReconcileEpoch(row?.value);
-}
-
-async function writeReconcileEpochInTx(tx: Tx, ref: string, issued: number, applied: number) {
-    const key = `${RECONCILE_EPOCH_PREFIX}${ref}`;
-    const value = JSON.stringify({ issued, applied });
-    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
-}
-
-/** Removes the Account-scoped reconciliation epoch marker during Account erasure. */
-export async function clearBillingReconcileEpochInTx(tx: Tx, accountId: string): Promise<void> {
-    await tx.simpleCache.deleteMany({ where: { key: `${RECONCILE_EPOCH_PREFIX}${accountId}` } });
-}
+export { clearBillingReconcileEpochInTx } from "./reconcileEpoch";
 
 /** Apply a provider-confirmed decrease and supersede any older provider snapshot. */
 export async function applyConfirmedPolarAddOnDecreaseInTx(tx: Tx, input: Readonly<{
@@ -93,9 +66,7 @@ export async function applyConfirmedPolarAddOnDecreaseInTx(tx: Tx, input: Readon
     units: number;
 }>): Promise<void> {
     const { accountId, addOns, addOn, units } = input;
-    const state = await readReconcileEpochInTx(tx, accountId);
-    const epoch = state.issued + 1;
-    await writeReconcileEpochInTx(tx, accountId, epoch, epoch);
+    await supersedeBillingReconcileEpochInTx(tx, accountId);
     const readback = await readAccountPlanAddOnsInTx(tx, accountId, addOns);
     if (units >= (readback[addOn]?.units ?? 0)) return;
     const changed = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
@@ -425,10 +396,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const { issuedEpochByRef, observedChanges } = await inTx(async (tx) => {
         const epochs = new Map<string, number>();
         for (const id of [...refs].sort()) {
-            const state = await readReconcileEpochInTx(tx, id);
-            const nextEpoch = state.issued + 1;
-            await writeReconcileEpochInTx(tx, id, nextEpoch, state.applied);
-            epochs.set(id, nextEpoch);
+            epochs.set(id, await issueBillingReconcileEpochInTx(tx, id));
         }
         const observedChanges = new Map<string, string[]>();
         if (capacityOwners.length > 0) {
@@ -462,9 +430,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             const freshIds = new Set<string>();
             for (const entry of entries) {
                 const epoch = issuedEpochByRef.get(entry.id) ?? 0;
-                const state = await readReconcileEpochInTx(tx, entry.id);
-                if (state.applied >= epoch) continue;
-                await writeReconcileEpochInTx(tx, entry.id, Math.max(state.issued, epoch), epoch);
+                if (!await acceptBillingReconcileEpochInTx(tx, entry.id, epoch)) continue;
                 freshEntries.push(entry);
                 freshIds.add(entry.id);
             }

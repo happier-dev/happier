@@ -5,7 +5,7 @@ import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarAccountSessionClient, PolarClient, PolarSubscription } from './polarClient';
-import { listMappedPolarAccountPlanProductIds, readPolarAccountPlanFacts } from './polarProductFacts';
+import { listMappedPolarAccountPlanProducts, readPolarAccountPlanFacts } from './polarProductFacts';
 
 type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
 
@@ -32,7 +32,7 @@ export function selectPolarAccountPlanSubscription(
     config: PlansConfigV1,
     env: NodeJS.ProcessEnv,
 ): PolarPlanRefusal | Readonly<{ status: 'single'; subscription: PolarSubscription }> {
-    const planProducts = new Set(listMappedPolarAccountPlanProductIds(config));
+    const planProducts = new Set(listMappedPolarAccountPlanProducts(config).map(({ productId }) => productId));
     const voice = readVoicePacksConfig(env);
     const vault = readBackupVaultConfig(env);
     const otherProducts = new Set([

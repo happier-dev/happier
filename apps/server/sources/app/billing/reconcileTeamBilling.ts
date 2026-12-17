@@ -15,6 +15,7 @@ import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriber
 import { PolarRequestError, teamCustomerId, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription } from "./polarProductFacts";
+import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
@@ -157,13 +158,18 @@ export async function reconcileTeamBilling(
     const ended = isTeamBillingEnded(team);
     if (!ended && !offer) return;
 
+    const ref = teamCustomerId(teamId);
+    const epoch = ended ? null : await inTx(async tx => {
+        await acquireTeamMutationLockInTx(tx, teamId);
+        return issueBillingReconcileEpochInTx(tx, ref);
+    }, { transactionClass: "billing.team-reconcile-issue", isolationLevel: "ReadCommitted" });
     const [subscriptions, orders] = await Promise.all([
         input.polar.listSubscriptionsForTeam(teamId),
         isServerFeatureEnabledForRequest('plans', input.env) ? input.polar.listOrdersForTeam?.(teamId) ?? [] : [],
     ]);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;
-    const customer = provePolarCustomer(teamCustomerId(teamId), { checkout: input.paidCheckout, subscriptions, orders });
+    const customer = provePolarCustomer(ref, { checkout: input.paidCheckout, subscriptions, orders });
     const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId, customer);
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
@@ -177,7 +183,7 @@ export async function reconcileTeamBilling(
         if (intent) await processTeamBillingCancellation(intent, input.polar);
         return;
     }
-    if (!offer) return;
+    if (!offer || epoch === null) return;
 
     const applyProjection = (apply: (tx: Tx) => Promise<void>) => inTx(async tx => {
         const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId, accountIds: [], intent: "exclusive" });
@@ -187,6 +193,7 @@ export async function reconcileTeamBilling(
         // A cancellation admitted while Polar answered wins over this stale projection.
         if (currentCancellation?.id !== previousCancellation?.id
             || currentCancellation?.completedAt?.getTime() !== previousCancellation?.completedAt?.getTime()) return false;
+        if (!await acceptBillingReconcileEpochInTx(tx, ref, epoch)) return false;
         await apply(tx);
         return true;
     }, { transactionClass: "billing.team-reconcile", isolationLevel: "ReadCommitted" });
@@ -206,7 +213,6 @@ export async function reconcileTeamBilling(
     const [subscription] = monthlySubscriptions;
     if (checkoutOrder && (!subscription || checkoutOrder.subscription_id !== subscription.id)) return;
     if (!subscription) {
-        if (team.paidSeats === 0) return;
         // Keep the last purchased quantity for Team history and storage grace.
         await applyProjection(async tx => endTeamPlanInTx(tx, teamId, await readTransactionDatabaseTime(tx)));
         return;
