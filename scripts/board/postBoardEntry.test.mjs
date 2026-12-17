@@ -149,8 +149,8 @@ test('refuses a short temporary write and preserves the current board', async (t
   assert.deepEqual(await fs.readdir(path.join(path.dirname(board), '.tmp')), []);
 });
 
-function startWriter(board, entryFile) {
-  const child = spawn(process.execPath, [writer, board, entryFile], { stdio: ['ignore', 'pipe', 'pipe'] });
+function startWriter(board, entryFile, nodeArgs = []) {
+  const child = spawn(process.execPath, [...nodeArgs, writer, board, entryFile], { stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   let notifyWait;
   let rejectWait;
@@ -190,7 +190,20 @@ test('a post creates its short-lived files only inside the folder that source sy
   assert.deepEqual([...seen].filter(name => !['.tmp', '.board-backups', path.basename(board)].includes(name)), []);
 });
 
-test('two concurrent processes reread under the lock and both entries land', async (t) => {
+test('a free board lock needs no file watcher', async t => {
+  const { directory, board, entryFile } = await fixture(t);
+  const preload = path.join(directory, 'no-watch.mjs');
+  await fs.writeFile(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    fs.watch = () => { throw new Error('unexpected watch on free lock'); };
+    syncBuiltinESMExports();
+  `);
+  await run(process.execPath, ['--import', preload, writer, board, entryFile]);
+  assert.ok((await fs.readFile(board, 'utf8')).includes(await fs.readFile(entryFile, 'utf8')));
+});
+
+test('concurrent writers preserve both entries when one hits the file watcher limit', async (t) => {
   const { directory, board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
   const secondEntry = path.join(directory, 'second.md');
@@ -199,7 +212,14 @@ test('two concurrent processes reread under the lock and both entries land', asy
   await fs.mkdir(lock);
   const holder = path.join(lock, 'test-holder.json');
   await fs.writeFile(holder, JSON.stringify({ pid: process.pid, hostname: hostname() }));
-  const first = startWriter(board, entryFile);
+  const preload = path.join(directory, 'watch-limit.mjs');
+  await fs.writeFile(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    fs.watch = () => { throw Object.assign(new Error('watch limit'), { code: 'EMFILE' }); };
+    syncBuiltinESMExports();
+  `);
+  const first = startWriter(board, entryFile, ['--import', preload]);
   const second = startWriter(board, secondEntry);
   const holderPost = Buffer.from('### 2026-10-29 12:00 UTC — lock holder\nLatest locked write.\n');
   try {

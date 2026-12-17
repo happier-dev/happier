@@ -69,14 +69,12 @@ export async function acquireLock(lockPath, { readPublished, signal } = {}) {
     await fs.writeFile(path.join(prepared, holderName), JSON.stringify({
       pid: process.pid, hostname: hostname(), token, createdAt: new Date().toISOString(),
     }), { flag: 'wx' });
-    // Watch before attempting the exclusive create so a release cannot be missed.
-    watcher = watch(path.dirname(lockPath));
     for (;;) {
       signal?.throwIfAborted();
       const controller = new AbortController();
       const pending = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
-      const changed = waitForLockChange(watcher, path.basename(lockPath), pending);
-      changed.catch(() => {});
+      const changed = watcher && waitForLockChange(watcher, path.basename(lockPath), pending);
+      changed?.catch(() => {});
       try {
         const published = await readPublished?.();
         if (published) return { published };
@@ -85,11 +83,23 @@ export async function acquireLock(lockPath, { readPublished, signal } = {}) {
           await fs.rename(prepared, lockPath);
         } catch (error) {
           if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM'].includes(error.code)) throw error;
+          if (watcher === undefined) {
+            try {
+              watcher = watch(path.dirname(lockPath));
+              // Retry with the subscription installed to cover a release during setup.
+              continue;
+            } catch (watchError) {
+              if (!['EMFILE', 'ENFILE', 'ENOSPC'].includes(watchError.code)) throw watchError;
+              // Under watch exhaustion the existing holder check also observes release.
+              watcher = null;
+            }
+          }
           if (await removeDeadLock(lockPath)) continue;
           if (!readPublished) console.error(`Waiting for board lock: ${lockPath}`);
           // Process death produces no portable filesystem notification. Observe liveness
           // once a second while blocked; age never authorizes taking a live holder's lock.
-          await Promise.race([changed, delay(1000, undefined, { signal: pending })]);
+          const recheck = delay(1000, undefined, { signal: pending });
+          await (changed ? Promise.race([changed, recheck]) : recheck);
           continue;
         }
         const release = async () => {
