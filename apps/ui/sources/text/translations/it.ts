@@ -9167,6 +9167,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       edit: ({ title }: { title: string }) => `Modifica ${title}`,
     },
     wizardSection: {
+      startAs: "Avvia come",
       profile: "Profilo",
       agent: "Agente",
       model: "Modello",

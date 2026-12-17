@@ -8391,6 +8391,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           edit: ({ title }: { title: string }) => `Edita ${title}`,
         },
         wizardSection: {
+          startAs: "Inicia com a",
           profile: "Perfil",
           agent: "Agent",
           model: "Model",

@@ -8760,6 +8760,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       edit: ({ title }: { title: string }) => `Modifier ${title}`,
     },
     wizardSection: {
+      startAs: "Démarrer en tant que",
       profile: "Profil",
       agent: "Agent",
       model: "Modèle",

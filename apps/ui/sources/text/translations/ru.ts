@@ -8689,6 +8689,7 @@ export const ru: TranslationStructure = {
       edit: ({ title }: { title: string }) => `Изменить: ${title}`,
     },
     wizardSection: {
+      startAs: "Запустить от имени",
       profile: "Профиль",
       agent: "Агент",
       model: "Модель",

@@ -7364,6 +7364,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   newSession: {
+    wizardSection: { startAs: "啟動身分" },
     composerAgentAndModel: '代理程式和模型',
     composerSessionType: '工作階段類型',
     composerRunWorkflow: '執行工作流程',

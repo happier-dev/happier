@@ -8939,6 +8939,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       edit: ({ title }: { title: string }) => `Editar ${title}`,
     },
     wizardSection: {
+      startAs: "Iniciar como",
       profile: "Perfil",
       agent: "Agente",
       model: "Modelo",

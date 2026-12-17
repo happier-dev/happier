@@ -8792,6 +8792,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       edit: ({ title }: { title: string }) => `Edytuj: ${title}`,
     },
     wizardSection: {
+      startAs: "Uruchom jako",
       profile: "Profil",
       agent: "Agent",
       model: "Model",

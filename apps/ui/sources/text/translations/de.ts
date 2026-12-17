@@ -8904,6 +8904,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           edit: ({ title }: { title: string }) => `Bearbeiten: ${title}`,
         },
         wizardSection: {
+          startAs: "Starten als",
           profile: "Profil",
           agent: "Agent",
           model: "Modell",

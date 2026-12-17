@@ -9047,6 +9047,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       edit: ({ title }: { title: string }) => `Editar ${title}`,
     },
     wizardSection: {
+      startAs: "Iniciar como",
       profile: "Perfil",
       agent: "Agente",
       model: "Modelo",

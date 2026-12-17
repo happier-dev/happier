@@ -8654,6 +8654,7 @@ export const zhHans: TranslationStructure = {
       edit: ({ title }: { title: string }) => `编辑 ${title}`,
     },
     wizardSection: {
+      startAs: "启动身份",
       profile: "配置",
       agent: "智能体",
       model: "模型",

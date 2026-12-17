@@ -9251,6 +9251,7 @@ localTailscale: {
       edit: ({ title }: { title: string }) => `編集: ${title}`,
     },
     wizardSection: {
+      startAs: "起動時のプロフィール",
       profile: "プロファイル",
       agent: "エージェント",
       model: "モデル",
