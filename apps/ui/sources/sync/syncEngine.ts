@@ -4828,7 +4828,13 @@ class Sync {
                         const missingCause = readTerminalSessionRouteMissingCause(code);
                         // Terminal errors should not spin forever in route hydration. Let the route render and fail closed.
                         if (missingCause) {
-                            if (code === 'not_found') this.retireLocalSession(normalized, preferredServerId || activeServerId || null);
+                            if (code === 'not_found') {
+                                const serverId = preferredServerId || activeServerId || null;
+                                this.retireLocalSession(normalized, serverId, {
+                                    accountScope: embedScope ? null
+                                        : options?.authority?.scope ?? createServerAccountScope(serverId, reader.accountId),
+                                });
+                            }
                             return { ...createMissingSessionRouteResult(normalized, preferredServerId, missingCause), errorCode: code };
                         }
                         return { ...createRetryableSessionRouteResult(
@@ -7915,7 +7921,7 @@ class Sync {
                             sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },
                         pendingReads: this.sessionByIdHydrationInFlight, currentnessSource: currentness,
                         isScopeCurrent: () => isSessionListRowVisible(sessionId, serverId),
-                        retireSession: () => this.retireLocalSession(sessionId, serverId),
+                        retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
                         deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
                     })));
                     for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
@@ -14861,12 +14867,13 @@ class Sync {
       public retireLocalSession(
           sessionId: string,
           serverId?: string | null,
-          options?: Readonly<{ observedBySessionList?: true }>,
+          options?: Readonly<{ observedBySessionList?: true; accountScope?: ServerAccountScope | null }>,
       ): void {
           const normalizedServerId = String(serverId ?? '').trim() || null;
           handleDeleteSessionSocketUpdate({
               sessionId,
               serverId: normalizedServerId,
+              accountScope: options?.accountScope,
               // The socket teardown is addressed by the same Home this retirement is:
               // without it the socket falls back to the active Home and clears the
               // wrong addresses.
@@ -16069,7 +16076,7 @@ class Sync {
                             activeRequest: authority.request, sessionDataKeys: this.sessionDataKeys,
                             sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },
                         pendingReads: this.sessionByIdHydrationInFlight, isScopeCurrent: currentDemand,
-                        retireSession: () => this.retireLocalSession(sessionId, serverId),
+                        retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
                         deferHydration: () => this.markSessionStateHydrationDeferred(sessionId) });
             },
         });
@@ -16921,7 +16928,7 @@ class Sync {
             } catch (error) {
                 assertAuthorityCurrent();
                 if (receivedAuthoritativeSessionNotFound) {
-                    this.retireLocalSession(input.sessionId, authority.scope.serverId);
+                    this.retireLocalSession(input.sessionId, authority.scope.serverId, { accountScope: authority.scope });
                 }
                 throw error;
             }

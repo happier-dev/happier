@@ -27,6 +27,9 @@ import { readExternalSessionStorageState } from './sessionHttpCompat';
 import { shouldRetireSessionCarrierForServer } from '@/sync/store/domains/sessions';
 import { classifySessionTupleApplyCurrentness } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import { retireSessionListQueryAddress } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
+import { retireSideChatSession } from '@/sync/domains/session/sideChatDeviceState';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
 import {
     captureEncryptionGenerationCurrentness,
@@ -435,6 +438,7 @@ export async function buildNewSessionFromSocketUpdate(params: {
 export function handleDeleteSessionSocketUpdate(params: {
     sessionId: string;
     serverId: string | null;
+    accountScope?: ServerAccountScope | null;
     /**
      * Socket owns its queued/coalesced work; callers inject its per-session teardown.
      * `retireActiveCarrier` tells it whether this deletion owns the carrier those
@@ -489,6 +493,13 @@ export function handleDeleteSessionSocketUpdate(params: {
     deleteSession(sessionId, serverId);
     // The mounted filtered lists hold their own applied membership for that exact Home.
     retireSessionListQueryAddress(serverId ?? null, sessionId);
+
+    // An addressed remote retirement carries its captured Account. Unscoped local
+    // callers may prune only the admitted local view for this Home.
+    const sideChatScope = params.accountScope === undefined ? storage.getState().sessionLocalStateScope : params.accountScope;
+    if (sideChatScope && (!serverId || areServerProfileIdentifiersEquivalent(sideChatScope.serverId, serverId))) {
+        retireSideChatSession(sideChatScope, sessionId);
+    }
 
     if (retireActiveCarrier) {
         // Remove encryption keys from memory

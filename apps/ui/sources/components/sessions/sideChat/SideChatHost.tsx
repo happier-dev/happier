@@ -66,6 +66,7 @@ import { SIDE_CHAT_SHEET_LARGE as SHEET_LARGE, SIDE_CHAT_SHEET_MEDIUM as SHEET_M
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
+import { subscribeSideChatSessionRetirement } from '@/sync/domains/session/sideChatDeviceState';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
 import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { openSideChatFromUi } from './openSideChatFromUi';
@@ -272,6 +273,9 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
         state => saveSideChatDeviceState(lifetime.scope, state),
     ) : null, [lifetime]);
     React.useLayoutEffect(() => presentation?.setDesktop(desktop), [desktop, presentation]);
+    React.useLayoutEffect(() => {
+        if (lifetime && presentation) return subscribeSideChatSessionRetirement(lifetime.scope, presentation.retireSession);
+    }, [lifetime, presentation]);
     return { lifetime, presentation };
 }
 

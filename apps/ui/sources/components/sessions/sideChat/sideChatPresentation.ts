@@ -1,5 +1,6 @@
 import type { FrameRect } from '@happier-dev/plugin-ui/presentation';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { EMPTY_SIDE_CHAT_DEVICE, withoutSideChatSession, type SideChatDeviceState } from '@/sync/domains/session/sideChatDeviceState';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { SideChatRouteClaimResult } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 
@@ -46,14 +47,6 @@ export type SideChat = SideChatFrame & Readonly<{
     collapsed: boolean;
 }>;
 
-export type SideChatDeviceState = Readonly<{
-    recents: readonly SessionAddress[];
-    placement?: SideChatPlacement;
-    rects: Readonly<Record<string, FrameRect>>;
-    dockWidth?: number;
-}>;
-
-export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], rects: {} };
 const EMPTY_CHATS: readonly SideChat[] = [];
 
 export function createSideChatPresentation(
@@ -351,6 +344,15 @@ export function createSideChatPresentation(
                 floating ? 'floating-state' : 'collapse',
                 floating ? sessionId : undefined,
             );
+        },
+        retireSession(sessionId: string) {
+            const previous = device;
+            device = withoutSideChatSession(device, sessionId);
+            if (chats.some(entry => entry.address.sessionId === sessionId)) {
+                update(chats.filter(entry => entry.address.sessionId !== sessionId));
+            } else if (device !== previous) {
+                notifySet(switcherListeners);
+            }
         },
         close(sessionId: string) {
             if (!chats.some(entry => entry.address.sessionId === sessionId)) return;

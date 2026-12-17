@@ -145,6 +145,43 @@ async function renderDesktopHost(children: React.ReactNode) {
 }
 
 describe('SideChatHost on a desktop window', () => {
+  it('retires a deleted Session from the open projection, recents and saved rectangles', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/syncEngine');
+    const previousScope = storage.getState().sessionLocalStateScope;
+    const peerScope = { ...scope, serverId: 'side-chat-peer-home' };
+    const peerKey = serverAccountScopedStorageKey('side-chat-presentation-v1', peerScope);
+    const target = { serverId: scope.serverId, sessionId: 'side-chat-deleted' };
+    const retained = { serverId: scope.serverId, sessionId: 'side-chat-retained' };
+    const rect = { x: 100, y: 120, width: 410, height: 480 };
+    getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [retained, target],
+      rects: { [retained.sessionId]: rect, [target.sessionId]: rect }, placement: 'floating' }));
+    const peer = { ...target, serverId: peerScope.serverId };
+    getPersistenceStorage().set(peerKey, JSON.stringify({ recents: [peer], rects: { [peer.sessionId]: rect } }));
+    expect(readSideChatDeviceState(scope)).toMatchObject({ recents: [retained, target], placement: 'floating' });
+    expect(readSideChatDeviceState(peerScope)).toMatchObject({ recents: [peer] });
+    storage.getState().activateSessionLocalStateScope(scope);
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    const host = await renderDesktopHost(<CaptureContext />);
+    try {
+      await act(async () => { context!.presentation!.open(target); });
+      expect(context!.presentation!.read().map(chat => chat.address)).toEqual([target]);
+      await act(async () => sync.retireLocalSession(target.sessionId, target.serverId));
+      expect.soft(context!.presentation!.read().map(chat => chat.address)).toEqual([]);
+      expect.soft(readSideChatDeviceState(scope)).toMatchObject({ recents: [retained], rects: { [retained.sessionId]: rect } });
+      expect.soft(context!.presentation!.readDevice().recents).toEqual([retained]);
+      expect.soft(readSideChatDeviceState(scope).rects[target.sessionId]).toBeUndefined();
+      expect(readSideChatDeviceState(peerScope)).toMatchObject({ recents: [peer], rects: { [peer.sessionId]: rect } });
+    } finally {
+      await host.dispose();
+      if (previousScope) storage.getState().activateSessionLocalStateScope(previousScope);
+      else storage.getState().clearSessionLocalStateScope();
+      getPersistenceStorage().delete(deviceKey);
+      getPersistenceStorage().delete(peerKey);
+    }
+  });
+
   it('stands the launcher in the title strip slot, in flow, rather than floating over the trailing controls', async () => {
     const host = await renderDesktopHost(
       <div data-testid="title-strip-trailing">

@@ -8,7 +8,7 @@ import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/rea
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import { readMachineInventoryRowReadiness, readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     isSessionAccessOwner,
     normalizeSessionAccessProjection,
@@ -1629,6 +1629,7 @@ export async function handleUpdateContainer(params: {
         handleDeleteSessionSocketUpdate({
             sessionId: updateData.body.sid,
             serverId: projectionServerId,
+            accountScope: params.credentials ? homeAccountCredentialScope(projectionServerId, params.credentials.token) : undefined,
             dropSocketSessionWork: (sessionId, retireActiveCarrier) => dropSocketSessionWork(sessionId, projectionServerId, retireActiveCarrier),
             invalidateSessionHydration,
             resetSessionTranscriptState,
@@ -2508,6 +2509,7 @@ export async function handleUpdateContainer(params: {
         handleDeleteSessionSocketUpdate({
             sessionId,
             serverId: projectionServerId,
+            accountScope: params.credentials ? homeAccountCredentialScope(projectionServerId, params.credentials.token) : undefined,
             dropSocketSessionWork: (targetSessionId, retireActiveCarrier) => dropSocketSessionWork(targetSessionId, projectionServerId, retireActiveCarrier),
             invalidateSessionHydration,
             resetSessionTranscriptState,

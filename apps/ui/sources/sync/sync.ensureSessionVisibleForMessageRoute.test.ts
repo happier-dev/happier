@@ -1,3 +1,5 @@
+// Initialize the storage owner before importing its Session domain consumers.
+import { storage } from './domains/state/storageStore';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -102,7 +104,6 @@ const sessionHttpBoundary = createCompactSessionListFetchBoundary(
         : runtimeFetchMock(String(url), init),
 );
 
-import { storage } from './domains/state/storage';
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { setActiveServerId, upsertServerProfile } from './domains/server/serverProfiles';
@@ -3934,6 +3935,47 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             status: 'ok',
             value: true,
         });
+    });
+
+    it('retires Side Chat state for the Account that observed authoritative Session absence', async () => {
+        const sessionId = 'side_chat_absent_through_captured_reader';
+        const home = await upsertServerProfile({ serverUrl: 'https://side-chat-scope.example', name: 'Same Home' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        const { disconnectActiveServerConnection } = await import('./runtime/orchestration/connectionManager');
+        await disconnectActiveServerConnection();
+        const captured = { serverId: home.id, accountId: 'side-chat-requester' };
+        const installed = { serverId: home.id, accountId: 'side-chat-installed' };
+        storage.setState({ profileScope: captured });
+        const credentials = { token: tokenForSub(captured.accountId) };
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+        const { captureServerRequestAuthorityForServerAccountScope } = await import('./runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+        const { apiSocket } = await import('./api/session/apiSocket');
+        const authority = await captureServerRequestAuthorityForServerAccountScope({ scope: captured, activeRequest: apiSocket.request });
+        onTestFinished(authority.release);
+
+        const { readSideChatDeviceState, saveSideChatDeviceState } = await import('@/components/sessions/sideChat/sideChatDeviceState');
+        const target = { serverId: home.id, sessionId };
+        const saved = { recents: [target], rects: { [sessionId]: { x: 0, y: 0, width: 410, height: 480 } } };
+        saveSideChatDeviceState(captured, saved);
+        saveSideChatDeviceState(installed, saved);
+        expect(readSideChatDeviceState(captured)).toMatchObject(saved);
+        expect(readSideChatDeviceState(installed)).toMatchObject(saved);
+        storage.getState().activateSessionLocalStateScope(installed);
+        const request = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (new URL(url).pathname === `/v2/sessions/${sessionId}`) {
+                return Response.json(V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }), { status: 404 });
+            }
+            return request(url, init);
+        });
+
+        const { sync } = await import('./sync');
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            forceRefresh: true, serverId: home.id, authority, scopeCurrentness: () => true,
+        })).resolves.toMatchObject({ kind: 'missing', sessionId, cause: 'not_found' });
+        expectRuntimeFetchWithBearer(`${home.serverUrl}/v2/sessions/${sessionId}`, credentials.token);
+        expect.soft(readSideChatDeviceState(captured)).toMatchObject({ recents: [], rects: {} });
+        expect(readSideChatDeviceState(installed)).toMatchObject(saved);
     });
 
     it('does not recreate active message synchronization after captured-authority hydration completes following a reset', async () => {

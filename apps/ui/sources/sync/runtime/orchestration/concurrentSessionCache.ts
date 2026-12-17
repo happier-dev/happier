@@ -946,7 +946,9 @@ async function refreshServerSnapshot(
 
 function retireConcurrentSession(entry: ManagedConcurrentServer, sessionId: string): void {
     if (!isManagedServerActive(entry)) return;
-    getSyncSingleton().retireLocalSession(sessionId, entry.id);
+    getSyncSingleton().retireLocalSession(sessionId, entry.id, {
+        accountScope: createServerAccountScope(entry.id, readCredentialAccountId(entry.credentials)),
+    });
     entry.sessionDataKeys.delete(sessionId);
     entry.sessionDataKeyEnvelopes.delete(sessionId);
     entry.encryption?.removeSessionEncryption(sessionId);
