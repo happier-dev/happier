@@ -166,7 +166,7 @@ describe('workspace tabs production composition', () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the mounted requester Account');
         const execute = createFrontDoorActionExecute();
-        const requestAndFlush = async <T,>(phase: string, request: () => Promise<T>): Promise<T> => {
+        const requestAndFlush = async <T,>(phase: string, request: () => T | Promise<T>): Promise<T> => {
             trace(phase);
             const result = await request();
             await act(async () => {});

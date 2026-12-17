@@ -9,7 +9,7 @@ import { useProjectInitialResource } from './useProjectInitialResource';
 import { buildProjectRouteHref, readProjectFileRouteTarget } from './projectRouteState';
 import { useFullscreenDetailsRouteController } from '@/components/workspaceCockpit/useFullscreenDetailsRouteController';
 import { useProjectRouteActions } from './useProjectRouteActions';
-import { buildWorkspaceFileViewPatch } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
+import { buildWorkspaceFileViewPatch, readWorkspaceFileView } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -276,14 +276,14 @@ describe('project initial resource admission', () => {
         // Normalize the initial address through the actual Action/router before repeating it.
         await act(async () => { expect(await opener().open()).toEqual({ ok: true }); });
         const rawParams = opener().params;
-        expect(probe().tabState['file:docs/retry-guide.pdf'].view.viewer).toBe('text');
+        expect(readWorkspaceFileView(probe().tabState['file:docs/retry-guide.pdf']).viewer).toBe('text');
         await act(async () => { probe().selectDefaultViewer(); });
-        expect(probe().tabState['file:docs/retry-guide.pdf'].view.viewer).toBe('default');
+        expect(readWorkspaceFileView(probe().tabState['file:docs/retry-guide.pdf']).viewer).toBe('default');
         expect(opener().params).not.toHaveProperty('fileViewer');
         await act(async () => { expect(await opener().open()).toEqual({ ok: true }); });
         expect(opener().params).toEqual(rawParams);
         expect(probe().tabs).toHaveLength(1);
-        expect(probe().tabState['file:docs/retry-guide.pdf'].view.viewer).toBe('text');
+        expect(readWorkspaceFileView(probe().tabState['file:docs/retry-guide.pdf']).viewer).toBe('text');
     });
 
     it.each(['remove tab', 'hide pane'] as const)('retires a closed resource address (%s) and reopens the same PDF through the real file Action and navigation owner', async close => {

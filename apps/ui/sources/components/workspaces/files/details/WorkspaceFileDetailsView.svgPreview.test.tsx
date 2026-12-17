@@ -199,6 +199,9 @@ describe('SVG File page preview dispatch', () => {
         if (!launch) throw new Error('Expected file launch');
         const tab = createSessionPaneDetailsTab(launch);
         if (!tab) throw new Error('Expected file tab');
+        if (!tab.resource || typeof tab.resource !== 'object' || Array.isArray(tab.resource)) {
+            throw new Error('Expected file resource');
+        }
         const projection = installedViewerProjection('web', 'notes.txt');
         applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
             id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
