@@ -171,8 +171,15 @@ if (!tsconfig && process.argv[1] && existsSync(process.argv[1])) {
 // temporary directory override to that registration, keeping app temp IO local.
 const overrides = new Map();
 if (tsconfig) overrides.set('TSX_TSCONFIG_PATH', tsconfig);
+// Even without a disk cache, tsx probes a parent socket in its cache directory.
+// The tsx CLI and its child must agree on the parent socket directory.
+// The ESM CLI reuses the temp path captured by the preloaded tsx API.
+const tsxIpc = /[/\\]tsx[/\\]dist[/\\]cli\.[cm]js$/u.test(entrypoint)
+  || process.execArgv.some(arg => arg.endsWith('/tsx/dist/loader.mjs'));
+if (scopedCacheRoot || (!cacheTransforms && !tsxIpc)) {
+  for (const key of ['TMPDIR', 'TMP', 'TEMP']) overrides.set(key, scopedCacheRoot || repoDir);
+}
 if (scopedCacheRoot) {
-  for (const key of ['TMPDIR', 'TMP', 'TEMP']) overrides.set(key, scopedCacheRoot);
   // Reuse disk transforms without retaining completed payloads in the host.
   overrides.set('HAPPIER_TSX_FILE_CACHE_RELEASE_TRANSFORMS', '1');
 }

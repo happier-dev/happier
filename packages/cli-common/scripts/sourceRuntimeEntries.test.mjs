@@ -18,12 +18,27 @@ describe('CLI source entry ownership', () => {
   it.each([
     ['the tsx CLI', createRequire(import.meta.url).resolve('tsx/cli')],
     ['the Server tsx launcher', fileURLToPath(new URL('../../../apps/server/scripts/runTsx.mjs', import.meta.url))],
-  ])('lets %s exit when it inherits the source runtime preload', async (_, launcher) => {
+  ])('keeps the dependency channel and lets %s exit with the source preload', async (_, launcher) => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-source-tsx-cli-'));
     try {
       const entry = join(fixture, 'entry.mts');
       await writeFile(entry, 'enum FixtureValue { Ready = 42 }\nconsole.log(FixtureValue.Ready);\n');
       const preload = new URL('../registerSourceRuntime.mjs', import.meta.url).href;
+      const connected = join(fixture, 'connected');
+      const observer = join(fixture, 'observe-parent.mjs');
+      // Observe the real child connection used to report dependency changes to tsx watch.
+      await writeFile(observer, `
+import net from 'node:net';
+import { writeFileSync } from 'node:fs';
+const createConnection = net.createConnection;
+net.createConnection = function(target, ...args) {
+  const socket = createConnection.call(this, target, ...args);
+  if (process.argv[1] === ${JSON.stringify(entry)} && String(target).endsWith(process.ppid + '.pipe')) {
+    socket.once('connect', () => writeFileSync(${JSON.stringify(connected)}, 'connected'));
+  }
+  return socket;
+};
+`);
       const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
       delete env.NODE_OPTIONS;
       const run = promisify(execFile);
@@ -31,10 +46,11 @@ describe('CLI source entry ownership', () => {
       const control = await run(process.execPath, args, { env, timeout: 12_000 });
       expect(control.stdout.trim()).toBe('42');
       const inherited = await run(process.execPath, args, {
-        env: { ...env, NODE_OPTIONS: `--import=${preload}` },
+        env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(observer).href} --import=${preload}` },
         timeout: 12_000,
       });
       expect(inherited.stdout.trim()).toBe(control.stdout.trim());
+      expect(existsSync(connected), 'tsx watch must receive dependencies from its child').toBe(true);
     } finally {
       await rm(fixture, { recursive: true, force: true });
     }
@@ -396,16 +412,24 @@ console.log(JSON.stringify({ databaseUrl: env.DATABASE_URL, retained: await hasR
     }
   });
 
-  it('loads ESM and CommonJS source tools without indexing the shared tsx disk cache', async () => {
+  it('loads ESM and CommonJS tools without indexing or probing sockets in the shared tsx directory', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-source-cache-'));
     try {
       const marker = join(fixture, 'cache-indexed');
+      const socketProbe = join(fixture, 'socket-probed');
       const observer = join(fixture, 'observe-cache.mjs');
-      // Observe the real filesystem boundary without replacing tsx or its transforms.
+      // Observe filesystem and socket access without replacing tsx or its transforms.
       await writeFile(observer, `
 import fs from 'node:fs';
+import net from 'node:net';
 import { basename } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
+const createConnection = net.createConnection;
+net.createConnection = function(target, ...args) {
+  const path = typeof target === 'string' ? target : target?.path;
+  if (path?.includes(${JSON.stringify(fixture)})) fs.writeFileSync(${JSON.stringify(socketProbe)}, path);
+  return createConnection.call(this, target, ...args);
+};
 const readdirSync = fs.readdirSync;
 fs.readdirSync = function(path, ...args) {
   if (basename(String(path)).startsWith('tsx-')) fs.writeFileSync(${JSON.stringify(marker)}, 'indexed');
@@ -424,11 +448,12 @@ syncBuiltinESMExports();
 import { createRequire } from 'node:module';
 const esm = await import(${JSON.stringify(pathToFileURL(esm).href)});
 const cjs = createRequire(import.meta.url)(${JSON.stringify(cjs)});
-console.log(JSON.stringify([esm.Value.answer, cjs.Value.answer]));
+console.log(JSON.stringify([esm.Value.answer, cjs.Value.answer, (await import('node:os')).tmpdir()]));
 `,
       ], { env: { ...process.env, NODE_OPTIONS: '', TSX_DISABLE_CACHE: '', TMPDIR: fixture, TEMP: fixture, TMP: fixture } });
-      expect(JSON.parse(stdout)).toEqual([42, 43]);
+      expect(JSON.parse(stdout)).toEqual([42, 43, fixture]);
       expect(existsSync(marker), 'source-tool bootstrap must not retain the shared cache directory index').toBe(false);
+      expect(existsSync(socketProbe), 'non-CLI tools must not look up a parent socket in the shared cache').toBe(false);
     } finally {
       await rm(fixture, { recursive: true, force: true });
     }
