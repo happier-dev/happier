@@ -277,6 +277,61 @@ describe('Local History native keep', () => {
         }
     });
 
+    it('reads independent due sources in one wave and returns both kept sessions', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const keptSessionsFile = join(directory, 'kept.json');
+        const now = 100 * dayMs;
+        const activityMs = now - 27 * dayMs;
+        const firstStarted = createDeferred();
+        const releaseFirst = createDeferred();
+        const reads: string[] = [];
+        function source(sourceKey: string): LocalHistorySource {
+            return {
+                key: { agentId: 'fixture', sourceKey }, label: sourceKey, storage: 'files',
+                async listMetadata() { throw new Error('Due must read kept locators only'); },
+                async describe(candidates) {
+                    reads.push(sourceKey);
+                    if (sourceKey === 'first') {
+                        firstStarted.resolve();
+                        await releaseFirst.promise;
+                    }
+                    return candidates.map(({ remoteSessionId }) => ({
+                        remoteSessionId, exists: true, paths: [], mtimeMs: activityMs, sizeBytes: 10, subagentTranscripts: null,
+                    }));
+                },
+                retention: {
+                    async read() {
+                        return { currentDays: 30, never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30], writable: true };
+                    },
+                },
+            };
+        }
+        const sources = [source('first'), source('second')];
+        await writeFile(keptSessionsFile, JSON.stringify({ v: 1, records: sources.map(({ key }) => ({
+            ...key, remoteSessionId: key.sourceKey, activityMs, keptMs: now - dayMs,
+            touchedMtimeMs: activityMs, noticeAtMs: now - 4 * dayMs,
+        })) }), { mode: 0o600 });
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory, keptSessionsFile,
+            discover: async () => sources, now: () => now, publishKeptDueAtMs() {},
+        });
+        const due = service.due();
+        try {
+            await Promise.race([firstStarted.promise, due]);
+            const startedWhileHeld = [...reads];
+            releaseFirst.resolve();
+            const result = await due;
+            expect(result.rows.map(row => row.remoteSessionId)).toEqual(['first', 'second']);
+            expect(reads).toEqual(['first', 'second']);
+            expect(startedWhileHeld).toEqual(['first', 'second']);
+        } finally {
+            releaseFirst.resolve();
+            await due.catch(() => {});
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it('checks only due locators after restart and drops a keep after native activity', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         const logPath = join(directory, 'session.jsonl');

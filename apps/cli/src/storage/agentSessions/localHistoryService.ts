@@ -220,9 +220,9 @@ export function createLocalHistoryService(deps: Readonly<{
             const sources = discoveredSources ?? await discover([...new Set(records.map(record => record.agentId))], signal);
             const retentionRows = await retentionForRecords(records, sources, signal);
             const periods = periodsFromRows(retentionRows);
-            const result: LocalHistorySessionRowV1[] = [];
             const removed = new Set<KeptSession>();
-            for (const { source } of retentionRows) {
+            const rowsBySource = await Promise.all(retentionRows.map(async ({ source }) => {
+                const rows: LocalHistorySessionRowV1[] = [];
                 const candidates = records.filter(record => sameSource(record, source.key)
                     && (leavesAt(periods, record, record.activityMs, record) ?? Infinity) <= dateNow + noticeMs);
                 for (let offset = 0; offset < candidates.length; offset += pageSize) {
@@ -241,7 +241,7 @@ export function createLocalHistoryService(deps: Readonly<{
                             removed.add(record);
                             continue;
                         }
-                        result.push({
+                        rows.push({
                             source: source.key, remoteSessionId: record.remoteSessionId,
                             title: record.remoteSessionId, project: null, updatedAtMs: Math.floor(activity),
                             sizeBytes: log?.sizeBytes ?? null, subagentTranscripts: null,
@@ -250,13 +250,14 @@ export function createLocalHistoryService(deps: Readonly<{
                         });
                     }
                 }
-            }
+                return rows;
+            }));
             const current = records.filter(record => !removed.has(record));
             const next = withNotice(records, current, retentionRows, undefined, periods);
             const incomplete = next.records.some(record => record.noticeAtMs != null && record.noticeAtMs <= dateNow
                 && !periods.has(localHistorySourceKey(record)));
             return { ...next, value: {
-                rows: result.sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
+                rows: rowsBySource.flat().sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
                 ...(incomplete ? { incomplete: true } : {}),
             } };
         });
