@@ -258,12 +258,17 @@ it('operates the real Sessions destination independently of My work, with qualif
             });
 
             const beforeArchive = reads().length;
-            await act(async () => { expect(await set({ tab: 'archived' })).toMatchObject({ ok: true }); });
-            await expect.poll(() => screen.findHostByTestId('sessions-library:archive-empty')).not.toBeNull();
+            await act(async () => {
+                expect(await set({ tab: 'archived', filters: { searchQuery: 'absent' } })).toMatchObject({ ok: true });
+            });
+            await expect.poll(() => screen.findHostByTestId('sessions-library:no-match')).not.toBeNull();
+            expect(await get()).toMatchObject({ ok: true, result: { tab: 'archived', filters: { searchQuery: 'absent' } } });
             expect(pages().slice(beforeArchive)).toHaveLength(2);
             expect(pages().slice(beforeArchive)).toEqual(expect.arrayContaining([['alpha', 'archived', null], ['beta', 'archived', null]]));
 
-            await act(async () => { expect(await set({ filters: { searchQuery: 'absent' } })).toMatchObject({ ok: true }); });
+            await act(async () => { expect(await set({ tab: 'all' })).toMatchObject({ ok: true }); });
+            expect(await get()).toMatchObject({ ok: true, result: { tab: 'all', filters: { searchQuery: '' } } });
+            await act(async () => { expect(await set({ tab: 'archived' })).toMatchObject({ ok: true }); });
             await expect.poll(() => screen.findHostByTestId('sessions-library:no-match')).not.toBeNull();
             await act(async () => {
                 expect(await executor.execute('session.list.view.reset', { view }, context)).toMatchObject({ ok: true });
@@ -768,6 +773,127 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
             }
         } finally {
             await screen.unmount();
+        }
+    } finally {
+        dimensions.mockRestore();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
+it('keeps Library work scoped to the visible Session when Home rows stream', async () => {
+    const accountId = 'library-row-locality';
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+    const rows = ['visible-session', 'other-visible-session', 'unrelated-stream'].map((id, index) => ({
+        ...record(id, index < 2), createdAt: index + 1, meaningfulActivityAt: index + 1,
+    }));
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'library', serverUrl: 'https://sessions-row-locality.test', accountId, currentAccount: true }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            const runPage = serveEmptyRunWindow(request, accountId);
+            if (runPage) return runPage;
+            if (request.path === '/v2/sessions/query') {
+                return Response.json(createSessionListSourceFixture({
+                    sessions: rows, hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    try {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const library = await import('./SessionsLibrary');
+        const renders = vi.spyOn(library, 'SessionsLibrary');
+        const filterModule = await import('../shell/search/useSessionListViewFilterController');
+        const filterReads = vi.spyOn(filterModule, 'useSessionListViewFilterController');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-locality" ref={view} pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const serverId = homes.homes.library!.id;
+            const key = (sessionId: string) => buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
+            const host = (sessionId: string) => screen.findHostByTestId('sessions-library-row:' + key(sessionId));
+            const visible = rows[0]!;
+            const other = rows[1]!;
+            const writer = rows[2]!;
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(host(visible.id), screen.getTextContent()).not.toBeNull();
+                expect(host(other.id), screen.getTextContent()).not.toBeNull();
+                expect(storage.getState().sessionListRowsByServerId[serverId]?.[writer.id]).toBeDefined();
+            });
+            const visibleRowIds = () => screen.root.findAll(node => typeof node.type === 'string'
+                && [visible.id, other.id].some(id => node.props.testID === 'sessions-library-row:' + key(id)))
+                .map(node => node.props.testID);
+            expect(host(writer.id)).toBeNull();
+            expect(visibleRowIds()[0]).toBe('sessions-library-row:' + key(other.id));
+            expect(renders).toHaveBeenCalled();
+            expect.soft(filterReads.mock.calls.map(([corpus]) => corpus)).not.toContain('archived');
+            renders.mockClear();
+            const settledWriter = storage.getState().sessionListRowsByServerId[serverId]![writer.id]!;
+            for (let seq = 1; seq <= 3; seq++) {
+                await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                    sessionId: writer.id, patch: { seq: settledWriter.seq + seq },
+                }]));
+            }
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[writer.id]?.seq).toBe(settledWriter.seq + 3);
+            expect.soft(renders, 'an unrelated stream should not render the Sessions Library').not.toHaveBeenCalled();
+
+            const liveRow = storage.getState().sessionListRowsByServerId[serverId]![visible.id]!;
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: visible.id, patch: {
+                    metadataVersion: liveRow.metadataVersion + 1,
+                    metadata: { ...liveRow.metadata, path: liveRow.metadata?.path ?? '', name: 'Renamed in place' },
+                },
+            }]));
+            expect(host(visible.id)?.findAll(node => node.children.includes('Renamed in place')).length).toBeGreaterThan(0);
+            expect(host(visible.id)?.props.accessibilityLabel ?? host(visible.id)?.props['aria-label']).toBe('Renamed in place');
+            expect(visibleRowIds()[0]).toBe('sessions-library-row:' + key(other.id));
+
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: visible.id, patch: { meaningfulActivityAt: Date.now() },
+            }]));
+            expect(visibleRowIds()[0]).toBe('sessions-library-row:' + key(visible.id));
+
+            const approvalIndicator = 'session-list-attention-indicator-sessions-library-status-'
+                + key(visible.id) + '-permission_required';
+            expect(screen.findHostByTestId(approvalIndicator)).toBeNull();
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: visible.id,
+                patch: {
+                    pendingPermissionRequestCount: 1,
+                    pendingRequestObservedAt: Date.now(),
+                    viewer: createSessionViewerFixture({ attention:
+                        addSessionPersonalAttentionReasonV1(QUIET_SESSION_PERSONAL_ATTENTION_V1, 'permission_required'),
+                    }),
+                },
+            }]));
+            await waitForHomeGovernance(() => expect(host(visible.id)?.findAll(
+                node => node.props.testID === approvalIndicator).length).toBeGreaterThan(0));
+
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: visible.id,
+                patch: {
+                    active: false,
+                    pendingPermissionRequestCount: 0,
+                    viewer: createSessionViewerFixture(),
+                },
+            }]));
+            expect(host(visible.id)).toBeNull();
+            expect(host(other.id)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            renders.mockRestore();
+            filterReads.mockRestore();
         }
     } finally {
         dimensions.mockRestore();

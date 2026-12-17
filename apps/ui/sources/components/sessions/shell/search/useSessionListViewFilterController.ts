@@ -34,6 +34,7 @@ import {
 } from './sessionListViewFilters';
 import {
     buildSessionListViewCredentialScopeKey,
+    readLibraryRetainedFilterDraft,
     useSessionListViewFilters,
 } from './useSessionListViewFilters';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
@@ -43,6 +44,13 @@ import { projectSessionSpaceMemberships, selectSessionSpaceMembershipTags } from
 
 export type SessionListCorpusStorage = 'active' | 'archived';
 export type SessionListCorpusPresentation = 'semantic_query' | 'legacy_owner_or_direct';
+
+export type SessionListViewFilterEditTarget = Pick<SessionListViewFilterController,
+    'corpusStorage' | 'updateFilters' | 'queryEnabled' | 'followingAvailable' | 'sourceAvailable' | 'homeOptions' | 'fixedHomeServerIds'>;
+
+function storageFilterContextKey(contextKey: string, storage: SessionListCorpusStorage): string {
+    return storage === 'archived' ? `${contextKey}:archived` : contextKey;
+}
 
 const GLOBAL_SESSION_LIST_VIEW_CONTEXT: SessionListViewContext = { kind: 'global' };
 const DEFAULT_SESSION_SPACE_ID = getDefaultCollectionSpaceIdV1('sessionWork');
@@ -134,7 +142,9 @@ export function useSessionListViewFilterController(
     viewContext: SessionListViewContext = GLOBAL_SESSION_LIST_VIEW_CONTEXT,
     fixedShow?: SessionListViewFilters['show'][number],
     options: Readonly<{ holdSpaceQuery?: boolean }> = {},
-): SessionListViewFilterController {
+): SessionListViewFilterController & Readonly<{
+    filtersForCorpus(storage: SessionListCorpusStorage): SessionListViewFilterEditTarget;
+}> {
     const selection = useSessionListSelectionState();
     const hideInactiveSessions = useSetting('hideInactiveSessions');
     const serverProfilesGeneration = useServerProfilesGeneration();
@@ -174,7 +184,7 @@ export function useSessionListViewFilterController(
     const activeSpace = library ? null : spaces.find(space => space.id === catalogActiveSpace?.id) ?? null;
     const contextDefaultFilters = React.useMemo(() => normalizeSessionListViewFilters(context.defaults, viewContext, fixedShow,
         fixedIncludeInactive), [context.defaults, fixedIncludeInactive, fixedShow, teamId, teamServerId, viewContext.kind]);
-    const retainedContextKey = corpusStorage === 'archived' ? `${context.contextKey}:archived` : context.contextKey;
+    const retainedContextKey = storageFilterContextKey(context.contextKey, corpusStorage);
     const participatingServerIds = viewContext.kind === 'team'
         ? [viewContext.team.serverId]
         : mountedHomeServerIds;
@@ -223,15 +233,28 @@ export function useSessionListViewFilterController(
         () => mountedHomeServerIds.filter((serverId) => displayFilters.homeServerIds.includes(serverId)),
         [mountedHomeServerIds, displayFilters.homeServerIds],
     );
-    const homeSupportByServerId = useSessionListQueryHomeSupportByServerId(selectedHomeServerIds, true);
+    const otherCorpus = corpusStorage === 'active' ? 'archived' : 'active';
+    const otherDraft = React.useMemo(() => library ? readLibraryRetainedFilterDraft({
+        contextKey: storageFilterContextKey(context.contextKey, otherCorpus),
+        defaults: contextDefaultFilters,
+        viewContext,
+        accountScopeResolutions,
+        authoritativeHomeServerIds,
+    }) : undefined, [accountScopeResolutions, authoritativeHomeServerIds, context.contextKey, contextDefaultFilters,
+        library, otherCorpus, viewContext]);
+    const otherSelectedHomeIds = otherDraft?.filters.homeServerIds;
+    const featureHomeIds = React.useMemo(() => otherSelectedHomeIds
+        ? mountedHomeServerIds.filter(serverId => selectedHomeServerIds.includes(serverId) || otherSelectedHomeIds.includes(serverId))
+        : selectedHomeServerIds, [mountedHomeServerIds, otherSelectedHomeIds, selectedHomeServerIds]);
+    const homeSupportByServerId = useSessionListQueryHomeSupportByServerId(featureHomeIds, true);
     const followingSupportByServerId = useSessionListFeatureHomeSupportByServerId(
         'sessions.following',
-        selectedHomeServerIds,
+        featureHomeIds,
         true,
     );
     const sourceSupportByServerId = useSessionListFeatureHomeSupportByServerId(
         'sessions.direct',
-        selectedHomeServerIds,
+        featureHomeIds,
         true,
     );
     const queryEnabled = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, homeSupportByServerId);
@@ -322,8 +345,26 @@ export function useSessionListViewFilterController(
         updateFilters((current) => (current.source === source ? current : { ...current, source }));
     }, [updateFilters]);
 
+    const filtersForCorpus = React.useCallback((storage: SessionListCorpusStorage): SessionListViewFilterEditTarget => {
+        if (storage !== otherCorpus || !otherDraft || !otherSelectedHomeIds) {
+            return { corpusStorage, updateFilters, queryEnabled, followingAvailable, sourceAvailable, homeOptions, fixedHomeServerIds };
+        }
+        const selected = mountedHomeServerIds.filter(serverId => otherSelectedHomeIds.includes(serverId));
+        return {
+            corpusStorage: storage,
+            updateFilters: otherDraft.updateFilters,
+            queryEnabled: resolveSelectedHomeFeatureAvailability(selected, homeSupportByServerId),
+            followingAvailable: resolveSelectedHomeFeatureAvailability(selected, followingSupportByServerId),
+            sourceAvailable: resolveSelectedHomeFeatureAvailability(selected, sourceSupportByServerId),
+            homeOptions,
+            fixedHomeServerIds,
+        };
+    }, [corpusStorage, fixedHomeServerIds, followingAvailable, followingSupportByServerId, homeOptions, homeSupportByServerId,
+        mountedHomeServerIds, otherCorpus, otherDraft, otherSelectedHomeIds, queryEnabled, sourceAvailable, sourceSupportByServerId, updateFilters]);
+
     return React.useMemo(() => ({
         ...retained,
+        filtersForCorpus,
         displayFilters,
         spaceMembership,
         defaultFilters,
@@ -378,6 +419,7 @@ export function useSessionListViewFilterController(
         fixedAudienceKeys,
         fixedHomeServerIds,
         fixedShow,
+        filtersForCorpus,
         followingAvailable,
         homeOptions,
         includeInactive,

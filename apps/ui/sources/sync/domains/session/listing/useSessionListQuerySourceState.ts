@@ -55,6 +55,8 @@ import {
     resolveOrdinarySessionListHomeOwner,
     retrySessionListQueryHome,
 } from './sessionListQueryRuntime';
+import type { SessionListRowChanges } from '@/sync/store/hooks';
+import { shouldRebuildSessionListIndexForRowStateChange } from './sessionListIndexRebuildImpact';
 import { buildSessionListQueryKey } from './sessionListQueryKey';
 import { resolveSessionListHomeKey, type SessionListRowStateByServerId } from './sessionListRowStateLookup';
 import { subscribeSessionListQueryHomeInvalidation } from './sessionListQueryInvalidation';
@@ -843,139 +845,147 @@ export function useSessionListQuerySourceState(input: SessionListQueryInput & Re
     // Names only (machine displays): resource publications keep the list rows.
     const machineDisplaysByServerId = useMachineDisplaysByServerId(homeServerIds);
     const layoutV1 = useSetting('sessionListLayoutV1');
-    const previousRef = React.useRef<Readonly<{
-        byServerId: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>;
-        source: ReadonlyArray<SessionListIndexItem> | null;
-        result: SessionListQuerySourceState | null;
-    }>>({ byServerId: {}, source: null, result: null });
+    const previousRef = React.useRef<SessionListQuerySourceState | null>(null);
 
-    // The indexes are built at the row subscription, so a row write that leaves every Home's index
-    // structurally equal (a message, an agent-state write) notifies no consumer at all.
-    const selectResult = React.useMemo(() => (selectedRows: SessionListRowStateByServerId): SessionListQuerySourceState => {
-        const rowsByServerId = selectRows(selectedRows);
-        const previous = previousRef.current;
-        const coverageComplete = input.rowPredicate ? selectedCoverageComplete : layer.coverageComplete && layer.homes.every((home) => (
-            isSessionListQueryHomeCoverageComplete({
-                state: layer.statesByServerId[home.serverId],
-                requestedQueryKey: home.queryKey,
-                query: home.query,
-                bot: home.query.bot,
-                rowsBySessionId: rowsByServerId[home.serverId] ?? undefined,
-            })
-        ));
-        const nextByServerId: Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined> = {};
-        for (const home of layer.homes) {
-            const status = layer.statusByServerId[home.serverId];
-            if (status === 'unsupported') {
-                const previousIndex = previous.byServerId[home.serverId];
-                nextByServerId[home.serverId] = Array.isArray(previousIndex) && previousIndex.length === 0 ? previousIndex : [];
-                continue;
-            }
-            let membership = layer.renderMembershipByServerId[home.serverId];
-            const homeRows = rowsByServerId[home.serverId];
-            const state = layer.statesByServerId[home.serverId];
-            const previousIndexKey = resolveSessionListHomeKey(previous.byServerId, home.serverId);
-            const previousIndex = previousIndexKey ? previous.byServerId[previousIndexKey] : undefined;
-            const previousStateKey = resolveSessionListHomeKey(previous.result?.statesByServerId, home.serverId);
-            const previousState = previousStateKey ? previous.result?.statesByServerId[previousStateKey] : undefined;
-            // A committed archive can remove membership before its caller settles.
-            // Retain only candidates already admitted by this identical query; a
-            // new scope/tag/audience selection never inherits another corpus's rows.
-            if (home.query.storage === 'active' && previousStateKey
-                && (previousState?.appliedQueryKey ?? previousState?.requestedQueryKey) === buildSessionListQueryKey(previousStateKey, home.query)) {
-                const knownIds = new Set(membership?.addresses.map(address => address.sessionId));
-                const pendingAddresses = (previousIndex ?? []).flatMap(item => item.type === 'session'
-                    && !knownIds.has(item.sessionId) && homeRows?.[item.sessionId]?.archiving === true
-                    ? [{ serverId: home.serverId, sessionId: item.sessionId }] : []);
-                if (pendingAddresses.length > 0) membership = {
-                    addresses: [...(membership?.addresses ?? []), ...pendingAddresses],
-                    retained: membership?.retained ?? true,
-                };
-            }
-            // A secondary Bot roster never publishes membership. Until its candidates finish
-            // paging, render this Home's held rows through the same Bot selector downstream.
-            // This display-only retention neither advances cursors nor certifies coverage.
-            if (home.queryMembership === 'rowOnly' && home.query.bot === 'bot'
-                && (!state || state.appliedQueryKey !== home.queryKey
-                    || state.phase === 'loading' || state.phase === 'refreshing'
-                    || state.phase === 'offline' || state.phase === 'error'
-                    || state.hasNext || state.attentionHasNext)) {
-                const knownIds = new Set(membership?.addresses.map(address => address.sessionId));
-                const heldAddresses = Object.keys(homeRows ?? {}).filter(sessionId => !knownIds.has(sessionId)
-                    && (home.query.storage === 'archived' ? homeRows?.[sessionId]?.archivedAt != null : homeRows?.[sessionId]?.archivedAt == null))
-                    .map(sessionId => ({ serverId: home.serverId, sessionId }));
-                if (heldAddresses.length > 0) {
-                    membership = { addresses: [...(membership?.addresses ?? []), ...heldAddresses], retained: true };
-                }
-            }
-            if (!membership) {
-                nextByServerId[home.serverId] = null;
-                continue;
-            }
-            // Retained rows show only what this device still holds; a retained id with
-            // no row (retired meanwhile) is not a loading placeholder.
-            const addresses = membership.retained || input.rowPredicate
-                ? membership.addresses.filter((address) => Boolean(homeRows?.[address.sessionId]))
-                : membership.addresses;
-            if (membership.retained && addresses.length === 0 && membership.addresses.length > 0) {
-                // Last-known ids alone are not an answer: with none of their rows held, this
-                // Home is still loading rather than an empty result.
-                nextByServerId[home.serverId] = null;
-                continue;
-            }
-            nextByServerId[home.serverId] = buildSessionListQueryHomeIndex({
-                addresses,
-                rowsBySessionId: rowsByServerId[home.serverId],
-                machines: machineDisplaysByServerId[home.serverId] ?? {},
-                layoutV1,
-                serverId: home.serverId,
-                serverName: resolveHomeDisplayLabel(getServerProfileById(home.serverId), home.serverId),
-                previousIndex: Array.isArray(previousIndex) ? previousIndex : null,
-            });
-        }
-        const previousByServerId = previous.byServerId;
-        const byServerIdUnchanged = Object.keys(previousByServerId).length === layer.homes.length
-            && layer.homes.every((home) => (
-                home.serverId in previousByServerId && previousByServerId[home.serverId] === nextByServerId[home.serverId]
+    const selectResult = React.useMemo(() => {
+        let previousSelection: SessionListQuerySourceState | null = null;
+        return (selectedRows: SessionListRowStateByServerId, changes: SessionListRowChanges | null): SessionListQuerySourceState => {
+            // The store's delta is relative to the preceding selector call, even when
+            // multiple writes land before React commits. Only that projection can reuse it.
+            const previous = previousSelection ?? previousRef.current;
+            const previousByServerId = previous?.byServerId ?? {};
+            const rowsByServerId = selectRows(selectedRows);
+            const coverageComplete = input.rowPredicate ? selectedCoverageComplete : layer.coverageComplete && layer.homes.every((home) => (
+                isSessionListQueryHomeCoverageComplete({
+                    state: layer.statesByServerId[home.serverId],
+                    requestedQueryKey: home.queryKey,
+                    query: home.query,
+                    bot: home.query.bot,
+                    rowsBySessionId: rowsByServerId[home.serverId] ?? undefined,
+                })
             ));
-        const byServerId = byServerIdUnchanged ? previousByServerId : nextByServerId;
-        const hasRenderableSource = layer.hasReadySource
-            || layer.homes.some((home) => nextByServerId[home.serverId] != null);
-        const source = !input.enabled
-            ? null
-            : hasRenderableSource
-                ? (byServerIdUnchanged && previous.source !== null
-                    ? previous.source
-                    : layer.homes.flatMap((home) => nextByServerId[home.serverId] ?? []))
-                : layer.hasPendingSource ? null : [];
-        const previousResult = previous.result;
-        if (
-            previousResult
-            && previousResult.byServerId === byServerId
-            && previousResult.source === source
-            && previousResult.statesByServerId === layer.statesByServerId
-            && previousResult.coverageComplete === coverageComplete
-            && previousResult.hasContinuation === layer.hasContinuation
-            && previousResult.loadNext === layer.loadNext
-            && previousResult.refresh === layer.refresh
-            && previousResult.retry === layer.retry
-        ) {
-            return previousResult;
-        }
-        return {
-            statesByServerId: layer.statesByServerId,
-            byServerId,
-            source,
-            coverageComplete,
-            hasContinuation: layer.hasContinuation,
-            loadNext: layer.loadNext,
-            refresh: layer.refresh,
-            retry: layer.retry,
+            const nextByServerId: Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined> = {};
+            for (const home of layer.homes) {
+                const status = layer.statusByServerId[home.serverId];
+                if (status === 'unsupported') {
+                    const previousIndex = previousByServerId[home.serverId];
+                    nextByServerId[home.serverId] = Array.isArray(previousIndex) && previousIndex.length === 0 ? previousIndex : [];
+                    continue;
+                }
+                const homeRows = rowsByServerId[home.serverId];
+                if (previousSelection && changes && !input.rowPredicate
+                    && !shouldRebuildSessionListIndexForRowStateChange(
+                        changes.previousRows[home.serverId], homeRows, { layoutV1 }, changes.sessionIds,
+                    )) {
+                    nextByServerId[home.serverId] = previousSelection.byServerId[home.serverId];
+                    continue;
+                }
+                let membership = layer.renderMembershipByServerId[home.serverId];
+                const state = layer.statesByServerId[home.serverId];
+                const previousIndexKey = resolveSessionListHomeKey(previousByServerId, home.serverId);
+                const previousIndex = previousIndexKey ? previousByServerId[previousIndexKey] : undefined;
+                const previousStateKey = resolveSessionListHomeKey(previous?.statesByServerId, home.serverId);
+                const previousState = previousStateKey ? previous?.statesByServerId[previousStateKey] : undefined;
+                // A committed archive can remove membership before its caller settles.
+                // Retain only candidates already admitted by this identical query; a
+                // new scope/tag/audience selection never inherits another corpus's rows.
+                if (home.query.storage === 'active' && previousStateKey
+                    && (previousState?.appliedQueryKey ?? previousState?.requestedQueryKey) === buildSessionListQueryKey(previousStateKey, home.query)) {
+                    const knownIds = new Set(membership?.addresses.map(address => address.sessionId));
+                    const pendingAddresses = (previousIndex ?? []).flatMap(item => item.type === 'session'
+                        && !knownIds.has(item.sessionId) && homeRows?.[item.sessionId]?.archiving === true
+                        ? [{ serverId: home.serverId, sessionId: item.sessionId }] : []);
+                    if (pendingAddresses.length > 0) membership = {
+                        addresses: [...(membership?.addresses ?? []), ...pendingAddresses],
+                        retained: membership?.retained ?? true,
+                    };
+                }
+                // A secondary Bot roster never publishes membership. Until its candidates finish
+                // paging, render this Home's held rows through the same Bot selector downstream.
+                // This display-only retention neither advances cursors nor certifies coverage.
+                if (home.queryMembership === 'rowOnly' && home.query.bot === 'bot'
+                    && (!state || state.appliedQueryKey !== home.queryKey
+                        || state.phase === 'loading' || state.phase === 'refreshing'
+                        || state.phase === 'offline' || state.phase === 'error'
+                        || state.hasNext || state.attentionHasNext)) {
+                    const knownIds = new Set(membership?.addresses.map(address => address.sessionId));
+                    const heldAddresses = Object.keys(homeRows ?? {}).filter(sessionId => !knownIds.has(sessionId)
+                        && (home.query.storage === 'archived' ? homeRows?.[sessionId]?.archivedAt != null : homeRows?.[sessionId]?.archivedAt == null))
+                        .map(sessionId => ({ serverId: home.serverId, sessionId }));
+                    if (heldAddresses.length > 0) {
+                        membership = { addresses: [...(membership?.addresses ?? []), ...heldAddresses], retained: true };
+                    }
+                }
+                if (!membership) {
+                    nextByServerId[home.serverId] = null;
+                    continue;
+                }
+                // Retained rows show only what this device still holds; a retained id with
+                // no row (retired meanwhile) is not a loading placeholder.
+                const addresses = membership.retained || input.rowPredicate
+                    ? membership.addresses.filter((address) => Boolean(homeRows?.[address.sessionId]))
+                    : membership.addresses;
+                if (membership.retained && addresses.length === 0 && membership.addresses.length > 0) {
+                    // Last-known ids alone are not an answer: with none of their rows held, this
+                    // Home is still loading rather than an empty result.
+                    nextByServerId[home.serverId] = null;
+                    continue;
+                }
+                nextByServerId[home.serverId] = buildSessionListQueryHomeIndex({
+                    addresses,
+                    rowsBySessionId: rowsByServerId[home.serverId],
+                    machines: machineDisplaysByServerId[home.serverId] ?? {},
+                    layoutV1,
+                    serverId: home.serverId,
+                    serverName: resolveHomeDisplayLabel(getServerProfileById(home.serverId), home.serverId),
+                    previousIndex: Array.isArray(previousIndex) ? previousIndex : null,
+                });
+            }
+            const byServerIdUnchanged = Object.keys(previousByServerId).length === layer.homes.length
+                && layer.homes.every((home) => (
+                    home.serverId in previousByServerId && previousByServerId[home.serverId] === nextByServerId[home.serverId]
+                ));
+            const byServerId = byServerIdUnchanged ? previousByServerId : nextByServerId;
+            const hasRenderableSource = layer.hasReadySource
+                || layer.homes.some((home) => nextByServerId[home.serverId] != null);
+            const previousSource = previous?.source ?? null;
+            const source = !input.enabled
+                ? null
+                : hasRenderableSource
+                    ? (byServerIdUnchanged && previousSource !== null
+                        ? previousSource
+                        : layer.homes.flatMap((home) => nextByServerId[home.serverId] ?? []))
+                    : layer.hasPendingSource ? null : [];
+            if (
+                previous
+                && previous.byServerId === byServerId
+                && previous.source === source
+                && previous.statesByServerId === layer.statesByServerId
+                && previous.coverageComplete === coverageComplete
+                && previous.hasContinuation === layer.hasContinuation
+                && previous.loadNext === layer.loadNext
+                && previous.refresh === layer.refresh
+                && previous.retry === layer.retry
+            ) {
+                previousSelection = previous;
+                return previous;
+            }
+            previousSelection = {
+                statesByServerId: layer.statesByServerId,
+                byServerId,
+                source,
+                coverageComplete,
+                hasContinuation: layer.hasContinuation,
+                loadNext: layer.loadNext,
+                refresh: layer.refresh,
+                retry: layer.retry,
+            };
+            return previousSelection;
         };
     }, [layoutV1, input.enabled, input.rowPredicate, layer, machineDisplaysByServerId, selectRows, selectedCoverageComplete]);
     const result = useSessionListRowsByServerId(homeServerIds, selectResult);
     React.useLayoutEffect(() => {
-        previousRef.current = { byServerId: result.byServerId, source: result.source, result };
+        previousRef.current = result;
     }, [result]);
     return result;
 }

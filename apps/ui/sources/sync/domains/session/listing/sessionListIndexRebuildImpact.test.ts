@@ -29,6 +29,12 @@ function createRenderable(
 }
 
 describe('shouldRebuildSessionListIndexForRowStateChange', () => {
+    it('rebuilds when unavailable owner metadata changes whether the Session may appear', () => {
+        const ready = createRenderable('s1');
+        const unavailable = { ...ready, metadataUnavailable: true };
+        expect(shouldRebuildSessionListIndexForRowStateChange({ s1: ready }, { s1: unavailable })).toBe(true);
+        expect(shouldRebuildSessionListIndexForRowStateChange({ s1: unavailable }, { s1: ready })).toBe(true);
+    });
     it('returns false when only updatedAt changes', () => {
         const previous: Record<string, SessionListRenderableSession> = {
             s1: createRenderable('s1', { updatedAt: 1 }),

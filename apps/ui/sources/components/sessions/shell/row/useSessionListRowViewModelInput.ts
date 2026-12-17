@@ -7,11 +7,11 @@ import type { ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 
 /** One presented row's live, bodyless input, addressed through the existing list projection. */
 export function useSessionListRowViewModelInput(
-    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    item: Extract<SessionListIndexItem, { type: 'session' }> | undefined,
     gate: ActiveSignal,
 ) {
-    const items = React.useMemo(() => [item], [item]);
+    const items = React.useMemo(() => item ? [item] : undefined, [item]);
     const rowRenderableByKey = useSessionListRowRenderablesForItems(items, gate);
-    const rowKey = buildSessionListServerScopedRowKey(item.serverId, item.sessionId);
+    const rowKey = item ? buildSessionListServerScopedRowKey(item.serverId, item.sessionId) : null;
     return { rowRenderableByKey, rowKey, session: rowKey ? rowRenderableByKey.get(rowKey) ?? null : null };
 }

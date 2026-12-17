@@ -4,7 +4,7 @@ import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkf
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { FileChangesScope } from '@happier-dev/protocol/scm';
-import type { SessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
+import type { SessionListViewFilterController, SessionListViewFilterEditTarget } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { resolveSessionListViewContextDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { resolveSessionListFilterScopeAvailability } from '@/components/sessions/shell/search/sessionListFilterEditorModel';
 import type { WorkflowLibraryViewController } from '@/components/workflows/library/useWorkflowLibraryView';
@@ -17,11 +17,8 @@ import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/l
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-type SessionListActionFilters = Pick<SessionListViewFilterController,
-  'filters' | 'updateFilters' | 'resetFilters' | 'viewContext' | 'viewContextKey' | 'corpusStorage'
-  | 'retentionScopeKey'
-  | 'includeInactive' | 'queryEnabled' | 'followingAvailable'
-  | 'sourceAvailable' | 'homeOptions' | 'fixedHomeServerIds'>;
+type SessionListActionFilters = SessionListViewFilterEditTarget & Pick<SessionListViewFilterController,
+  'filters' | 'resetFilters' | 'viewContext' | 'viewContextKey' | 'retentionScopeKey' | 'includeInactive'>;
 
 export type SessionListScopeActionController = SessionListActionFilters
   & Pick<SessionListViewFilterController, 'spacesReady' | 'spaceSettingsScope'> & Readonly<{
@@ -32,7 +29,7 @@ export type SessionListScopeActionController = SessionListActionFilters
       lifetime: ServerAccountScopeLifetime | null;
       tab: SessionsLibraryTab;
       selectTab(tab: SessionsLibraryTab): void;
-      filtersForTab(tab: SessionsLibraryTab): SessionListActionFilters;
+      filtersForTab(tab: SessionsLibraryTab): SessionListViewFilterEditTarget;
       continue?: () => Promise<void>;
       retry?: () => Promise<void>;
     }>;

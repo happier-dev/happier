@@ -19,6 +19,7 @@ import { invalidateSessionListQueryHome, retireSessionListQueryAddress } from '.
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { planSyncActionsFromChanges, plannedChangesAffectSessionListQuery } from '@/sync/runtime/orchestration/changesPlanner';
 import { sync } from '@/sync/sync';
+import * as sessionListIndexBuilder from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -88,10 +89,13 @@ describe('session list query source: subscription locality', () => {
             expect(renders - settled).toBe(1);
         } finally { await screen.unmount(); }
     });
-    it('does no index renders when a Session row write leaves every Home index unchanged', async () => {
-        // The list pane subscriber redrew on every message and agent-state write on the Account.
-        const serverId = boundary.serverIds[0]!;
-        const homes = [{ serverId, query: QUERY }];
+    it('does zero Home index builds for a streaming delta and rebuilds only the Home whose placement changes', async () => {
+        const serverId = boundary.focusedHome();
+        const otherHomeId = boundary.serverIds.find(id => id !== serverId)!;
+        const id = 'streaming-session';
+        boundary.setRows(serverId, [id]);
+        boundary.setRows(otherHomeId, ['other-home-session']);
+        const homes = [{ serverId, query: QUERY }, { serverId: otherHomeId, query: QUERY }];
         let renders = 0;
         const state: { current: SessionListQuerySourceState | null } = { current: null };
         function Host() {
@@ -100,19 +104,45 @@ describe('session list query source: subscription locality', () => {
             return null;
         }
         const screen = await mount(<Host />);
+        const build = vi.spyOn(sessionListIndexBuilder, 'buildSessionListIndexWithServerScope');
         try {
-            await waitForSessionListQueryState(() => expect(state.current?.statesByServerId[serverId]?.phase).toBe('ready'));
+            await waitForSessionListQueryState(() => {
+                expect(state.current?.statesByServerId[serverId]?.phase).toBe('ready');
+                expect(state.current?.statesByServerId[otherHomeId]?.phase).toBe('ready');
+                expect(state.current?.byServerId[serverId]).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ type: 'session', sessionId: id, section: 'active' }),
+                ]));
+            });
             const settled = { renders, result: state.current };
-            const row = buildSessionListRenderableFromSession(createSessionFixture({ id: 'unlisted-writer', serverId }));
+            const initialRow = storage.getState().sessionListRowsByServerId[serverId]![id]!;
+            const deltaRevision = storage.getState().sessionListRenderableDelta?.revision ?? 0;
+            build.mockClear();
             for (let seq = 1; seq <= 3; seq++) {
-                await act(async () => storage.setState((current) => ({ sessionListRowsByServerId: {
-                    ...current.sessionListRowsByServerId,
-                    [serverId]: { ...current.sessionListRowsByServerId[serverId], [row.id]: { ...row, seq } },
-                } })));
+                await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                    sessionId: id, patch: { seq: initialRow.seq + seq },
+                }]));
             }
+            expect(storage.getState().sessionListRenderableDelta?.revision).toBe(deltaRevision + 3);
+            expect.soft(build, 'a streaming write needs no Home index build').not.toHaveBeenCalled();
             expect(renders - settled.renders).toBe(0);
             expect(state.current).toBe(settled.result);
-        } finally { await screen.unmount(); }
+
+            build.mockClear();
+            const previousPlacement = settled.result?.byServerId[serverId]?.find(item =>
+                item.type === 'session' && item.sessionId === id);
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: id, patch: { metadataVersion: initialRow.metadataVersion + 1, metadata: { ...initialRow.metadata, path: '/different/project' } },
+            }]));
+            expect(build.mock.calls.map(([input]) => input.serverScope.serverId)).toEqual([serverId]);
+            expect(state.current?.byServerId[otherHomeId]).toBe(settled.result?.byServerId[otherHomeId]);
+            const placement = state.current?.byServerId[serverId]?.find(item =>
+                item.type === 'session' && item.sessionId === id);
+            expect(placement).toBeDefined();
+            expect(placement?.groupKey).not.toBe(previousPlacement?.groupKey);
+        } finally {
+            build.mockRestore();
+            await screen.unmount();
+        }
     });
     it('does no index renders across a hidden-tab pause and resume of the applied Home, and still reads a real socket loss', async () => {
         // An ordinary tab hide keeps the connected Home's push subscription alive.

@@ -2,12 +2,17 @@ import * as React from 'react';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 
 import type { SessionListProjectHeaderViewModelState } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
+import { useSessionListSurfaceDataActiveSignal } from '@/components/sessions/shell/surface/sessionListSurfaceDataActive';
+import { useSessionListRowViewModelInput } from '@/components/sessions/shell/row/useSessionListRowViewModelInput';
 import { resolveSessionListTreeLevel } from '@/components/sessions/shell/sessionListTreeLevel';
 import { buildSessionListIndexNodeId, isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { readSessionFolderPath, readSessionListFolderPlacement, type SessionListFolderPlacement, type SessionListFolderTreeProjection } from '@/sync/domains/session/folders/sessionListFolders';
 import { retainKeyedRows, retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { readSessionListProjectDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { readSessionListMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListOrderingRules';
+import { readSessionListRowForServerId, type SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useSessionListRowsByServerId, type SessionListRowChanges } from '@/sync/store/hooks';
 
 export type SessionsLibraryRow = Readonly<{
     key: string;
@@ -15,7 +20,9 @@ export type SessionsLibraryRow = Readonly<{
     groupKey: string;
     projectTitle: string | null;
     item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' | 'header' }>;
+    /** The structural row carries the inputs needed before live table cells mount. */
     session: SessionListRenderableSession | null;
+    sortActivityAt: number;
     folder: SessionListFolderPlacement | null;
     /** The row's visual tree step in its group. */
     treeLevel: number;
@@ -56,10 +63,11 @@ export function projectSessionsLibraryRows(
     ): SessionsLibraryRow => {
         const last = previous?.rowsByKey.get(key);
         folder = retainIfEqual(last?.folder, folder);
-        const row = last?.item === item && last.session === session && last.groupKey === groupKey
+        const sortActivityAt = readSessionListMeaningfulActivityAt(session);
+        const row = last?.item === item && last.sortActivityAt === sortActivityAt && last.groupKey === groupKey
             && last.parentKey === parentKey && last.projectTitle === projectTitle && last.folder === folder
-            && last.treeLevel === treeLevel
-            ? last : { key, parentKey, groupKey, projectTitle, item, session, folder, treeLevel };
+            && last.treeLevel === treeLevel && sameLibraryColumnInputs(last.session, session)
+            ? last : { key, parentKey, groupKey, projectTitle, item, session, sortActivityAt, folder, treeLevel };
         rowsByKey.set(key, row);
         return row;
     };
@@ -155,7 +163,8 @@ export function projectSessionsLibraryRows(
     if (!activeOnly && !narrowed) return finish(rows);
     const kept = new Set<string>();
     for (const row of rows) {
-        if (activeOnly ? row.session?.active !== true && !(row.item.type === 'workflow_run' && row.item.section === 'active')
+        if (activeOnly ? row.item.type === 'header' || row.item.section !== 'active'
+            || (row.item.type === 'session' && row.item.groupKind === 'loading')
             : row.item.type === 'header') continue;
         let key: string | null | undefined = row.key;
         while (key && !kept.has(key)) {
@@ -167,9 +176,17 @@ export function projectSessionsLibraryRows(
     return finish(rows.filter(row => kept.has(row.key)));
 }
 
+export function useSessionsLibraryRowItem(row: SessionsLibraryRow): SessionsLibraryRow {
+    const gate = useSessionListSurfaceDataActiveSignal();
+    const { session } = useSessionListRowViewModelInput(row.item.type === 'session' ? row.item : undefined, gate);
+    return row.session === session ? row : { ...row, session };
+}
+
+const NO_HOMES: readonly string[] = Object.freeze([]);
+
 export function useSessionsLibraryRows(
     items: readonly SessionListIndexItem[],
-    readSession: (serverId: string, sessionId: string) => SessionListRenderableSession | null,
+    serverIds: readonly string[] | undefined,
     activeOnly: boolean,
     projectHeaders: SessionsLibraryProjectHeaders,
     folderProjection?: Pick<SessionListFolderTreeProjection, 'foldersByHome' | 'assignmentsBySessionKey'>,
@@ -177,9 +194,59 @@ export function useSessionsLibraryRows(
     narrowed = false,
 ) {
     const previous = React.useRef<SessionsLibraryProjection | undefined>(undefined);
-    const projection = React.useMemo(() => projectSessionsLibraryRows(
-        items, readSession, activeOnly, projectHeaders, folderProjection, grouped, narrowed, previous.current,
-    ), [items, readSession, activeOnly, projectHeaders, folderProjection, grouped, narrowed]);
+    const select = React.useMemo(() => {
+        const admittedHomesBySessionId = new Map<string, Set<string>>();
+        for (const item of items) {
+            if (item.type !== 'session' || !item.serverId || isSessionListShortcutOccurrence(item)) continue;
+            const homes = admittedHomesBySessionId.get(item.sessionId) ?? new Set<string>();
+            homes.add(item.serverId);
+            admittedHomesBySessionId.set(item.sessionId, homes);
+        }
+        let last: SessionsLibraryProjection | undefined;
+        return (rows: SessionListRowStateByServerId, changes: SessionListRowChanges | null) => {
+            if (last && changes && !changesLibraryPlacement(rows, changes, admittedHomesBySessionId, folderProjection !== undefined)) {
+                return last;
+            }
+            last = projectSessionsLibraryRows(items, (serverId, sessionId) =>
+                readSessionListRowForServerId(rows, serverId, sessionId),
+            activeOnly, projectHeaders, folderProjection, grouped, narrowed, last ?? previous.current);
+            return last;
+        };
+    }, [activeOnly, folderProjection, grouped, items, narrowed, projectHeaders]);
+    const projection = useSessionListRowsByServerId(serverIds ?? NO_HOMES, select);
     React.useLayoutEffect(() => { previous.current = projection; }, [projection]);
     return projection;
+}
+
+/** Collection fits default columns before mounting a row. Status and Machine need a Session,
+ * and Started by also needs its creation provenance. Optional columns are pinned by the user.
+ */
+function sameLibraryColumnInputs(previous: SessionsLibraryRow['session'], next: SessionsLibraryRow['session']): boolean {
+    return Boolean(previous) === Boolean(next)
+        && previous?.origin?.kind === next?.origin?.kind
+        && previous?.ownerAccountId === next?.ownerAccountId;
+}
+
+/** The model reads order, an absent lead's filing, and the inputs for default table columns. */
+function changesLibraryPlacement(
+    rows: SessionListRowStateByServerId,
+    changes: SessionListRowChanges,
+    admittedHomesBySessionId: ReadonlyMap<string, ReadonlySet<string>>,
+    hasFolders: boolean,
+): boolean {
+    for (const sessionId of changes.sessionIds) {
+        const homes = admittedHomesBySessionId.get(sessionId);
+        if (!homes) continue;
+        for (const home of homes) {
+            const previous = readSessionListRowForServerId(changes.previousRows, home, sessionId);
+            const next = readSessionListRowForServerId(rows, home, sessionId);
+            if (previous === next) continue;
+            if (readSessionListMeaningfulActivityAt(previous) !== readSessionListMeaningfulActivityAt(next)
+                || !sameLibraryColumnInputs(previous, next)
+                || (hasFolders && readSessionManagerSessionIdV1(previous) !== readSessionManagerSessionIdV1(next))) {
+                return true;
+            }
+        }
+    }
+    return false;
 }

@@ -48,23 +48,25 @@ describe('shared Session branch disclosure', () => {
             projectDisplayByKey: new Map(),
         };
         const reports = createSessionListRenderableSessionFixture({ id: report.sessionId, active: true, activeAt: 1 });
+        const homeIds = [serverId];
+        storage.getState().mergeSessionListRowsForServerScope(serverId, [reports]);
         const publications: ReturnType<typeof useSessionListBranches>[] = [];
-        function Presenter({ items, activeAt }: Readonly<{ items: readonly SessionListIndexItem[]; activeAt: number }>) {
-            const readSession = React.useCallback((_home: string, id: string) =>
-                id === report.sessionId ? { ...reports, activeAt } : null, [activeAt]);
-            const projection = useSessionsLibraryRows(items, readSession, false, projectHeaders);
+        function Presenter({ items }: Readonly<{ items: readonly SessionListIndexItem[] }>) {
+            const projection = useSessionsLibraryRows(items, homeIds, false, projectHeaders);
             const branches = useSessionListBranches(items, accounts, projection.parentKeysByRow);
             React.useLayoutEffect(() => { publications.push(branches); }, [branches]);
             return null;
         }
-        const screen = await renderScreen(<Presenter items={initialItems} activeAt={1} />);
+        const screen = await renderScreen(<Presenter items={initialItems} />);
         try {
             expect(Object.keys(publications.at(-1)!.collapsed)).toEqual([buildSessionListIndexNodeId(lead)]);
             const beforeLeaf = publications.length;
-            await screen.update(<Presenter items={initialItems} activeAt={2} />);
+            await act(async () => {
+                storage.getState().mergeSessionListRowsForServerScope(serverId, [{ ...reports, activeAt: 2 }]);
+            });
             expect.soft(publications.length - beforeLeaf, 'branch result publications after leaf activity').toBe(0);
             const beforeMove = publications.length;
-            await screen.update(<Presenter items={reparentedItems} activeAt={2} />);
+            await screen.update(<Presenter items={reparentedItems} />);
             expect(Object.keys(publications.at(-1)!.collapsed)).toEqual([buildSessionListIndexNodeId(otherLead)]);
             expect(publications.length - beforeMove).toBe(1);
         } finally {

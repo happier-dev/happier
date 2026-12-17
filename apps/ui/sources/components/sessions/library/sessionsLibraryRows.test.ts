@@ -136,6 +136,15 @@ describe('Sessions table facts', () => {
 });
 
 describe('Sessions library groups', () => {
+    it('keeps an unhydrated query row out of Active until its status is available', () => {
+        const ready = createSessionListRenderableSessionFixture({ id: 'ready', active: true });
+        const items: readonly SessionListIndexItem[] = [
+            { type: 'session', serverId: 'home', sessionId: 'pending', section: 'active', groupKind: 'loading' },
+            { type: 'session', serverId: 'home', sessionId: 'ready', section: 'active', groupKind: 'project' },
+        ];
+        const { rows } = projectSessionsLibraryRows(items, (_serverId, id) => id === ready.id ? ready : null, true, NO_HEADERS);
+        expect(rows.map(row => row.item)).toEqual([items[1]]);
+    });
     // The store's real Project index (layout 'projects') feeds the pane projection and then the page projection.
     it('gives a Session whose metadata names no folder an Other sessions group with a blank Project', () => {
         const row = (id: string, path: string, createdAt: number) => buildSessionListRenderableFromSession(createSessionFixture({

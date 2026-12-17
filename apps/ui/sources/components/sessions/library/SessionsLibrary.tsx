@@ -34,12 +34,10 @@ import { Text } from '@/components/ui/text/Text';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionListPaneCommands, useVisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { registerSessionListScopeActionOwner, type SessionListScopeActionController } from '@/sync/ops/actions/scopeActionFamily';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { readSessionListMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListOrderingRules';
 import { isSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
-import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useWorkspaceRefs } from '@/sync/store/hooks';
 import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t, usePreferredLanguage } from '@/text';
@@ -49,7 +47,7 @@ import { formatCachedDateTime } from '@/components/workflows/presentation/workfl
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
-import { useSessionsLibraryRows, type SessionsLibraryRow } from './sessionsLibraryRows';
+import { useSessionsLibraryRowItem, useSessionsLibraryRows, type SessionsLibraryRow } from './sessionsLibraryRows';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { toStoredSessionListFilter } from '../shell/search/storedSessionListFilter';
 import { composeSessionsLibraryScene, readSessionsLibraryNarrowing, type SessionsLibraryTab } from './sessionsLibraryState';
@@ -70,7 +68,7 @@ const groupKey = (row: SessionsLibraryRow) => row.groupKey;
 const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow) => {
     if (left.item.type === 'header') return right.item.type === 'header' ? 0 : -1;
     if (right.item.type === 'header') return 1;
-    return readSessionListMeaningfulActivityAt(right.session) - readSessionListMeaningfulActivityAt(left.session);
+    return right.sortActivityAt - left.sortActivityAt;
 };
 
 function SessionsLibraryScm({ row, field }: Readonly<{ row: SessionsLibraryRow; field: 'pullRequest' | 'changes' }>) {
@@ -94,10 +92,7 @@ export function SessionsLibrary() {
     const presented = useLayoutPresentationActive();
     const active = focused && presented;
     const corpusStorage = tab === 'archived' ? 'archived' : 'active';
-    const activeFilters = useSessionListViewFilterController('active', SESSIONS_LIBRARY_VIEW);
-    const archivedFilters = useSessionListViewFilterController('archived', SESSIONS_LIBRARY_VIEW);
-    const filtersForTab = (next: SessionsLibraryTab) => next === 'archived' ? archivedFilters : activeFilters;
-    const filters = filtersForTab(tab);
+    const filters = useSessionListViewFilterController(corpusStorage, SESSIONS_LIBRARY_VIEW);
     const display = useSessionsCollectionDisplayOptions();
     const viewerHomeIds = React.useMemo(() => active && filters.viewerAccountIdByServerId
         ? [...filters.viewerAccountIdByServerId.keys()] : EMPTY, [active, filters.viewerAccountIdByServerId]);
@@ -113,9 +108,6 @@ export function SessionsLibrary() {
         queryOnly: true,
     });
     const commands = useSessionListPaneCommands(pane, true);
-    const rowsByHome = useSessionListRowsByServerId(active ? filters.displayFilters.homeServerIds : EMPTY);
-    const readSession = React.useCallback((serverId: string, sessionId: string) =>
-        readSessionListRowForServerId(rowsByHome, serverId, sessionId), [rowsByHome]);
     const items = pane.visibleSessionListIndex ?? EMPTY;
     const searchQuery = filters.filters.searchQuery;
     const searching = searchQuery.trim().length > 0;
@@ -138,7 +130,7 @@ export function SessionsLibrary() {
     ));
     const projection = useSessionsLibraryRows(
         searchedItems,
-        readSession,
+        active ? filters.displayFilters.homeServerIds : undefined,
         tab === 'active',
         projectHeaders,
         pane.folderProjection, grouped, pruneForLibraryFilters,
@@ -214,7 +206,7 @@ export function SessionsLibrary() {
                 return starter ? t(`sessionsList.library.starter.${starter}`) : null;
             } },
             { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', render: row => {
-                const at = readSessionListMeaningfulActivityAt(row.session) || runOf(row.item)?.updatedAt;
+                const at = row.sortActivityAt || runOf(row.item)?.updatedAt;
                 return at ? <SessionsLibraryAge at={at} /> : null;
             } },
             { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true,
@@ -325,7 +317,7 @@ export function SessionsLibrary() {
             lifetime,
             tab,
             selectTab: setTab,
-            filtersForTab,
+            filtersForTab: next => filters.filtersForCorpus(next === 'archived' ? 'archived' : 'active'),
             continue: continuePage,
             retry,
         },
@@ -385,7 +377,7 @@ export function SessionsLibrary() {
                 <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
                     <SessionListSurfaceDataActiveProvider dataActive={active}>
                     {state}
-                    {(!state || showEmptyFolders) && <Collection testID="sessions-library:collection" model={model} anatomy={anatomy} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
+                    {(!state || showEmptyFolders) && <Collection testID="sessions-library:collection" model={model} anatomy={anatomy} useRowItem={useSessionsLibraryRowItem} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
                         detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }}
                         onColumnsFit={columnsFit.onColumnsFit} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
                     </SessionListSurfaceDataActiveProvider>

@@ -278,6 +278,59 @@ export type UseSessionListViewFiltersInput = Readonly<{
     spaceSettingsAccountScopeKey?: string | null;
 }>;
 
+function reconcileRetainedHomeSelection(
+    retained: RetainedEntry,
+    authoritativeHomes: ReadonlySet<string> | null,
+    followDefaultHomeSelection: boolean,
+): SessionListViewFilters {
+    const deletedHomes = listUnavailableHomes(retained.filters.homeServerIds, authoritativeHomes);
+    if (deletedHomes.length > 0) removeAuthoritativelyDeletedHomes(retained, retained.filters, deletedHomes);
+    if (followDefaultHomeSelection && sameHomeSelection(retained.filters.homeServerIds, retained.defaultHomeServerIds)) {
+        const defaultHomes = createSessionListViewFilterDefaults(retained.defaults).homeServerIds;
+        if (!sameHomeSelection(retained.filters.homeServerIds, defaultHomes)) {
+            retained.filters = normalizeSessionListViewFilters({ ...retained.filters, homeServerIds: defaultHomes });
+            retained.defaultHomeServerIds = retained.filters.homeServerIds;
+        }
+    }
+    return retained.filters;
+}
+
+function applyRetainedFilterUpdate(
+    retained: RetainedEntry,
+    current: SessionListViewFilters,
+    value: React.SetStateAction<SessionListViewFilters>,
+    input: Pick<UseSessionListViewFiltersInput, 'fixedIncludeInactive' | 'fixedShow' | 'viewContext'>,
+    kindsSpaceId: string | null,
+): SessionListViewFilters {
+    const requested = typeof value === 'function' ? value(current) : value;
+    const filters = normalizeSessionListViewFilters(requested, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
+    if (!input.fixedShow && !sameStrictJsonValue(filters.show, current.show)) {
+        retained.kindsBySpace.set(kindsSpaceId, filters.show);
+    }
+    retained.filters = filters;
+    return filters;
+}
+
+/** Library's other storage tab can receive one admitted edit before it mounts its controller. */
+export function readLibraryRetainedFilterDraft(input: Readonly<{
+    contextKey: string;
+    defaults: SessionListViewFilterDefaultsInput;
+    viewContext: SessionListViewContext;
+    accountScopeResolutions: UseSessionListViewFiltersInput['accountScopeResolutions'];
+    authoritativeHomeServerIds: readonly string[];
+}>) {
+    const retained = getOrCreateEntry(input.contextKey, input.defaults);
+    retained.defaults = input.defaults;
+    reconcileAccountScopeResolutions(retained, input.accountScopeResolutions, input.authoritativeHomeServerIds, input.defaults);
+    reconcileRetainedHomeSelection(retained, new Set(input.authoritativeHomeServerIds), true);
+    return {
+        get filters() { return retained.filters; },
+        updateFilters: (value: React.SetStateAction<SessionListViewFilters>) => {
+            applyRetainedFilterUpdate(retained, retained.filters, value, { viewContext: input.viewContext, fixedIncludeInactive: true }, null);
+        },
+    };
+}
+
 export function useSessionListViewFilters(input: UseSessionListViewFiltersInput): Readonly<{
     filters: SessionListViewFilters;
     savedLens: SessionListViewFilters | null;
@@ -386,42 +439,16 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         setState(currentState);
     }
 
-    const deletedHomeServerIds = listUnavailableHomes(currentState.filters.homeServerIds, authoritativeHomes);
-    if (deletedHomeServerIds.length > 0) {
-        const filters = removeAuthoritativelyDeletedHomes(retained, currentState.filters, deletedHomeServerIds);
-        currentState = { key, filters };
-        setState(currentState);
-    }
-
-    const mountedDefaultHomeServerIds = input.followDefaultHomeSelection === true
-        ? createSessionListViewFilterDefaults(defaults).homeServerIds
-        : currentState.filters.homeServerIds;
-    if (
-        input.followDefaultHomeSelection === true
-        && sameHomeSelection(currentState.filters.homeServerIds, retained.defaultHomeServerIds)
-        && !sameHomeSelection(currentState.filters.homeServerIds, mountedDefaultHomeServerIds)
-    ) {
-        const filters = normalizeSessionListViewFilters({
-            ...currentState.filters,
-            homeServerIds: mountedDefaultHomeServerIds,
-        });
-        retained.filters = filters;
-        retained.defaultHomeServerIds = filters.homeServerIds;
-        currentState = { key, filters };
+    const reconciledFilters = reconcileRetainedHomeSelection(retained, authoritativeHomes, input.followDefaultHomeSelection === true);
+    if (reconciledFilters !== currentState.filters) {
+        currentState = { key, filters: reconciledFilters };
         setState(currentState);
     }
 
     const updateFilters = React.useCallback<React.Dispatch<React.SetStateAction<SessionListViewFilters>>>((value) => {
         setState((current) => {
             const currentFilters = current.key === key ? current.filters : retained.filters;
-            const requested = typeof value === 'function'
-                ? (value as (previous: SessionListViewFilters) => SessionListViewFilters)(currentFilters)
-                : value;
-            const filters = normalizeSessionListViewFilters(requested, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
-            if (!input.fixedShow && !sameStrictJsonValue(filters.show, currentFilters.show)) {
-                retained.kindsBySpace.set(kindsSpaceId, filters.show);
-            }
-            retained.filters = filters;
+            const filters = applyRetainedFilterUpdate(retained, currentFilters, value, input, kindsSpaceId);
             return { key, filters };
         });
     }, [input.fixedIncludeInactive, input.fixedShow, input.viewContext, key, kindsSpaceId, retained]);

@@ -1,3 +1,4 @@
+import { isUserFacingSession } from './isUserFacingSession';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 import { didSessionListRenderableStructuralFieldsChange } from './sessionListRenderable';
 import { resolveSessionListRenderableMeaningfulActivityAt } from './sessionListRenderableSorting';
@@ -10,14 +11,13 @@ export function shouldRebuildSessionListIndexForRenderableChange(
     next: SessionListRenderableSession,
     settings?: SessionListIndexRebuildSettings | null,
 ): boolean {
-    if (didSessionListRenderableStructuralFieldsChange(previous, next)) {
-        return true;
-    }
-    const previousActivityAt = previous
-        ? resolveSessionListRenderableMeaningfulActivityAt(previous)
-        : null;
+    if (!previous || didSessionListRenderableStructuralFieldsChange(previous, next)) return true;
+    if ((previous.archiving === true) !== (next.archiving === true)
+        || isUserFacingSession(previous) !== isUserFacingSession(next)) return true;
+
+    const previousActivityAt = resolveSessionListRenderableMeaningfulActivityAt(previous);
     const nextActivityAt = resolveSessionListRenderableMeaningfulActivityAt(next);
-    if (!previous || previousActivityAt === nextActivityAt) {
+    if (previousActivityAt === nextActivityAt) {
         return false;
     }
 
@@ -28,6 +28,7 @@ export function shouldRebuildSessionListIndexForRowStateChange(
     previousRows: Readonly<Record<string, SessionListRenderableSession>> | null | undefined,
     nextRows: Readonly<Record<string, SessionListRenderableSession>> | null | undefined,
     settings?: SessionListIndexRebuildSettings | null,
+    changedSessionIds?: ReadonlySet<string>,
 ): boolean {
     if (previousRows === nextRows) {
         return false;
@@ -36,21 +37,13 @@ export function shouldRebuildSessionListIndexForRowStateChange(
         return previousRows !== nextRows;
     }
 
-    const previousIds = Object.keys(previousRows);
-    const nextIds = Object.keys(nextRows);
-    if (previousIds.length !== nextIds.length) {
-        return true;
-    }
-
-    for (const sessionId of previousIds) {
+    const candidates = changedSessionIds ?? Object.keys(previousRows);
+    if (Array.isArray(candidates) && candidates.length !== Object.keys(nextRows).length) return true;
+    for (const sessionId of candidates) {
         const previous = previousRows[sessionId];
         const next = nextRows[sessionId];
-        if (!previous || !next) {
-            return true;
-        }
-        if (shouldRebuildSessionListIndexForRenderableChange(previous, next, settings)) {
-            return true;
-        }
+        if (previous === next) continue;
+        if (!next || shouldRebuildSessionListIndexForRenderableChange(previous, next, settings)) return true;
     }
 
     return false;
