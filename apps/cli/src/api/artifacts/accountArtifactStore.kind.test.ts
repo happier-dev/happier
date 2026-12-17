@@ -3,6 +3,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ArtifactKindCoverageV1Schema, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createAccountArtifactStore, encodeAccountArtifactListCursor } from './accountArtifactStore';
 
@@ -46,6 +47,21 @@ describe('Account Artifact coarse kind transport', () => {
       .resolves.toMatchObject({ artifactId: expect.any(String) });
     expect(authorizationHeaders).toHaveBeenCalledWith({ method: 'POST', path: '/v1/artifacts',
       body: expect.objectContaining({ kind: deriveArtifactStoredKindV1(header) }) });
+  });
+
+  it('publishes the admitted private Environment candidate when optional Artifact query hints are unavailable', async () => {
+    const header = { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Private Environment' };
+    const artifacts = store(false);
+    post.mockImplementation(async (_url: string, input: { id: string; kind?: string }) => {
+      if (input.id !== artifactId || input.kind !== DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) {
+        return { status: 401, data: { error: 'invalid_token', authorizationRefusal: 'verification_purpose' } };
+      }
+      return { status: 200, data: { id: input.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    const authorizationHeaders = async () => ({ authorization: 'Bearer synthetic-token', 'x-happier-action-execution-authorization': 'signed-environment-update' });
+
+    await expect(artifacts.create({ artifactId, header, body: 'private configuration', authorizationHeaders }))
+      .resolves.toMatchObject({ artifactId, revision: { headerVersion: 1, bodyVersion: 1 } });
   });
 
   it('pages an admitted locked Team row without opening Account content material', async () => {
