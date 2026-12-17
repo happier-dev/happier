@@ -87,7 +87,7 @@ export const ConnectAssistantScreen = React.memo(function ConnectAssistantScreen
     const outOfReach = reach !== null && isOutOfReachForHostedAssistants(reach);
     const pin = usePinnedBand();
 
-    const go = React.useCallback((navigate: () => unknown) => {
+    const go = React.useCallback((navigate: Parameters<typeof runGuardedNavigation>[0]) => {
         const result = runGuardedNavigation(navigate);
         if (result !== true) fireAndForget(result, { tag: 'ConnectAssistantScreen.navigate' });
     }, []);
