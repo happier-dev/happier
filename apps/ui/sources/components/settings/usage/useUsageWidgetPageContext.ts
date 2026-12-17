@@ -18,6 +18,7 @@ import type { UsageHistoryModel } from './useUsageHistory';
 import { describeUsageHistoryRead } from './widgets/usageBodyKit';
 import { applyUsageWidgetPageScope, describeUsageWidgetSlotValue, readUsageWidgetPageContext, readUsageWidgetPageScope, readUsageWidgetQueryOverrides, resolveUsageWidgetPageInitialQuery,
     resolveUsageWidgetPeriod, type UsageWidgetPageInitialFilters, type UsageWidgetPageScope, type UsageWidgetQueryOverrides } from './usageWidgetPageContext';
+import type { UsageRouteAllowance } from './usageRouteParams';
 
 export type UsageWidgetPageContextInput = Readonly<{
     authority: ServerAccountScopeLifetime | null;
@@ -37,6 +38,8 @@ export type UsageWidgetPageContextState = Readonly<{
     visitMetric: UsageAccountingMetric | undefined;
     /** Route intent only; the area binding remains the selected-layout owner. */
     initialLayoutId: string | null;
+    /** The allowance the current route names, for Plans. */
+    allowance: UsageRouteAllowance | null;
     callerContext?: ActionExecutorContext;
     callerQuery?: UsageQuery;
     isCurrent: boolean;
@@ -47,8 +50,8 @@ export type UsageWidgetPageContextState = Readonly<{
 
 /** One page filter state; widgets keep presentation inputs and area owns layout selection. */
 export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): UsageWidgetPageContextState {
-    // Named-layout navigation belongs to the area and must not restart the page's period.
-    const initialKey = JSON.stringify(input.initialFilters ? { ...input.initialFilters, layoutId: undefined } : null);
+    // Named-layout navigation belongs to the area, and the allowance is presentation: neither restarts the page's period.
+    const initialKey = JSON.stringify(input.initialFilters ? { ...input.initialFilters, layoutId: undefined, allowance: undefined } : null);
     const initialize = () => {
         const { metric, ...baseQuery } = resolveUsageWidgetPageInitialQuery({ initialFilters: input.initialFilters, sessionId: input.sessionId,
             nowMs: input.nowMs ?? Date.now(), timeZoneOffsetMinutes: input.timeZoneOffsetMinutes ?? -new Date().getTimezoneOffset() });
@@ -129,6 +132,7 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
         ? { ...state.query, metric: visitMetric ?? 'tokens' } satisfies UsageQuery : undefined, [state.callerContext, state.query, visitMetric]);
     return { scope, providedContext, queryOverrides, visitMetric,
         initialLayoutId: input.initialFilters?.layoutId ?? null,
+        allowance: input.initialFilters?.allowance ?? null,
         callerContext: state.callerContext, callerQuery, isCurrent, setScope, setPeriod, setVisitMetric };
 }
 

@@ -22,7 +22,9 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -250,6 +252,8 @@ function UsageRecapImageOutput(
     'copy' | 'save' | 'share' | null
   >(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  // A phone pushes the field list as its own view behind one summary row (lab s2card-Cp, PP-3 line 109).
+  const [fieldsOpen, setFieldsOpen] = React.useState(false);
   const execution = useMountedActionExecution(props.serverId);
   const { isCurrent: executionIsCurrent } = execution;
   // The compose effect keys on the selection, never on the hook's per-render callbacks.
@@ -399,9 +403,10 @@ function UsageRecapImageOutput(
         if (result.compose.kind === 'composed') setState({ kind: 'ready', result: result.compose, query: state.query });
         setNotice(
           previewChanged ? t('usage.board.recap.previewChanged') : result.kind === 'cancelled' ? null : result.kind === 'delivered'
+            // Copy and Save land on this device, so they say so; Share hands off to the system sheet (PP-3 line 119).
             ? intent === 'copy'
               ? t('usage.board.recap.copied')
-              : null
+              : intent === 'save' ? t('usage.board.recap.saved') : null
             : result.kind === 'failed' && result.reason === 'outcome_unobservable'
               ? t('usage.board.recap.deliveryUnconfirmed')
               : t('usage.board.recap.exportFailed'),
@@ -534,8 +539,7 @@ function UsageRecapImageOutput(
         <SurfaceStateCard
           kind="empty"
           layout="inline"
-          title={t('usage.board.recap.noRecapTitle')}
-          reason={t('usage.board.recap.composeUnavailable')}
+          title={t('usage.board.recap.composeUnavailable')}
         />
       ) : state.kind === 'failed' ? (
         <SurfaceStateCard
@@ -590,6 +594,45 @@ function UsageRecapImageOutput(
       />
     </ItemGroup>
   ) : null;
+  // A field the period did not witness reads off and can't be switched on, with its reason (GO 344 RI N2). The
+  // person's selection is kept, so a period that witnesses it draws it again.
+  const fieldList = (
+    <ItemGroup title={t('usage.board.recap.fieldsLabel')}>
+      {offeredFields.map((field) => {
+        const missing = composed?.unavailableFields.includes(field) === true;
+        const on = fields.includes(field) && !missing;
+        return (
+          <Item
+            key={field}
+            testID={`usage-recap-field-${field}`}
+            title={t(`usage.board.recap.field_${field}`)}
+            subtitle={
+              missing
+                ? t('usage.board.recap.fieldUnavailable')
+                : PRIVATE_FIELDS.includes(field)
+                  ? t('usage.board.recap.fieldPrivateHint')
+                  : undefined
+            }
+            rightElement={
+              <Switch
+                value={on}
+                disabled={missing}
+                onValueChange={next => { void commands.invoke(`field:${field}`, next); }}
+                accessibilityLabel={t(`usage.board.recap.field_${field}`)}
+                testID={`usage-recap-field-${field}.switch`}
+              />
+            }
+            showChevron={false}
+            rightElementOutsidePressable
+          />
+        );
+      })}
+    </ItemGroup>
+  );
+  const shownFieldCount = offeredFields.filter(field => fields.includes(field)
+    && composed?.unavailableFields.includes(field) !== true).length;
+  const fieldsSummary = t('usage.board.recap.fieldsSummary', { shown: shownFieldCount, total: offeredFields.length,
+    state: t(fields.includes('names') || fields.includes('dollars') ? 'usage.board.recap.fieldsStateOn' : 'usage.board.recap.fieldsStateOff') });
   const controls = (
     <>
       {imageSourceControl}
@@ -638,39 +681,18 @@ function UsageRecapImageOutput(
         />
       </ItemGroup>
       </>}
-      <ItemGroup title={t('usage.board.recap.fieldsLabel')}>
-        {offeredFields.map((field) => {
-          const on = fields.includes(field);
-          const missing = composed?.unavailableFields.includes(field) === true;
-          return (
-            <Item
-              key={field}
-              testID={`usage-recap-field-${field}`}
-              title={t(`usage.board.recap.field_${field}`)}
-              subtitle={
-                PRIVATE_FIELDS.includes(field)
-                  ? t('usage.board.recap.fieldPrivateHint')
-                  : missing
-                    ? t('usage.board.recap.fieldUnavailable')
-                    : undefined
-              }
-              rightElement={
-                <Switch
-                  value={on}
-                  onValueChange={next => { void commands.invoke(`field:${field}`, next); }}
-                  accessibilityLabel={t(`usage.board.recap.field_${field}`)}
-                  testID={`usage-recap-field-${field}.switch`}
-                />
-              }
-              showChevron={false}
-              rightElementOutsidePressable
-            />
-          );
-        })}
-      </ItemGroup>
+      {phone ? (
+        <ItemGroup>
+          <Item
+            testID="usage-recap-fields"
+            title={t('usage.board.recap.fieldsLabel')}
+            subtitle={fieldsSummary}
+            onPress={() => setFieldsOpen(true)}
+          />
+        </ItemGroup>
+      ) : fieldList}
     </>
   );
-
   const actions = (
     <>
         <RoundButton
@@ -709,6 +731,25 @@ function UsageRecapImageOutput(
     </>
   );
 
+  if (phone && fieldsOpen) {
+    // The pushed field list stands alone: Back and its title on top, the actions still in reach at the bottom.
+    return (
+      <RecapComposerFrame
+        stage={null}
+        controls={<>
+          <View style={styles.pushedHead}>
+            <ModalBackButton testID="usage-recap-fields.back" size={ICON_SIZE.sm} onPress={() => setFieldsOpen(false)} />
+            <Text variant="label" emphasis="semiBold" accessibilityRole="header" numberOfLines={1}>
+              {t('usage.board.recap.fieldsLabel')}</Text>
+          </View>
+          {fieldList}
+        </>}
+        note={notice ?? (fromProfile ? t('publicIdentity.share.imageFromProfileNote') : t('usage.board.recap.madeLocally'))}
+        noteTestID="usage-recap-composer.note"
+        actions={actions}
+      />
+    );
+  }
   return (
     <RecapComposerFrame
       stage={preview}
@@ -777,4 +818,6 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 18,
   },
   actionsGrow: { flexGrow: 1 },
+  pushedHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s8 },
 }));

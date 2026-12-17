@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import { Modal, type CustomModalConfig, type CustomModalInjectedProps } from '@/modal';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { t } from '@/text';
 import { captureUsageViewPng } from '../../usageImageFile';
 import { UsageStatCard } from './UsageStatCard';
@@ -35,7 +36,7 @@ export const renderUsageRecapImage = (compose: Parameters<RenderRecap>[0], conte
       onRequestClose: cancel,
       onHostUnmount: cancel,
       chrome: { kind: 'card', material: 'solid', title: t('usage.board.recap.composing'),
-        dimensions: { size: 'lg' }, testID: 'usage-recap-image.modal' },
+        phonePresentation: 'sheet', dimensions: { size: 'md' }, testID: 'usage-recap-image.modal' },
     });
     if (!modalId) cancel();
     else if (settled) Modal.hide(modalId);
@@ -70,8 +71,21 @@ function UsageRecapImageStage(props: Readonly<{
     onReady() { planetReady.current = true; capture(); },
     onError() { props.finish({ kind: 'unavailable', reason: 'render_failed' }); },
   }), [capture, props.finish]);
-  return <View onLayout={onLayout} testID="usage-recap-image.stage">
-    <UsageStatCard ref={card} model={model} tone={theme.dark ? 'dark' : 'light'}
-      planetCapture={Platform.OS === 'web' ? undefined : planetCapture} testID="usage-recap-image.card" />
+  // The export draws at its own size, wider than a phone, so it is mounted inside a holder that clips all of it and the
+  // sheet shows only progress (GO 344 RI D10). Capture reads the card's own box; an ancestor's clip never reaches it.
+  return <View style={styles.progress}>
+    <ActivitySpinner />
+    <View style={styles.holder} pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <View onLayout={onLayout} style={styles.stage} testID="usage-recap-image.stage">
+        <UsageStatCard ref={card} model={model} tone={theme.dark ? 'dark' : 'light'}
+          planetCapture={Platform.OS === 'web' ? undefined : planetCapture} testID="usage-recap-image.card" />
+      </View>
+    </View>
   </View>;
 }
+
+const styles = StyleSheet.create(theme => ({
+  progress: { alignItems: 'center', justifyContent: 'center', padding: theme.space.s24 },
+  holder: { position: 'absolute', left: 0, top: 0, width: 0, height: 0, overflow: 'hidden' },
+  stage: { position: 'absolute', left: 0, top: 0 },
+}));

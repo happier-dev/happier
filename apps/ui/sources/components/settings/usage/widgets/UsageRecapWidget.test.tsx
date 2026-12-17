@@ -30,7 +30,7 @@ import { Modal } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { UsageBodyProps } from './usageBodyKit';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
-import { ChartDatum } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
 import { t } from '@/text';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -98,6 +98,32 @@ it('draws the period by Agent inside the report, after its fact row', async () =
   expect(screen.findByTestId('recap.facts')).toBeTruthy();
   expect(screen.findByTestId('recap.period')).toBeTruthy();
   expect(screen.getTextContent()).toContain(t('usage.widgets.usage_flow'));
+});
+
+// Lab urecap-M: the period's legend says each Agent's share, the same one the headline leads with.
+it('says each Agent\u2019s share of the period in the flow legend, for tokens only', async () => {
+  const DAY = 86_400_000;
+  const start = Date.UTC(2026, 8, 1);
+  const row = (key: string, total: number) => ({ key, eventCount: 1,
+    tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total }, cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } });
+  const value: UsageAnalyticsQueryResponse = { ...accounting, totals: row('total', 500),
+    breakdowns: { agent: [row('claude', 375), row('codex', 125)] },
+    engineTimeline: Array.from({ length: 5 }, (_, index) => ({ bucketStartMs: start + index * DAY, bucketEndMs: start + (index + 1) * DAY,
+      leaders: [row('claude', 75), row('codex', 25)] })) };
+  const details = async (metric: 'tokens' | 'cost') => {
+    const query = normalizeUsageQuery({ period: { startMs: start, endMs: start + 5 * DAY }, granularity: 'day', timeZoneOffsetMinutes: 0,
+      metric, costBasis: 'reported', breakdown: ['agent'] });
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] },
+      bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await mount(false, undefined, true, query, 'available', value, slice);
+    const chart = screen.findAllByType(StackedSeriesChart).find(node => node.props.testID === 'recap.flow.chart');
+    expect(chart).toBeDefined();
+    return chart!.props.series.map((entry: { detail?: string }) => entry.detail);
+  };
+  expect(await details('tokens')).toEqual(['75%', '25%']);
+  standardCleanup();
+  await home?.dispose();
+  expect(await details('cost')).toEqual([undefined, undefined]);
 });
 
 /** The exports live behind the widget's one overflow control. */

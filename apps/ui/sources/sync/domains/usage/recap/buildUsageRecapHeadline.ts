@@ -48,7 +48,9 @@ export function buildUsageRecapHeadline(facts: UsageRecapHeadlineFacts): string 
     if (facts.streakDays !== null && facts.streakDays > 1) {
         clauses.push(t(facts.streakLowerBound
             ? 'usage.board.recap.headlineBoundedStreak'
-            : 'usage.board.recap.headlineStreak', { count: facts.streakDays }));
+            : 'usage.board.recap.headlineStreak', { count: facts.streakDays })
+            // "7-day" never breaks between its number and its unit on a phone (FO-DESIGN-GOV U-2).
+            .replace(/(\d)([ -])/g, (_match, digit: string, gap: string) => `${digit}${gap === '-' ? '\u2011' : '\u00a0'}`));
     }
     return clauses.length === 0 ? null : t('usage.board.recap.headline', { period: facts.period, facts: joinList(clauses) });
 }

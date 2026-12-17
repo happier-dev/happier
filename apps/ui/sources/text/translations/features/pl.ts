@@ -10576,6 +10576,18 @@ const pl: typeof en = {
         placementAgent: 'Agent',
         placementConfirm: 'Zacznij tutaj',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} wyczerpie się przed odnowieniem`,
+        almost_out: ({ service }: { service: string }) => `${service} prawie się wyczerpał`,
+        reset: ({ service }: { service: string }) => `${service} ma nowy przydział`,
+        ending: ({ service }: { service: string }) => `${service} wkrótce się kończy`,
+        unused: ({ service }: { service: string }) => `${service} odnowił się z niewykorzystanym przydziałem`,
+        credit_expiry: ({ service }: { service: string }) => `Kredyt odnowienia ${service} wkrótce wygaśnie`,
+        used: ({ percent }: { percent: string }) => `Wykorzystano ${percent}`,
+        resets: ({ time }: { time: string }) => `Odnowienie ${time}`,
+        expires: ({ time }: { time: string }) => `Wygasa ${time}`,
+        ends: ({ time }: { time: string }) => `Kończy się ${time}`,
+    },
 };
 
 const inboxWorkTranslations = { pl };

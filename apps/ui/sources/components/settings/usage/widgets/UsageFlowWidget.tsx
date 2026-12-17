@@ -50,7 +50,12 @@ import { UsageRiverStyleBody } from './UsageChartStyleBodies';
 import { projectUsageFlowModel } from './usageChartModels';
 
 
-export function UsageFlowWidget(props: UsageBodyProps) {
+export type UsageFlowWidgetProps = UsageBodyProps & Readonly<{
+  /** Each Agent's share of the period, said beside its name in the legend (the Recap report, lab urecap-M). */
+  legendShares?: ReadonlyMap<string, string>;
+}>;
+
+export function UsageFlowWidget(props: UsageFlowWidgetProps) {
   const style = props.presentation?.style;
   if (style === 'agentRiver') return <UsageRiverStyleBody {...props} />;
   return <UsageFlowWidgetOriginal {...props} />;
@@ -60,7 +65,7 @@ export function UsageFlowWidget(props: UsageBodyProps) {
  * "Tokens over time": the period's flow stacked by Agent, or by model when the widget's own
  * breakdown asks for models. Money uses the same selected kind as the period and daily bars.
  */
-function UsageFlowWidgetOriginal(props: UsageBodyProps) {
+function UsageFlowWidgetOriginal(props: UsageFlowWidgetProps) {
   const metric = UsageAccountingMetricSchema.parse(props.query.metric);
   const { theme } = useUnistyles();
   const agentColor = useUsageAgentColor();
@@ -123,6 +128,11 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
     const trailingReading = flow.trailingReading ? labelPartial(flow.trailingReading) : drawsPartial ? series : null;
     return { series, trailingReading, drawsPartial };
   }, [periodSeries, range, timeUnitMs, flowPeriod]);
+  const { legendShares } = props;
+  const keyedSeries = React.useMemo(() => legendShares ? series.map(entry => {
+    const share = legendShares.get(agentForSeries(entry.id));
+    return share === undefined ? entry : { ...entry, detail: share };
+  }) : series, [legendShares, series, agentForSeries]);
   const hasChart = series.length > 0 && (cost || sourceSeries.length > 0 || mix?.hasData === true);
   // A running bucket draws with the buckets before it; alone it is one dot on an empty plot (VISUAL-344 D12), so the
   // running figure then stands with the "needs more history" line.
@@ -191,7 +201,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
       testID={`${props.testID}.chart`}
       theme={chartTheme}
       label={cost ? t('usage.cost') : t('usage.tokens')}
-      series={series}
+      series={keyedSeries}
       coordinateFormatter={(x) => formatUsageCalendarDate(x * timeUnitMs, props.query.timeZoneOffsetMinutes,
         range?.granularity === 'hour' ? { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' } : undefined)}
       variant="area"

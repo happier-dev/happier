@@ -468,6 +468,51 @@ function expectProjectionRowReading(
   }
 }
 
+// GO 344 RI D12: the real Inbox route of a usage notice decides which allowance leads Plans.
+it('leads Plans with the allowance the opened usage notice names, and with none once that plan is gone', async () => {
+  const now = Date.now();
+  const weekly = (usedPct: number): Meter => ({ meterId: 'weekly', label: 'Weekly', usedPct, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY });
+  const hourly: Meter = { meterId: 'hourly', label: 'Hourly', usedPct: 30, resetAtMs: now + HOUR, windowDurationMs: 5 * HOUR };
+  const pool = (groupId: string, memberAccountIds: string[]) => ({
+    group: { service, groupId }, memberAccountIds, activeAccountId: memberAccountIds[0]!, selection: { status: 'unknown' as const },
+  });
+  // Pool A is the tighter one, so nothing but the notice can put Pool B first.
+  const props = bodyProps([quotaRead('a1', now, [weekly(95)]), quotaRead('a2', now, [weekly(90)]),
+    quotaRead('b1', now, [weekly(40), hourly]), quotaRead('b2', now, [weekly(10)])],
+  [{ query, value: [pool('pool-a', ['a1', 'a2']), pool('pool-b', ['b1', 'b2'])] }]);
+  const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('../usageBodyKit');
+  const { resolveUsagePageInitialFilters } = await import('../../usageRouteParams');
+  const { resolveInboxNoticeOwnPageRoute } = await import('@/components/inbox/inboxItemFocus');
+  const open = (profileId: string, meterId: string) => {
+    const window = { recordId: 'paug_v1_record', meterId, resetAtMs: now + HOUR, windowStartAtMs: now - HOUR, windowDurationMs: 2 * HOUR };
+    const route = resolveInboxNoticeOwnPageRoute({ kind: 'usage_notice.v1', notice: { topic: 'connected_service_usage', kind: 'reset',
+      serviceId: `${service.pluginId}/${service.localId}`, profileId, issueFingerprint: 'issue',
+      evidence: { ...window, observedAtMs: now, previousObservedAtMs: now - HOUR } } })!;
+    const filters = resolveUsagePageInitialFilters(Object.fromEntries(new URL(route, 'https://app.test').searchParams));
+    return wrap(<UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId={filters.layoutId} allowance={filters.allowance}>
+      <UsageCapacityWidget {...props} id="usage_capacity" testID="cap" />
+    </UsagePageCaptionHost>);
+  };
+  const screen = await renderScreen(open('b1', 'hourly'));
+  const focused = () => screen.findAll(node => typeof node.type === 'string' && /^cap\.focus\.[^.]+$/.test(String(node.props.testID ?? '')))
+    .map(node => node.props.testID);
+  expect(focused()).toEqual(['cap.focus.b1']);
+  // The notice's own window, not the account's longer headline window.
+  const { UsageMeterRow } = await import('@/components/settings/connectedServices/usage/UsageMeterRow');
+  expect(screen.findAllByType(UsageMeterRow).map(node => node.props.label)).toContainEqual(expect.stringMatching(/Account b1.*Hourly/));
+  // A second notice opened over the mounted page moves the lead with it.
+  await screen.update(open('a2', 'weekly'));
+  expect(focused()).toEqual(['cap.focus.a2']);
+  // A stale meter id must not show a different allowance under the notice.
+  await screen.update(open('a2', 'removed-meter'));
+  expect(focused()).toEqual([]);
+  // The notice outlived its plan: plain Plans, no row and no error.
+  await screen.update(open('removed', 'weekly'));
+  expect(focused()).toEqual([]);
+  expect(screen.findHostByTestId('cap.capacity')).not.toBeNull();
+});
+
 it('names the reset on the same line as the run-out in a phone projection', async () => {
   const now = Date.now();
   const resetAtMs = now + 5 * DAY + HOUR / 2;

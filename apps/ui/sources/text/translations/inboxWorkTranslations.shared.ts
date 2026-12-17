@@ -109,6 +109,18 @@ export const en = {
         placementAgent: 'Agent',
         placementConfirm: 'Start here',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} will run out before it resets`,
+        almost_out: ({ service }: { service: string }) => `${service} is almost out`,
+        reset: ({ service }: { service: string }) => `${service} has a new allowance`,
+        ending: ({ service }: { service: string }) => `${service} is ending soon`,
+        unused: ({ service }: { service: string }) => `${service} reset with allowance unused`,
+        credit_expiry: ({ service }: { service: string }) => `A ${service} reset credit expires soon`,
+        used: ({ percent }: { percent: string }) => `${percent} used`,
+        resets: ({ time }: { time: string }) => `Resets ${time}`,
+        expires: ({ time }: { time: string }) => `Expires ${time}`,
+        ends: ({ time }: { time: string }) => `Ends ${time}`,
+    },
 };
 
 

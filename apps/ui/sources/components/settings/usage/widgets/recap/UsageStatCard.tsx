@@ -30,6 +30,7 @@ import {
   USAGE_STAT_CARD_TYPE,
   resolveUsageStatCardLayout,
   resolveUsageStatCardPalette,
+  resolveUsageStatCardSigilArea,
   type UsageStatCardLayout,
   type UsageStatCardPalette,
   type UsageStatCardTone,
@@ -60,6 +61,8 @@ export const UsageStatCard = React.memo(
       [model.style, props.tone],
     );
     const panel = palette.panel !== undefined;
+    // Sigil's rings keep their own region at the top; the body's text never shares their bounds (GO 344 RI D7).
+    const artReserve = palette.art === 'sigil' ? resolveUsageStatCardSigilArea(model.format).reserve : 0;
     const layout = resolveUsageStatCardLayout(model.format, factCount, drawnGroups.length, {
       hasLead: model.stats.some((stat) => stat.tier === 'lead'),
       hasComparisons: model.stats.some((stat) => stat.tier === 'comparison'),
@@ -67,6 +70,7 @@ export const UsageStatCard = React.memo(
       mixRowCount: Math.max(0, ...drawnGroups.map((group) => group.rows.length)),
       panel,
       wrapsLabels: panel || palette.mono,
+      artReserve,
     });
     const mixGroups = React.useMemo(
       () => drawnGroups.map((group) => foldMixTail(group, layout.mixRows)),
@@ -140,6 +144,8 @@ export const UsageStatCard = React.memo(
             flex: 1,
             padding: pad,
             justifyContent: story ? 'flex-end' : 'space-between',
+            // A story's stack rises from the bottom; it stops under the rings rather than climbing over them.
+            ...(story && artReserve > 0 ? { paddingTop: artReserve } : {}),
             ...(wide ? { width: size.width * 0.62 } : {}),
           }}
         >
@@ -214,7 +220,7 @@ function describeCard(model: UsageStatCardModel): string {
       mixCaption(group),
       ...group.rows.map((row) => [row.label, formatHappierDataShare(row.share)].filter(Boolean).join(' ')),
     ]),
-    ...model.stats.map((stat) => `${stat.value} ${stat.label}`),
+    ...model.stats.map((stat) => [stat.qualifier, stat.value, stat.label].filter(Boolean).join(' ')),
   ]
     .filter(Boolean)
     .join(', ');
@@ -443,9 +449,11 @@ function StatFigure(
   }>,
 ) {
   const { palette, stat } = props;
-  const value = fitUsageStatFigureSize(stat.value, props.value, props.width);
-  return (
-    <>
+  // A lower bound's word is set small before its figure, as the headline sets it, never squeezed into the figure's
+  // own type (GO 344 RI D3); the figure fits what the word leaves of its cell.
+  const qualifierWidth = stat.qualifier ? stat.qualifier.length * props.label * 0.55 + 6 : 0;
+  const value = fitUsageStatFigureSize(stat.value, props.value, props.width - qualifierWidth);
+  const figure = (
       <Text
         allowFontScaling={false}
         style={{
@@ -459,6 +467,18 @@ function StatFigure(
       >
         {stat.value}
       </Text>
+  );
+  return (
+    <>
+      {stat.qualifier ? (
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', columnGap: 6 }}>
+          <Text allowFontScaling={false} style={{ ...font(palette, 'semiBold'), fontSize: props.label,
+            color: palette.inkSecondary }}>
+            {stat.qualifier}
+          </Text>
+          {figure}
+        </View>
+      ) : figure}
       <Text
         allowFontScaling={false}
         style={{
@@ -619,20 +639,7 @@ function DaybreakArt(props: PlanetArtProps) {
 }
 
 function sigilArtLayout(props: ArtProps) {
-  const wide = props.model.format === 'link-preview';
-  const story = props.model.format === 'story';
-  const radius = wide
-    ? props.height * 0.38
-    : story
-      ? props.width * 0.36
-      : props.width * 0.24;
-  const cx = wide
-    ? props.width * 0.8
-    : story
-      ? props.width / 2
-      : props.width - radius - 40;
-  const cy = wide ? props.height / 2 : story ? props.height * 0.3 : radius + 40;
-  return { radius, cx, cy };
+  return resolveUsageStatCardSigilArea(props.model.format);
 }
 
 function SigilArt(props: ArtProps) {

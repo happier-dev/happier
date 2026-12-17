@@ -3,6 +3,7 @@ import type { UsageAccountingMetric } from '@happier-dev/protocol/inputs/usageQu
 import type { UsageBuiltinWidgetIdV1, WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
+import type { UsageRouteAllowance } from '../usageRouteParams';
 
 import { USAGE_CALENDAR_ART_STYLES } from './usageRhythmStyle';
 
@@ -71,7 +72,7 @@ export function isUsageWidgetCaptionNamed(kind: UsageWidgetCaptionKind, scopeSai
  * holds a card that leads with money, that card's basis chip. Mounted by the Usage page (`UsagePageCaptionHost`);
  * Home, boards and a share mount none, so their cards keep naming their scope.
  */
-export type UsagePageCaptionFacts = Readonly<{ layoutId: string | null; periodKey: string | null; session: string | null;
+export type UsagePageCaptionFacts = Readonly<{ layoutId: string | null; allowance?: UsageRouteAllowance | null; periodKey: string | null; session: string | null;
   metric: UsageAccountingMetric | null; basisSaid: boolean; costBasisKind: string | null }>;
 export const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts | null>(null);
 

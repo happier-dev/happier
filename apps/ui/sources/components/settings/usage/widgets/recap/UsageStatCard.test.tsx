@@ -183,7 +183,7 @@ describe('private stat card renderer', () => {
             for (const duplicate of ['$0.88', '$34.73', '$0.00', '1.1M', '6.5M']) expect(text).not.toContain(duplicate);
             expect(model.stats.map(stat => stat.label)).toEqual([
                 'usage.board.recap.money_reported · USD', 'usage.board.recap.money_estimated · USD',
-                'usage.board.recap.money_api_equivalent · USD', 'usage.board.recap.money_unpriced · USD',
+                'usage.board.recap.money_api_equivalent · USD', 'usage.board.recap.money_unpriced',
             ]);
             for (const stat of model.stats) expect(text).toContain(stat.label);
             expect(model.stats.map(stat => stat.tier)).toEqual(['lead', 'comparison', 'comparison', 'comparison']);

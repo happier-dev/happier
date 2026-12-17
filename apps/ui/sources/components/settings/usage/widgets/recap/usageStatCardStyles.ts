@@ -196,7 +196,36 @@ export type UsageStatCardFit = Readonly<{
   /** Panel and mono styles give each figure less room, so their labels wrap. */
   wrapsLabels: boolean;
   panel: boolean;
+  /** Logical px at the card's top that the style's art keeps for itself (Sigil's rings); text never shares it. */
+  artReserve?: number;
 }>;
+
+/**
+ * Where Sigil's rings sit (lab s2card-Nsg): their own region at the top of the square and story, with the figure and
+ * legend below it, and the right side of the short link preview, beside its text column. The card's body reserves
+ * `reserve` px at its top so no text shares the rings' bounds (GO 344 RI D7).
+ */
+export function resolveUsageStatCardSigilArea(format: UsageRecapFormat): Readonly<{
+  radius: number; cx: number; cy: number; reserve: number;
+}> {
+  const { width, height } = USAGE_STAT_CARD_SIZES[format];
+  if (format === 'link-preview') {
+    const radius = height * 0.38;
+    return { radius, cx: width * 0.8, cy: height / 2, reserve: 0 };
+  }
+  const pad = 40;
+  // The square keeps the period line beside the rings at the top left; the story centres them over its stack.
+  const radius = format === 'story' ? width * 0.26 : width * 0.15;
+  const cx = format === 'story' ? width / 2 : width - radius - pad;
+  const cy = pad + radius;
+  return { radius, cx, cy, reserve: cy + radius + 16 };
+}
+
+/** Columns that set `count` facts in even rows (3 + 2, 3 + 3), never a full row and an orphan (GO 344 RI D3). */
+function balancedColumns(count: number, most: number): number {
+  if (count <= most) return Math.max(1, count);
+  return Math.ceil(count / Math.ceil(count / most));
+}
 
 /** Logical px of the link-preview canvas (315) less its padding (2 x 32) and the period line. */
 const LINK_PREVIEW_BODY_BUDGET = 233;
@@ -270,14 +299,18 @@ export function resolveUsageStatCardLayout(
   const headline = USAGE_STAT_CARD_TYPE.headline[format];
   const moneyRows = (fit.hasLead ? 1 : 0) + (fit.hasComparisons ? 1 : 0);
   const statCount = factCount + moneyRows * 2;
+  // Art that keeps its own region leaves the body less height, so the body steps down sooner.
+  const reserved = (fit.artReserve ?? 0) > 0;
   if (format === 'story') {
-    const dense = statCount > 6;
-    const grid = statCount <= 6
+    const roomy = reserved ? 4 : 6;
+    const dense = statCount > roomy;
+    const grid = statCount <= roomy
       ? { columns: 2, value: 30, label: 12, cellPadding: 12 }
       : statCount <= 12
         ? { columns: 3, value: 22, label: 11, cellPadding: 8 }
         : { columns: 3, value: 18, label: 10, cellPadding: 6 };
-    return { ...grid, headline: dense ? headline - 12 : headline, gap: 18, mixesInline: false, mixRows: null };
+    return { ...grid, columns: balancedColumns(factCount, grid.columns),
+      headline: dense || reserved ? headline - (dense && reserved ? 24 : 12) : headline, gap: 18, mixesInline: false, mixRows: null };
   }
   if (format === 'link-preview') {
     const grid = statCount <= 3
@@ -294,12 +327,13 @@ export function resolveUsageStatCardLayout(
     }, fit);
     return { ...grid, columns, ...fitted, mixesInline: mixGroupCount > 1 };
   }
-  const grid = statCount <= 4
-    ? { columns: Math.max(1, statCount), value: 30, label: 12, cellPadding: 12 }
+  const sized = statCount <= 4
+    ? { value: 30, label: 12, cellPadding: 12 }
     : statCount <= 8
-      ? { columns: 4, value: 22, label: 11, cellPadding: 8 }
-      : { columns: 4, value: 18, label: 10, cellPadding: 5 };
-  const load = Math.ceil(factCount / grid.columns) + moneyRows + mixGroupCount;
+      ? { value: 22, label: 11, cellPadding: 8 }
+      : { value: 18, label: 10, cellPadding: 5 };
+  const grid = { ...sized, columns: balancedColumns(factCount, 4) };
+  const load = Math.ceil(factCount / grid.columns) + moneyRows + mixGroupCount + (reserved ? 2 : 0);
   return {
     ...grid,
     headline: load <= 4 ? headline : load === 5 ? 88 : load === 6 ? 76 : 64,

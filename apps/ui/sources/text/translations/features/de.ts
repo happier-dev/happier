@@ -10553,6 +10553,18 @@ const de: typeof en = {
         placementAgent: 'Agent',
         placementConfirm: 'Hier starten',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} ist vor dem Zurücksetzen aufgebraucht`,
+        almost_out: ({ service }: { service: string }) => `${service} ist fast aufgebraucht`,
+        reset: ({ service }: { service: string }) => `${service} hat ein neues Kontingent`,
+        ending: ({ service }: { service: string }) => `${service} endet bald`,
+        unused: ({ service }: { service: string }) => `${service} wurde mit ungenutztem Kontingent zurückgesetzt`,
+        credit_expiry: ({ service }: { service: string }) => `Ein Reset-Guthaben für ${service} läuft bald ab`,
+        used: ({ percent }: { percent: string }) => `${percent} genutzt`,
+        resets: ({ time }: { time: string }) => `Zurückgesetzt ${time}`,
+        expires: ({ time }: { time: string }) => `Läuft ab ${time}`,
+        ends: ({ time }: { time: string }) => `Endet ${time}`,
+    },
 };
 
 const inboxWorkTranslations = { de };

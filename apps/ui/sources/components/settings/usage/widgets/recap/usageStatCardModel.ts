@@ -40,6 +40,8 @@ export type UsageStatCardStat = Readonly<{
     | 'dollars';
   value: string;
   label: string;
+  /** A lower bound's word ("at least"), set small before the figure rather than inside it. */
+  qualifier?: string;
   /**
    * Money only. `lead` is the selected total; `comparison` is a separate population (not an extra
    * charge) drawn quieter beneath it. Every other fact has no tier.
@@ -100,6 +102,11 @@ function moneyLabel(kind: MoneyKind | 'mixed'): string {
   return t(`usage.board.recap.money_${kind}`);
 }
 
+/** "1 active day", "2 active days" (GO 344 RI D3). */
+function activeDaysLabel(count: number): string {
+  return Math.round(count) === 1 ? t('usage.board.recap.statActiveDay') : t('usage.board.recap.statActiveDays');
+}
+
 function formatCount(value: number): string {
   return formatWithCachedNumberFormatter(Math.round(value));
 }
@@ -142,7 +149,7 @@ export function buildUsageStatCardModel(
   if (result.source === 'public_profile' && result.publicSnapshot) {
     const facts = result.publicSnapshot.facts;
     const stats: UsageStatCardStat[] = [];
-    if (facts.activeDays !== undefined) stats.push({ id: 'activeDays', value: formatCount(facts.activeDays), label: t('usage.board.recap.statActiveDays') });
+    if (facts.activeDays !== undefined) stats.push({ id: 'activeDays', value: formatCount(facts.activeDays), label: activeDaysLabel(facts.activeDays) });
     if (facts.bestStreakDays !== undefined) stats.push({ id: 'streak',
       value: t('usage.board.recap.daysValue', { count: facts.bestStreakDays }), label: t('usage.board.recap.statStreak') });
     if (facts.agentTimeMs !== undefined) stats.push({ id: 'agentHours', value: `${formatCount(facts.agentTimeMs / HOUR_MS)} h`, label: t('usage.board.recap.statAgentHours') });
@@ -151,7 +158,7 @@ export function buildUsageStatCardModel(
     for (const highlight of facts.highlights ?? []) {
       const id = highlight.kind === 'active_days' ? 'activeDays' : highlight.kind === 'peak_parallel' ? 'maximumConcurrency' : 'mergedPrs';
       if (stats.some(stat => stat.id === id)) continue;
-      const label = highlight.kind === 'active_days' ? t('usage.board.recap.statActiveDays')
+      const label = highlight.kind === 'active_days' ? activeDaysLabel(highlight.count)
         : highlight.kind === 'peak_parallel' ? t('usage.board.recap.statAtOnce') : t('usage.board.recap.statMergedPrs');
       stats.push({ id, value: formatCount(highlight.count), label });
     }
@@ -175,15 +182,16 @@ export function buildUsageStatCardModel(
     stats.push({
       id: 'activeDays',
       value: formatCount(facts.activeDays),
-      label: t('usage.board.recap.statActiveDays'),
+      label: activeDaysLabel(facts.activeDays),
     });
   const streak = readUsageStreak(facts.streak?.longestDays, coverage);
   if (streak)
     stats.push({
       id: 'streak',
       value: streak.bound === 'at_least'
-        ? qualifyUsageRecapTotal(t('usage.board.charts.daysCount', { count: streak.days }), t('usage.board.page.atLeast'))
+        ? t('usage.board.charts.daysCount', { count: streak.days })
         : t('usage.board.recap.daysValue', { count: streak.days }),
+      ...(streak.bound === 'at_least' ? { qualifier: t('usage.board.page.atLeast') } : {}),
       label: t('usage.board.recap.statStreak'),
     });
   if (facts.parallel) {
@@ -254,7 +262,9 @@ export function buildUsageStatCardModel(
         moneyStats.push({
           id: 'dollars',
           tier: 'comparison',
-          label: [moneyLabel(kind), fact.currency, fact.amountUsd === null && tokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · '),
+          // An unpriced quantity is tokens, not money: it carries no currency (GO 344 RI D9).
+          label: [moneyLabel(kind), fact.amountUsd === null ? null : fact.currency,
+            fact.amountUsd === null && tokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · '),
           value:
             fact.amountUsd === null
               ? t('usage.board.recap.tokensValue', {

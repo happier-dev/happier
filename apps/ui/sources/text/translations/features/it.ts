@@ -10549,6 +10549,18 @@ const it: typeof en = {
         placementAgent: 'Agente',
         placementConfirm: 'Inizia qui',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} si esaurirà prima del ripristino`,
+        almost_out: ({ service }: { service: string }) => `${service} è quasi esaurito`,
+        reset: ({ service }: { service: string }) => `${service} ha una nuova quota`,
+        ending: ({ service }: { service: string }) => `${service} termina a breve`,
+        unused: ({ service }: { service: string }) => `${service} si è ripristinato con quota inutilizzata`,
+        credit_expiry: ({ service }: { service: string }) => `Un credito di ripristino di ${service} scade a breve`,
+        used: ({ percent }: { percent: string }) => `${percent} usato`,
+        resets: ({ time }: { time: string }) => `Si ripristina ${time}`,
+        expires: ({ time }: { time: string }) => `Scade ${time}`,
+        ends: ({ time }: { time: string }) => `Termina ${time}`,
+    },
 };
 
 const inboxWorkTranslations = { it };

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { formatHappierDataExactValue, UsageRecapBody, type UsageRecapHighlight } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataExactValue, formatHappierDataShare, UsageRecapBody, type UsageRecapHighlight } from '@happier-dev/plugin-ui/presentation';
 import { getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -188,8 +188,9 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     () => viewModel === null ? [] : cards
       .map((highlight): UsageRecapHighlight => {
         const base = { id: highlight.id, testID: highlight.testID, label: highlight.label,
+          // A bounded streak's "at least" is the fact row's small lead, never baked into its figure (GO 344 RI D2).
           value: highlight.id === 'streak' && highlight.qualifier
-            ? qualifyUsageRecapTotal(t('usage.board.charts.daysCount', { count: highlight.numericValue ?? 0 }), highlight.qualifier)
+            ? t('usage.board.charts.daysCount', { count: highlight.numericValue ?? 0 })
             : formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
         if (highlight.id === 'usage') {
           const totals = readUsageRecapTotals(viewModel);
@@ -226,6 +227,15 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       streakLowerBound: streak?.bound === 'at_least',
     });
   }, [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary]);
+  // The same measured tokens the headline's lead share reads. A cost chart gets none: these are shares of tokens.
+  const legendShares = React.useMemo(() => {
+    const total = viewModel === null || filters.metric === 'cost' ? null : readUsageRecapTotals(viewModel).tokens;
+    if (total === null || total <= 0) return undefined;
+    return new Map((props.slice.accounting?.breakdowns?.agent ?? []).flatMap((row): [string, string][] => {
+      const tokens = resolveUsageMeasuredTokens(row.tokens).total;
+      return tokens === null || tokens <= 0 ? [] : [[row.key, formatHappierDataShare(tokens / total, getPreferredLanguage())]];
+    }));
+  }, [viewModel, filters.metric, props.slice.accounting]);
   const bests = React.useMemo((): UsageRecapHighlight[] => {
     const rows: UsageRecapHighlight[] = [];
     const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
@@ -233,7 +243,9 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     if (best) {
       rows.push({ id: 'bestDay', testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
         value: usageChartDateLabels(shownQuery).day(best.date),
-        detail: `${formatUsageChartMetric(metric, best.value)} · ${usageChartMetricName(metric)}` });
+        // A quantity with its unit ("34 tokens"); every other measure's formatter already carries its unit (GO 344 RI D4).
+        detail: metric === 'tokens' ? t('usage.board.recap.tokensValue', { value: formatUsageChartMetric(metric, best.value) })
+          : formatUsageChartMetric(metric, best.value) });
     }
     let fastest: Readonly<{ ms: number; pullRequest: NonNullable<typeof props.slice.work>['outcomes'][number]['pullRequest'] }> | null = null;
     for (const outcome of props.slice.work?.outcomes ?? []) {
@@ -249,6 +261,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   // A lower bound reads as the Period summary sets it: a small "at least" before the figure, so the cell's value is the
   // figure alone and fits its column on a phone (R2, finding 13).
   const usageQualifier = cards.find(card => card.id === 'usage')?.qualifier;
+  const streakQualifier = cards.find(card => card.id === 'streak')?.qualifier;
   const facts = React.useMemo((): FactStripFact[] => {
     // A fact the period did not produce (the card model's "—") gets no cell (82B B2); a model id is a long identifier,
     // so its cell takes two shares (a phone row) and stays one line at the strip's value size (82B N-E). It goes last,
@@ -260,12 +273,13 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       // under "Last 30 days: …", 82F carried polish); in this strip the streak stands alone.
       key: highlight.id, testID: highlight.testID, value: highlight.value, ...(highlight.id === 'streak' ? {} : { detail: highlight.detail }),
       ...(highlight.id === 'model' ? { wide: true } : {}),
-      ...(highlight.id === 'usage' && usageQualifier
-        ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>{usageQualifier}</Text> } : {}),
+      ...((highlight.id === 'usage' ? usageQualifier : highlight.id === 'streak' ? streakQualifier : undefined)
+        ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>
+          {highlight.id === 'usage' ? usageQualifier : streakQualifier}</Text> } : {}),
       label: highlight.id === 'usage' ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : highlight.label,
       ...(highlight.datum ? { datum: highlight.datum } : {}),
     }));
-  }, [highlights, usageQualifier, appTheme.colors.text.secondary, props.query.metric]);
+  }, [highlights, usageQualifier, streakQualifier, appTheme.colors.text.secondary, props.query.metric]);
   const phone = useDeviceType() === 'phone';
   // The caption says the card is private; what a streak counts opens from the streak, not a caption beside it (82B Recap #3).
   const { period: cardPeriod } = useUsageCardCaptionFacts(props.query);
@@ -326,8 +340,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         state={<UsageBodyInsufficient
           testID={`${props.testID}.empty`}
           replacesContent={false}
-          title={t('usage.board.recap.noRecapTitle')}
-          reason={t('usage.board.recap.noRecapReason')}
+          // The promise, not an apology (GO 344 RI D5, premium-feel §6); the page's "Start a session" stays the one action.
+          title={t('usage.board.recap.noRecapReason')}
         />}
         autopsy={autopsy} />
     );
@@ -369,7 +383,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         <Text variant="heading" emphasis="semiBold" style={{ color: appTheme.colors.text.primary }}>
           {t('usage.widgets.usage_flow')}</Text>
         <WidgetFrameBodyCaptionContext.Provider value={null}>
-          <UsageFlowWidget {...props} id="usage_flow" presentation={undefined} testID={`${props.testID}.flow`} />
+          <UsageFlowWidget {...props} id="usage_flow" presentation={undefined} testID={`${props.testID}.flow`}
+            {...(legendShares ? { legendShares } : {})} />
         </WidgetFrameBodyCaptionContext.Provider>
       </View>
       <View style={{ gap: appTheme.space.s4 }}>

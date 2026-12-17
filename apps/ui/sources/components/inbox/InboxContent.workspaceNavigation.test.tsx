@@ -19,6 +19,9 @@ import { MachineVitalsNotificationV1Schema } from '@happier-dev/protocol/activit
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { InboxWorkRow } from './InboxWorkRow';
+import { resolveUsagePageInitialFilters } from '@/components/settings/usage/usageRouteParams';
+import { resolveConnectedServiceDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -79,8 +82,19 @@ it('opens Usage in the Inbox workspace and dismisses a notice without opening an
     await chooseDropdownMenuItem(screen, `inbox.usage-notice.dismiss.${artifact.id}`, 'inbox.dismiss');
     expect(dismiss.mock.calls[0]?.[0]).toEqual(model.openUsageNotices[0]);
     expect(screen.findByTestId(`inbox.usage-notice.${artifact.id}`)).not.toBeNull();
+    // The notice carries its row anatomy (GO 344 RI D11): the service's mark, a title naming it, the evidence and its time.
+    const row = screen.findAllByType(InboxWorkRow).find(node => node.props.testID === `inbox.usage-notice.${artifact.id}`)!;
+    expect(row.props.title).not.toBe(artifact.header?.title);
+    expect(row.props.title).toContain(resolveConnectedServiceDisplayName('happier.agent.codex', t));
+    expect(row.props.facts).toHaveLength(1);
+    expect(row.props.mark).toBeTruthy();
+    expect(row.props.time).toBeTruthy();
     await screen.pressByTestIdAsync(`inbox.usage-notice.${artifact.id}`);
-    expect(screen.findByTestId('opened-destination')?.props.children).toBe('/settings/usage');
+    // Opening an allowance notice lands on Plans, naming that allowance (GO 344 RI D12).
+    const opened = new URL(String(screen.findByTestId('opened-destination')?.props.children), 'https://app.test');
+    expect(opened.pathname).toBe('/settings/usage');
+    expect(resolveUsagePageInitialFilters(Object.fromEntries(opened.searchParams))).toMatchObject({ layoutId: 'plans',
+        allowance: { serviceId: 'happier.agent.codex', profileId: 'profile-a' } });
 });
 
 it('files a machine alert under Machines, opens the tab its push would, and dismisses through the notice owner', async () => {

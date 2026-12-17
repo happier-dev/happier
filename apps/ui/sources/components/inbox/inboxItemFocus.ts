@@ -16,6 +16,7 @@ import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import { readReviewTriageRouteV1 } from '@happier-dev/triage-protocol';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
 
 /** The selected Inbox view travels with its destination, including phone Back. */
 export function readInboxView(raw: string | string[] | undefined): InboxItemView | null {
@@ -123,7 +124,12 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         return buildPluginAppPageRoutePath({ pluginId: notice.source.pluginId, localId: notice.page.pageId,
             ...(notice.page.subPath === undefined ? {} : { subPath: notice.page.subPath }) });
     }
-    if (notice?.notice?.topic === 'connected_service_usage') return '/settings/usage';
+    if (notice?.notice?.topic === 'connected_service_usage') {
+        // Plans leads with the allowance the notice names (GO 344 RI D12, surf-NOTE).
+        const { serviceId, profileId, evidence } = notice.notice;
+        return buildUsageSettingsRoutePath({ layoutId: 'plans',
+            allowance: { serviceId, profileId, ...('meterId' in evidence ? { meterId: evidence.meterId } : {}) } });
+    }
     if (notice?.notice?.topic === 'resource_limit') return machineVitalsNoticeHref(notice.notice, serverId);
     return null;
 }

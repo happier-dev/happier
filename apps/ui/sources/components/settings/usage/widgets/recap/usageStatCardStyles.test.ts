@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitUsageStatFigureSize, resolveUsageStatCardLayout, USAGE_STAT_CARD_TYPE, type UsageStatCardFit } from './usageStatCardStyles';
+import { fitUsageStatFigureSize, resolveUsageStatCardLayout, resolveUsageStatCardSigilArea, USAGE_STAT_CARD_SIZES, USAGE_STAT_CARD_TYPE, type UsageStatCardFit } from './usageStatCardStyles';
 
 const calm: UsageStatCardFit = {
   hasLead: false, hasComparisons: false, hasHeadline: true, mixRowCount: 0, panel: false, wrapsLabels: false,
@@ -24,6 +24,27 @@ describe('stat cells stay on one line', () => {
   it('sets up to five link-preview facts in one row, never three and one', () => {
     expect(resolveUsageStatCardLayout('link-preview', 4, 0, calm).columns).toBe(4);
     expect(resolveUsageStatCardLayout('link-preview', 5, 0, calm).columns).toBe(5);
+  });
+
+  // GO 344 RI D3: the grid balances to the fact count (3 + 2, 3 + 3), never four and an orphan.
+  it('balances a square card\'s facts across its rows', () => {
+    expect(resolveUsageStatCardLayout('square', 4, 0, calm).columns).toBe(4);
+    expect(resolveUsageStatCardLayout('square', 5, 0, calm).columns).toBe(3);
+    expect(resolveUsageStatCardLayout('square', 6, 0, calm).columns).toBe(3);
+    expect(resolveUsageStatCardLayout('square', 5, 0, { ...calm, hasLead: true }).columns).toBe(3);
+    expect(resolveUsageStatCardLayout('square', 2, 0, { ...calm, hasLead: true }).columns).toBe(2);
+  });
+
+  // GO 344 RI D7: Sigil's rings keep their own region; the body gives back room instead of setting text over them.
+  it('keeps Sigil\'s rings in a region of their own above the body', () => {
+    for (const format of ['square', 'story'] as const) {
+      const area = resolveUsageStatCardSigilArea(format);
+      expect(area.cy + area.radius).toBeLessThan(area.reserve);
+      expect(area.reserve).toBeLessThan(USAGE_STAT_CARD_SIZES[format].height / 2);
+      const plain = resolveUsageStatCardLayout(format, 5, 1, calm);
+      const reserved = resolveUsageStatCardLayout(format, 5, 1, { ...calm, artReserve: area.reserve });
+      expect(reserved.headline).toBeLessThan(plain.headline);
+    }
   });
 
   it('fits a figure to its cell instead of wrapping "112.1 / M"', () => {

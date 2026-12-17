@@ -62,6 +62,7 @@ import { formatConnectedServiceQuotaAllowance } from '@/sync/domains/connectedSe
 import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { useUsageAgentColor } from '../usageAccent';
 import { usageChartValuesLabels } from './usageChartHost';
+import { UsagePlanFocusedAllowance } from './plans/UsagePlanFocusedAllowance';
 
 /**
  * A cell of the per-account grid at this width holds an ordinary address beside its mark ("aligned-a@example.test").
@@ -528,6 +529,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         burst={!tile}
         testID={`${props.testID}.resetBurst`}
       />
+      {isPlans ? <UsagePlanFocusedAllowance accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.focus`} /> : null}
       {spentRetry !== null && retryTime !== null ? (
         <View style={styles.hero} testID={`${props.testID}.firstBack`}>
           {/* The hero is the fact (when work can resume), one line at every width; the account is its caption, as

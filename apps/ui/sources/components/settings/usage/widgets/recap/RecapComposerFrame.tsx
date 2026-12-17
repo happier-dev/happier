@@ -15,7 +15,8 @@ export const RECAP_STAGE_INSET_PX = 32;
  */
 export function RecapComposerFrame(
   props: Readonly<{
-    stage: React.ReactNode;
+    /** Null while a phone shows a pushed view (the field list) in the stage's and controls' place. */
+    stage: React.ReactNode | null;
     stageTestID?: string;
     /** Wide layouts report the stage's width so a preview can fill it at true proportions. */
     onStageWidth?: (width: number) => void;
@@ -27,7 +28,7 @@ export function RecapComposerFrame(
 ): React.ReactElement {
   const phone = useDeviceType() === 'phone';
   const { onStageWidth } = props;
-  const stage = (
+  const stage = props.stage === null ? null : (
     <View
       style={[styles.stage, phone ? styles.stagePhone : null]}
       onLayout={

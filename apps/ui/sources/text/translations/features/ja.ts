@@ -10496,6 +10496,18 @@ const ja: typeof en = {
         placementAgent: 'エージェント',
         placementConfirm: 'ここで開始',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} はリセット前に使い切る見込みです`,
+        almost_out: ({ service }: { service: string }) => `${service} の残りがわずかです`,
+        reset: ({ service }: { service: string }) => `${service} に新しい利用枠があります`,
+        ending: ({ service }: { service: string }) => `${service} はまもなく終了します`,
+        unused: ({ service }: { service: string }) => `${service} は未使用の枠を残してリセットされました`,
+        credit_expiry: ({ service }: { service: string }) => `${service} のリセットクレジットがまもなく失効します`,
+        used: ({ percent }: { percent: string }) => `${percent} 使用`,
+        resets: ({ time }: { time: string }) => `リセット ${time}`,
+        expires: ({ time }: { time: string }) => `失効 ${time}`,
+        ends: ({ time }: { time: string }) => `終了 ${time}`,
+    },
 };
 
 const inboxWorkTranslations = { ja };

@@ -138,9 +138,30 @@ describe('/settings/usage', () => {
         const screen = await renderScreen(<Screen />);
         const page = screen.findByType('UsageWidgetPage' as never);
         page.props.onLayoutChange('costs');
-        expect(routerMock.spies.setParams).toHaveBeenLastCalledWith({ layoutId: 'costs' });
+        expect(routerMock.spies.setParams).toHaveBeenLastCalledWith({ layoutId: 'costs', allowance: undefined });
         page.props.onFiltersChange({ period: '30days', metric: 'tokens', costMode: 'auto', focus: null });
         expect(Object.keys(routerMock.spies.setParams.mock.calls.at(-1)![0] as object)).not.toContain('layoutId');
+    });
+
+    it('follows the allowance of the route, ignores a malformed one, and drops it with the view', async () => {
+        const allowance = (profileId: string) => ({ serviceId: 'plugin/service', profileId, meterId: 'weekly' });
+        const page = () => screen.findByType('UsageWidgetPage' as never);
+        routeParams = { layoutId: 'plans', allowance: JSON.stringify(allowance('a')) };
+        const screen = await renderScreen(<Screen />);
+        expect(page().props.initialFilters.allowance).toEqual(allowance('a'));
+        // A second notice retargets the mounted page.
+        routeParams = { layoutId: 'plans', allowance: JSON.stringify(allowance('b')) };
+        await screen.update(<Screen />);
+        expect(page().props.initialFilters.allowance).toEqual(allowance('b'));
+        page().props.onFiltersChange({ period: '30days', metric: 'tokens', costMode: 'auto', focus: null });
+        expect(Object.keys(routerMock.spies.setParams.mock.calls.at(-1)![0] as object)).not.toContain('allowance');
+        page().props.onLayoutChange('costs');
+        expect(Object.entries(routerMock.spies.setParams.mock.calls.at(-1)![0] as object)).toContainEqual(['allowance', undefined]);
+        for (const allowance of ['{broken', JSON.stringify({ serviceId: ' ', profileId: 'b' }), undefined]) {
+            routeParams = { layoutId: 'plans', allowance };
+            await screen.update(<Screen />);
+            expect(page().props.initialFilters).not.toHaveProperty('allowance');
+        }
     });
 
     it('keeps the Usage page filter props referentially stable across route rerenders with semantically unchanged filters', async () => {

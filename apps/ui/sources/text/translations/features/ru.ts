@@ -10585,6 +10585,18 @@ const ru: typeof en = {
         placementAgent: 'Агент',
         placementConfirm: 'Начать здесь',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} закончится до сброса`,
+        almost_out: ({ service }: { service: string }) => `${service} почти исчерпан`,
+        reset: ({ service }: { service: string }) => `У ${service} новый лимит`,
+        ending: ({ service }: { service: string }) => `${service} скоро закончится`,
+        unused: ({ service }: { service: string }) => `${service} сбросился с неиспользованным лимитом`,
+        credit_expiry: ({ service }: { service: string }) => `Кредит сброса ${service} скоро истечёт`,
+        used: ({ percent }: { percent: string }) => `Использовано ${percent}`,
+        resets: ({ time }: { time: string }) => `Сброс ${time}`,
+        expires: ({ time }: { time: string }) => `Истекает ${time}`,
+        ends: ({ time }: { time: string }) => `Заканчивается ${time}`,
+    },
 };
 
 const inboxWorkTranslations = { ru };

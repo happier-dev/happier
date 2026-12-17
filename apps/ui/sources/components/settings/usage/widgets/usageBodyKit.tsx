@@ -10,6 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { UsageAccountingMetricSchema, type UsageAccountingMetric, type UsageHistoryReadState, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
 import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from './usageWidgetCaption';
+import type { UsageRouteAllowance } from '../usageRouteParams';
 import {
   canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, needsNewerServer,
   usagePageReadFamily, usageScopeRefusalCode,
@@ -177,6 +178,8 @@ export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usag
 /** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
 export function UsagePageCaptionHost(props: Readonly<{
   layoutId?: string | null;
+  /** The allowance the page's route names (an Inbox usage notice). */
+  allowance?: UsageRouteAllowance | null;
   period: UsageQuery['period'] | null;
   /** The one Session the page's scope chip reads ("This session"), so cards reading it don't name it again. */
   session?: string | null;
@@ -191,8 +194,9 @@ export function UsagePageCaptionHost(props: Readonly<{
   const session = props.session ?? null;
   const costBasisKind = props.costBasisKind ?? null;
   const layoutId = props.layoutId ?? null;
-  const value = React.useMemo(() => ({ layoutId, periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
-    [layoutId, periodKey, session, props.metric, props.basisSaid, costBasisKind]);
+  const allowance = props.allowance ?? null;
+  const value = React.useMemo(() => ({ layoutId, allowance, periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
+    [layoutId, allowance, periodKey, session, props.metric, props.basisSaid, costBasisKind]);
   return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
 }
 
@@ -203,6 +207,10 @@ export function useUsagePageCostBasisKind(): string | null {
 
 export function useUsagePageLayoutId(): string | null {
   return React.useContext(UsagePageCaptionFactsContext)?.layoutId ?? null;
+}
+
+export function useUsagePageAllowance(): UsageRouteAllowance | null {
+  return React.useContext(UsagePageCaptionFactsContext)?.allowance ?? null;
 }
 
 /**

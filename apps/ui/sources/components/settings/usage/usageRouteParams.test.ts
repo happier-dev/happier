@@ -34,6 +34,17 @@ describe('Usage route filter owner', () => {
         });
     });
 
+    it('keeps retained machine focus through the route and into the admitted query', () => {
+        const first = { focusDimension: 'machine', focusKey: 'machine-a', focusLabel: 'Studio' };
+        const second = { ...first, focusKey: 'machine-b', focusLabel: 'Travel' };
+        for (const [params, key] of [[first, 'machine-a'], [second, 'machine-b']] as const) {
+            const filters = resolveUsagePageInitialFilters(params);
+            expect(resolveUsageWidgetPageInitialQuery({ initialFilters: filters, nowMs: 2000, timeZoneOffsetMinutes: 0 }).machines)
+                .toEqual([key]);
+            expect(buildUsageRouteParams(filters)).toMatchObject(params);
+        }
+    });
+
     it('roundtrips independently selected scope fields without turning metric into page context', () => {
         const scope = { period: { startMs: 1000, endMs: 2000 }, agents: ['codex'], machines: ['machine-a'],
             projects: ['opaque-project'], sources: ['native'], session: null, costBasis: 'estimated' as const };

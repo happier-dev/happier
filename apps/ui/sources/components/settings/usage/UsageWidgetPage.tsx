@@ -665,7 +665,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
         <UsageDrillProvider value={drill}>
           {/* The filter bar says the period and the lens once; cards reading the same ones don't repeat them. The admitted
               period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
-          <UsagePageCaptionHost layoutId={ready?.preset?.id ?? null}
+          <UsagePageCaptionHost layoutId={ready?.preset?.id ?? null} allowance={page.allowance}
             period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null}
             session={props.sessionId === undefined ? usageQuerySingleSession({ session: page.scope.session }) : null} metric={lensApplies ? metric : null} basisSaid={basisSaid}
             costBasisKind={costBasisOptions.length >= 2 ? costBasis.resolvedKind : null}>

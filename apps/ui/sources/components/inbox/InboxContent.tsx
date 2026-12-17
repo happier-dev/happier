@@ -54,7 +54,7 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { countInboxUpdates, hasInboxNeedsYouRows } from './inboxCounts';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
 import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLine';
-import { createInboxItemRoute, isFocusedInboxWorkItem } from './inboxItemFocus';
+import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
 import { INBOX_NEEDS_YOU_GROUPS, inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
@@ -274,7 +274,10 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         const entry = operationsByProjection.get(operation);
         if (entry) model.resolveActionOperation(entry);
     }, [model.resolveActionOperation, operationsByProjection]);
-    const openUsage = React.useCallback(() => navigate('/settings/usage'), [navigate]);
+    const openUsage = React.useCallback((entry: InboxModel['openUsageNotices'][number]) => {
+        const route = resolveInboxNoticeOwnPageRoute(entry.header);
+        if (route !== null) navigate(route);
+    }, [navigate]);
     const notices = React.useMemo(() => {
         const usage: InboxModel['openUsageNotices'][number][] = [];
         const machines: { entry: InboxModel['openUsageNotices'][number]; notice: MachineVitalsNotificationV1 }[] = [];

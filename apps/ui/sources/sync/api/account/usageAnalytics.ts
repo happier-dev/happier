@@ -30,14 +30,7 @@ export { resolveUsageMeasuredTokens } from './usageMeasuredTokens';
 export type UsageMetric = UsageAccountingMetric;
 export type UsageCostMode = ProtocolUsageCostMode;
 
-export type UsageDimension =
-    | 'agent'
-    | 'model'
-    | 'session'
-    | 'project'
-    | 'workspace'
-    | 'backendMode'
-    | 'source';
+export type UsageDimension = UsageAnalyticsBreakdownDimension;
 
 export interface UsageFocus {
     dimension: UsageDimension;
@@ -365,6 +358,7 @@ const dimensionKeys: Record<UsageDimension, keyof UsageDataPoint> = {
     session: 'sessionId',
     project: 'projectKey',
     workspace: 'workspaceKey',
+    machine: 'machineId',
     backendMode: 'backendMode',
     source: 'source',
 };

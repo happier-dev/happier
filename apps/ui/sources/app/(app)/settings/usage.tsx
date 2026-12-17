@@ -18,14 +18,16 @@ export function UsageSettingsScreen() {
         params.scope,
         params.layoutId,
         params.queryOverrides,
+        params.allowance,
     ]);
-    // Each writer sets only the params it owns: filters never clear the selected view, and back.
+    // Each writer sets only the params it owns: filters never clear the selected view or its allowance, and back.
     const handleFiltersChange = React.useCallback((filters: Parameters<typeof buildUsageRouteParams>[0]) => {
-        const { layoutId: _layoutId, ...owned } = buildUsageRouteParams(filters);
+        const { layoutId: _layoutId, allowance: _allowance, ...owned } = buildUsageRouteParams(filters);
         router.setParams(owned);
     }, [router]);
     const handleLayoutChange = React.useCallback((layoutId: string) => {
-        router.setParams({ layoutId });
+        // Choosing a view ends the notice's visit, so coming back to Plans opens it plain.
+        router.setParams({ layoutId, allowance: undefined });
     }, [router]);
 
     return (

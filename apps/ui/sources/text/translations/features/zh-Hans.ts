@@ -10436,6 +10436,18 @@ const zhHans: typeof en = {
         placementAgent: '代理',
         placementConfirm: '在此开始',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} 将在重置前用完`,
+        almost_out: ({ service }: { service: string }) => `${service} 快用完了`,
+        reset: ({ service }: { service: string }) => `${service} 有新的额度`,
+        ending: ({ service }: { service: string }) => `${service} 即将结束`,
+        unused: ({ service }: { service: string }) => `${service} 重置时仍有未用额度`,
+        credit_expiry: ({ service }: { service: string }) => `${service} 的重置额度即将过期`,
+        used: ({ percent }: { percent: string }) => `已用 ${percent}`,
+        resets: ({ time }: { time: string }) => `${time} 重置`,
+        expires: ({ time }: { time: string }) => `${time} 过期`,
+        ends: ({ time }: { time: string }) => `${time} 结束`,
+    },
 };
 
 const inboxWorkTranslations = { zhHans };

@@ -13,6 +13,7 @@ import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryReso
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { openUsageRecapComposer, UsageRecapComposer } from './UsageRecapComposer';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Item } from '@/components/ui/lists/Item';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -34,7 +35,10 @@ beforeEach(() => { installBrowserClipboardBoundary(clipboard); });
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// The window is the platform boundary that decides phone versus wide; jsdom's default window stays the wide case.
+const viewport = vi.hoisted(() => ({ current: { width: 1024, height: 768, scale: 1, fontScale: 1 } }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+  useWindowDimensions: () => viewport.current }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 // Focus and dismissable-layer listeners belong to the browser; modal ownership stays real.
@@ -47,7 +51,7 @@ vi.mock('@/utils/web/radixCjs', async importOriginal => {
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let commandReader: CurrentUiContextReader | null = null;
-afterEach(async () => { standardCleanup(); clipboard.mockReset(); routerPush.mockReset(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; vi.restoreAllMocks(); });
+afterEach(async () => { viewport.current = { width: 1024, height: 768, scale: 1, fontScale: 1 }; standardCleanup(); clipboard.mockReset(); routerPush.mockReset(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; vi.restoreAllMocks(); });
 const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
   cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } } };
@@ -168,6 +172,8 @@ describe('recap composer through authorized query and composition', () => {
       });
       expect(download).toMatchObject({ href: exportPng, download: expect.stringMatching(/\.png$/) });
       expect(download.click).toHaveBeenCalledOnce();
+      // The device outcome shows in the footer line (GO 344 RI N3, PP-3 line 119).
+      expect(textOf(screen.findByTestId('usage-recap-composer.note'))).toBe('usage.board.recap.saved');
     } finally {
       vi.unstubAllGlobals();
       captureImage.mockReset();
@@ -440,6 +446,38 @@ describe('recap composer through authorized query and composition', () => {
     expect(screen.findByTestId('usage-recap-composer.card')!.props.accessibilityLabel).toContain('12');
     expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(false);
     pending.forEach(deferred => deferred.resolve(Response.json(accounting)));
+  });
+
+  // GO 344 RI N2: a field the period did not witness reads off and disabled, with its reason, instead of promising
+  // content the card cannot draw; witnessed fields keep their selection.
+  it('shows unwitnessed fields off and disabled with their reason', async () => {
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    const row = (field: string) => screen.findAllByType(Item).find(node => node.props.testID === `usage-recap-field-${field}`);
+    const toggle = (field: string) => screen.findByTestId(`usage-recap-field-${field}.switch`);
+    expect(row('work')?.props.subtitle).toBe('usage.board.recap.fieldUnavailable');
+    expect({ value: toggle('work')?.props.value, disabled: toggle('work')?.props.disabled }).toEqual({ value: false, disabled: true });
+    expect({ value: toggle('tokens')?.props.value, disabled: Boolean(toggle('tokens')?.props.disabled) }).toEqual({ value: true, disabled: false });
+  });
+
+  // GO 344 RI D8 (lab s2card-Cp, PP-3 line 109): a phone keeps the field list one push away behind a summary row,
+  // never the desktop panel stacked three screens deep.
+  it('puts the phone field list behind one summary row that pushes it, with a way back', async () => {
+    viewport.current = { width: 390, height: 844, scale: 3, fontScale: 1 };
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    expect(screen.findByTestId('usage-recap-field-tokens.switch')).toBeNull();
+    const summary = screen.findAllByType(Item).find(node => node.props.testID === 'usage-recap-fields');
+    expect(summary?.props.showChevron).not.toBe(false);
+    expect(String(summary?.props.subtitle)).toContain('usage.board.recap.fieldsSummary');
+    await act(async () => { summary!.props.onPress(); });
+    expect(screen.findByTestId('usage-recap-field-tokens.switch')).not.toBeNull();
+    // The pushed list stands alone; the footer's Save stays reachable.
+    expect(screen.findByTestId('usage-recap-composer.card')).toBeNull();
+    expect(screen.findByTestId('usage-recap-composer.save')).not.toBeNull();
+    await act(async () => { screen.findByTestId('usage-recap-fields.back')!.props.onPress(); });
+    expect(screen.findByTestId('usage-recap-field-tokens.switch')).toBeNull();
+    expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull();
   });
 
   it('keeps the last preview and style tiles while a format switch composes, never blanking them', async () => {

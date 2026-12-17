@@ -93,6 +93,22 @@ describe('private stat card model', () => {
     expect(model.headline?.value).not.toContain(t('usage.board.page.atLeast'));
     expect(model.headline?.unit).toBe(t('usage.board.recap.tokensUnit'));
   });
+  // GO 344 RI D3: a bounded streak's "at least" is the cell's small qualifier, never squeezed into its figure, and one
+  // active day reads in the singular.
+  it('keeps a bounded streak qualifier beside its figure and counts one active day in the singular', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const { t } = await import('@/text');
+    const recap = composed(['activeDays', 'streak'], { activeDays: 1, streak: { longestDays: 1 } });
+    const model = buildUsageStatCardModel({ ...recap, coverage: { ...recap.coverage,
+      accounting: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [],
+        range: { complete: false }, ranked: [] } } });
+    const streak = model.stats.find(stat => stat.id === 'streak');
+    expect(streak?.qualifier).toBe(t('usage.board.page.atLeast'));
+    expect(streak?.value).not.toContain(t('usage.board.page.atLeast'));
+    expect(model.stats.find(stat => stat.id === 'activeDays')?.label).toBe(t('usage.board.recap.statActiveDay'));
+    const many = buildUsageStatCardModel(composed(['activeDays'], { activeDays: 2 }));
+    expect(many.stats.find(stat => stat.id === 'activeDays')?.label).toBe(t('usage.board.recap.statActiveDays'));
+  });
   it('shows measured token parts and their provenance without inventing a cache share', async () => {
     const { buildUsageStatCardModel } = await import('./usageStatCardModel');
     const { formatTokenCount } = await import('@/utils/format/usageNumbers');
@@ -293,7 +309,8 @@ describe('private stat card model', () => {
     expect(money.map((stat) => stat.label)).toEqual([
       'usage.board.recap.money_api_equivalent · USD',
       'usage.board.page.factInvoice · EUR',
-      'usage.board.recap.money_unpriced · USD',
+      // A quantity without a price carries no currency (GO 344 RI D9).
+      'usage.board.recap.money_unpriced',
     ]);
     // The selected total is the one lead; every other money kind is a quieter comparison beneath it.
     expect(money.map((stat) => stat.tier)).toEqual(['lead', 'comparison', 'comparison']);

@@ -1,9 +1,9 @@
 import type { Href } from 'expo-router';
-import { omit, pick } from 'zod/mini';
+import { object, omit, optional, pick, refine, string, type infer as Infer } from 'zod/mini';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
-import type { UsageDimension } from '@/sync/api/account/usageAnalytics';
+import { UsageAnalyticsBreakdownDimensionSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { isUsagePeriod } from '@/sync/api/account/usagePeriods';
 import { UsageAccountingMetricSchema, UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageWidgetPageInitialFilters, UsageWidgetQueryOverrides } from './usageWidgetPageContext';
@@ -20,23 +20,22 @@ export function parseUsageWidgetPageScope(value: unknown): UsageWidgetPageInitia
     return parsed.success ? parsed.data : null;
 }
 
+/** The one allowance a usage notice is about: its service, the account and, when it names one, the window. */
+const allowanceId = string().check(refine(value => value.trim().length > 0));
+const UsageRouteAllowanceSchema = object({
+    serviceId: allowanceId,
+    profileId: allowanceId,
+    meterId: optional(allowanceId),
+});
+export type UsageRouteAllowance = Readonly<Infer<typeof UsageRouteAllowanceSchema>>;
+
 type RouteParamValue = string | string[] | undefined;
 
 export type UsageRouteSearchParams = Readonly<Record<string, RouteParamValue>>;
 export type UsageRouteWritableParams = Readonly<Record<
-    'period' | 'metric' | 'costMode' | 'focusDimension' | 'focusKey' | 'focusLabel' | 'scope' | 'layoutId' | 'queryOverrides',
+    'period' | 'metric' | 'costMode' | 'focusDimension' | 'focusKey' | 'focusLabel' | 'scope' | 'layoutId' | 'queryOverrides' | 'allowance',
     string | undefined
 >>;
-
-const VALID_DIMENSIONS = new Set<UsageDimension>([
-    'agent',
-    'model',
-    'session',
-    'project',
-    'workspace',
-    'backendMode',
-    'source',
-]);
 
 /** Route transport for the existing non-context clauses, not another filter grammar. */
 const UsageWidgetQueryOverridesSchema = omit(UsageQuerySchema, { period: true, agents: true, machines: true, projects: true,
@@ -55,7 +54,7 @@ export function resolveUsagePageInitialFilters(
     const periodValue = readSingleParam(params.period);
     const metric = UsageAccountingMetricSchema.safeParse(readSingleParam(params.metric));
     const costModeValue = readSingleParam(params.costMode);
-    const focusDimensionValue = readSingleParam(params.focusDimension);
+    const focusDimension = UsageAnalyticsBreakdownDimensionSchema.safeParse(readSingleParam(params.focusDimension));
     const focusKey = readSingleParam(params.focusKey);
     const focusLabel = readSingleParam(params.focusLabel);
     const scopeValue = readSingleParam(params.scope);
@@ -68,6 +67,11 @@ export function resolveUsagePageInitialFilters(
             if (parsed.success) queryOverrides = parsed.data;
         } catch { /* Malformed canonical query clauses do not alter the admitted query. */ }
     }
+    let allowance: UsageRouteAllowance | undefined;
+    const allowanceValue = readSingleParam(params.allowance);
+    if (allowanceValue !== null) {
+        try { allowance = UsageRouteAllowanceSchema.safeParse(JSON.parse(allowanceValue)).data; } catch { /* Plain Plans. */ }
+    }
     let scope: ReturnType<typeof parseUsageWidgetPageScope> = null;
     if (scopeValue !== null) {
         try { scope = parseUsageWidgetPageScope(JSON.parse(scopeValue)); } catch { /* Malformed route input has no admitted scope. */ }
@@ -78,11 +82,11 @@ export function resolveUsagePageInitialFilters(
     const parsedCostMode = UsageQuerySchema.shape.costBasis.safeParse(costModeValue ?? undefined);
     const costMode = parsedCostMode.success ? parsedCostMode.data : UsageQuerySchema.shape.costBasis.parse(undefined);
 
-    const focus = VALID_DIMENSIONS.has(focusDimensionValue as UsageDimension)
+    const focus = focusDimension.success
         && typeof focusKey === 'string'
         && typeof focusLabel === 'string'
         ? {
-            dimension: focusDimensionValue as UsageDimension,
+            dimension: focusDimension.data,
             key: focusKey,
             label: focusLabel,
         }
@@ -96,6 +100,7 @@ export function resolveUsagePageInitialFilters(
         ...(scope === null ? {} : { scope }),
         ...(layoutId === null ? {} : { layoutId }),
         ...(queryOverrides === undefined ? {} : { queryOverrides }),
+        ...(allowance === undefined ? {} : { allowance }),
     };
 }
 
@@ -117,6 +122,16 @@ export function buildUsageSettingsRouteTarget(
     };
 }
 
+/** The same target as a path string, for owners that hand routes on as text (an Inbox notice's own page). */
+export function buildUsageSettingsRoutePath(filters: Partial<UsageWidgetPageInitialFilters>): string {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(buildUsageRouteParams(filters))) {
+        if (typeof value === 'string' && value.length > 0) query.set(key, value);
+    }
+    const search = query.toString();
+    return search ? `${SETTINGS_ROUTES.usage}?${search}` : SETTINGS_ROUTES.usage;
+}
+
 export function buildUsageRouteParams(
     filters: Partial<UsageWidgetPageInitialFilters>,
 ): UsageRouteWritableParams {
@@ -130,5 +145,6 @@ export function buildUsageRouteParams(
         scope: filters.scope === undefined ? undefined : JSON.stringify(filters.scope),
         layoutId: filters.layoutId,
         queryOverrides: filters.queryOverrides === undefined ? undefined : JSON.stringify(filters.queryOverrides),
+        allowance: filters.allowance === undefined ? undefined : JSON.stringify(filters.allowance),
     };
 }

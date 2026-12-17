@@ -124,7 +124,8 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
     return (
       <View style={usageNightShiftStyles.body} testID={`${props.testID}.empty`}>
         {/* The line is the hour picker's entry, named as the control (ruling 1204 22:18Z); what it counts opens with it. */}
-        <UsagePlanDisclosure testID={`${props.testID}.hours`} title={t('usage.board.howYouWork.nightHoursSet')}>
+        {/* A quiet dependency line, not a semibold title that outweighs the report's facts above it (GO 344 RI N1). */}
+        <UsagePlanDisclosure testID={`${props.testID}.hours`} title={t('usage.board.howYouWork.nightHoursSet')} dependency>
           <Text style={styles.reason}>{t('usage.board.howYouWork.nightUnknownReason')}</Text>
           {controls}
         </UsagePlanDisclosure>

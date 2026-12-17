@@ -2480,6 +2480,7 @@ describe('mounted Usage page scope commands', () => {
         function RoutedPlans() {
             const [filters, setFilters] = React.useState<NonNullable<React.ComponentProps<typeof UsageWidgetPage>['initialFilters']>>({
                 layoutId: 'plans', period: 'all', metric: 'cost', costMode: 'auto', focus: null,
+                allowance: { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work' },
                 queryOverrides: { includeAccounting: true, includeContributions: false, includeComparison: true, includeQuotaHistory: true, includeSessionEvidence: true, includeTranscriptEvidence: true, includeWorkEvidence: true, workProjection: "detail", modelIds: [], workspaceIds: [], backendModes: [], population: "all_personal_history", granularity: "month", timeZoneOffsetMinutes: 60, includeSeries: true, includeInsights: true, includeActivity: true, includeLeaders: true, includeModelTimeline: true, includeMessageStats: true, activityResolution: "both", topLimit: 20 },
             });
             return <UsageWidgetPage initialFilters={filters} onFiltersChange={next => {
@@ -2505,6 +2506,8 @@ describe('mounted Usage page scope commands', () => {
             expect(bodies().every(node => node.props.slice.pending === false)).toBe(true);
             expect(screen.findByType(UsagePlanFitWidget).props.slice.accounting?.totals.cost.reportedUsd).toBe(4);
         });
+        // The page hands the route's allowance to the mounted Limits card (GO 344 RI D12).
+        expect(screen.findAll(node => typeof node.type === 'string' && String(node.props.testID ?? '').endsWith('.focus.work'))).toHaveLength(1);
         for (const [index, source] of sources.entries()) {
             if (index) await act(async () => { await sourceFilter().onChange(sourceFilter().options[0].id); });
             await waitForHomeGovernance(() => expect(sourceFilter().options.some((option: { id: string }) => option.id === source)).toBe(true));

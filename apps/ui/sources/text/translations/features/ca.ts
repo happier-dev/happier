@@ -10542,6 +10542,18 @@ const ca: typeof en = {
         placementAgent: 'Agent',
         placementConfirm: 'Comença aquí',
     },
+    usageNotice: {
+        pace: ({ service }: { service: string }) => `${service} s\'esgotarà abans de reiniciar-se`,
+        almost_out: ({ service }: { service: string }) => `A ${service} gairebé no li queda res`,
+        reset: ({ service }: { service: string }) => `${service} té una assignació nova`,
+        ending: ({ service }: { service: string }) => `${service} s\'acaba aviat`,
+        unused: ({ service }: { service: string }) => `${service} s\'ha reiniciat amb assignació sense fer servir`,
+        credit_expiry: ({ service }: { service: string }) => `Un crèdit de reinici de ${service} caduca aviat`,
+        used: ({ percent }: { percent: string }) => `${percent} fet servir`,
+        resets: ({ time }: { time: string }) => `Es reinicia ${time}`,
+        expires: ({ time }: { time: string }) => `Caduca ${time}`,
+        ends: ({ time }: { time: string }) => `S\'acaba ${time}`,
+    },
 };
 
 const inboxWorkTranslations = { ca };

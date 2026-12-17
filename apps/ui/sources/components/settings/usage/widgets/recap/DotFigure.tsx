@@ -1,6 +1,6 @@
 import * as React from 'react';
 import Svg, { Circle } from 'react-native-svg';
-import { PLANET_PALETTES, PLANET_SAMPLER } from '@happier-dev/brand/planet';
+import { PLANET_PALETTES, PLANET_SAMPLER, type PlanetRgb } from '@happier-dev/brand/planet';
 
 import type { UsageStatCardTone } from './usageStatCardStyles';
 
@@ -14,6 +14,20 @@ const DOT_RADIUS = 0.42;
 const UNLIT_SCALE = 0.62;
 /** The planet's body runs on into a near-black rim; a figure stops before it so its last digit keeps its colour. */
 const RAMP_END = 0.72;
+/**
+ * On the night sky the ramp's plum and indigo stretch sinks toward the background, so a lone lit dot (a streak's one
+ * active day) read quieter than on paper, where `inkDot` deepens it (GO 344 RI D6). A dark-tone lit dot keeps its hue
+ * and is lifted until its brightest channel reaches this floor, so every lit dot reads at full strength.
+ */
+const DARK_LIT_PEAK_FLOOR = 200;
+
+function liftDarkDot(rgb: PlanetRgb): PlanetRgb {
+    const [red, green, blue] = rgb;
+    const peak = Math.max(red, green, blue);
+    if (peak >= DARK_LIT_PEAK_FLOOR || peak <= 0) return rgb;
+    const lift = DARK_LIT_PEAK_FLOOR / peak;
+    return [Math.min(255, red * lift), Math.min(255, green * lift), Math.min(255, blue * lift)];
+}
 
 type DotLatticeProps = Readonly<{
     columns: number;
@@ -43,7 +57,8 @@ export const DotLattice = React.memo(function DotLattice(props: DotLatticeProps)
                 if (value <= 0) {
                     return <Circle key={index} cx={x} cy={y} r={pitch * DOT_RADIUS * UNLIT_SCALE} fill={props.field} />;
                 }
-                const [red, green, blue] = PLANET_SAMPLER.inkDot(PLANET_SAMPLER.gradient(body, RAMP_END * (x * width + y * fall) / span), tone);
+                const sampled = PLANET_SAMPLER.inkDot(PLANET_SAMPLER.gradient(body, RAMP_END * (x * width + y * fall) / span), tone);
+                const [red, green, blue] = tone === 'dark' ? liftDarkDot(sampled) : sampled;
                 return <Circle key={index} cx={x} cy={y} r={pitch * DOT_RADIUS * value}
                     fill={`rgb(${Math.round(red)},${Math.round(green)},${Math.round(blue)})`} />;
             })}

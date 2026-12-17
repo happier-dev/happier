@@ -6,7 +6,7 @@ import { t } from '@/text';
 import { buildUsageFocusFilters } from '@/sync/api/account/usageFocusFilters';
 import type { UsageFilterState } from '@/sync/api/account/usageAnalytics';
 import { getUsagePeriodDefinition, type UsagePeriod } from '@/sync/api/account/usagePeriods';
-import { UsageWidgetPageScopeSchema } from './usageRouteParams';
+import { UsageWidgetPageScopeSchema, type UsageRouteAllowance } from './usageRouteParams';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 
 export type UsageWidgetPageScope = Pick<UsageQuery, 'period' | 'agents' | 'machines' | 'projects' | 'sources' | 'session' | 'costBasis'>;
@@ -17,6 +17,8 @@ export type UsageWidgetPageInitialFilters = Omit<UsageFilterState, 'period' | 'm
     scope?: Omit<UsageWidgetPageScope, 'period'> & Partial<Pick<UsageWidgetPageScope, 'period'>>;
     layoutId?: string;
     queryOverrides?: UsageWidgetQueryOverrides;
+    /** The allowance Plans leads with; presentation only, never a query clause. */
+    allowance?: UsageRouteAllowance;
 }>;
 
 /** The one default period: the account page opens on the last 7 days, a Session's own page on the whole Session. */
