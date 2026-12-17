@@ -8,7 +8,8 @@ import * as preset from './managedMachinePresetContentV1.js';
 import { MachineProvisionerPreparationBuildResultV1Schema, MachineProvisionerPreparationInspectResultV1Schema,
   MachineProvisionerPreparationDestroyResultV1Schema } from '../../plugins/contributions/machineProvisionerPreparationSchemas.js';
 import { ManagedMachinePresetPreparationBindingV1Schema, ManagedMachinePresetPreparedV1Schema,
-  ManagedMachinePresetPreparationExecutionV1Schema, ManagedMachinePresetPreparationV1Schema } from './managedMachinePresetPreparationV1.js';
+  ManagedMachinePresetPreparationExecutionV1Schema, ManagedMachinePresetPreparationV1Schema,
+  readManagedMachinePresetPreparationPreferenceV1 } from './managedMachinePresetPreparationV1.js';
 
 const content = {
   v: 1 as const, name: 'Prepared preset', preparation: { enabled: true },
@@ -28,6 +29,15 @@ const prepared = { operationId: 'prepare-1', binding, status: 'ready' as const, 
   cliBinaryPath: '/opt/happier/cli/current/happier', bakedSetup: content.setup };
 
 describe('private prepared preset content', () => {
+  it('inherits a provider background default without overriding authored Off or the legacy Lima default', () => {
+    const defaults = { defaultOnFirstUse: 'background' as const };
+    const off = { enabled: false, whenHappierUpdates: 'rebuild-automatically' as const };
+    expect(readManagedMachinePresetPreparationPreferenceV1(content.launch.provider, undefined, defaults)).toEqual({ enabled: true });
+    expect(readManagedMachinePresetPreparationPreferenceV1(content.launch.provider, off, defaults)).toBe(off);
+    expect(readManagedMachinePresetPreparationPreferenceV1(content.launch.provider)).toBeUndefined();
+    expect(readManagedMachinePresetPreparationPreferenceV1({ pluginId: 'happier.machine.lima', localId: 'lima' }))
+      .toEqual({ enabled: true });
+  });
   it('retains a legacy update policy as absent and accepts an explicit startup-update choice', () => {
     expect(ManagedMachinePresetPreparationV1Schema.parse({ enabled: true })).toEqual({ enabled: true });
     const explicit = { enabled: true, whenHappierUpdates: 'update-at-start' };

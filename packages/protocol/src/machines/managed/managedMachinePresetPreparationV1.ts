@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import type { MachineProvisionerContributionV1 } from '../../plugins/contributions/machineProvisioners.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -17,17 +18,19 @@ export const ManagedMachinePresetPreparationV1Schema = lazyZodSchema(() =>
   }));
 
 type PreparationPreference = Readonly<z.infer<typeof ManagedMachinePresetPreparationV1Schema>>;
-const defaultLimaPreparation: PreparationPreference = Object.freeze({ enabled: true });
+const defaultPreparation: PreparationPreference = Object.freeze({ enabled: true });
 
 export function isLimaPreparedDefaultV1(provider?: Readonly<{ pluginId: string; localId: string }>): boolean {
   return provider?.pluginId === 'happier.machine.lima' && provider.localId === 'lima';
 }
 
-/** An absent Lima preference inherits the default. An authored false is always authoritative. */
+/** An absent preference inherits the descriptor or legacy Lima default. Authored Off is authoritative. */
 export function readManagedMachinePresetPreparationPreferenceV1(
   provider: Parameters<typeof isLimaPreparedDefaultV1>[0], preparation?: PreparationPreference,
+  defaults?: Pick<NonNullable<MachineProvisionerContributionV1['preparation']>, 'defaultOnFirstUse'>,
 ): PreparationPreference | undefined {
-  return preparation ?? (isLimaPreparedDefaultV1(provider) ? defaultLimaPreparation : undefined);
+  return preparation ?? (defaults?.defaultOnFirstUse === 'background' || isLimaPreparedDefaultV1(provider)
+    ? defaultPreparation : undefined);
 }
 
 /** Physical execution selected once for an admitted Machine, separate from its authored source. */

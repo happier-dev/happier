@@ -36,13 +36,14 @@ export type ManagedMachinePresetPreparationDecisionV1 = PreparedImageDecision | 
 
 type PreparationSelection = Pick<PreparationIdentity, 'credentialConfigurations'> & Readonly<{
   content: ManagedMachinePresetContentV1;
+  preparationDefaults?: Parameters<typeof readManagedMachinePresetPreparationPreferenceV1>[2];
 }>;
 
 type PreparedCandidate = Readonly<{ kind: 'candidate'; image: PreparedImage; boundCliIdentity: string; rebuildForCliChange: boolean }>;
 
 function readPreparedCandidate(params: PreparationSelection): PreparedCandidate | ColdDecision {
   const { content } = params;
-  const preference = readManagedMachinePresetPreparationPreferenceV1(content.launch?.provider, content.preparation);
+  const preference = readManagedMachinePresetPreparationPreferenceV1(content.launch?.provider, content.preparation, params.preparationDefaults);
   if (preference?.enabled !== true) return { kind: 'cold', reason: 'disabled' };
   const prepared = content.prepared;
   if (prepared === undefined) return { kind: 'cold', reason: 'unprepared' };

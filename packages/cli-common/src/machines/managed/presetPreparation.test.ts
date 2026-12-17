@@ -17,6 +17,16 @@ const binaryPath = '/opt/happier/cli/current/happier';
 const artifact = { contributionRef: content.launch.provider, schemaVersion: 1, value: { image: 'owned-image' } };
 
 describe('preset preparation freshness', () => {
+  it('selects a ready third-party image under its descriptor default and preserves authored Off', () => {
+    const { preparation: _explicitPreference, ...authored } = content;
+    const binding = createManagedMachinePresetPreparationBindingV1({ content: authored, ...current });
+    const prepared = { operationId: 'default-build', status: 'ready' as const, binding, artifact, cliBinaryPath: binaryPath };
+    const preparationDefaults = { defaultOnFirstUse: 'background' as const };
+    expect(readManagedMachinePresetPreparationV1({ content: { ...authored, prepared }, ...current, preparationDefaults }))
+      .toMatchObject({ kind: 'warm', artifact, binaryPath });
+    expect(readManagedMachinePresetPreparationV1({ content: { ...authored, prepared, preparation: { enabled: false } },
+      ...current, preparationDefaults })).toEqual({ kind: 'cold', reason: 'disabled' });
+  });
   it('uses the qualified Lima default for absent preferences and keeps an authored Off', () => {
     const { preparation: _explicitPreference, ...authored } = content;
     const limaProvider = { pluginId: 'happier.machine.lima', localId: 'lima' };

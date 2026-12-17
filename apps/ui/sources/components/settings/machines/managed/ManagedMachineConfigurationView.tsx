@@ -1850,7 +1850,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     ? t('machinePresets.prepareLimaKeepHelp') : t('machinePresets.prepareKeepHelp')}
                 subtitleLines={0} showChevron={false}
                 rightElement={<Switch testID="managed-config.prepare.switch" accessibilityLabel={t('machinePresets.prepareKeep')}
-                    value={readManagedMachinePresetPreparationPreferenceV1(catalogProvisioner.contribution, draft.preparation)?.enabled === true} disabled={busy || !teamWritable}
+                    value={readManagedMachinePresetPreparationPreferenceV1(catalogProvisioner.contribution, draft.preparation, catalogProvisioner.descriptor.preparation)?.enabled === true} disabled={busy || !teamWritable}
                     onValueChange={enabled => setDraft(current => current ? { ...current, preparation: { ...current.preparation, enabled } } : current)} />} />
         </ItemGroup> : null}
         {draft && props.presetOnly && props.presetFor !== 'isolation' ? <ItemGroup title={t('machinePresets.runningAtOnce')} description={receipt.cost?.kind === 'local' ? undefined : t('machinePresets.limitHelp')}>

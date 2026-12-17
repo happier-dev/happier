@@ -55,6 +55,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { initializeManagedMachineEnrollmentPolicies } from './enrollmentPolicy';
 import { readManagedOpaquePresetReview } from './presetHydration';
 import type { ManagedPresetHydrator } from './presetHydration';
+import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPreparationV1,
     type ManagedMachinePresetPreparationDecisionV1 } from '@happier-dev/cli-common/machines/managed';
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
@@ -630,10 +631,11 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
     const retainedProvisioner = resolveRetainedMachineProvisioner(
         params.input.runtimeRegistry.contributes.machineProvisioners, params.machine.launch);
     const presetContent = params.hydrator?.readPresetDefinition(params.machine);
-    const defaultPreparation = retainedProvisioner?.definition.preparation?.defaultOnFirstUse === 'background';
-    const preparation = presetContent?.preparation ?? { enabled: defaultPreparation };
-    const preparationEnabled = preparation.enabled;
-    const backgroundPreparation = params.options.freshSession === true && defaultPreparation;
+    const backgroundOnFirstUse = retainedProvisioner?.definition.preparation?.defaultOnFirstUse === 'background';
+    const preparation = readManagedMachinePresetPreparationPreferenceV1(params.machine.launch.provider,
+        presetContent?.preparation, retainedProvisioner?.definition.preparation);
+    const preparationEnabled = preparation?.enabled === true;
+    const backgroundPreparation = params.options.freshSession === true && backgroundOnFirstUse;
     let schedulePreparation: (() => void) | undefined;
     let credentialConfigurations = params.credentialConfigurations;
     if (params.action !== 'machines.managed.inspect' && params.machine.allocation === 'unsubmitted'
@@ -703,7 +705,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                             const rebuilt = await rebuildManagedPresetAtFirstUse({ input: params.input, options: params.options, machine, hydrator });
                             if (rebuilt) {
                                 content = hydrator.readPresetDefinition(machine)!;
-                                decision = readManagedMachinePresetPreparationV1({ content,
+                                decision = readManagedMachinePresetPreparationV1({ content, preparationDefaults: retainedProvisioner.definition.preparation,
                                     cliIdentity: initial.cliIdentity, credentialConfigurations: credentialConfigurations! });
                             } else {
                                 decision = { ...initial, kind: 'warm', updateCli: true };

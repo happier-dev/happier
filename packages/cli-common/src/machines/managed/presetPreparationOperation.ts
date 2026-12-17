@@ -43,6 +43,7 @@ export type ManagedMachinePresetPreparationCustodyV1 =
     (Readonly<{ accountKey: Uint8Array }> | Readonly<{ openDataKey: (envelope: string) => Promise<Uint8Array | null> }>));
 export type ManagedMachinePresetPreparationOperationInputV1 = Readonly<{
   operationId: string; expectedRevision: number;
+  preparationDefaults?: Parameters<typeof readManagedMachinePresetPreparationPreferenceV1>[2];
   onProgress?: (progress: ManagedMachinePresetPreparationProgressV1) => void;
   /** Installed host that owns Machine-placement native image effects. */
   machineId?: string;
@@ -193,7 +194,7 @@ async function advanceOperation(input: OperationInput, current: OpenPreset,
       ? { nativeOperation: incumbent.nativeOperationRef }
       : { operationId: incumbent.operationId, launch: incumbent.binding.configuration.launch.choices }, root(current));
   } else {
-    if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
+    if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation, input.preparationDefaults)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
       return { kind: 'refused', code: 'invalid_request' };
     }
     progress.start('prepare-inputs');
@@ -445,7 +446,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     if (recovered.kind !== 'ready' && recovered.kind !== 'failed') return recovered;
     if (recovered.kind === 'ready' && input.cliIdentity !== undefined
       && readManagedMachinePresetPreparationV1({ content: { ...capturedContent, prepared: recovered.prepared },
-        cliIdentity: input.cliIdentity,
+        cliIdentity: input.cliIdentity, preparationDefaults: input.preparationDefaults,
         credentialConfigurations: input.credentialConfigurations }).kind === 'warm') return recovered;
     const observed = await readPreset(input);
     if ('kind' in observed) return observed;
@@ -455,7 +456,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     current = observed;
     cleanupRevision = observed.preset.revision;
   }
-  if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
+  if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation, input.preparationDefaults)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
     return { kind: 'refused', code: 'invalid_request' };
   }
   const cleanup = await follow({ ...input, operationId: incumbent.operationId }, true, cleanupRevision);

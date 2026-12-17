@@ -274,7 +274,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const desiredEdit = { ...savingEdit, ...pendingEdit };
     // Prepare ahead is private content: the one editor draft carries it, with the preset's own name, setup and launch.
     const desiredPreparation: PresetPreparation = readManagedMachinePresetPreparationPreferenceV1(
-        preset?.launch?.provider, desiredEdit.privateContent?.preparation ?? preset?.preparation) ?? { enabled: false };
+        preset?.launch?.provider, desiredEdit.privateContent?.preparation ?? preset?.preparation,
+        provisioner?.descriptor.preparation) ?? { enabled: false };
     // Project files is private content too: every in-place edit carries both, so one never drops the other.
     const desiredProjectFiles = desiredEdit.privateContent ? desiredEdit.privateContent.projectFiles : preset?.projectFiles;
     // The Credential broker opt-in is private content as well, carried by the same full edit.

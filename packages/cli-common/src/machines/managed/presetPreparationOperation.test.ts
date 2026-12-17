@@ -83,6 +83,24 @@ async function editAuthor(fixture: ReturnType<typeof storageFixture>, content: M
 }
 
 describe('private preset preparation operation', () => {
+  it('builds a third-party background default without authoring a preference and preserves authored Off', async () => {
+    const { preparation: _explicitPreference, ...authored } = definition;
+    const fixture = storageFixture({ mode: 'plain' }, authored);
+    const operation = { ...identity, operationId: 'default-build', preparationDefaults: { defaultOnFirstUse: 'background' as const },
+      custody: { mode: 'plain' as const }, composeBuild: async () => ({ input: buildInput }), native: nativeFixture() };
+    const outcome = await settleManagedMachinePresetPreparationOperationV1({ ...operation, storage: fixture.storage });
+    expect(outcome).toMatchObject({ kind: 'ready', prepared: { status: 'ready', artifact } });
+    expect(fixture.opened()).not.toHaveProperty('preparation');
+    expect(await settleManagedMachinePresetPreparationOperationV1({ ...operation, operationId: 'default-rebuild',
+      expectedRevision: fixture.row().revision, storage: fixture.storage }))
+      .toMatchObject({ kind: 'ready', prepared: { operationId: 'default-rebuild', status: 'ready' } });
+    expect(fixture.opened()).not.toHaveProperty('preparation');
+
+    const off = storageFixture({ mode: 'plain' }, { ...authored, preparation: { enabled: false } });
+    expect(await settleManagedMachinePresetPreparationOperationV1({ ...operation, storage: off.storage }))
+      .toEqual({ kind: 'refused', code: 'invalid_request' });
+    expect(off.writes).toEqual([]);
+  });
   it('prepares and archives through the current recipient envelope without a classical Account key', async () => {
     const accountId = 'owner';
     const accountKey = deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71));

@@ -157,8 +157,9 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         const { content } = opened;
         if (!content.launch) throw new ManagedMachineControllerError('credential_unavailable');
         context.operationOwnerUpdate?.update({ subjectLabel: content.name });
+        const qualified = qualify(content.launch);
         const credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({
-            authorizations: bindRole(qualify(content.launch), 'preparationBuild').selected,
+            authorizations: bindRole(qualified, 'preparationBuild').selected,
             readCredentialConfigurationRevision: host.readCredentialConfigurationRevision,
             signal: signal ?? new AbortController().signal,
         });
@@ -189,6 +190,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         let firstRead = true;
         const result = await settleManagedMachinePresetPreparationOperationV1({ operationId: acceptance.operationId,
             expectedRevision: input.expectedRevision, machineId: host.machineId, custody, credentialConfigurations,
+            preparationDefaults: qualified.provisioner.preparation,
             readDestroyExecution: async launch => {
                 const destroyId = qualify(launch).provisioner.preparation?.actions.destroy;
                 return { execution: host.registry.contributes.actions.find(candidate => candidate.pluginId === launch.provider.pluginId
