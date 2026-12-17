@@ -1145,6 +1145,8 @@ describe('workflow Session step executor', () => {
       review: 'none', fromWebhook: true, startCause: 'schedule', freshOnly: true },
     { name: 'one-shot Run now starts with the profile selected by the person', approvalProfileId: 'builtin:full-trust',
       review: 'none', fromWebhook: true, startCause: 'manual', freshOnly: true },
+    { name: 'GitHub webhook alternate profile pauses before fresh Session startup', approvalProfileId: 'builtin:full-trust',
+      review: 'approve', fromWebhook: true, freshOnly: true },
     { name: 'GitHub webhook delivers to its existing Session and holds a direct changing Action', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true },
     { name: 'GitHub webhook preserves the outside hold in Run Again', approvalProfileId: undefined,

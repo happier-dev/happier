@@ -53,13 +53,13 @@ export function buildWorkflowActionContext(execution: Readonly<{
     ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
   const approvalProfileTeamOrGroupDerived = execution.approvalProfileId === undefined
     && execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true;
-  // A schedule can carry its owner's attribution without carrying their direction to start this Session.
-  const scheduledSessionStartup = execution.sessionStartup === true
-    && execution.automationCause?.kind === 'trigger' && execution.automationCause.triggerKind === 'schedule';
-  const personStarted = starter !== undefined && !scheduledSessionStartup;
+  // Automated starts retain the Account's attribution. Only Run Now carries the person's direction.
+  const unattendedSessionStartup = execution.sessionStartup === true
+    && execution.automationCause !== undefined && execution.automationCause.kind !== 'manual';
+  const personStarted = starter !== undefined && !unattendedSessionStartup;
   const admittedApprovalProfileId = admittedApprovalPolicy?.approvalProfileId;
   const inheritedApprovalProfileId = admittedApprovalProfileId !== undefined
-    ? admittedApprovalProfileId : (scheduledSessionStartup ? newSessionApprovalProfileId : undefined) ?? null;
+    ? admittedApprovalProfileId : (unattendedSessionStartup ? newSessionApprovalProfileId : undefined) ?? null;
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && (execution.approvalProfileId !== inheritedApprovalProfileId
       || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);

@@ -1048,14 +1048,15 @@ returns `target_unavailable` before allocation or local Agent authority rather
 than converting the continuation into a fresh Session.
 
 Fresh Workflow Session birth requires the installed startup Action context and
-prepares `session.spawn_new` once before creating the Session. A scheduled start
-carries its accepted cause and approval Profile choice into that Action. When
-the selected Profile differs from the admitted default, review settles before
-launch. Discussion model birth reuses its reservation's Workflow context. Missing admission context is
-refused as `approval_context_unavailable`; it cannot fall through to direct
-creation. Recovery observes an already admitted startup operation without
-admitting or launching another birth. Resuming an existing inactive Session
-continues through its existing Session-resume owner.
+prepares `session.spawn_new` once before creating the Session. An unattended
+start carries its accepted cause, Account attribution and approval Profile choice
+into that Action. When the selected Profile differs from the admitted default,
+review settles before launch. A person's Run Now retains its direct admission.
+Discussion model birth reuses its reservation's Workflow context. Missing
+admission context is refused as `approval_context_unavailable` and cannot fall
+through to direct creation. Recovery observes an already admitted startup
+operation without admitting or launching another birth. Resuming an existing
+inactive Session continues through its existing Session-resume owner.
 
 Session creation and spawn-nonce recovery use the exact-machine RPC transport.
 An unavailable explicit target cannot redirect a new launch or its recovery to a
