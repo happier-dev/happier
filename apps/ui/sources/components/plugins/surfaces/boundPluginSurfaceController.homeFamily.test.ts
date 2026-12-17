@@ -245,6 +245,11 @@ describe('mounted plugin surface, Home family Actions', () => {
 
     it('carries a Home-family read to the exact Home the mount is bound to', async () => {
         const { facts, serverId } = await mountedSurface();
+        const { scope } = facts.accountLifetime;
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
+            [scope.serverId]: [createHydratedPlainMachineFixture({ id: facts.machineId, accountId: scope.accountId })] },
+            machineListStatusByServerId: { ...storage.getState().machineListStatusByServerId, [scope.serverId]: 'idle' } });
         harness.answer(serverId, '/v1/teams/list', { body: { items: [team('t1', 'Acme')], nextCursor: null } });
         const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
         const controller = createBoundPluginSurfaceController({ facts });
