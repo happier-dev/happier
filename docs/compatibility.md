@@ -86,6 +86,11 @@ the access is Restricted, or the requester's Account is post-quantum. Senders us
 that answer and don't derive it from the access class. An Account with
 predecessor encryption on a Full share keeps the earlier sign-in path.
 
+On a Full Machine the Home also signs `sessionCredentialGrants: true` into that start,
+which admits connected-account grants for the new Session. The signed binding is closed,
+so a 0.3 Machine from before this field refuses the start. Both sides must load
+together. No stored format changes.
+
 The nested Machine access read projection uses additive-open/drop. Readers
 retain and validate the declared access facts, including `sessionStart`, and
 drop unrecognized fields. Request schemas stay closed. A CLI build from before

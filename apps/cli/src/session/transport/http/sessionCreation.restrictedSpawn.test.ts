@@ -74,7 +74,7 @@ describe('installed Restricted Session birth', () => {
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
       const read = () => readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
-        installationXWingSeed: seed, selection: [{ name: 'PROVIDER_KEY', ref: 'unused', resourceId: 'secret-resource', revision: 7 }],
+        installationXWingSeed: seed, credentials: [grant.credential],
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
           effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
       });
@@ -84,7 +84,8 @@ describe('installed Restricted Session birth', () => {
       response = { ok: true, grants: [{ ...grant, credential: { ...grant.credential, resourceRevision: 8 } }] };
       await expect(read()).resolves.toBeNull();
       response = { ok: true, grants: [grant] };
-      await expect(read()).resolves.toEqual({ PROVIDER_KEY: 'session-only' });
+      const opened = await read();
+      expect(opened && [...opened.values()]).toEqual([{ kind: 'savedSecret', value: 'session-only' }]);
       expect(proofs).toEqual([true, true, true, true]);
     } finally {
       seed.fill(0);

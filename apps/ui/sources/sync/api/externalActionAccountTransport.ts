@@ -957,12 +957,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
                 const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({
-                    binding: authorization.binding, installation, sessionId, selection, randomBytes: getRandomBytes,
-                    readValue: async ({ ref, revision }) => {
+                    binding: authorization.binding, installation, sessionId, randomBytes: getRandomBytes,
+                    selected: selection.map(({ ref, credential }) => ({ credential, open: async () => {
+                        const revision = credential.resourceRevision;
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
-                        return material.ok && material.revision === revision ? material.value : null;
-                    },
+                        return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
+                    } })),
                 });
                 if (selectedGrants === null) throw new Error('Selected Session grants are unavailable');
                 current.assertCurrent();

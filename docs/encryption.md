@@ -4773,6 +4773,12 @@ installation's custodian receives only the resources selected by the Session
 owner. A Machine read must prove possession of the exact admitted installation
 key. A cross-Account read also requires the Session-scoped invocation authority.
 
+A connected-account grant on another person's Machine needs a signed start that
+carries `sessionCredentialGrants: true`. Home adds that field itself, only when the
+Machine and the person's access are both Full, and refuses a caller who supplies it.
+Without the field Home accepts Saved Secret grants only. The read checks the class
+again: once either side is Restricted, it returns only Saved Secrets.
+
 The daemon launches that Session with its granted values only. The installed
 Account carries the requests and supplies nothing else: no Settings, Agent
 sign-in, connected account, Provider, launch profile or Custom ACP definition

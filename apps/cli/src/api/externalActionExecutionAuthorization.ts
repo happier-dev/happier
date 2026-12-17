@@ -2183,15 +2183,16 @@ async function prepareOriginalAccountAction(
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
             const { withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
             const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({ binding: root,
-              installation: sessionSpawnInstallation, sessionId, selection, randomBytes,
-              readValue: async ({ resourceId, revision }) => {
+              installation: sessionSpawnInstallation, sessionId, randomBytes,
+              selected: selection.map(({ credential }) => ({ credential, open: async () => {
+                const { resourceId, resourceRevision: revision } = credential;
                 await checkCurrent();
                 const value = await withExactSavedSecretResourceForOperation({ credentials: input.credentials,
                   serverHttpBaseUrl: homeUrl, resourceId, expectedRevision: revision, signal,
                   isCurrent: () => !signal?.aborted }, material => material.revision === revision ? material.value : null);
                 await checkCurrent();
-                return value;
-              },
+                return value === null ? null : { kind: 'savedSecret' as const, value };
+              } })),
             });
             if (!selectedGrants) throw new Error('Selected Session grants are unavailable');
             await checkCurrent();

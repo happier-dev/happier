@@ -17,6 +17,7 @@ import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingD
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
 import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
+import { mutateQualifiedConnectedServiceCredential } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
@@ -94,12 +95,33 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             v: 1, kind: "session", ...target(sessionId), sealedContent,
             credential: { kind: "connectedService", service: { pluginId: "example.oauth", localId: "mail" }, accountId: "acct-1" } });
         const signed = <T extends SessionSecretGrantMachineBodyV1>(body: T) => ({ ...body, proof: signMachineInstallationProof({
-            payload: { version: 1, accountId: account.id, machineId: machine.id, installationId: "installation-r",
+            payload: { version: 1, accountId: custodian.id, machineId: machine.id, installationId: "installation-r",
                 sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } },
             privateKey: keys.secretKey }) });
         const access = (request: Parameters<typeof accessSessionSecretGrantsInTx>[2]) =>
-            inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: account.id, presentUserIssuer: false }, request));
-        return { account, custodian, machine, sessionA, sessionB, target, savedSecretGrant, connectedGrant, signed, access };
+            inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: account.id, presentUserIssuer: false,
+                ...(shared ? { installedReaderAccountId: custodian.id } : {}) }, request));
+        const connectAccount = async () => expect((await mutateQualifiedConnectedServiceCredential({ accountId: account.id,
+            ref: connectedGrant(sessionA.id).credential.kind === "connectedService"
+                ? { service: { pluginId: "example.oauth", localId: "mail" }, accountId: "acct-1" } : never(),
+            expectedCredentialRevision: null, authenticationModeId: "token", content: { t: "plain", v: { token: "member-token" } },
+            metadata: { displayName: "Mail", scopes: [], providerIdentity: { accountId: "provider-member" } } })).status).toBe("written");
+        return { account, custodian, machine, sessionA, sessionB, target, savedSecretGrant, connectedGrant, signed, access, connectAccount };
+    }
+
+    function never(): never {
+        throw new Error("unreachable");
+    }
+
+    async function shareMachine(f: Awaited<ReturnType<typeof fixture>>, accessClass: "full" | "restricted") {
+        for (const [fromUserId, toUserId] of [[f.custodian.id, f.account.id], [f.account.id, f.custodian.id]]) {
+            await db.userRelationship.upsert({ where: { fromUserId_toUserId: { fromUserId, toUserId } },
+                create: { fromUserId, toUserId, status: "friend" }, update: {} });
+        }
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: f.custodian.id, machineId: f.machine.id,
+            principal: { kind: "account", accountId: f.account.id }, level: "view", accessClass,
+        }))).toMatchObject({ kind: "saved" });
     }
 
     async function seedGrant(grant: MachineSessionSecretGrantV1) {
@@ -162,6 +184,15 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect((await send(issue, automation)).statusCode).toBe(403);
             expect((await send({ ...issue, grants: [await sealSavedSecret(2)] })).statusCode).toBe(400);
             if (placement === "shared") {
+                // Restricted: none of the person's sign-ins go to another person's Machine, only what a Saved Secret holds.
+                await f.connectAccount();
+                const connected = await sealMachineSessionSecretGrantV1({ issuer, installationXWingPublicKey, randomBytes,
+                    subject: { v: 1, kind: "session", ...target, credential: f.connectedGrant(target.sessionId).credential },
+                    content: { kind: "connectedService", authenticationModeId: "token", credentialRevision: `csr_${"a".repeat(22)}`,
+                        payload: { v: 1, values: { token: "member-token" } } } });
+                const refused = await send({ ...issue, grants: [connected] });
+                expect(refused.json()).toEqual({ ok: false, error: "grant_invalid" });
+                expect(await db.machineSecretGrant.count({ where: { ...target, connectedAccountId: { not: null } } })).toBe(0);
                 expect((await send(f.signed({ operation: "read", ...target }))).statusCode).toBe(403);
                 await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
                 expect((await send(issue)).statusCode).toBe(403);
@@ -177,6 +208,35 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             const other = await send(f.signed({ operation: "read", ...f.target(f.sessionB.id) }));
             expect(other.json()).toEqual({ ok: true, grants: [] });
         }, { authentication: "real" });
+    });
+
+    it("stops giving a teammate's Machine the person's sign-ins once either side is Restricted", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        const target = f.target(f.sessionA.id);
+        const saved = f.savedSecretGrant(f.sessionA.id);
+        const connected = f.connectedGrant(f.sessionA.id);
+        await seedGrant(saved);
+        await seedGrant(connected);
+        const read = () => f.access(f.signed({ operation: "read", ...target }));
+        const refresh = () => f.access(f.signed({ operation: "refresh", ...target,
+            grant: f.connectedGrant(f.sessionA.id, "sealed-oauth-refreshed"), accountRefreshEnvelope: "account-envelope" }));
+        expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([saved, connected]) });
+
+        // The sharer lowers the person's grant mid-Session.
+        await shareMachine(f, "restricted");
+        expect(await read()).toEqual({ ok: true, grants: [saved] });
+        expect(await refresh()).toEqual({ ok: false, error: "machine_unavailable" });
+        expect(await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(connected) },
+            select: { contentEnvelope: true, accountRefreshEnvelope: true } }))
+            .toEqual({ contentEnvelope: connected.sealedContent, accountRefreshEnvelope: null });
+
+        // The Machine's owner makes the Machine itself Restricted.
+        await shareMachine(f, "full");
+        expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([saved, connected]) });
+        await db.machine.update({ where: { id: f.machine.id }, data: { accessClass: "restricted" } });
+        expect(await read()).toEqual({ ok: true, grants: [saved] });
+        expect(await refresh()).toEqual({ ok: false, error: "machine_unavailable" });
     });
 
     it("refuses issuance without an authenticated Session-start issuer", async () => {

@@ -6,7 +6,10 @@ import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import { signMachineInstallationBindingV1 } from '../../machines/identity/machineInstallationBindingV1.js';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '../../machines/identity/machineInstallationDataKeyV1.js';
 import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBase64Url.js';
-import { sealRestrictedSpawnSessionDataKeyV1 } from './sessionCreationAuthorizationV1.js';
+import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
+import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
+import { readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+  sealRestrictedSpawnSessionDataKeyV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
 
@@ -36,5 +39,51 @@ describe('Session start sealed to another person\'s installation', () => {
     await expect(seal({ ...registered, accessClass: 'restricted' })).resolves.toBeNull();
     await expect(seal(registered)).resolves.toBeNull();
     await expect(seal({ ...registered, accessClass: 'restricted', installationBinding })).resolves.toBeNull();
+  });
+});
+
+describe('credentials a person picks for a start on another person\'s Machine', () => {
+  const savedSecret = { name: 'PROVIDER_KEY', ref: formatSharedSavedSecretRefV1('secret-resource'),
+    credential: { kind: 'savedSecret' as const, resourceId: 'secret-resource', resourceRevision: 7 } };
+  const connected = { credential: { kind: 'connectedService' as const,
+    service: { pluginId: 'happier.agent.claude', localId: 'claude' }, accountId: 'work' } };
+
+  it('projects revision-pinned shared Saved Secrets with the grant each one becomes', () => {
+    const overlay = (bindings: Record<string, { ref: string; revision?: number }>) => ({ v: 1 as const, bindings });
+    expect(readRestrictedSpawnSavedSecretSelectionV1(overlay({ PROVIDER_KEY: { ref: savedSecret.ref, revision: 7 },
+      SAME_KEY: { ref: savedSecret.ref, revision: 7 } })))
+      .toEqual([savedSecret, { ...savedSecret, name: 'SAME_KEY' }]);
+    // One Session holds one revision of a resource, and an unpinned pick can't be handed over.
+    expect(readRestrictedSpawnSavedSecretSelectionV1(overlay({ PROVIDER_KEY: { ref: savedSecret.ref, revision: 7 },
+      OLD_KEY: { ref: savedSecret.ref, revision: 6 } }))).toBeNull();
+    expect(readRestrictedSpawnSavedSecretSelectionV1(overlay({ PROVIDER_KEY: { ref: savedSecret.ref } }))).toBeNull();
+  });
+
+  it('seals each picked credential to the installation for this one Session, or nothing when one is unavailable', async () => {
+    const seed = new Uint8Array(32).fill(5);
+    const installationXWing = await createXWingDraft11Recipient(seed);
+    const binding = { actionId: 'session.spawn_new', accountId: 'requester', custodianAccountId: 'custodian',
+      serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation' } as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['binding'];
+    const installation = { installationId: 'installation', installationPublicKey: encodeCanonicalBase64Url(new Uint8Array(32).fill(3)),
+      installationXWingPublicKey: encodeCanonicalBase64Url(installationXWing.publicKey), accessClass: 'full' as const };
+    const accountContent = { kind: 'connectedService' as const, authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
+      payload: { v: 1 as const, values: { token: 'member-token' } } };
+    const selected = [
+      { credential: savedSecret.credential, open: async () => ({ kind: 'savedSecret' as const, value: 'member-key' }) },
+      { credential: connected.credential, open: async () => accountContent },
+      // Two names for the same resource and revision become one grant.
+      { credential: savedSecret.credential, open: async () => ({ kind: 'savedSecret' as const, value: 'member-key' }) },
+    ] as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['selected'];
+    const sealed = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId: 'session', selected, randomBytes });
+    if (!sealed) throw new Error('Expected both picked credentials to be sealed');
+    expect(sealed).toMatchObject({ operation: 'set', sessionId: 'session', machineId: 'machine', installationId: 'installation' });
+    const opened = await Promise.all(sealed.grants.map(grant => openMachineSessionSecretGrantV1({ grant, machineId: 'machine',
+      installationId: 'installation', sessionId: 'session', installationXWingSeed: seed,
+      issuer: { homeId: 'srv_sharedHome', accountId: 'requester' } })));
+    expect(opened).toEqual([{ kind: 'savedSecret', value: 'member-key' }, accountContent]);
+    expect(sealed.grants.map(grant => grant.credential)).toEqual([savedSecret.credential, connected.credential]);
+
+    await expect(sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId: 'session', randomBytes,
+      selected: [selected[0]!, { ...selected[1]!, open: async () => null }] })).resolves.toBeNull();
   });
 });

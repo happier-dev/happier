@@ -110,6 +110,7 @@ import { PROJECT_ACTION_INPUT_SCHEMAS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1 }
 import { sealExternalActionRequestV2, openExternalActionRequestV2, prepareExternalActionResponseV2,
     openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
     openBoxBundleWithSecretKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 
@@ -4079,8 +4080,12 @@ describe("external Action execution authorization", () => {
                 const { response: started, bearer } = await shared.mint(spawnAction, shared.spawnInput);
                 expect(started.statusCode, started.body).toBe(200);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
+                // Full on both sides: the signed start also says the person's picked sign-ins may go to it.
                 expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
-                    restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                    restrictedTarget: true, restrictedSessionSpawnCodec: true, sessionCredentialGrants: true });
+                // Only the Home's mint decides that; a caller that supplies it is refused.
+                await expect(auth.mintExternalActionExecutionAuthorization(authorization.binding as never))
+                    .rejects.toMatchObject({ code: 'invalid_envelope' });
                 expect(readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'))
                     .toMatchObject({ errorCode: 'requester_account_material_unavailable' });
                 expect(authorization.sessionSpawnInstallation).toEqual({ installationId, accessClass: 'full',
@@ -4131,6 +4136,28 @@ describe("external Action execution authorization", () => {
                 expect((await publish(bearer)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
                 const published = await publish(bearer, authorization.token);
                 expect(published.statusCode, published.body).toBe(200);
+                // The person's own connected account goes to that Session as its own grant.
+                const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+                const service = { pluginId: 'example.oauth', localId: 'mail' };
+                expect((await mutateQualifiedConnectedServiceCredential({ accountId: requester.accountId, ref: { service, accountId: 'work' },
+                    expectedCredentialRevision: null, authenticationModeId: 'token', content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: shared.currentPolicyAt.getTime() }),
+                        material: { type: 'contentRoot', contentRoot: requester.rotatedRoot }, randomBytes,
+                        payload: { v: 1, values: { token: 'member-token' } } }) },
+                    metadata: { scopes: [] } })).status).toBe('written');
+                const connectedGrant = await sealMachineSessionSecretGrantV1({ randomBytes,
+                    issuer: { homeId, accountId: requester.accountId }, installationXWingPublicKey: shared.installation.publicKey,
+                    subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
+                        credential: { kind: 'connectedService', service, accountId: 'work' } },
+                    content: { kind: 'connectedService', authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
+                        payload: { v: 1, values: { token: 'member-token' } } } });
+                const grant = (accountBearer: string, proof?: string) => app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
+                    payload: { operation: 'set', sessionId, machineId, installationId, grants: [connectedGrant] },
+                    headers: { authorization: `Bearer ${accountBearer}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) } });
+                expect((await grant(bearer)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                const granted = await grant(bearer, authorization.token);
+                expect(granted.json(), granted.body).toEqual({ ok: true, grants: [connectedGrant] });
+                expect(await db.machineSecretGrant.count({ where: { sessionId, connectedAccountId: 'work' } })).toBe(1);
 
                 // Another person with Use on the same Machine reaches neither the Session nor its grants.
                 const other = await auth.createToken(classic.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -4266,6 +4293,8 @@ describe("external Action execution authorization", () => {
                 actionId, serverIdentityId: homeId, accountId: requester.id, custodianAccountId: fixture.account.id,
                 machineId, installationId, requestId: envelope.requestId,
             });
+            // A Restricted Machine takes the person's Saved Secrets only, never their sign-ins.
+            expect(executionAuthorization.binding).not.toHaveProperty('sessionCredentialGrants');
             const payload = { v: 1, machineId, envelope, executionAuthorization };
             const send = (body: typeof payload = payload, url = path, bearer = installedBearer) => app.inject({
                 method: 'POST', url, payload: body, headers: {

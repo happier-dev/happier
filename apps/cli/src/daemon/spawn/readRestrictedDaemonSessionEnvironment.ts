@@ -1,4 +1,5 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -20,6 +21,15 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
 }>): Promise<Readonly<Record<string, string>> | null> {
   const { binding, token, authority, sessionId, selection, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
+  const readSavedSecretEnvironment = (grants: NonNullable<Awaited<ReturnType<typeof readInstalledRestrictedSessionGrants>>>) => {
+    const environment: Record<string, string> = {};
+    for (const { name, credential } of selection) {
+      const content = grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
+      if (content?.kind !== 'savedSecret') return null;
+      environment[name] = content.value;
+    }
+    return Object.freeze(environment);
+  };
   const confirmed = await readConfirmedRestrictedMachineInstallation({
     scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
   });
@@ -46,12 +56,13 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       const reading = observed;
       const publicationBeforeRead = published;
       if (readSignal?.aborted) return null;
-      const environment = await readInstalledRestrictedSessionGrants({ sessionId, binding,
+      const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
-        installationXWingSeed: seed, selection, authorizeRequest: request => authority.authorizeRequest(request, readSignal),
-        signal: readSignal,
+        installationXWingSeed: seed, credentials: selection.map(({ credential }) => credential),
+        authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
-      if (environment !== null || publicationBeforeRead || !canAwaitPublication) return environment;
+      const environment = grants && readSavedSecretEnvironment(grants);
+      if (environment || publicationBeforeRead || !canAwaitPublication) return environment;
       if (observed !== reading) continue;
       await new Promise<void>(resolve => {
         const resume = () => {

@@ -209,8 +209,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'sessionCredentialGrants' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'sessionCredentialGrants' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -921,6 +921,8 @@ class AuthModule {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
         }
+        // Only this mint decides Full on both sides; a caller never supplies it.
+        if (Object.hasOwn(input, 'sessionCredentialGrants')) throw refuse('session_credential_grants', 'invalid_envelope');
         const admitted = context.managedMachineAdmission;
         const selection = context.httpMintSelection;
         if (selection && (!admitted || selection.actorAccountId !== input.accountId || selection.machineId !== input.machineId
@@ -953,9 +955,13 @@ class AuthModule {
         // A Session start sealed to the installation never carries the requester's Account credentials.
         const restrictedTarget = input.restrictedSessionSpawnCodec
             ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        // The same decision, kept for a sealed start: only Full on both sides takes the person's picked credentials.
+        const sessionCredentialGrants = input.restrictedSessionSpawnCodec
+            && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
-            ...(restrictedTarget ? { restrictedTarget } : {}) };
+            ...(restrictedTarget ? { restrictedTarget } : {}),
+            ...(sessionCredentialGrants ? { sessionCredentialGrants: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
         if (requiresWorkflowRequesterConfirmationV1({ ...input, ...bindingIdentity })) {
             if (!workflowRequesterConfirmation || !('authentication' in input) || input.authentication.kind !== 'account'
@@ -1524,7 +1530,7 @@ class AuthModule {
         });
         if (!admittedPeer) throw refuse('machine', 'target_unavailable');
         const { machine, effectiveAccessClass } = admittedPeer;
-        const { restrictedTarget: _originalAccessClass, ...originalBinding } = root;
+        const { restrictedTarget: _originalAccessClass, sessionCredentialGrants: _originalCredentialGrants, ...originalBinding } = root;
         const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...originalBinding,
             machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,

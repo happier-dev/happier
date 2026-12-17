@@ -16,6 +16,7 @@ import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/s
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
+import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { auth } from '@/app/auth/auth';
@@ -80,6 +81,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (request.grants.some(grant => !exactTarget(grant))) return failure('grant_invalid');
 
         let signedPublication = false;
+        let credentialGrants = admission.custodianAccountId === actorAccountId;
         if (publicationProof && admission.custodianAccountId !== actorAccountId && session.runtimeMachineTarget != null) {
             const placement = readStoredCommittedSessionInputMachineTarget(session);
             const binding = placement && await auth.verifyExternalActionExecutionAuthorization(publicationProof);
@@ -101,10 +103,13 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }) : null;
                 signedPublication = binding.accountEncryptionMode === 'plain'
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
+                credentialGrants = signedPublication && binding.sessionCredentialGrants === true;
             }
         }
         // On a Full Machine only the signed Session birth may receive grants.
         if (machine?.accessClass !== 'restricted' && !signedPublication) return failure('machine_unavailable');
+        // On another person's Machine only a start the Home signed as Full on both sides takes more than Saved Secrets.
+        if (!credentialGrants && request.grants.some(grant => grant.credential.kind !== 'savedSecret')) return failure('grant_invalid');
 
         const credentials = request.grants.map(grant => grant.credential);
         const saved = credentials.filter(credential => credential.kind === 'savedSecret');
@@ -201,7 +206,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
     const installationAccountId = request.operation === 'read' ? actor.installedReaderAccountId ?? actorAccountId : actorAccountId;
     const machine = await tx.machine.findUnique({ where: { id: request.machineId }, select: {
-        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true, accessClass: true } });
     if (!machine || machine.accountId !== installationAccountId || machine.revokedAt || machine.replacedByMachineId
         || machine.installationId !== request.installationId || !machine.installationPublicKey) return failure('machine_unavailable');
 
@@ -213,14 +218,19 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     }
     if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: actorAccountId,
         sessionId: target.sessionId, machineId: target.machineId })) return failure('machine_unavailable');
+    // On another person's Machine, credentials go only while both sides are still Full; Saved Secrets stay.
+    const credentialGrants = machine.accountId === actorAccountId || !readRestrictedTargetForAccountCustody(
+        await resolveEffectiveMachineAccessClassInTx(tx, { machineId: request.machineId, actorAccountId }), machine.accessClass);
 
     if (request.operation === 'read') {
-        const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, orderBy: { subjectKey: 'asc' } });
+        const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target,
+            ...(credentialGrants ? {} : { resourceId: { not: null } }) }, orderBy: { subjectKey: 'asc' } });
         return { ok: true, grants: rows.flatMap(row => storedSessionGrant(row) ?? []) };
     }
 
     const grant = MachineSessionSecretGrantV1Schema.safeParse(request.grant);
     if (!grant.success || !exactTarget(grant.data) || grant.data.credential.kind !== 'connectedService') return failure('grant_invalid');
+    if (!credentialGrants) return failure('machine_unavailable');
     // Refresh write-back (R6): the Machine replaces only its own Session grant and leaves
     // the Account copy to the trusted-device importer; it never writes Account storage.
     const updated = await tx.machineSecretGrant.updateMany({ where: { subjectKey: machineSecretGrantStorageKey(grant.data), ...target },

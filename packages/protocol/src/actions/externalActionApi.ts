@@ -1848,6 +1848,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
     /** Home admitted a foreign E2EE birth sealed to this exact installation. */
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
+    /** Home admitted Full on both sides of this sealed start: the person's picked credentials may go to it as Session grants. */
+    sessionCredentialGrants: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
@@ -1901,6 +1903,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
+  if (value.sessionCredentialGrants && !value.restrictedSessionSpawnCodec) {
+    context.addIssue({ code: 'custom', path: ['sessionCredentialGrants'], message: 'Credential grants require a sealed foreign Session start' });
+  }
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
   }

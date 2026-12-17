@@ -1,23 +1,26 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1,
-  SessionSecretGrantResultV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
+  type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import type { readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import axios from '@/api/client/credentialAxios';
 
-/** Reads the new Session's own selected grants with the installed Action and its installation proof. */
+/**
+ * Reads the new Session's own grants with the installed Action and its installation proof.
+ * Returns each asked-for credential's opened content keyed by its subject, or `null` when any is missing or unreadable.
+ */
 export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   sessionId: string;
   serverUrl: string;
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'serverIdentityId' | 'accountId' | 'custodianAccountId' | 'machineId' | 'installationId'>;
   installationPrivateKey: string;
   installationXWingSeed: Uint8Array;
-  selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
+  credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
-}>): Promise<Readonly<Record<string, string>> | null> {
+}>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | null> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -33,18 +36,27 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   if (response.status !== 200) return null;
   const result = SessionSecretGrantResultV1Schema.safeParse(response.data);
   if (!result.success || !result.data.ok) return null;
-  const grants = result.data.grants;
+  const subjectKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
+    machineSecretGrantSubjectKey({ v: 1, kind: 'session', ...body, credential });
+  const grants = new Map<string, (typeof result.data.grants)[number][]>();
+  for (const grant of result.data.grants) {
+    const key = subjectKey(grant.credential);
+    const matches = grants.get(key);
+    if (matches) matches.push(grant);
+    else grants.set(key, [grant]);
+  }
   const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
-  const environment: Array<[string, string]> = [];
-  for (const { name, resourceId, revision } of input.selection) {
-    const matches = grants.filter(grant => grant.credential.kind === 'savedSecret'
-      && grant.credential.resourceId === resourceId && grant.credential.resourceRevision === revision);
+  const opened = new Map<string, MachineSessionSecretGrantContentV1>();
+  for (const credential of input.credentials) {
+    const key = subjectKey(credential);
+    if (opened.has(key)) continue;
+    const matches = grants.get(key) ?? [];
     if (matches.length !== 1) return null;
-    const opened = await openMachineSessionSecretGrantV1({ ...body, issuer, grant: matches[0]!,
+    const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant: matches[0]!,
       installationXWingSeed: input.installationXWingSeed });
     input.signal?.throwIfAborted();
-    if (opened?.kind !== 'savedSecret') return null;
-    environment.push([name, opened.value]);
+    if (content?.kind !== credential.kind) return null;
+    opened.set(key, content);
   }
-  return Object.freeze(Object.fromEntries(environment));
+  return opened;
 }

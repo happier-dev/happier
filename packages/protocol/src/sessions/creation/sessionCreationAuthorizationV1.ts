@@ -14,7 +14,8 @@ import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1R
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
-import type { SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
+import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
+import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
 
 /** Logical GET purpose signed by the placed Session socket. */
 export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): string {
@@ -138,26 +139,40 @@ export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawn
   });
 }
 
-/** Project only revision-pinned resources that can be delivered to an installed Session. */
+type SessionGrantCredentialV1 = MachineSessionSecretGrantSubjectV1['credential'];
+
+/**
+ * Project only revision-pinned shared Saved Secrets an installed Session can receive, each
+ * with the grant credential the writer seals and the Machine reads back.
+ */
 export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferenceOverlayV1) {
-  const selected: { name: string; ref: string; resourceId: string; revision: number }[] = [];
+  const selected: { name: string; ref: string; credential: Extract<SessionGrantCredentialV1, { kind: 'savedSecret' }> }[] = [];
   for (const name of listSecretReferenceOverlayV1BindingNames(overlay)) {
     const reference = readSecretReferenceOverlayV1Reference(overlay, name);
     if (!reference || reference.revision === undefined) return null;
     const parsed = parseSavedSecretRefV1(reference.ref);
     if (parsed.kind !== 'shared_resource') return null;
-    selected.push({ name, ref: reference.ref, resourceId: parsed.resourceId, revision: reference.revision });
+    // One Session holds one revision of a resource.
+    if (selected.some(({ credential }) => credential.resourceId === parsed.resourceId
+      && credential.resourceRevision !== reference.revision)) return null;
+    selected.push({ name, ref: reference.ref,
+      credential: { kind: 'savedSecret', resourceId: parsed.resourceId, resourceRevision: reference.revision } });
   }
   return selected;
 }
 
-/** Prepare the existing requester write for only this birth and its selected resources. */
+/** One picked credential and the member's own opener for it; `null` means it can't be handed over. */
+export type RestrictedSpawnSelectedGrantV1 = Readonly<{
+  credential: SessionGrantCredentialV1;
+  open(): Promise<MachineSessionSecretGrantContentV1 | null>;
+}>;
+
+/** Seal each picked credential to the admitted installation for this one Session; one unavailable credential refuses them all. */
 export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
   sessionId: string;
-  selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
-  readValue: (selection: Readonly<{ ref: string; resourceId: string; revision: number }>) => Promise<string | null>;
+  selected: readonly RestrictedSpawnSelectedGrantV1[];
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<Extract<SessionSecretGrantRequestV1, { operation: 'set' }> | null> {
   const { binding, installation, sessionId } = input;
@@ -168,20 +183,20 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   if (!installationXWingPublicKey) return null;
   const target = { sessionId, machineId: binding.machineId, installationId: binding.installationId };
   const { sealMachineSessionSecretGrantV1 } = await import('../../deployments/machineSessionSecretGrantV1.js');
+  const { machineSecretGrantSubjectKey } = await import('../../deployments/machineSecretGrantV1.js');
   const grants = [];
-  const published = new Map<string, number>();
-  for (const { ref, resourceId, revision } of input.selection) {
-    const existing = published.get(resourceId);
-    if (existing === revision) continue;
-    if (existing !== undefined) return null;
-    const value = await input.readValue({ ref, resourceId, revision });
-    if (value === null) return null;
+  const sealed = new Set<string>();
+  for (const { credential, open } of input.selected) {
+    const subject = { v: 1 as const, kind: 'session' as const, ...target, credential };
+    const key = machineSecretGrantSubjectKey(subject);
+    if (sealed.has(key)) continue;
+    const content = await open();
+    if (content === null) return null;
     grants.push(await sealMachineSessionSecretGrantV1({
       issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
-      subject: { v: 1, kind: 'session', ...target, credential: { kind: 'savedSecret', resourceId, resourceRevision: revision } },
-      content: { kind: 'savedSecret', value }, installationXWingPublicKey, randomBytes: input.randomBytes,
+      subject, content, installationXWingPublicKey, randomBytes: input.randomBytes,
     }));
-    published.set(resourceId, revision);
+    sealed.add(key);
   }
   return { operation: 'set', ...target, grants };
 }
