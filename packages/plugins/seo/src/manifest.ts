@@ -8,7 +8,8 @@ import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnec
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
 import { redirectSuggestionResult, type KeywordMetric } from '@happier-dev/seo-protocol/v1';
-import { crawlInput, crawlSelection, diffCloudCrawl, diffCrawl, listCloudPages, listCrawls, listPages, pagesInput, redirectSuggestionInput, runCrawl, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
+import { crawlSelection, diffCloudCrawl, diffCrawl, listCloudPages, listCrawls, listPages, pagesInput, redirectSuggestionInput, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
+import { crawlInput, runCrawl } from './runCrawl.js';
 import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
 import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';
 import { gscAccount } from './gscAccount.js';

@@ -1,22 +1,19 @@
 import { SEO_PAGE_CHANGES, type SeoSeverity } from './checkRegistry.js';
-import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { NotificationBatchResult } from '@happier-dev/plugin-sdk/notifications';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
-import { crawlSite, noindex, type Page } from './crawler.js';
-import { createMachineCrawlLookup } from './crawlTransport.js';
+import type { Page } from './crawler.js';
+import { noindex } from './robots.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, jsonRow, openSeoDatabase, readJsonPage } from './database.js';
 import {
-    cloudCrawlHeaders, createCrawlRecord, persistMachineCrawl, projectCrawl, projectPage,
+    cloudCrawlHeaders, projectCrawl, projectPage,
     crawlMemberPrefix, previousSuccessfulCloudCrawl, readCloudCrawlPage, readCloudCrawlPageRows, readCrawlPages,
     readPage, transferPrefix, type CloudHistoryReader, type Crawl, type CrawlRecord, type PageRow,
 } from './crawlRepository.js';
-import { httpUrl, integer, readHistoryPlacement, readSite, text, writeSiteHistory, type Site } from './sites.js';
+import { httpUrl, readSite, text, type Site } from './sites.js';
 
-export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
-    receiptRevision: integer.optional(), deploymentObservedAt: integer.optional(), trigger: text.optional() }, { policy: 'closed' });
 export const crawlSelection = defineProtocolObject({ siteId: text, crawlId: text, after: text.optional() }, { policy: 'closed' });
 export const pagesInput = defineProtocolObject({ siteId: text, crawlId: text, after: text.optional(),
     limit: defineProtocolNumber({ integer: true, minimum: 1 }).optional() }, { policy: 'closed' });
@@ -24,65 +21,6 @@ export const redirectSuggestionInput = defineProtocolObject({ siteId: text, urls
 export const CRITICAL_NOTIFICATION = 'critical-regression';
 
 type CrawlNotification = ({ status: 'attempted' } & NotificationBatchResult) | { status: 'failed'; code: string };
-type CrawlResult = {
-    crawlId: string; state: Awaited<ReturnType<typeof crawlSite>>['state']; failureCode: string | null;
-    pagesTotal: number; commitSha: string | null; notification: CrawlNotification | null;
-    usageSettlementError?: 'usage_settlement_failed';
-};
-
-export async function runCrawl(
-    input: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void,
-): Promise<CrawlResult> {
-    const { value: site } = await readSite(input.siteId, context);
-    const { service, placement } = await readHistoryPlacement(site.id, context);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-    if (placement?.placement.kind === 'cloud') {
-        if (input.deploymentId || !service.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
-        const result = await service.runSeoCrawl(site.id, {
-            baseUrl: site.baseUrl, maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit, displayName: site.displayName,
-        }, { idempotencyKey: context.invocationId ?? randomUUID(), signal: context.signal });
-        if (!result.ok) throw new PluginError({ code: result.error });
-        const { ok: _ok, ...crawl } = result;
-        publish(site.id);
-        return { ...crawl, commitSha: null, notification: null };
-    }
-    if (context.chosenMachine?.machineId !== site.homeMachineId) {
-        throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
-    }
-    const db = await openSeoDatabase(context);
-    const crawlId = randomUUID();
-    const startedAt = Date.now();
-    const { signal } = context;
-    let deploymentObservedAt = input.deploymentId ? input.deploymentObservedAt ?? null : null;
-    let commitSha: string | null = null;
-    if (input.deploymentId) {
-        const receipt = await context.services.actions.execute('deployments.receipts.get', {
-            serverId: site.serverId, ...(site.environmentId ? { environmentId: site.environmentId } : {}),
-            deploymentId: input.deploymentId, projection: 'investigation',
-        }, { signal });
-        if ('ok' in receipt && receipt.ok) {
-            deploymentObservedAt ??= receipt.deployment?.settledAtMs ?? null;
-            const source = receipt.investigation?.source;
-            if (source?.kind === 'repository') commitSha = source.sha;
-        }
-    }
-    const header = {
-        trigger: input.deploymentId ? 'deploy' : input.trigger === 'schedule' ? 'schedule' : 'manual',
-        environmentId: site.environmentId, deploymentId: input.deploymentId ?? null,
-        receiptRevision: input.receiptRevision ?? null, deploymentObservedAt, commitSha,
-        servingUrl: site.baseUrl, startedAt, finishedAt: null,
-    };
-    context.operation?.update({ phase: 'crawling', label: 'Crawling site' });
-    const result = await crawlSite(site, undefined, signal, undefined, { lookup: createMachineCrawlLookup() });
-    await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
-        createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
-    publish(site.id);
-    const notification = header.deploymentId && result.state === 'succeeded'
-        ? await notifyCriticalRegression(site.id, crawlId, header.deploymentId, db, context) : null;
-    return { crawlId, state: result.state, failureCode: result.failureCode, pagesTotal: result.pages.length,
-        commitSha: header.commitSha, notification };
-}
-
 const crawlFields = ['id', 'site_id', 'trigger', 'environment_id', 'deployment_id', 'receipt_revision', 'deployment_observed_at', 'commit_sha', 'serving_url',
     'discovery', 'sitemap_status', 'truncated', 'state', 'failure_code', 'started_at', 'finished_at', 'pages_total', 'pages_2xx',
     'pages_3xx', 'pages_4xx', 'pages_5xx', 'pages_fetch_error', 'pages_noindex'];
@@ -301,7 +239,7 @@ export function projectHostedCriticalRegressionNotice(comparison: HostedDeployCo
     return null;
 }
 
-async function notifyCriticalRegression(
+export async function notifyCriticalRegression(
     siteId: string, crawlId: string, deploymentId: string, db: DaemonDatabase, context: PluginInvocationContext,
 ): Promise<CrawlNotification | null> {
     const { signal } = context;
