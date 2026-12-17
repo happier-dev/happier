@@ -1014,11 +1014,8 @@ test('the rolling pass takes its rows from a worker and never compiles on the co
   assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n').at(-1), /ROLLING-INCOMPLETE scope=packages .*failure=head:packages\/leaf:worker-compile-incomplete/u);
 });
 
-test('rolling CLI leaves controller replay available while retaining one verifier owner', { skip: process.platform === 'win32' }, async t => {
+test('rolling CLI keeps one verifier owner without blocking manual worker replay', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
-  await commit('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs',
-    "import { mkdirSync } from 'node:fs'; mkdirSync('node_modules', { recursive: true });");
-  await commit('scripts/workspaces/runTypeScriptCli.mjs', "console.error('[typecheck-fixture] compiler started'); process.exitCode = 3;");
   const head = await commit('packages/leaf/src/index.ts', 'export const value = 2;\n');
   const state = join(repo, 'state');
   const scratch = join(repo, 'scratch');
@@ -1043,7 +1040,7 @@ test('rolling CLI leaves controller replay available while retaining one verifie
       assert.match(result.stderr, /batch starting/u);
       assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=INCOMPLETE .*head=${head} .*worker-`));
       assert.ok(readFileSync(calls, 'utf8').trim().split('\n').every(arg => arg === '--execution-workers-with-memory-floor=compilation'));
-      assert.equal(existsSync(join(state, 'worktree')), false, 'rolling must leave controller worktree preparation to replay');
+      assert.equal(existsSync(join(state, 'worktree')), false);
     }, { lockPath: join(state, 'worktree.lock') });
   });
 
@@ -1078,11 +1075,13 @@ test('rolling CLI leaves controller replay available while retaining one verifie
   const path = join(state, 'results', baseTree, 'packages__leaf.prepared-declarations.json');
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify({ tree: baseTree, package: 'packages/leaf', rows: [], ms: 0 }));
+  await writeFile(calls, '');
   await withWorkspaceBundleLock(() => {
     const replay = spawnSync(process.execPath, [entry, head], { cwd: repo, env, encoding: 'utf8', timeout: 5000 });
-    assert.equal(replay.status, 1, replay.error?.message ?? replay.stderr);
-    assert.match(replay.stdout, /^INCOHERENT .* incomplete=1 /m);
-    assert.match(replay.stderr, /\[typecheck-fixture\] compiler started/u);
+    assert.match(readFileSync(calls, 'utf8'), /^--execution-workers-with-memory-floor=compilation$/m);
+    assert.equal(replay.status, 2, replay.error?.message ?? replay.stderr);
+    assert.match(replay.stdout, /^UNAVAILABLE .* unavailable=1 /m);
+    assert.equal(existsSync(join(state, 'local-replay')), false);
   }, { lockPath: join(state, 'rolling.lock') });
 });
 
