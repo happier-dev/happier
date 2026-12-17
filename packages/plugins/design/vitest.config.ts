@@ -2,6 +2,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, mergeConfig } from 'vitest/config';
 
+import { SOURCE_CONDITION } from '../../cli-common/sourceRuntimeEntries.mjs';
+
 import rootConfig from '../../../vitest.config';
 import { workspacePackageSourcesPlugin } from '../../../apps/cli/scripts/vitestWorkspacePackageResolution';
 import { createWorkspaceHostSourceAlias } from '../../../scripts/testing/vitestWorkspacePackageResolution';
@@ -24,6 +26,13 @@ const reactNativeWebAliases = [
 const merged = mergeConfig(rootConfig, defineConfig({
     root: fileURLToPath(new URL('./', import.meta.url)),
     plugins: [workspacePackageSourcesPlugin],
+    test: {
+        // The native Workflow normalizer uses Node's require outside Vite's aliases.
+        execArgv: [
+            `--conditions=${SOURCE_CONDITION}`,
+            '--import', new URL('../../cli-common/registerSourceRuntime.mjs', import.meta.url).href,
+        ],
+    },
     resolve: {
         conditions: ['development'],
         alias: [...reactNativeWebAliases, createWorkspaceHostSourceAlias(root, cliSource)],
