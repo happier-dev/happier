@@ -397,6 +397,7 @@ export const zhHant = {
     account_signIns_revoke: "登出裝置",
     account_credentials_forgetAll: "忘記此裝置上的所有憑證",
     account_delete: "刪除此 Home 上的個人帳號",
+    account_recoveryKey_rotate: "更換復原金鑰",
     home_identity_connections_list: "列出 Home 身分連線",
     home_identity_connections_create: "建立 Home 身分連線",
     home_identity_connections_settings_update: "更新 Home 身分連線設定",

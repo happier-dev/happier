@@ -3073,7 +3073,6 @@ const zhHant: Copy = {
     keepEncryptionKeyAction: '保留金鑰並繼續',
     keepEncryptionKeyFailed: '無法更新此裝置。請再試一次。',
     rotateRecoveryKey: "更換金鑰",
-    rotateRecoveryKeyDescription: "完成前請儲存新的復原金鑰。所有裝置都需要重新登入。已經持有你的資料副本的人仍可存取這些副本。 輪替會撤銷 API 權杖。使用這些權杖的自動化需要換用新權杖。你需要重新配對終端。",
     rotateRecoveryKeyFailed: "無法更換復原金鑰。",
     rotateRecoveryKeyBackupInvalid: "請檢查目前復原金鑰的格式，然後再試一次。",
     rotateRecoveryKeyBackupStale: "請使用目前仍能登入的復原金鑰重新開始更換。",

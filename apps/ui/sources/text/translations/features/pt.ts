@@ -3143,7 +3143,6 @@ const pt: Copy = {
     keepEncryptionKeyAction: 'Manter chaves e continuar',
     keepEncryptionKeyFailed: 'Não foi possível atualizar este dispositivo. Tente novamente.',
     rotateRecoveryKey: "Substituir chave",
-    rotateRecoveryKeyDescription: "Salve a nova chave de recuperação antes de concluir. Você precisará entrar novamente em todos os dispositivos. Quem já tem cópias dos seus dados poderá continuar acessando essas cópias. A rotação revoga os tokens de API. As automações que os usam precisarão de novos tokens. Você precisará emparelhar os terminais novamente.",
     rotateRecoveryKeyFailed: "Não foi possível alterar sua chave de recuperação.",
     rotateRecoveryKeyBackupInvalid: "Verifique o formato da chave de recuperação atual e tente novamente.",
     rotateRecoveryKeyBackupStale: "Reinicie a troca com a chave de recuperação que permite que você entre agora.",

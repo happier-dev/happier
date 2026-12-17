@@ -65,13 +65,16 @@ export const MachineWorkSummarySection = React.memo(
           : { kind: 'summary', summary: { kind: 'unavailable' } }
       : suppliedState;
     const requesters = state === suppliedState ? visibleRequesters : null;
+    // Nobody else at work is the section's one line, said where it explains itself: no sheet around a lone state line.
+    const nobody = requesters !== null && requesters.length === 0;
     return (
       <ItemGroup
+        {...(nobody ? { testID: `${props.testID}.empty` } : {})}
         title={t('machineWork.title')}
         // Lab m-share A: the quiet count beside the title is how many people, the rows say how much each.
         titleAccessory={requesters && requesters.length > 0
           ? <ManagedSectionCount count={requesters.length} testID={`${props.testID}.people`} /> : undefined}
-        description={t('machineWork.description', { machine })}
+        description={t(nobody ? 'machineWork.empty' : 'machineWork.description', { machine })}
       >
         {state.kind === 'summary' && state.summary.kind === 'current' && state.stale ? (
           <SurfaceFreshnessLine testID={`${props.testID}.stale`} asOf={state.asOf}
@@ -82,7 +85,7 @@ export const MachineWorkSummarySection = React.memo(
             action={props.onRetry && state.stale !== 'loading'
               ? { label: t('common.retry'), onPress: props.onRetry } : undefined} />
         ) : null}
-        {/* Nobody to list is one quiet state line (the shared sheet state), never a row that reads like a person. */}
+        {/* An unknown or unreachable census is one quiet state line in the sheet, never a row that reads like a person. */}
         {state.kind === 'loading' ? (
           <SurfaceStateCard testID={`${props.testID}.loading`} kind="loading" size="line"
             title={t('machineWork.loading', { machine })} />
@@ -97,10 +100,7 @@ export const MachineWorkSummarySection = React.memo(
           <SurfaceStateCard testID={`${props.testID}.unavailable`} kind="warning" size="line"
             title={t('machineWork.unavailable', { machine })}
             action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry, testID: `${props.testID}.retry` } : undefined} />
-        ) : requesters.length === 0 ? (
-          <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" size="line"
-            title={t('machineWork.empty', { machine })} />
-        ) : (
+        ) : nobody ? null : (
           requesters.map((requester) => (
             <Item
               key={requester.accountId}

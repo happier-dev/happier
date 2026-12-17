@@ -1,5 +1,6 @@
 import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import type { TranslationKeyNoParams } from '../i18n';
 
 /** UI names for catalog declarations that use machine ids. Never infer a title from an id. */
@@ -512,6 +513,8 @@ const ACTION_TITLE_KEYS = {
     'account.signOut': 'actionPresentation.titles.account_signOut',
     'account.credentials.forgetAll': 'actionPresentation.titles.account_credentials_forgetAll',
     'account.delete': 'actionPresentation.titles.account_delete',
+    // The Security row says "Replace key"; its approval names the same act, never the catalog's "Rotate".
+    [ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1]: 'actionPresentation.titles.account_recoveryKey_rotate',
     'home.identity.connections.list': 'actionPresentation.titles.home_identity_connections_list',
     'home.identity.connections.create': 'actionPresentation.titles.home_identity_connections_create',
     'home.identity.connections.settings.update': 'actionPresentation.titles.home_identity_connections_settings_update',

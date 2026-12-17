@@ -397,6 +397,7 @@ export const es = {
     account_signIns_revoke: "Cerrar sesión",
     account_credentials_forgetAll: "Olvidar todas las credenciales de este dispositivo",
     account_delete: "Eliminar tu cuenta de este Home",
+    account_recoveryKey_rotate: "Reemplazar la clave de recuperación",
     home_identity_connections_list: "Listar conexiones de identidad del Home",
     home_identity_connections_create: "Crear conexión de identidad del Home",
     home_identity_connections_settings_update: "Actualizar ajustes de conexión de identidad del Home",

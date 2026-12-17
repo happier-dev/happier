@@ -397,6 +397,7 @@ export const fr = {
     account_signIns_revoke: "Déconnecter",
     account_credentials_forgetAll: "Oublier tous les identifiants sur cet appareil",
     account_delete: "Supprimer ton compte sur ce Home",
+    account_recoveryKey_rotate: "Remplacer la clé de récupération",
     home_identity_connections_list: "Lister les connexions d’identité du Home",
     home_identity_connections_create: "Créer une connexion d’identité du Home",
     home_identity_connections_settings_update: "Modifier les paramètres d’une connexion d’identité du Home",

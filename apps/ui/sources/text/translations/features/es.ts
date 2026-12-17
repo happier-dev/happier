@@ -3044,7 +3044,6 @@ const es: Copy = {
     keepEncryptionKeyAction: 'Conservar claves y continuar',
     keepEncryptionKeyFailed: 'No se pudo actualizar este dispositivo. Inténtalo de nuevo.',
     rotateRecoveryKey: "Reemplazar clave",
-    rotateRecoveryKeyDescription: "Guarda la nueva clave de recuperación antes de terminar. Tendrás que volver a iniciar sesión en todos los dispositivos. Quien ya tenga copias de tus datos podrá seguir accediendo a ellas. La rotación revoca los tokens de API. Las automatizaciones que los usan necesitarán tokens nuevos. Tendrás que volver a vincular tus terminales.",
     rotateRecoveryKeyFailed: "No se pudo cambiar tu clave de recuperación.",
     rotateRecoveryKeyBackupInvalid: "Comprueba el formato de tu clave de recuperación actual e inténtalo de nuevo.",
     rotateRecoveryKeyBackupStale: "Reinicia el cambio con la clave de recuperación que te permite iniciar sesión ahora.",

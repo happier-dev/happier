@@ -1406,4 +1406,26 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             await vi.waitFor(() => expect(browse().length).toBeGreaterThan(0));
         } finally { await screen?.unmount(); await home.dispose(); }
     });
+    it('keeps the Machine page to one callout: the rules wait behind Details instead of a second filled note (1202 §3)', async () => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-page-help.test', accountId: 'alice' }],
+            route: (request) => {
+                if (request.path === '/v1/teams/list') return Response.json({ items: [], nextCursor: null });
+                if (request.path === '/v1/teams/groups/list') return Response.json({ items: [], nextCursor: null });
+                return request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined;
+            } });
+        const { MachineSharingSection } = await import('./MachineSharingSection');
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            screen = await renderScreen(<MachineSharingSection machineId="machine" machineName="Devbox" scope={scope} shared={false} />);
+            await vi.waitFor(() => expect(screen!.findByTestId('machine-share-grant-account:bob')).not.toBeNull());
+            // The trust fact is the page's one callout (D24); the rules are not a second note trailing the people.
+            expect(screen.findByTestId('machine-share-trusted-os')).not.toBeNull();
+            expect(screen.findByTestId('machine-share-help:note:0')).toBeNull();
+            expect(screen.findByTestId('machine-share-help-content')).toBeNull();
+            // They open from the one Details row, as in the full Share sheet.
+            await screen.pressByTestIdAsync('machine-share-help');
+            await vi.waitFor(() => expect(screen!.findByTestId('machine-share-help-content')).not.toBeNull());
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
 });

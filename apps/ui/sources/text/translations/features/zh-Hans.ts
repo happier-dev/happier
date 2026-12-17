@@ -3052,7 +3052,6 @@ const zhHans: Copy = {
     keepEncryptionKeyAction: '保留密钥并继续',
     keepEncryptionKeyFailed: '无法更新此设备。请重试。',
     rotateRecoveryKey: "更换密钥",
-    rotateRecoveryKeyDescription: "完成前请保存新的恢复密钥。所有设备都需要重新登录。已经持有你的数据副本的人仍可访问这些副本。 轮换会撤销 API 令牌。使用这些令牌的自动化需要更换新令牌。你需要重新配对终端。",
     rotateRecoveryKeyFailed: "无法更换恢复密钥。",
     rotateRecoveryKeyBackupInvalid: "请检查当前恢复密钥的格式，然后重试。",
     rotateRecoveryKeyBackupStale: "请使用目前仍能登录的恢复密钥重新开始更换。",

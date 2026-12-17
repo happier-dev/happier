@@ -85,7 +85,8 @@ export function shareSheetStepId(namespace: string, directoryKind?: ShareDirecto
  * by kind, the adapter's own sections, the level meanings and sharing rules, then Copy link and
  * Send a copy instead.
  */
-export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(input: ShareSheetStepInput<TRow>): SelectionListStep {
+export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(input: ShareSheetStepInput<TRow>):
+    SelectionListStep & Readonly<{ helpInFooter: boolean }> {
     const { model, actions, adapter, idPrefix, host } = input;
     const levels: ShareSheetAdapter['levels'] = adapter.levels;
     const ns = adapter.namespace;
@@ -94,6 +95,10 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const context: ShareSheetSectionContext = { idPrefix, editable: model.editable, onExpand: input.onExpand, revealSuggestions: suggestionsShown,
         ...(input.directoryKind ? { directoryKind: input.directoryKind } : {}) };
     const adapterSections = input.directoryKind && !adapter.showLeadingOnDirectorySteps ? {} : adapter.sections?.(context) ?? {};
+    // Where the level meanings and sharing rules go. Only an inline sheet in a host's form shows them open in its footer,
+    // and only when nothing leads it: a sheet that leads with its own callout (a Machine's trust fact, D24) keeps them
+    // behind the one Details row, as popovers and full sheets do, so they never trail the people as a second callout.
+    const helpInFooter = input.presentation === 'inline' && !adapterSections.leading?.length;
     // On a People tab the viewer's "you" sits beside their name, so the line under it says who they are (their handle).
     const markViewer = (principal: SharePrincipalPresentation) => input.tabbed === true && principal.viewer === true;
     const subtitle = (principal: SharePrincipalPresentation, row?: TRow, extra?: readonly (string | undefined)[]) =>
@@ -290,15 +295,15 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             id: 'directory-empty', options: [{ id: 'directory-empty', label: host.text('shareSheet.noConnectedPeople'), disabled: true,
                 content: <ShareConnectedPeoplePrompt host={host} testID={`${idPrefix}${ns}-directory-empty`} /> }] });
         return { id: shareSheetStepId(ns, input.directoryKind), inputPlaceholder: host.text('shareSheet.addPlaceholder'),
-            disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections };
+            disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections, helpInFooter: false };
     }
     sections.push(...adapterSections.trailing ?? []);
     if (searching) sections.push(...roster);
 
-    // Popovers and full sheets disclose the level meanings and sharing rules behind one row, so they never
-    // trail the list as an orphan legend; an inline sheet inside a host's form shows them in its footer.
+    // Unless the footer holds them, the level meanings and sharing rules sit behind one row, so they never trail the
+    // list as an orphan legend.
     // A head that hosts them opens the meanings from its ⋯; the row then shows until it is closed again.
-    if (input.presentation !== 'inline' && (Object.values(levels).some(level => level.help) || adapter.notes?.length)
+    if (!helpInFooter && (Object.values(levels).some(level => level.help) || adapter.notes?.length)
         && (!input.headerHosted || input.expandedKey === 'access-help')) {
         // A disclosure row, not a heading: it carries its mark so it reads as something to open.
         sections.push({ kind: 'static', id: 'help', options: [{ id: 'access-help', testID: `${idPrefix}${ns}-help`, label: adapter.helpLabel ?? host.text('common.details'),
@@ -321,5 +326,5 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     if (handoffs.length) sections.push({ kind: 'static', id: 'handoffs', options: handoffs });
 
     return { id: shareSheetStepId(ns), ...(model.editable ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
-        autoFocusFirstOption: false, disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections };
+        autoFocusFirstOption: false, disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections, helpInFooter };
 }

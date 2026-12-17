@@ -3186,7 +3186,6 @@ const fr: Copy = {
     keepEncryptionKeyAction: 'Conserver les clés et continuer',
     keepEncryptionKeyFailed: 'Impossible de mettre à jour cet appareil. Réessayez.',
     rotateRecoveryKey: "Remplacer la clé",
-    rotateRecoveryKeyDescription: "Enregistre la nouvelle clé de récupération avant de terminer. Tu devras te reconnecter sur tous tes appareils. Toute personne qui possède déjà des copies de tes données pourra toujours y accéder. La rotation révoque les jetons d’API. Les automatisations qui les utilisent auront besoin de nouveaux jetons. Tu devras associer à nouveau tes terminaux.",
     rotateRecoveryKeyFailed: "Impossible de changer ta clé de récupération.",
     rotateRecoveryKeyBackupInvalid: "Vérifie le format de ta clé de récupération actuelle et réessaie.",
     rotateRecoveryKeyBackupStale: "Relance le remplacement avec la clé de récupération qui te permet actuellement de te connecter.",

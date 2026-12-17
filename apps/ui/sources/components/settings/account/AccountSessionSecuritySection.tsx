@@ -107,21 +107,22 @@ export const AccountSignOutEverywhereButton = React.memo(function AccountSignOut
 /**
  * Closes the security page. Sessions is the devices row on its sheet, described by what that row does; ending every
  * session is an action with its own subject, so it is a titled section without a sheet: its consequence above the
- * button (`patterns.md` → Leaving and destroying, DR4 D25). Render it last.
+ * button (`patterns.md` → Leaving and destroying, DR4 D25). Search's "Sign out everywhere" anchors that section alone,
+ * never the devices sheet above it (the devices row anchors itself). Render it last.
  */
 export const AccountSessionSecuritySection = React.memo(function AccountSessionSecuritySection() {
     const router = useRouter();
     return (
-        <SettingAnchor setting={ACCOUNT_SECURITY_SETTINGS.settings.signOutEverywhere}>
-            <>
-                <ItemGroup title={t('settingsAccount.sessionsSectionTitle')}
-                    description={t('settingsAccount.deviceSignIns.description')}>
-                    <SettingRow
-                        setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
-                        icon={<Icon name="laptop" />}
-                        onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
-                    />
-                </ItemGroup>
+        <>
+            <ItemGroup title={t('settingsAccount.sessionsSectionTitle')}
+                description={t('settingsAccount.deviceSignIns.description')}>
+                <SettingRow
+                    setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
+                    icon={<Icon name="laptop" />}
+                    onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
+                />
+            </ItemGroup>
+            <SettingAnchor setting={ACCOUNT_SECURITY_SETTINGS.settings.signOutEverywhere}>
                 <ItemGroup testID="settings-account-sign-out-everywhere-section" surface="none"
                     title={t('settingsApiTokens.signOutEverywhere.title')}
                     description={t('settingsApiTokens.signOutEverywhere.subtitle')}>
@@ -129,7 +130,7 @@ export const AccountSessionSecuritySection = React.memo(function AccountSessionS
                         <AccountSignOutEverywhereButton />
                     </SectionButtonRow>
                 </ItemGroup>
-            </>
-        </SettingAnchor>
+            </SettingAnchor>
+        </>
     );
 });

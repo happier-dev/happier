@@ -3107,7 +3107,6 @@ const ja: Copy = {
     keepEncryptionKeyAction: '鍵を保持して続行',
     keepEncryptionKeyFailed: 'このデバイスを更新できませんでした。もう一度お試しください。',
     rotateRecoveryKey: "キーを置き換える",
-    rotateRecoveryKeyDescription: "完了する前に新しい復旧キーを保存してください。すべてのデバイスで再ログインが必要です。すでにデータのコピーを持っている人は、そのコピーに引き続きアクセスできます。 ローテーションにより API トークンが失効します。これらを使う自動化には新しいトークンが必要です。ターミナルは再度ペアリングしてください。",
     rotateRecoveryKeyFailed: "復旧キーを変更できませんでした。",
     rotateRecoveryKeyBackupInvalid: "現在の復旧キーの形式を確認して、もう一度お試しください。",
     rotateRecoveryKeyBackupStale: "現在サインインに使える復旧キーで、変更手順をやり直してください。",

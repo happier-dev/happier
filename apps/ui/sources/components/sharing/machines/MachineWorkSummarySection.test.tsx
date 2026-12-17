@@ -93,6 +93,19 @@ describe('MachineWorkSummarySection', () => {
     expect(current.findByTestId('work.idle')).toBeNull();
   });
 
+  it('says nobody else is at work in the section line, with no sheet around a lone small state line (1202 §3)', async () => {
+    const { MachineWorkSummarySection } = await import('./MachineWorkSummarySection');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<MachineWorkSummarySection testID="work" machineName="devbox"
+      state={{ kind: 'summary', summary: { kind: 'current', requesters: [] } }} />);
+    expect(screen.findByTestId('work.empty')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('machineWork.empty', { machine: 'devbox' }));
+    expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
+    expect(screen.findByTestId('work.people')).toBeNull();
+    await act(async () => { screen.tree.unmount(); });
+  });
+
   it('keeps last-known rows readable with an explicit freshness line', async () => {
     const { MachineWorkSummarySection } = await import('./MachineWorkSummarySection');
     const screen = await renderScreen(<MachineWorkSummarySection testID="work" machineName="devbox"

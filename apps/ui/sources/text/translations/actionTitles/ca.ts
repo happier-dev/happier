@@ -397,6 +397,7 @@ export const ca = {
     account_signIns_revoke: "Tanca la sessió",
     account_credentials_forgetAll: "Oblida totes les credencials d'aquest dispositiu",
     account_delete: "Suprimeix el teu compte d'aquesta Home",
+    account_recoveryKey_rotate: "Substitueix la clau de recuperació",
     home_identity_connections_list: "Llista les connexions d'identitat de la Home",
     home_identity_connections_create: "Crea una connexió d'identitat de la Home",
     home_identity_connections_settings_update: "Actualitza la configuració de la connexió d'identitat de la Home",

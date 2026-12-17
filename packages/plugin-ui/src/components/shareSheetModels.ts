@@ -3,7 +3,10 @@ import type { SelectionListSectionDescriptor } from './shareSelectionListTypes.j
 import type { ShareCandidateRowModel, ShareGrantRowModel, ShareLevelPresentation, SharePrincipalPresentation, ShareSheetSectionContext } from './shareGrantModels.js';
 
 export type ShareSheetAdapterSections<TInvocation = unknown> = Readonly<{
-    /** Above "Who has access" (for example the viewer's own access). */
+    /**
+     * Above "Who has access" (for example the viewer's own access). A sheet that leads with one keeps the level
+     * meanings and rules behind Details even inline, so they never become a second callout.
+     */
     leading?: readonly SelectionListSectionDescriptor<TInvocation>[];
     /** Between "Who has access" and the people still to add. */
     afterAccess?: readonly SelectionListSectionDescriptor<TInvocation>[];
@@ -78,8 +81,8 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
     /** Safety disclosure needed before adding from a pushed directory, not only the root roster. */
     showLeadingOnDirectorySteps?: boolean;
     /**
-     * An inline sheet whose roster is the content (a Discussion's participants): its search field is
-     * the way to add, so the Browse entries wait until someone starts adding instead of trailing it.
+     * An inline sheet whose roster is the content (a Discussion's participants, a Machine's Sharing section): its
+     * search field is the way to add, so the Browse entries wait until someone starts adding instead of trailing it.
      */
     browseOnlyWhileAdding?: boolean;
 }>;

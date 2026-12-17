@@ -20,8 +20,16 @@ import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers
 import { act } from 'react-test-renderer';
 
 installDisconnectedServerSocketBoundary();
-installSettingsViewCommonModuleMocks({ storage: 'real' });
+// Settings search opens the page with `?setting=<anchor>`; the route's params are the boundary.
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
+installSettingsViewCommonModuleMocks({ storage: 'real', router: async () => ({ useLocalSearchParams: () => routeParams.value }) });
 vi.doUnmock('@/modal');
+// Focus and dismissable-layer listeners belong to the browser; modal ownership stays real.
+vi.mock('@/utils/web/radixCjs', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/utils/web/radixCjs')>();
+    const Inline = (props: React.PropsWithChildren) => props.children;
+    return { ...actual, requireRadixDismissableLayer: () => ({ Root: Inline, Branch: Inline }), requireRadixFocusScope: () => ({ Root: Inline }) };
+});
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { AuthProvider } = await import('@/auth/context/AuthContext');
@@ -103,6 +111,30 @@ describe('Account session Security confirmation', () => {
         }
         expect(homes.requestsFor(ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1)).toHaveLength(0);
         await expect(TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.serverId })).resolves.toEqual(account.credentials);
+    });
+
+    it('reveals only the Sign out everywhere section from search, never the devices sheet above it (D25)', async () => {
+        const { ACCOUNT_SECURITY_SETTINGS } = await import('./accountSecuritySettings');
+        const { signOutEverywhere, signedInDevices } = ACCOUNT_SECURITY_SETTINGS.settings;
+        routeParams.value = { setting: signOutEverywhere.anchor };
+        try {
+            const { AccountSessionSecuritySection } = await import('./AccountSessionSecuritySection');
+            const screen = await renderScreen(
+                <AppPresentationPlatformProvider>
+                    <AuthProvider initialCredentials={account.credentials}>
+                        <ModalProvider><AccountSessionSecuritySection /></ModalProvider>
+                    </AuthProvider>
+                </AppPresentationPlatformProvider>,
+            );
+            const revealed = screen.findAll(node => node.props.nativeID === `setting-${signOutEverywhere.anchor}`)[0];
+            expect(revealed).toBeDefined();
+            expect(revealed!.findAll(node => node.props.testID === 'settings-account-sign-out-everywhere-section').length).toBeGreaterThan(0);
+            // The devices row is its own setting: the reveal and its highlight cover the section being asked for only.
+            expect(revealed!.findAll(node => node.props.nativeID === `setting-${signedInDevices.anchor}`)).toHaveLength(0);
+            expect(screen.findAll(node => node.props.nativeID === `setting-${signedInDevices.anchor}`).length).toBeGreaterThan(0);
+        } finally {
+            routeParams.value = {};
+        }
     });
 
     it.each([false, true])('signs out and submits the checkbox decision (%s)', async revokeApiTokens => {

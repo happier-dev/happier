@@ -397,6 +397,7 @@ export const zhHans = {
     account_signIns_revoke: "退出设备",
     account_credentials_forgetAll: "忘记此设备上的所有凭据",
     account_delete: "删除你在此 Home 的账户",
+    account_recoveryKey_rotate: "更换恢复密钥",
     home_identity_connections_list: "列出 Home 身份连接",
     home_identity_connections_create: "创建 Home 身份连接",
     home_identity_connections_settings_update: "更新 Home 身份连接设置",
