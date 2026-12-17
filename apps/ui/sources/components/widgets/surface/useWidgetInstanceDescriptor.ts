@@ -3,8 +3,9 @@ import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, widgetDefinition
 import { useShallow } from 'zustand/react/shallow';
 import { describeAuthoredWidgetDefinitionV1, describeBuiltinWidgetInstance, describeWidgetDefinitionSummaryV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useStorage, useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { AddressedWidgetDefinition } from '@/sync/domains/widgets/useWidgetDefinition';
 
 type AccountScope = Readonly<{ serverId: string; accountId: string }> | null;
 
@@ -81,10 +82,14 @@ export function useWidgetInstanceDescriptor(
     scope: Readonly<{ serverId: string; accountId: string }> | null,
     instance: WidgetInstanceV1 | null,
     candidate: WidgetCandidate | null | undefined,
+    addressed?: AddressedWidgetDefinition,
+    accountLifetime?: ServerAccountScopeLifetime,
 ): WidgetCandidate | null {
-    const viewer = useActiveServerAccountScope();
+    const activeViewer = useActiveServerAccountScope();
+    const viewer = accountLifetime?.scope ?? activeViewer;
     const artifactId = instance?.definition.kind === 'artifact' ? instance.definition.artifactId : '';
-    const artifact = useArtifact(artifactId);
+    const stored = useArtifact(artifactId);
+    const artifact = addressed ? addressed.artifact : stored;
     return React.useMemo(() => resolveWidgetInstanceDescriptor(scope, viewer, instance, candidate, artifact),
         [viewer, scope?.serverId, scope?.accountId, artifact, instance?.definition, candidate]);
 }

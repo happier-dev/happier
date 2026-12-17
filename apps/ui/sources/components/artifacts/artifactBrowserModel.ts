@@ -108,7 +108,8 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     const target = getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null });
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.
-    if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'prompt_bundle' && target.kind !== 'bot_template') {
+    if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'prompt_bundle' && target.kind !== 'bot_template'
+        && target.kind !== 'workflow' && target.kind !== 'approval') {
         return artifactViewRoute(artifact.id, { serverId: addressedServerId });
     }
     const serverId = addressedServerId ?? artifact.sourceServerId;
@@ -129,7 +130,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         case 'memory': return memoryDocumentHref({ artifactId: artifact.id });
         // The Boards owner names its own route.
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
-        case 'workflow': return createWorkflowDefinitionRoute(artifact.id);
+        case 'workflow': return createWorkflowDefinitionRoute(artifact.id, addressedServerId);
         case 'role': return roleRoute(artifact.id);
         case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);
         case 'launch_profile': {

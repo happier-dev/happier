@@ -12,6 +12,18 @@ import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 
 export type ArtifactBodyState = 'ready' | 'loading' | 'missing' | 'failed';
 
+/** The Home holds it but never opens this kind by address; its own page is the only way in. */
+export function isArtifactKindRefused(body: Readonly<{ state: ArtifactBodyState; failure?: unknown }>): boolean {
+    return body.state === 'failed' && typeof body.failure === 'object' && body.failure !== null
+        && 'code' in body.failure && body.failure.code === 'artifact_kind_internal';
+}
+
+/** The refused kind's header, when its Home opened the row for this person: it names the kind's own page there. */
+export function readArtifactKindRefusalHeader(body: Readonly<{ state: ArtifactBodyState; failure?: unknown }>): DecryptedArtifact['header'] {
+    if (!isArtifactKindRefused(body)) return null;
+    return (body.failure as Readonly<{ kindHeader?: DecryptedArtifact['header'] }>).kindHeader ?? null;
+}
+
 /** A preview's opened row and content come from one finite authenticated operation, not the global store. */
 export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact | null, options?: Readonly<{
     readMissing?: boolean; readPolicy?: 'addressed'; lifetime?: ServerAccountScopeLifetime;

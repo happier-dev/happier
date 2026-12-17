@@ -40,10 +40,10 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         body={artifact.body} name={artifact.title || t('artifacts.untitled')} readPreview={sync.fetchArtifactHtmlPreview}
         preview={props.prepared?.htmlPreview} onRetry={props.onRetry} />;
     if ((artifact.rawHeader ?? artifact.header)?.kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return <ArtifactWidgetBody
-        artifactId={artifact.id} bodyVersion={artifact.bodyVersion} />;
+        artifact={artifact} lifetime={props.lifetime} />;
     if (artifact.body !== null && typeof artifact.body === 'object') return <ArtifactBinaryBody
         artifactId={artifact.id} reference={artifact.body} name={artifact.title || t('artifacts.untitled')} readBytes={sync.fetchArtifactBinary}
-        initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} />;
+        initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} />;
     const body = typeof artifact.body === 'string' ? artifact.body : '';
     const language = readArtifactCodeLanguage(artifact);
     // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body.

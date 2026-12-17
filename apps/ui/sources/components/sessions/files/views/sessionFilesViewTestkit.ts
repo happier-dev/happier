@@ -279,6 +279,14 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     storage.getState().applySessions([session]);
     return {
         ...connection, scope, session, requests, emissions, storage, artifacts,
+        /** Finishes this active Home's change catch-up for the test's own writes, so a later read has another cause. */
+        async settleAccountChanges() {
+            const { sync } = await import('@/sync/sync');
+            // Boot records the feed's starting cursor in the background; a catch-up before that has nothing to read from.
+            await vi.waitFor(() => sync.resumeSync('changes-catch-up'), { timeout: 10_000 });
+            // That call can join a catch-up that began before the writes; this one reads them.
+            await sync.resumeSync('changes-catch-up');
+        },
         async dispose() {
             const { scmStatusSync } = await import('@/scm/scmStatusSync');
             scmStatusSync.clearForSession(session.id, scope.serverId);

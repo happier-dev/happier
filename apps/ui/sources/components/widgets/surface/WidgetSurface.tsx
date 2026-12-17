@@ -20,7 +20,7 @@ import {
     useConfiguredWidgetTarget,
 } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
 import type { WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBinding';
-import { useWidgetDefinition, type MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
+import { useWidgetDefinition, type AddressedWidgetDefinition, type MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
 import { useWidgetInstanceDescriptor } from './useWidgetInstanceDescriptor';
 import { useWidgetDefinitionOthersCanWrite } from './useWidgetDefinitionOthersCanWrite';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -44,6 +44,8 @@ export type WidgetSurfaceProps = Readonly<{
     /** Captured only by the layout host after its actual Artifact read admits this viewer. */
     admittedViewer?: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
+    /** The row a page of another Home already opened for this saved widget; absent on the app's current Home. */
+    addressed?: AddressedWidgetDefinition;
     /** From the layout host's own read: someone besides the owner can change this surface. */
     othersCanWrite?: boolean;
     /** Exact containing document admission, supplied by its canonical layout host. */
@@ -118,7 +120,8 @@ function AuthoredReadyBody(props: WidgetSurfaceProps & Readonly<{ descriptor: Wi
     useReportBindingDemand(resolution.status);
     const latest = React.useRef(resolution);
     latest.current = resolution;
-    const lifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = props.accountLifetime ?? activeLifetime;
     const definition = props.descriptor.authoredDefinition!;
     const isCurrent = React.useCallback(() => {
         if (latest.current !== resolution || resolution.status !== 'ready' || !lifetime?.isCurrent() || props.isCurrent?.() === false) return false;
@@ -199,8 +202,8 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
 }
 
 function AuthoredInstanceBody(props: WidgetSurfaceProps): React.ReactElement {
-    const opened = useWidgetDefinition(props.scope, props.instance.definition, props.enabled !== false, props.admittedViewer);
-    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(props.instance.definition, opened.definition);
+    const opened = useWidgetDefinition(props.scope, props.instance.definition, props.enabled !== false, props.admittedViewer, props.addressed, props.accountLifetime);
+    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(props.instance.definition, opened.definition, opened.artifact, props.accountLifetime);
     React.useEffect(() => {
         props.onDefinitionRead?.(opened.state);
     }, [props.onDefinitionRead, opened.state]);
@@ -261,7 +264,7 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
 /** One measured body box for all renderers. Reflow is presentation and never persists a size. */
 export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
     const inherited = useWidgetPresentation();
-    const descriptor = useWidgetInstanceDescriptor(props.scope, props.instance, props.descriptor);
+    const descriptor = useWidgetInstanceDescriptor(props.scope, props.instance, props.descriptor, props.addressed, props.accountLifetime);
     const [width, setWidth] = React.useState<number>();
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.width;

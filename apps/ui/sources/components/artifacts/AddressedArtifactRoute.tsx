@@ -1,14 +1,14 @@
 import * as React from 'react';
 
-import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import {
     ServerCredentialAccountScopeBindingProvider,
     useServerCredentialAccountScopeBinding,
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { t } from '@/text';
+
+const RESOLVING = Object.freeze({ kind: 'resolving' } as const);
 
 /** An explicit Home resolves its credential before mounting any Artifact reader. */
 export function AddressedArtifactRoute(props: Readonly<{
@@ -22,9 +22,7 @@ export function AddressedArtifactRoute(props: Readonly<{
             {props.children(state.binding)}
         </ServerCredentialAccountScopeBindingProvider>;
     }
-    if (state.resolution.kind === 'resolving') return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
-    if (state.resolution.kind === 'unavailable') {
-        return <HomeCredentialUnreadableCard serverId={props.serverId} testID="addressed-artifact-home-unavailable" />;
-    }
-    return <SurfaceStateCard kind="empty" title={t('artifacts.notFound')} />;
+    // A rechecked credential keeps its resolution without a binding until the new read settles.
+    return <UnboundSessionHomeScopeCard testIDPrefix="addressed-artifact" serverId={props.serverId}
+        resolution={state.resolution.kind === 'bound' ? RESOLVING : state.resolution} />;
 }

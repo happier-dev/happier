@@ -11,6 +11,8 @@ import {
   useActiveServerAccountScope,
   useArtifact,
 } from '@/sync/domains/state/storage';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 
 /** Copies of one saved definition share the pending roster read for its revision and wake. */
@@ -27,11 +29,16 @@ const inFlight = new Map<string, Readonly<{
 export function useWidgetDefinitionOthersCanWrite(
   reference: WidgetDefinitionRefV1,
   definition: WidgetDefinitionV1 | null,
+  openedRow?: DecryptedArtifact,
+  accountLifetime?: ServerAccountScopeLifetime,
 ): boolean | undefined {
-  const client = useArtifactActionsClient();
-  const scope = useActiveServerAccountScope();
+  const activeScope = useActiveServerAccountScope();
+  const scope = accountLifetime?.scope ?? activeScope;
+  const client = useArtifactActionsClient(scope);
   const artifactId = reference.kind === 'artifact' ? reference.artifactId : '';
-  const artifact = useArtifact(artifactId);
+  const stored = useArtifact(artifactId);
+  // The row the definition was opened from, under the surface's Home; direct callers on the current Home read the store.
+  const artifact = openedRow ?? stored;
   const key =
     client &&
     scope &&

@@ -7,7 +7,8 @@ import { ArtifactView } from '@/components/artifacts/ArtifactView';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { AddressedArtifactRoute } from '@/components/artifacts/AddressedArtifactRoute';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useArtifact } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 import { readPluginReviewPageSelection, type PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 
 export function ArtifactDetailScreen(): React.ReactElement {
@@ -15,12 +16,21 @@ export function ArtifactDetailScreen(): React.ReactElement {
     const { id, thread, serverId } = params;
     const pluginPageSelection = readPluginReviewPageSelection(params);
     if (serverId !== undefined) {
-        return <AddressedArtifactRoute key={serverId} serverId={serverId}>
-            {lifetime => <ArtifactDetailContent id={id} artifact={null} lifetime={lifetime}
-                focusThreadId={thread} pluginPageSelection={pluginPageSelection} />}
-        </AddressedArtifactRoute>;
+        return <HomeArtifactDetail key={serverId} serverId={serverId} id={id} focusThreadId={thread} pluginPageSelection={pluginPageSelection} />;
     }
     return <ActiveArtifactDetail id={id} focusThreadId={thread} pluginPageSelection={pluginPageSelection} />;
+}
+
+/** A link naming the current Home opens from its store at once; any other Home is read through its own Account. */
+function HomeArtifactDetail({ serverId, ...props }: Readonly<{ serverId: string; id: string; focusThreadId?: string; pluginPageSelection?: PluginReviewPageSelection | null }>) {
+    const active = useActiveServerAccountScope();
+    const current = active !== null && areServerProfileIdentifiersEquivalent(serverId, active.serverId);
+    // A page already reading its named Home keeps that reader when the app arrives on the same Home.
+    const [openedFromStore] = React.useState(current);
+    if (openedFromStore && current) return <ActiveArtifactDetail {...props} />;
+    return <AddressedArtifactRoute serverId={serverId}>
+        {lifetime => <ArtifactDetailContent {...props} artifact={null} lifetime={lifetime} />}
+    </AddressedArtifactRoute>;
 }
 
 function ActiveArtifactDetail(props: Readonly<{ id: string; focusThreadId?: string; pluginPageSelection?: PluginReviewPageSelection | null }>) {

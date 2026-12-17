@@ -38,7 +38,7 @@ import { artifactKindFact } from './artifactKindPresentation';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
-import { useArtifactBody } from './useArtifactBody';
+import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -98,10 +98,13 @@ export function ArtifactView(props: Readonly<{
 function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): React.ReactElement {
     const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
-    if (props.lifetime && artifact?.isDecrypted) {
+    if (props.lifetime) {
         const serverId = props.lifetime.scope.serverId;
-        const href = resolveArtifactOpenRoute(artifact, serverId);
-        if (href !== artifactViewRoute(artifact.id, { serverId })) return <Redirect href={href as Href} />;
+        // A kind this reader refuses (an approval) still opens on its own page there.
+        const refusedHeader = readArtifactKindRefusalHeader(body);
+        const opened = refusedHeader ? { id: props.artifactId, header: refusedHeader } : artifact?.isDecrypted ? artifact : null;
+        const href = opened && resolveArtifactOpenRoute(opened, serverId);
+        if (href && href !== artifactViewRoute(props.artifactId, { serverId })) return <Redirect href={href as Href} />;
     }
     if (artifact && artifact.isDecrypted !== false && isReviewArtifact(artifact)) {
         // The Artifact read owns opening failures; a kind reader starts only after that read settles.
@@ -125,9 +128,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     body: ReturnType<typeof useArtifactBody>;
 }>): React.ReactElement {
     const { body } = props;
-    const kindRefused = body.state === 'failed' && typeof body.failure === 'object' && body.failure !== null
-        && 'code' in body.failure && body.failure.code === 'artifact_kind_internal';
-    const artifact = kindRefused ? null : body.result?.artifact ?? props.artifact;
+    const artifact = isArtifactKindRefused(body) ? null : body.result?.artifact ?? props.artifact;
     const router = useRouter();
     const [bodyActions, publishBodyActions] = useArtifactBodyActionsHost();
     // Deleting the row retires its toolbar, not this destination's pending operation.

@@ -54,6 +54,8 @@ function readCachedResourceValues<T extends object>(resourcesById: Readonly<Reco
 type ConfiguredWidgetTargetOptions = Readonly<{
     scope: WidgetSurfaceRefV1;
     admittedViewer?: ServerAccountScope;
+    /** The Home and Account a surface renders under when it is not the app's current one. */
+    accountLifetime?: ServerAccountScopeLifetime;
     instance: WidgetInstanceV1;
     descriptor: WidgetCandidate;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
@@ -103,9 +105,7 @@ const NOOP_READ_SESSION: Parameters<typeof resolveConfiguredWidgetTarget>[0]['re
 });
 
 /** Narrow hook path for app-targeted builtin widgets (e.g. all 31 Usage settings widgets). */
-export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTargetOptions & Readonly<{
-    accountLifetime?: ServerAccountScopeLifetime;
-}>): ConfiguredWidgetTargetResolution {
+export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTargetOptions): ConfiguredWidgetTargetResolution {
     const enabled = input.enabled !== false;
     const viewer = useActiveServerAccountScope(undefined, input.accountLifetime === undefined);
     const inheritedInstance = React.useMemo(
@@ -226,7 +226,8 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
     );
     const targetDeclaration = readCachedWidgetInputTarget(input.descriptor);
     const sessionPath = targetDeclaration.kind === 'session' ? targetDeclaration.path : undefined;
-    const viewer = useActiveServerAccountScope();
+    const activeViewer = useActiveServerAccountScope();
+    const viewer = input.accountLifetime?.scope ?? activeViewer;
     const workspaceRefs = useProjectAccountWorkspaceRefs(enabled && targetDeclaration.kind === 'workspace');
     const profile = useProfile(profile => ({ id: profile.id,
         connectedAccountsV4: profile.connectedAccountsV4, connectedAccountGroupsV4: profile.connectedAccountGroupsV4 }), PROFILE_WIDGET_TARGET_KEYS);

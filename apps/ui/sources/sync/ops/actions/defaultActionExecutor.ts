@@ -6882,7 +6882,13 @@ export async function readArtifactViewThroughAction(
     if (!result.ok) {
       if (result.errorCode === 'content_unavailable' && artifact?.isDecrypted === false) return { artifact };
       if (result.errorCode === 'not_found') return null;
-      throw createActionExecuteFailureError(result);
+      const failure = createActionExecuteFailureError(result);
+      // The Home opened this row for this person and the read then refused its kind. Only the header leaves, so the
+      // page can open the kind's own destination there; a row the Home withholds is `not_found` above.
+      if (result.errorCode === 'artifact_kind_internal' && artifact?.isDecrypted) {
+        throw Object.assign(failure, { kindHeader: artifact.rawHeader ?? artifact.header });
+      }
+      throw failure;
     }
     return artifact ? account.prepareArtifactView(artifact, signal) : null;
   }, 'artifact.get');
