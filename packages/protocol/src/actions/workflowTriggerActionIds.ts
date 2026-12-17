@@ -1,3 +1,4 @@
+export const WORKFLOW_TRIGGER_LIST_ACTION_ID = 'workflow.trigger.list';
 export const WORKFLOW_TRIGGER_ADD_ACTION_ID = 'workflow.trigger.add';
 export const WORKFLOW_TRIGGER_UPDATE_ACTION_ID = 'workflow.trigger.update';
 export const WORKFLOW_TRIGGER_REMOVE_ACTION_ID = 'workflow.trigger.remove';

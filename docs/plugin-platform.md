@@ -643,6 +643,11 @@ first deploy. The Account reader opens only definitions with the persisted
 Environment association and returns every exact Automation and trigger, including
 separate definitions with the same source instance and rows disabled by Environment
 withdrawal. A finite lookup by source instance still selects its incumbent.
+In 0.3 development, an API credential used for this selection or for
+`workflow.trigger.update` on an end-to-end encrypted Account needs Encryption
+access. Use the Account's encrypted token with the SDK or External MCP, or seal
+the HTTP Action with the same token's content access. The ordinary trigger list
+continues to expose its list-safe summaries without opening the private checks.
 
 If the create acknowledgement is lost, the Account host attempts to delete the
 newly allocated definition and preserves the unresolved outcome when deletion

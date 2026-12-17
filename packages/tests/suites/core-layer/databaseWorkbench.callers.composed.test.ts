@@ -16,6 +16,13 @@ import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actio
 import {
   ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, readActionOperationTerminalResultV1,
 } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
+import {
+  WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema,
+} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import {
   doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1,
@@ -155,7 +162,7 @@ describe('encrypted Neon callers', () => {
     provider = await startDeploymentProvidersHttp({ seedManagedProjects: true });
     home = await startProjectDaemonFixture({
       testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
-      serverEnv: { ...provider.env, NODE_ENV: process.env.NODE_ENV }, serverPreloadModules: [providerPreload],
+      serverEnv: { ...provider.env, NODE_ENV: process.env.NODE_ENV, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' }, serverPreloadModules: [providerPreload],
     });
   }, 0);
 
@@ -339,6 +346,115 @@ describe('encrypted Neon callers', () => {
         await Promise.all([bearerOnly.close(), protectedSdk.close()]);
       }
     });
+  }, 0);
+
+  it('reopens and edits a saved encrypted Monitoring check with requester token custody', async () => {
+    const { actionServerApiUrl: endpoint, serverId } = home;
+    const owner = await home.createAccount('monitoring-owner');
+    const machine = await home.enrollDaemon(owner, { env: { ...provider.env, NODE_OPTIONS: `${home.sourceOptions} --import ${providerPreload}`, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    const { machineId } = machine.target;
+    const target = { kind: 'machine', machineId } as const;
+    const cli = await owner.actionsFromEnrolledCli(machine);
+    async function signed(actionId: ActionId, input: unknown) {
+      const result = await cli.executeReviewed(actionId, input, {
+        externalActionTarget: target, presentUserConfirmation: { actionId },
+      });
+      if (!result.ok) throw new Error(`Signed ${actionId} failed (${result.errorCode}, ${result.failureCause?.phase ?? "unknown phase"})`);
+      return result.result;
+    }
+    const source = ProjectSourcesReadOutputV1Schema.parse(await signed('projects.sources.create', {
+      serverId, name: 'Monitoring custody fixture', requestKey: randomUUID(), defaultRef: 'main',
+      repository: {
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'journey/monitoring', cloneUrl: 'https://github.com/journey/monitoring.git' },
+        protocol: 'https',
+      },
+    }));
+    if (!source.ok) throw new Error(`Project creation failed (${source.error})`);
+    const projectSourceId = source.source.id;
+    const created = DeploymentEnvironmentCreateResultV1Schema.parse(await signed('deployments.environments.create', {
+      serverId, projectSourceId, name: 'Monitoring custody fixture', requestKey: randomUUID(),
+      definition: { from: 'repository', ref: 'main' }, retainPreviousDeployments: 1,
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
+    }));
+    if (!created.ok) throw new Error(`Environment creation failed (${created.error})`);
+    const environmentId = created.environmentId;
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const catalog = WorkflowEventsListOutputV1Schema.parse(await signed('workflow.events.list', machine.target));
+    const observer = catalog.events.find(entry => entry.event.identity.pluginId === eventRef.pluginId
+      && entry.event.identity.localId === eventRef.localId)?.observationBinding?.materializationRef;
+    if (!observer || observer.machineId !== machineId) throw new Error('Monitoring watcher was not installed on the fixture Machine');
+    const checkId = randomUUID();
+    const check = { checkId, kind: { pluginId: eventRef.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+      config: { endpoint: 'http://127.0.0.1:9/health', expectStatus: 200 }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+    const setup = async (checks: readonly (typeof check)[]) => {
+      const { sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel } = PluginEventAutomationSetupResultV1Schema.parse(
+        await signed(ACTION_INVOKE_ACTION_ID_V1, { action: HEALTH_CHECK_SETUP_ACTION_REF_V1,
+          input: { v: 1, subject: { kind: 'environment', environmentId }, checks,
+            alerts: { channels: [], phases: ['open', 'recovered'] } } }),
+      );
+      return { kind: 'pluginEvent', eventRef, sourceInstanceId, sourceContractVersion, sourceConfig,
+        displayLabel, filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: observer } } as const;
+    };
+    const trigger = await setup([check]);
+    const saved = WorkflowTriggerWriteResultV1Schema.parse(await signed('workflow.trigger.add', {
+      name: 'Owned Monitor', observationOnly: { kind: 'observationOnly', deploymentEnvironment: { serverId, projectSourceId, environmentId } },
+      trigger: { ...trigger, enabled: true },
+    }));
+    const { triggerId } = saved;
+    if (!triggerId) throw new Error('Monitoring creation did not return a trigger ID');
+    const { automationId } = saved.set;
+    const selection = { healthSource: { environmentId } };
+    const original = WorkflowTriggerListResultV1Schema.parse(await signed('workflow.trigger.list', selection));
+    const retained = original.healthSources?.find(row => row.automationId === automationId && row.triggerId === triggerId);
+    if (retained?.templateVersion === undefined) throw new Error('Signed Monitoring selection omitted the saved trigger revision');
+    expect(retained.source.checks).toEqual([expect.objectContaining({ checkId })]);
+    const updatedCheckId = randomUUID();
+    const mutation = { automationId, triggerId, expectedRevision: retained.templateVersion, patch: {
+      trigger: await setup([check, { ...check, checkId: updatedCheckId }]),
+    } };
+
+    await withEncryptedMint(home, owner, async ({ tokenId, label, access, formatCredential }) => {
+      const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+        endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
+      ));
+      const bearerOnly = connect({ endpoint, token });
+      const requester = connect({ endpoint, token: formatCredential(token) });
+      try {
+        await expect.soft(bearerOnly.actions.execute('workflow.trigger.list', selection, { target }))
+          .rejects.toMatchObject({ code: 'content_unavailable' });
+        await expect.soft(requester.actions.execute('workflow.trigger.list', selection, { target }))
+          .resolves.toMatchObject({ healthSources: [{ automationId, triggerId, source: { checks: [expect.objectContaining({ checkId })] } }] });
+        const update = requester.actions.execute('workflow.trigger.update', mutation, { target });
+        await expect(update).resolves.toMatchObject({ kind: 'approval_request_created', actionId: 'workflow.trigger.update' });
+        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(await update);
+        const beforeDecision = WorkflowTriggerListResultV1Schema.parse(await signed('workflow.trigger.list', selection));
+        expect(beforeDecision.healthSources).toMatchObject([{ automationId, triggerId, templateVersion: retained.templateVersion,
+          source: { checks: [expect.objectContaining({ checkId })] } }]);
+        const decided = await owner.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
+        expect(decided).toMatchObject({ ok: true, result: { status: 'executed',
+          execution: { ok: true, result: { set: { automationId } } } } });
+      } finally {
+        await Promise.all([bearerOnly.close(), requester.close()]);
+      }
+    });
+    const other = await home.createAccount('separate-monitoring-requester');
+    await withEncryptedMint(home, other, async ({ tokenId, label, access, formatCredential }) => {
+      const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+        endpoint, other.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
+      ));
+      const requester = connect({ endpoint, token: formatCredential(token) });
+      try {
+        await expect(requester.actions.execute('workflow.trigger.list', selection, { target }))
+          .rejects.toMatchObject({ code: 'target_not_local' });
+        await expect(requester.actions.execute('workflow.trigger.update', mutation, { target }))
+          .rejects.toMatchObject({ code: 'target_not_local' });
+      } finally { await requester.close(); }
+    });
+    const readback = WorkflowTriggerListResultV1Schema.parse(await signed('workflow.trigger.list', selection));
+    expect(readback.healthSources).toMatchObject([{ automationId, triggerId, templateVersion: retained.templateVersion + 1,
+      source: { checks: [expect.objectContaining({ checkId }), expect.objectContaining({ checkId: updatedCheckId })] } }]);
   }, 0);
 
   it('refuses restricted E2EE content access before issuing a Neon token', async () => {
