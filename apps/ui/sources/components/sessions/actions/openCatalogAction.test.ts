@@ -2,7 +2,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeCatalogActionTargets, openCatalogAction } from './openCatalogAction';
 import { Modal } from '@/modal';
-import { getTranslationValue, preloadTranslations, t } from '@/text';
+import { getPreferredLanguage, getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { SUPPORTED_LANGUAGE_CODES } from '@/text/_all';
 
 // Resolve the real presentation graph during collection, outside the interaction's timeout.
@@ -53,7 +54,7 @@ it('seeds domain input once, rebinds selected identities and leaves canceled tar
 
 it('asks before dispatching complete contextual input and respects the edited target over selected rows', async () => {
     const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-    const selectedExecute = vi.fn(execute);
+    const selectedExecute = vi.fn(async () => ({ ok: true as const, result: {} }));
     await openCatalogAction({ spec: getActionSpec('session.open'), context: { defaultSessionId: 'session-a' },
         targetMode: 'ask', execute,
         targets: [{ context: { defaultSessionId: 'session-a' }, label: 'Session A', execute: selectedExecute }] });
@@ -126,4 +127,45 @@ it('has a line for every Action the command palette can open, in every language'
         .filter(language => typeof getTranslationValue(`actionPresentation.descriptions.${spec.id.replaceAll('.', '_')}`, language) !== 'string')
         .map(language => `${language} ${spec.id}`));
     expect(missing).toEqual([]);
+});
+
+it('names the form and its line in the language the person chose, for palette and selection Actions', async () => {
+    const before = getPreferredLanguage();
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        for (const actionId of ['ui.voice_global.say.start', 'artifact.folder.set', 'workflow.run.cancel'] as const) {
+            const spec = getActionSpec(actionId);
+            await openCatalogAction({ spec, context: {}, targetMode: 'ask', execute: async () => ({ ok: true, result: {} }) });
+            const key = actionId.replaceAll('.', '_');
+            expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome).toMatchObject({
+                title: getTranslationValue(`actionPresentation.titles.${key}`, 'de'),
+                subtitle: getTranslationValue(`actionPresentation.descriptions.${key}`, 'de'),
+            });
+        }
+    } finally { setPreferredLanguageFromSettings(before); }
+});
+
+it.each([
+    ['widgets.area.layout.select', 'Switch dashboard'],
+    ['projects.organization.update', 'Update project organization'],
+    ['prompts.invocation.update', 'Edit a prompt shortcut'],
+    ['prompts.invocation.delete', 'Delete a prompt shortcut'],
+] as const)('names %s for what it does, not after the text of another screen', (actionId, title) => {
+    expect(resolveActionTitle(actionId, getActionSpec(actionId))).toBe(title);
+});
+
+it('has a translated name for every Action the command palette can open', () => {
+    const unnamed = listUiActionSpecsForPlacement('command_palette')
+        .filter(spec => resolveActionTitle(spec.id, null) === t('workflows.page.blocks.menuAction')).map(spec => spec.id);
+    expect(unnamed).toEqual([]);
+});
+
+it('shows the name alone when no line is written for people', async () => {
+    const spec = getActionSpec('session.title.set');
+    expect(spec.inputHints?.description ?? spec.description).toBeTruthy();
+    await openCatalogAction({ spec, context: {}, targetMode: 'ask', execute: async () => ({ ok: true, result: {} }) });
+    const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome as { title?: string; subtitle?: string };
+    expect(chrome.title).toBe(resolveActionTitle(spec.id, spec));
+    expect(chrome.subtitle ?? null).toBeNull();
 });

@@ -13,6 +13,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { resolveActionDescription, resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -148,6 +149,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const actionSpec = getActionSpec('session.handoff');
+    const actionTitle = resolveActionTitle(actionSpec.id, actionSpec);
 
     const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(null);
     const {
@@ -241,7 +243,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const sourceMachineName = sourceMachine ? getMachineSentenceName(sourceMachine, undefined, allServerMachines) : currentSessionMetadata?.host ?? null;
     const subtitle = sessionName && sourceMachineName
         ? t('sessionHandoff.sheetSubtitle', { session: sessionName, machine: sourceMachineName })
-        : actionSpec.description;
+        : resolveActionDescription(actionSpec) ?? undefined;
     const machines = React.useMemo(() => {
         return allServerMachines.filter((machine: any) => {
             const machineId = normalizeId(machine?.id);
@@ -560,7 +562,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             sourceUnavailable ? null : <RoundButton
                 key="start"
                 testID="session-handoff-start"
-                title={actionSpec.title}
+                title={actionTitle}
                 onPress={handleStart}
                 disabled={!canStart || awaitingAdmission}
                 accessibilityHint={awaitingAdmission ? t('sessionHandoff.awaitingAdmission') : blockedReasonKey ? t(blockedReasonKey) : undefined}
@@ -572,7 +574,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                 {actions}
             </View>
         );
-    }, [actionSpec.title, awaitingAdmission, blockedReasonKey, canStart, handleCancel, handleStart, phoneLayout, sourceUnavailable, styles.blockedReason, styles.blockedReasonPhone, styles.footer, styles.footerPhone]);
+    }, [actionTitle, awaitingAdmission, blockedReasonKey, canStart, handleCancel, handleStart, phoneLayout, sourceUnavailable, styles.blockedReason, styles.blockedReasonPhone, styles.footer, styles.footerPhone]);
 
     const chrome = React.useMemo(() => configurationRequest ? {
         // The same sheet, at the same size, shows the review; its back returns to the handoff choices.
@@ -587,14 +589,14 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         phonePresentation: 'sheet' as const,
     } : {
         kind: 'card' as const,
-        title: actionSpec.title,
+        title: actionTitle,
         subtitle,
         leading: null,
         testID: 'session-handoff-modal',
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92 },
         phonePresentation: 'sheet' as const,
         footer,
-    }, [actionSpec.title, closeConfiguration, configurationRequest, footer, subtitle]);
+    }, [actionTitle, closeConfiguration, configurationRequest, footer, subtitle]);
 
     useModalCardChrome(setChrome, chrome);
 

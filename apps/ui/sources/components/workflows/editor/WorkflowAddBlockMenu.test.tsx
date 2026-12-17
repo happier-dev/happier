@@ -323,12 +323,10 @@ describe('workflow Add Action picker', () => {
         await screen.pressByTestIdAsync('add');
         expect(screen.findByTestId('selection-list:add-root:option:add-example') === null).toBe(true);
         await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
-        const { listWorkflowStepActionSpecs } = await import('../presentation/workflowActionCatalog');
-        const description = listWorkflowStepActionSpecs().find(spec => spec.id === actionId)?.description;
-        if (!description) throw new Error(`Missing Workflow Action ${actionId}`);
+        const optionId = `selection-list:add-action:option:add-action:${actionId}`;
         await vi.waitFor(async () => {
             await act(async () => {});
-            expect(screen.getTextContent()).toContain(description);
+            expect(screen.findByTestId(optionId)).toBeTruthy();
         });
         // The root's Action explanation may remain once; it is not every row's subtitle.
         expect(screen.getTextContent().split(t('workflows.page.blocks.noAgentTurn')).length).toBeLessThanOrEqual(2);
@@ -337,7 +335,6 @@ describe('workflow Add Action picker', () => {
         await act(async () => { inputs[0]!.props.onChangeText(query); });
         const options = screen.findAll((node) => typeof node.type === 'string'
             && typeof node.props.testID === 'string' && node.props.testID.startsWith('selection-list:add-action:option:'));
-        const optionId = `selection-list:add-action:option:add-action:${actionId}`;
         expect(options.map((node) => node.props.testID)).toEqual([optionId]);
         await screen.pressByTestIdAsync(optionId);
         expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId });

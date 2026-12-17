@@ -4,7 +4,7 @@ import { bindContextualActionToolInput, type SessionBoundActionToolContext } fro
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
-import { resolveActionDescription } from '@/text/actionTitles';
+import { resolveActionDescription, resolveActionTitle } from '@/text/actionTitles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 /** Already-bound selected effects share one per-row outcome presenter, including preparation failures. */
@@ -81,12 +81,14 @@ export async function openCatalogAction(params: Readonly<{
     ]);
     const contextualFields = params.targets && params.targetMode !== 'ask'
         ? new Set(Object.keys(getActionContextualDefaults(params.spec.id, input) ?? {})) : null;
+    const title = resolveActionTitle(params.spec.id, params.spec);
     const description = resolveActionDescription(params.spec);
+    const inputHints = requireMachineChoice(params.spec, params.spec.inputHints && contextualFields
+        ? { ...params.spec.inputHints, fields: params.spec.inputHints.fields.filter(field => !contextualFields.has(field.path)) }
+        : params.spec.inputHints ?? { fields: [] });
     const form = createActionInputForm({
-        presentation: { title: params.spec.title, description,
-            inputHints: { ...requireMachineChoice(params.spec, params.spec.inputHints && contextualFields
-                ? { ...params.spec.inputHints, fields: params.spec.inputHints.fields.filter(field => !contextualFields.has(field.path)) }
-                : params.spec.inputHints ?? { fields: [] }), description: description ?? undefined } },
+        presentation: { title, description,
+            inputHints: { ...inputHints, description: description ?? undefined, submitLabel: inputHints.submitLabel ?? title } },
         initialInput: input,
         accountLifetime,
         submit: async candidate => {
@@ -100,6 +102,7 @@ export async function openCatalogAction(params: Readonly<{
         },
     });
     presentActionInputForm({ form, actionId: params.spec.id, pickerContext: params.pickerContext,
+        heading: { title: form.presentation.title, ...(description === null ? {} : { description }) },
         validateInput: candidate => readActionInputSchemaIssue(params.spec.inputSchema, candidate),
     });
 }

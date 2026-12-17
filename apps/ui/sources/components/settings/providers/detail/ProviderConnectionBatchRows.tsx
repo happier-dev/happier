@@ -11,8 +11,10 @@ import { Item } from '@/components/ui/lists/Item';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import type { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { t } from '@/text';
+import { resolveActionDescription, resolveActionTitle } from '@/text/actionTitles';
 
 type RunBatch = ReturnType<typeof useProviderActionClient>['runProviderBatch'];
+const titleFor = (operation: keyof typeof actionByOperation) => resolveActionTitle(actionByOperation[operation], getActionSpec(actionByOperation[operation]));
 type BatchInput = Parameters<RunBatch>[0]['input']['batch'];
 type Result = Awaited<ReturnType<RunBatch>>;
 type VendorRefusal = Extract<Result, { status: 'vendor_refused' }>;
@@ -71,9 +73,10 @@ export function ProviderConnectionBatchRows({ connectionId, machineId, serverId,
         const spec = getActionSpec(actionId);
         const hints = spec.inputHints;
         if (!hints) return;
+        const description = resolveActionDescription(spec);
         const form = createActionInputForm({
-            presentation: { title: spec.title, description: spec.description ?? null, inputHints: {
-                ...hints, fields: hints.fields.filter(field => field.path.startsWith('batch.')),
+            presentation: { title: titleFor(operation), description, inputHints: {
+                ...hints, title: titleFor(operation), description: description ?? undefined, fields: hints.fields.filter(field => field.path.startsWith('batch.')),
             } },
             initialInput: { connectionId, machineId, batch: { operation, ...(operation === 'status' && batch ? { batchId: batch.id } : {}) } },
             signal,
@@ -92,14 +95,14 @@ export function ProviderConnectionBatchRows({ connectionId, machineId, serverId,
 
     const nextCursor = results?.nextCursor;
     return <>
-        <Item testID="provider-batch-submit" title={getActionSpec(actionByOperation.submit).title} disabled={pending} onPress={() => openForm('submit')} />
-        <Item testID="provider-batch-status" title={getActionSpec(actionByOperation.status).title} disabled={pending} onPress={() => openForm('status')} />
+        <Item testID="provider-batch-submit" title={titleFor('submit')} disabled={pending} onPress={() => openForm('submit')} />
+        <Item testID="provider-batch-status" title={titleFor('status')} disabled={pending} onPress={() => openForm('status')} />
         {batch ? <>
             <Item testID="provider-batch-progress" mode="info" title={batch.id} subtitle={batch.model}
                 detail={`${batch.state} · ${batch.requestCounts.completed} / ${batch.requestCounts.total}`} />
-            <Item testID="provider-batch-results" title={getActionSpec(actionByOperation.results).title} disabled={pending}
+            <Item testID="provider-batch-results" title={titleFor('results')} disabled={pending}
                 onPress={() => { void execute({ operation: 'results', batchId: batch.id }); }} />
-            {batch.cancelAvailable ? <Item testID="provider-batch-cancel" title={getActionSpec(actionByOperation.cancel).title} disabled={pending}
+            {batch.cancelAvailable ? <Item testID="provider-batch-cancel" title={titleFor('cancel')} disabled={pending}
                 onPress={() => { void execute({ operation: 'cancel', batchId: batch.id }); }} /> : null}
         </> : null}
         {results ? <SectionContentRow>

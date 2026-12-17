@@ -10,6 +10,7 @@ import { resolveSelectedActionTargets, type CurrentUiSelectedActionTarget } from
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
 import type { ShellColumn } from '@happier-dev/protocol/actions/scopeActionFamily';
 import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { addCatalogActionTargetChoice, isSessionScopedActionSpec } from './catalogActionTargets';
 import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
@@ -702,7 +703,7 @@ export function buildCommandPaletteCommands(
       if (!spec) continue;
       cmds.push({
         id: `action:${control.id}:${index}`, actionSpecId: control.id,
-        title: control.title ?? spec.title, icon: 'microphone', category: t('commandPalette.commands.voiceCategory'),
+        title: control.title ?? resolveActionTitle(spec.id, spec), icon: 'microphone', category: t('commandPalette.commands.voiceCategory'),
         action: async () => {
           if (control.id === 'ui.voice_global.start') {
             await actions.execute(control.id, { target: { kind: 'default' }, expectedAttempt: null });
@@ -805,7 +806,7 @@ export function buildCommandPaletteCommands(
     const command: Command = {
       id: `action:${spec.id}`, actionSpecId: spec.id,
       // A spec's description is written for agents; the person reads and searches the title.
-      title: spec.title,
+      title: resolveActionTitle(spec.id, spec),
       icon: 'lightning', category: t('commandPalette.commands.actionsCategory'),
       ...(sessionScoped && contextCategory ? { contextCategory } : {}),
       action: async () => {

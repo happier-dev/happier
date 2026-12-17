@@ -11,7 +11,8 @@ import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributi
 import { resolvePluginProjectedActionPresentation, type ResolvedPluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { resolveHostActionIcon, resolveWorkflowActionDescription, resolveWorkflowActionTitle } from '@/sync/domains/workflows/workflowActionPresentation';
+import { resolveActionDescription } from '@/text/actionTitles';
+import { resolveHostActionIcon, resolveWorkflowActionTitle } from '@/sync/domains/workflows/workflowActionPresentation';
 import { t } from '@/text';
 import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -87,14 +88,16 @@ export function projectWorkflowHostActionSpecs(specs: readonly ActionSpec[], sel
             const presentation = { id: spec.id, title: resolveWorkflowActionTitle(spec.id, spec),
             ...(automation === undefined ? {} : { automation }),
             ...(operand === undefined ? {} : { operand }),
-            ...resolveHostActionPickerPresentation(spec.id),
-            ...(spec.description === undefined ? {} : { description: resolveWorkflowActionDescription(spec.id, spec) }) };
+            ...resolveHostActionPickerPresentation(spec.id) };
+            // A malformed schema can throw from `inputHints`, so only the guarded read may consult it.
+            const described = (description: string | null) => description === null ? {} : { description };
             return projectWorkflowAction(() => {
                 const { inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
                     : { inputHints: spec.inputHints, initialInput: undefined };
-                return { ...presentation, ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
+                return { ...presentation, ...described(resolveActionDescription(spec)),
+                    ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
                     ...(initialInput === undefined ? {} : { initialInput }) };
-            }, () => presentation);
+            }, () => ({ ...presentation, ...described(resolveActionDescription({ id: spec.id })) }));
         });
 }
 

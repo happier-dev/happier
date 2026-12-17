@@ -1,4 +1,5 @@
 import { it, expect, vi } from 'vitest';
+import { getPreferredLanguage, getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 import { buildCommandPaletteCommands } from './buildCommandPaletteCommands';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -356,4 +357,19 @@ it('runs selected document deletion with each document revision instead of a sha
     ['artifact.delete', { artifactId: 'document-b', expectedRevision: { headerVersion: 3, bodyVersion: 4 } },
       { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
   ]);
+});
+
+it('lists catalog Actions in the language the person chose', async () => {
+  mockedState = { settings: {} };
+  const before = getPreferredLanguage();
+  await preloadTranslations('de');
+  setPreferredLanguageFromSettings('de');
+  try {
+    const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: vi.fn(async () => ({ ok: true as const, result: {} })) }, alert: () => {} });
+    expect(commands.find(command => command.id === 'action:session.pending.next')?.title)
+      .toBe(getTranslationValue('actionPresentation.titles.session_pending_next', 'de'));
+  } finally { setPreferredLanguageFromSettings(before); }
 });

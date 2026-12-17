@@ -183,6 +183,18 @@ describe('workflow executing-machine Action catalog', () => {
         expect(specs.some((spec) => spec.id === 'review.start')).toBe(true);
         expect(specs.filter(spec => spec.id.startsWith('workflow.run.')).map(spec => spec.id)).toEqual(['workflow.run.summaries']);
     });
+    it('describes an Action with the line written for people, not the text agents receive', () => {
+        const spec = getActionSpec('session.handoff');
+        const [offered] = projectWorkflowHostActionSpecs([spec], new Set([spec.id]));
+        expect(offered?.description).toBe(t('actionPresentation.descriptions.session_handoff'));
+        expect(offered?.description).not.toBe(spec.description);
+    });
+
+    it('leaves an Action without a line for people undescribed', () => {
+        const spec = getActionSpec('session.title.set');
+        expect(projectWorkflowHostActionSpecs([spec], new Set([spec.id]))[0]?.description).toBeUndefined();
+    });
+
     it('offers before and after an Action from the host catalog\'s own eligibility when no discovery is mounted', () => {
         const hookable = (id: string) => { const spec = getActionSpec(id as Parameters<typeof getActionSpec>[0]);
             return spec.sideEffectClass !== 'none' && spec.sideEffectClass !== 'read'; };

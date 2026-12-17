@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 
 import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
 import { createActionInputForm, type ActionInputForm, type ActionInputFormSubmissionResult } from './actionInputForm';
-import { ActionInputFormModal } from './ActionInputFormModal';
+import { ActionInputFormModal, type ActionInputFormModalProps } from './ActionInputFormModal';
 
 const routerPush = vi.hoisted(() => vi.fn());
 
@@ -443,6 +444,31 @@ describe('ActionInputFormModal', () => {
             expect(screen.getTextContent()).toContain(sentence);
             if (executionTarget === 'account') expect(screen.getTextContent()).not.toContain('originReason.activation_refused');
         } finally { await act(async () => { form.retire(); }); }
+    });
+
+    it('uses the Action title in the catalog form heading and primary button', async () => {
+        const { openCatalogAction } = await import('@/components/sessions/actions/openCatalogAction');
+        const { Modal } = await import('@/modal');
+        const title = 'actionPresentation.titles.session_title_set';
+        await openCatalogAction({
+            spec: getActionSpec('session.title.set'),
+            context: { defaultSessionId: 'session-a' },
+            targetMode: 'ask',
+            execute: async () => ({ ok: true, result: {} }),
+        });
+        const shown = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+        const props = shown?.props as Omit<ActionInputFormModalProps, 'onClose' | 'setChrome'> | undefined;
+        if (!props) throw new Error('Expected the catalog Action form');
+        const setChrome = vi.fn();
+        try {
+            expect(shown?.chrome).toMatchObject({ title });
+            await renderScreen(<ActionInputFormModal {...props} onClose={vi.fn()} setChrome={setChrome} />);
+            const chrome = setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter & Readonly<{ title?: string }>;
+            expect(chrome).toMatchObject({ title });
+            expect(findSubmitButton(chrome)?.props).toMatchObject({ title, accessibilityLabel: title });
+        } finally {
+            await act(async () => { props.form.retire(); });
+        }
     });
 
     it('names a hosted setup with the host heading and continues with it', async () => {

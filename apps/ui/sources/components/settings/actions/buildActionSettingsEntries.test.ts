@@ -255,8 +255,9 @@ describe('buildActionSettingsEntries', () => {
         expect(createSession?.description).toBeTruthy();
         expect(createSession?.description).not.toContain('{kind:');
         for (const spec of listActionSpecs()) {
-            const personFacing = resolveActionDescription(spec);
-            if (personFacing && byId.has(spec.id)) expect(byId.get(spec.id)?.description).toBe(personFacing);
+            // A person decides here what to allow, so an Action without its own line keeps the spec's text.
+            const shown = resolveActionDescription(spec) ?? spec.inputHints?.description ?? spec.description;
+            if (shown && byId.has(spec.id)) expect(byId.get(spec.id)?.description).toBe(shown);
         }
     });
 

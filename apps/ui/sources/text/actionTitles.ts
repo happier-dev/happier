@@ -22,7 +22,7 @@ const ACTION_TITLE_KEYS = {
     'artifact.list': 'workflows.actionTitles.artifactList',
     'artifact.update': 'workflows.actionTitles.artifactUpdate',
     'artifact.delete': 'workflows.actionTitles.artifactDelete',
-    'artifact.publish_from_file': 'workflows.actionTitles.artifactPublish',
+    'artifact.publish_from_file': 'actionPresentation.titles.artifact_publish_from_file',
     'artifact.revisions.list': 'workflows.actionTitles.artifactRevisions',
     'artifact.revisions.restore': 'workflows.actionTitles.artifactRestore',
     [STORAGE_INVENTORY_READ_ACTION_ID_V1]: 'workflows.actionTitles.artifactUsage',
@@ -56,7 +56,7 @@ const ACTION_TITLE_KEYS = {
     'widgets.item.inputs.validate': 'workflows.actionTitles.widgetValidate',
     'widgets.item.inputs.set': 'workflows.actionTitles.widgetSetInputs',
     'widgets.item.inputs.reset': 'workflows.actionTitles.widgetResetInputs',
-    'widgets.area.layout.select': 'workflows.actionTitles.widgetLayout',
+    'widgets.area.layout.select': 'actionPresentation.titles.widgets_area_layout_select',
     'widgets.definition.list': 'workflows.actionTitles.widgetDefinitions',
     'widgets.definition.get': 'workflows.actionTitles.widgetDefinition',
     'widgets.definition.create': 'workflows.actionTitles.widgetCreate',
@@ -83,7 +83,7 @@ const ACTION_TITLE_KEYS = {
     'reviews.comments.reply': 'files.reviewComments.durable.replyPromptTitle',
     'projects.service.relocate': 'projectServices.move',
     'projects.open': 'projects.open.title',
-    'projects.organization.update': 'sessionsList.renameWorkspace',
+    'projects.organization.update': 'actionPresentation.titles.projects_organization_update',
     'localServices.actions.stopManaged': 'localServices.managed.stopActionA11y',
     'localServices.actions.restartManaged': 'localServices.managed.restartActionA11y',
     'localServices.actions.terminateDetected': 'localServices.actions.terminateDetectedA11y',
@@ -92,7 +92,7 @@ const ACTION_TITLE_KEYS = {
     'machines.storage.trash.empty': 'machineStorage.tidy.trash.title',
     'machines.storage.protected.add': 'machineStorage.protectedFolders.addTitle',
     'machines.managed.setup.skip': 'managedMachines.creation.skipSetup',
-    'machines.setup.apply': 'machinePresets.setup.applyTitle',
+    'machines.setup.apply': 'actionPresentation.titles.machines_setup_apply',
     'machines.reboot': 'actionPresentation.titles.machines_reboot',
     'machines.services.exec': 'actionPresentation.titles.machines_services_exec',
     'teams.create': 'teams.create.submit',
@@ -249,8 +249,6 @@ const ACTION_TITLE_KEYS = {
     'ui.voice_global.position.set': 'actionPresentation.titles.ui_voice_global_position_set',
     'ui.voice_global.setup.open': 'actionPresentation.titles.ui_voice_global_setup_open',
     'ui.voice_global.setup.close': 'actionPresentation.titles.ui_voice_global_setup_close',
-    'ui.voice_global.setup.microphone.permission.request': 'voiceMoments.setupMicrophoneAction',
-    'ui.voice_global.setup.system_settings.open': 'voiceMoments.setupOpenSystemSettings',
     'ui.voice_global.dictation.start': 'actionPresentation.titles.ui_voice_global_dictation_start',
     'ui.voice_global.dictation.finish': 'actionPresentation.titles.ui_voice_global_dictation_finish',
     'ui.voice_global.dictation.cancel': 'actionPresentation.titles.ui_voice_global_dictation_cancel',
@@ -1086,12 +1084,12 @@ const ACTION_TITLE_KEYS = {
     'session.board.item.upsert': 'actionPresentation.titles.session_board_item_upsert',
     'session.board.item.remove': 'actionPresentation.titles.session_board_item_remove',
     'session.board.layout.update': 'actionPresentation.titles.session_board_layout_update',
-    'discussion.list': 'actionPresentation.titles.session_discussion_list',
-    'discussion.get': 'actionPresentation.titles.session_discussion_get',
+    'discussion.list': 'actionPresentation.titles.discussion_list',
+    'discussion.get': 'actionPresentation.titles.discussion_get',
     'discussion.read': 'actionPresentation.titles.session_discussion_read',
-    'discussion.create': 'actionPresentation.titles.session_discussion_create',
+    'discussion.create': 'actionPresentation.titles.discussion_create',
     'discussion.post': 'actionPresentation.titles.session_discussion_post',
-    'discussion.reply': 'actionPresentation.titles.session_discussion_post',
+    'discussion.reply': 'actionPresentation.titles.discussion_reply',
     'discussion.rename': 'actionPresentation.titles.session_discussion_rename',
     'discussion.archive': 'actionPresentation.titles.session_discussion_archive',
     'discussion.restore': 'actionPresentation.titles.session_discussion_restore',
@@ -1298,9 +1296,24 @@ const ACTION_TITLE_KEYS = {
     'ui.find': 'actionPresentation.titles.ui_find',
     'ui.prompts.picker.open': 'actionPresentation.titles.ui_prompts_picker_open',
     'prompts.invocation.create': 'actionPresentation.titles.prompts_invocation_create',
-    'prompts.invocation.update': 'promptLibrary.editTemplate',
-    'prompts.invocation.delete': 'promptLibrary.deleteTemplate',
+    'prompts.invocation.update': 'actionPresentation.titles.prompts_invocation_update',
+    'prompts.invocation.delete': 'actionPresentation.titles.prompts_invocation_delete',
     'session.pending.next': 'actionPresentation.titles.session_pending_next',
+    'desktop.notch.set': 'actionPresentation.titles.desktop_notch_set',
+    'ui.voice_global.say.start': 'actionPresentation.titles.ui_voice_global_say_start',
+    'ui.voice_global.say.stop': 'actionPresentation.titles.ui_voice_global_say_stop',
+    'ui.voice_global.new_conversation': 'actionPresentation.titles.ui_voice_global_new_conversation',
+    'ui.voice_global.continue_conversation': 'actionPresentation.titles.ui_voice_global_continue_conversation',
+    'ui.voice_global.conversations.open': 'actionPresentation.titles.ui_voice_global_conversations_open',
+    'ui.voice_global.history.export': 'actionPresentation.titles.ui_voice_global_history_export',
+    'ui.voice_global.history.clear': 'actionPresentation.titles.ui_voice_global_history_clear',
+    'ui.voice_global.setup.microphone.permission.request': 'actionPresentation.titles.ui_voice_global_setup_microphone_permission_request',
+    'ui.voice_global.setup.system_settings.open': 'actionPresentation.titles.ui_voice_global_setup_system_settings_open',
+    'review.import': 'actionPresentation.titles.review_import',
+    'providers.batch.submit': 'actionPresentation.titles.providers_batch_submit',
+    'providers.batch.status': 'actionPresentation.titles.providers_batch_status',
+    'providers.batch.results': 'actionPresentation.titles.providers_batch_results',
+    'providers.batch.cancel': 'actionPresentation.titles.providers_batch_cancel',
 } as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
 
 const ACTION_SUMMARY_KEYS = {
@@ -1321,10 +1334,19 @@ export function resolveActionSummary(actionId: string, source: string): string {
     return source === getTranslationValue(key, 'en') ? t(key) : source;
 }
 
-/** The line a person reads under an Action's title. The spec's own text is the fallback; agents keep reading that one. */
-export function resolveActionDescription(spec: Pick<ActionSpec, 'id' | 'description' | 'inputHints'>): string | null {
-    const line = getTranslationValue(`actionPresentation.descriptions.${spec.id.replaceAll('.', '_')}`);
-    return typeof line === 'string' ? line : spec.inputHints?.description ?? spec.description ?? null;
+/** Lines the Workflow step catalog already names. */
+const ACTION_DESCRIPTION_KEYS = {
+    wait: 'workflows.actionTitles.waitForWorkDescription',
+    'webhooks.call': 'workflows.actionTitles.callWebhookDescription',
+    'machines.command.run': 'workflows.actionTitles.runCommandDescription',
+} as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
+
+/** The line a person reads under an Action's title. Null when none is written: the spec's text is for agents. */
+export function resolveActionDescription(spec: Pick<ActionSpec, 'id'>): string | null {
+    const key = Object.hasOwn(ACTION_DESCRIPTION_KEYS, spec.id) ? ACTION_DESCRIPTION_KEYS[spec.id as keyof typeof ACTION_DESCRIPTION_KEYS]
+        : `actionPresentation.descriptions.${spec.id.replaceAll('.', '_')}`;
+    const line = getTranslationValue(key);
+    return typeof line === 'string' ? line : null;
 }
 
 /** Uses the existing host translation tree for a declared key, retaining authored literal copy. */

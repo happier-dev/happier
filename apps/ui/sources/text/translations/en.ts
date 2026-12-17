@@ -11869,7 +11869,7 @@ const enVoiceSurface = {
     clearActivity: 'Clear voice activity',
     bargeIn: 'Barge in',
     cancelTurn: 'Cancel response',
-    openConversation: 'Open Voice conversation',
+    openConversation: 'Open voice conversation',
     microphoneActive: 'Microphone active',
     microphoneInactive: 'Microphone inactive',
     microphoneMuted: 'Microphone muted',
