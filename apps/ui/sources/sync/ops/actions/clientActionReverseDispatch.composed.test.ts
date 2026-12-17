@@ -773,7 +773,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(readMachineAdministrationTargetSelection(scope, input.key)).toEqual({ available: true, target: namedDefault });
     expect(readMachineAdministrationTargetObservation(scope, input.key)).toEqual(lastPick);
   });
-  it('delivers Next source unavailability and All-Machines search through a connected app without an availability hint', async () => {
+  it('delivers Next source unavailability and All-Machines search from CLI and background Sessions through the requester’s Account app', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { NextPendingNavigationHost } = await import('@/components/sessions/pendingNavigation/NextPendingNavigationHost');
     const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
@@ -808,7 +808,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       // network hop is synthetic; registration, selection and both executors run.
       hasConnectedClientRpcHandler: () => false,
       callConnectedClientRpc: async (method, payload, options) => {
-        const selection = selectRpcTarget({ targets: registered.has(`${machine.id}:${method}`) ? [receiver] : [],
+        const selection = selectRpcTarget({ targets: options.principalAccountId === 'relay-account' && registered.has(`${machine.id}:${method}`) ? [receiver] : [],
           answeringClient: options.answeringClient });
         if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
         options.onIssued();
@@ -817,9 +817,17 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       },
     }));
     const caller = createActionExecutor({ clientActionExecute: reverse } as unknown as ActionExecutorDeps);
-    const context = { surface: 'mcp', authority: 'account_automation', defaultSessionId: 'cli-global' } as const;
+    const context = { surface: 'mcp', authority: 'account_automation', runtimeAccountId: 'relay-account', defaultSessionId: 'cli-global' } as const;
     expect(await caller.execute('session.pending.next', {}, context))
       .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
+    const searchInput = { query: { v: 1, query: 'owned-phrase', scope: { type: 'global' }, mode: 'deep' }, mode: 'indexed' };
+    const cli = { ...context, surface: 'cli' } as const;
+    const backgroundMcp = { ...context, defaultSessionId: 'background-agent-session',
+      actionCaller: { kind: 'session', sessionId: 'background-agent-session', starterDepth: 0, turnDepth: 0 } } as const;
+    const backgroundAgent = { ...backgroundMcp, surface: 'agent' } as const;
+    const unavailable = { ok: false, errorCode: 'unavailable', error: 'noClient' };
+    expect(await caller.execute('search.conversations', searchInput, cli)).toMatchObject(unavailable);
+    expect(await caller.execute('search.conversations', searchInput, backgroundMcp)).toMatchObject(unavailable);
     const runtime = await renderScreen(React.createElement(KeyboardShortcutProvider, {},
       React.createElement(ClientActionReverseRuntime), React.createElement(NextPendingNavigationHost)));
     try {
@@ -830,7 +838,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         body: SessionListQueryResponseV1Schema.parse({ sessions: [], nextCursor: null, hasNext: false,
           attentionNextCursor: null, attentionHasNext: false }),
       });
-      const backgroundAgent = { ...context, defaultSessionId: 'background-agent-session' };
       expect(await caller.execute('ui.voice_global.history.search', { refresh: true }, backgroundAgent))
         .toEqual({ ok: true, result: { sessionId: null, loadedRowCount: 0, hasMore: null, rows: [] } });
       const voice = await caller.execute('ui.voice_global.get', {}, backgroundAgent);
@@ -838,12 +845,24 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       // This connected fixture has no complete Discussion/plugin census: empty Sessions alone cannot certify none.
       expect(await caller.execute('session.pending.next', {}, context))
         .toEqual({ ok: true, result: { status: 'unavailable', reason: 'details_unavailable' } });
-      const result = await caller.execute('search.conversations', {
-        query: { v: 1, query: 'owned-phrase', scope: { type: 'global' }, mode: 'deep' }, mode: 'indexed',
-      }, context);
+      const result = await caller.execute('search.conversations', searchInput, cli);
       expect(result).toMatchObject({ ok: true, result: { hits: [], machines: expect.arrayContaining([
         { machineId: machine.id, status: 'partial' }, { machineId: offline.id, status: 'offline' },
       ]) } });
+      expect(await caller.execute('search.conversations', searchInput, backgroundMcp)).toEqual(result);
+      expect(await caller.execute('search.conversations', searchInput, backgroundAgent)).toEqual(result);
+      expect(await caller.execute('search.conversations', searchInput, { ...backgroundMcp, runtimeAccountId: 'other-account' }))
+        .toMatchObject(unavailable);
+      // Secure storage is an external boundary. Preserve the content-free cause.
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+      try {
+        credentials.mockRejectedValueOnce(new TypeError('private credential-store detail'));
+        expect(await caller.execute('search.conversations', searchInput, backgroundMcp))
+          .toMatchObject({ ok: false, errorCode: 'action_failed', details: {
+            reason: 'client_execution_exception', errorClass: 'TypeError', errorCode: null, httpStatus: null,
+          } });
+      } finally { credentials.mockRestore(); }
       expect(await caller.execute('ui.find', { op: 'read' }, context))
         .toEqual({ ok: true, result: { status: 'noMountedSurface' } });
     } finally { await runtime.unmount(); }
@@ -950,7 +969,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
     } finally { pendingNavigation.resolve({ status: 'none' }); await screen.unmount(); }
   });
-  it('keeps Agent Next, search, Find, picker and composer on the viewed Session with unrelated generic clients', async () => {
+  it('keeps Agent Next, Find, picker and composer on the viewed Session with unrelated generic clients', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
@@ -1066,9 +1085,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         transaction: { expectedRevision: draft.revision, operations: [{ kind: 'text.insert', position: { offset: 0 }, text: 'needle ' }] } }, context))
         .toEqual({ ok: true, result: { status: 'applied', revision: 2 } });
       expect(draft.text).toBe('needle draft');
-      const searchInput = { query: { v: 1 as const, query: 'needle', scope: { type: 'global' as const }, mode: 'deep' as const }, mode: 'indexed' as const };
-      expect(await caller.execute('search.conversations', searchInput, context))
-        .toMatchObject({ ok: true, result: { hits: [], machines: [{ machineId: machine.id, status: 'partial' }] } });
       expect(foreignEffects).toBe(0);
       alsoViewing = true;
       expect(await caller.execute('notifications.sounds.preview', {}, context))
@@ -1079,8 +1095,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       expect(model.status).toMatchObject({ current: 2 });
       expect(await caller.execute('session.pending.next', {}, context))
         .toMatchObject({ ok: false, errorCode: 'client_ambiguous' });
-      expect(await caller.execute('search.conversations', searchInput, context))
-        .toMatchObject({ ok: false, errorCode: 'client_ambiguous' });
       expect(foreignEffects).toBe(0);
       alsoViewing = false;
       // Secure storage is an external boundary. A delivered request can fail
@@ -1090,9 +1104,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
       const diagnostic = { reason: 'client_execution_exception', errorClass: 'TypeError', errorCode: null, httpStatus: null };
       try {
-        credentials.mockRejectedValueOnce(new TypeError('private credential-store detail'));
-        expect(await caller.execute('search.conversations', { query: { v: 1, query: 'needle', scope: { type: 'global' }, mode: 'deep' }, mode: 'indexed' }, context))
-          .toMatchObject({ ok: false, errorCode: 'action_failed', details: diagnostic });
         credentials.mockRejectedValueOnce(new TypeError('private credential-store detail'));
         expect(await caller.execute('composer.transaction.apply', { scope: { serverId, accountId: 'relay-account' }, ref: draft.ref,
           transaction: { expectedRevision: draft.revision, operations: [{ kind: 'text.insert', position: { offset: 0 }, text: 'unapplied ' }] } }, context))
@@ -1111,8 +1122,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
       expect(await caller.execute('session.pending.next', {}, context))
         .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
-      expect(await caller.execute('search.conversations', searchInput, context))
-        .toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
       expect(foreignEffects).toBe(0);
     } finally { await runtime.unmount(); }
     expect(await caller.execute('ui.find', { op: 'read' }, context)).toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });

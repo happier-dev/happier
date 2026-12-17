@@ -806,26 +806,6 @@ describe('client Action reverse delivery', () => {
     expect(delivered).toEqual([method]);
     expect(result).not.toMatchObject({ errorCode: 'outcome_uncertain' });
   });
-  it.each([
-    { actionId: 'session.pending.next', input: {}, result: { status: 'none' } },
-    { actionId: 'search.conversations', input: { query: { v: 1, query: 'needle', scope: { type: 'global' }, mode: 'auto' } },
-      result: { hits: [], machines: [] } },
-  ] as const)('delivers $actionId to the invoking Session view despite stale advertisements', async ({ actionId, input, result }) => {
-    const delivered: string[] = [];
-    const dispatch = createClientActionReverseDispatcher(() => ({
-      hasConnectedClientRpcHandler: () => false,
-      callConnectedClientRpc: async (method, payload, options) => {
-        delivered.push(method);
-        expect(UiActionDispatchRequestV1Schema.parse(payload).context.defaultSessionId).toBe('invoking-session');
-        expect(options.answeringClient).toEqual({ requireSingle: true, sessionId: 'invoking-session' });
-        options.onIssued();
-        return { ok: true, result: { v: 1, execution: { ok: true, result } } };
-      },
-    }));
-    expect(await dispatch({ actionId, input, context: { surface: 'agent', defaultSessionId: 'invoking-session' } }))
-      .toEqual({ ok: true, result });
-    expect(delivered).toEqual([sessionUiActionClientRpcMethod()]);
-  });
   it('lets the authenticated server select a connected client after a missed availability advertisement', async () => {
     const methods: string[] = [];
     const dispatch = createClientActionReverseDispatcher(() => ({

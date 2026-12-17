@@ -32,7 +32,7 @@ import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/s
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { ACCOUNT_APP_SHELL_ACTION_IDS } from '@happier-dev/protocol/actions/appShellActionIdsV1';
-import { ACTION_ID_FAMILIES_V1, APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, CONVERSATION_SEARCH_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -112,6 +112,7 @@ export function createClientActionReverseDispatcher(
       return clientActionUnavailable(actionId);
     };
     const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
+      || actionId === CONVERSATION_SEARCH_ACTION_ID_V1
       || isUpdatesActionId(actionId)
       || ACCOUNT_APP_SHELL_ACTION_IDS.some(id => id === actionId)
       || ACCOUNT_CLIENT_VIEW_ACTION_IDS.some(id => id === actionId)
