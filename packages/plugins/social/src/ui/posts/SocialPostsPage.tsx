@@ -53,7 +53,7 @@ import {
 } from './PostDetail.js';
 import { SocialCalendar } from './SocialCalendar.js';
 import { SocialCampaigns, type SocialCampaignIntents } from './SocialCampaigns.js';
-import { SocialComposer, type SocialComposerIntents, type SocialComposerProps, type SocialScheduleProject } from './SocialComposer.js';
+import { SocialComposer, type SocialComposerIntents, type SocialComposerPosted, type SocialComposerProps, type SocialScheduleProject } from './SocialComposer.js';
 import {
   accountTitle,
   attentionWords,
@@ -987,6 +987,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   }, []);
   const [tab, setTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
   const [composing, setComposing] = useState(props.initialCompose === true && props.composer !== undefined);
+  // The confirmation of the Composer's last settled submission, until the person moves on.
+  const [posted, setPosted] = useState<SocialComposerPosted | null>(null);
   const plugins = props.plugins ?? NO_OPTIONAL_PLUGINS;
   const [query, setQuery] = useState('');
   const [conditions, setConditions] = useState<readonly SocialCondition[]>(
@@ -997,6 +999,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     const chosen = SOCIAL_POSTS_TABS.find((candidate) => candidate === next);
     if (chosen === undefined) return;
     setTab(chosen);
+    setPosted(null);
     onTabChange?.(chosen);
     // A filter belongs to the list it narrows: each tab opens on its own whole list.
     setConditions(NO_CONDITIONS);
@@ -1029,7 +1032,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
                 {props.composer ? (
                   <Button
                     title={t('plugins.social.action.newPost', 'New post')}
-                    onPress={() => setComposing(true)}
+                    onPress={() => { setPosted(null); setComposing(true); }}
                     testID="social.newPost"
                   />
                 ) : null}
@@ -1057,12 +1060,12 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
             {...notice}
             layout="page"
             scene="firstRun"
-            action={<Button title={label} onPress={props.intents.openSettings} />}
+            action={<Button title={label} onPress={() => props.intents.openSettings()} />}
           />
         </Screen>
       );
     }
-    connectionNotice = <SurfaceState {...notice} kind="empty" action={{ label, onPress: props.intents.openSettings }} />;
+    connectionNotice = <SurfaceState {...notice} kind="empty" action={{ label, onPress: () => props.intents.openSettings() }} />;
   }
   const needsYou = countSocialNeedsYou(props.queue);
   const unanswered = countUnansweredReplies(props.published);
@@ -1089,7 +1092,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           narrow={narrow}
           design={plugins.design}
           seo={plugins.seo}
-          intents={{ ...composer, close: () => { setComposing(false); props.onComposerClose?.(); } }}
+          intents={{ ...composer, close: (result) => { setComposing(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
           {...(props.initialComposeText ? { initialText: props.initialComposeText } : {})}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
@@ -1123,6 +1126,27 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
       {props.feedback}
+      {posted ? (
+        <Row gap="small" align="center" testID="social.posted">
+          <Text
+            variant="body"
+            value={[
+              posted.published > 0 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
+              posted.scheduled > 0 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
+              posted.approvalRequested > 0
+                ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
+            ].filter(Boolean).join(' ')}
+          />
+          {posted.published > 0 ? (
+            <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
+              onPress={() => onTab('published')} testID="social.posted.view" />
+          ) : null}
+          {posted.scheduled > 0 ? (
+            <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
+              onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
+          ) : null}
+        </Row>
+      ) : null}
       <Tabs
         value={tab}
         onValueChange={onTab}

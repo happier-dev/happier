@@ -3,7 +3,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
   Button, defineUiSurface, ErrorState, LoadingState, Text,
-  useExecutePluginAction, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
+  projectPluginActionRejectionV1, useExecutePluginAction, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
@@ -391,9 +391,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
       {[composerPublish.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
         ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
-      {resolvedHandoff && resolvedHandoff.refused > 0
-        ? <Text tone="warning" testID="social.compose.handoffRefused" value={t('plugins.social.compose.handoffRefused',
-          '{count} images from Design could not be attached. Send them again from Design.', { count: resolvedHandoff.refused })} /> : null}
+      {resolvedHandoff?.refused.map(({ position, reason }) => {
+        const refusal = projectPluginActionRejectionV1(reason, t);
+        return <Text key={`handoff:${position}`} tone="warning" testID={`social.compose.handoffRefused.${position}`}
+          value={t('plugins.social.compose.handoffRefusedImage', 'Image {position} from Design could not be attached: {reason} Send it again from Design.',
+            { position: position + 1, reason: 'message' in refusal ? refusal.message : '' })} />;
+      })}
       {inbox.error !== null
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}

@@ -106,8 +106,22 @@ export type SocialComposerIntents = Readonly<{
   /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
   previewImage?: (receipt: ImageReceipt, signal: AbortSignal) => Promise<string | null>;
-  close: () => void;
+  /** Leave the Composer; `posted` names what a fully settled submission sent. */
+  close: (posted?: SocialComposerPosted) => void;
 }>;
+
+/** How many accounts a fully settled Composer draft posted to, scheduled and left for approval, for the posts page to confirm. */
+export type SocialComposerPosted = Readonly<Record<'published' | 'scheduled' | 'approvalRequested', number>>;
+
+/** Accounts per outcome once every account this draft addressed settled, across retries; otherwise the Composer stays open. */
+function postedOutcomes(settled: ReadonlyMap<string, TargetSettlement>): SocialComposerPosted | undefined {
+  const posted = { published: 0, scheduled: 0, approvalRequested: 0 };
+  for (const value of settled.values()) {
+    if (typeof value === 'object' || value === 'unconfirmed' || value === 'partial') return undefined;
+    posted[value] += 1;
+  }
+  return posted;
+}
 
 export type SocialComposerProps = Readonly<{
   accounts: readonly SocialAccountFacts[];
@@ -236,6 +250,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const [handedOff, setHandedOff] = useState(false);
   const [media, setMedia] = useState<readonly SocialComposeMedia[]>(() => props.initialMedia ?? []);
+  // The last removed image and its place, so Undo restores it exactly; the draft owns it, nothing is saved.
+  const [removed, setRemoved] = useState<Readonly<{ entry: SocialComposeMedia; index: number }> | null>(null);
   const [chosenSource, setSource] = useState<'path' | 'artifact'>('path');
   const [sourceValue, setSourceValue] = useState('');
   const [preparing, setPreparing] = useState(false);
@@ -287,7 +303,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const missingRequirement = chosen.some((target) => target.requirement !== null);
   const unlinked = chosen.filter((target) => target.needsPublicMediaLink);
   const missingDesignAlt = media.some(attachment => attachment.designChecks && !attachment.altText?.trim());
-  const designWarning = media.find(attachment => attachment.designChecks?.length)?.designChecks?.[0];
+  const designWarnings = media.some(attachment => attachment.designChecks?.length);
   const preview =
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const tag = campaign.trim();
@@ -367,7 +383,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 '{network} needs a public image link. Deselect it to post to the others.',
                 { network: networkName(unlinked[0]!.account.network, unlinked[0]!.account.networkLabel) },
               )
-            : designWarning?.message ?? t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
+            : designWarnings
+              ? t('plugins.social.compose.hint.designWarnings', '{count} ready · Design warnings are under each image', { count: chosen.length })
+              : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
   const primary =
     when === 'now'
       ? settled.size > 0
@@ -430,6 +448,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                       : t('plugins.social.compose.designChecked', 'Design checked')}
                   </Badge> : null}
                 </Row>
+                {attachment.designChecks?.length ? (
+                  <Stack gap="xsmall" testID={`social.compose.media.${index}.checks`}>
+                    {attachment.designChecks.map((check, slot) => <Text key={slot} variant="meta" tone="warning" value={check.message} />)}
+                  </Stack>
+                ) : null}
                 <TextField
                   label={t('plugins.social.compose.altText', 'Alt text for {file}', { file })}
                   value={attachment.altText ?? ''}
@@ -462,12 +485,31 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 variant="plain"
                 size="small"
                 disabled={busy}
-                onPress={() => setMedia((current) => current.filter((_, slot) => slot !== index))}
+                onPress={() => {
+                  setRemoved({ entry: attachment, index });
+                  setMedia((current) => current.filter((_, slot) => slot !== index));
+                }}
                 testID={`social.compose.media.${index}.remove`}
               />
             </Row>
           );
         })}
+        {removed ? (
+          <Row gap="small" align="center" testID="social.compose.removed">
+            <Text variant="meta" tone="secondary" value={t('plugins.social.compose.removed', 'Removed {file}.', { file: fileName(removed.entry.path) })} />
+            <Button
+              title={t('plugins.social.compose.undoRemove', 'Undo')}
+              variant="plain"
+              size="small"
+              disabled={busy}
+              onPress={() => {
+                setMedia((current) => [...current.slice(0, removed.index), removed.entry, ...current.slice(removed.index)]);
+                setRemoved(null);
+              }}
+              testID="social.compose.removed.undo"
+            />
+          </Row>
+        ) : null}
         {props.design === 'available' || props.intents.attachArtifact ? (
           <Row gap="small" align="center" testID="social.compose.design">
             {props.design === 'available' ? (
@@ -932,7 +974,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           title={t('plugins.social.compose.close', 'Back to posts')}
           variant="plain"
           disabled={busy}
-          onPress={props.intents.close}
+          onPress={() => props.intents.close()}
           testID="social.compose.close"
         />
       </Row>
@@ -960,7 +1002,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           /> : null}
           {hint === null ? null : <Text
             variant="meta"
-            tone={over.length > 0 || missingRequirement || missingDesignAlt ? 'danger' : unlinked.length > 0 || designWarning ? 'warning' : 'secondary'}
+            tone={over.length > 0 || missingRequirement || missingDesignAlt ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
             value={hint}
             testID="social.compose.hint"
           />}
@@ -975,7 +1017,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               const next = new Map([...settled, ...submission.settled]);
               setSettled(next);
               setHandedOff(submission.handoff === 'session');
-              if (submission.complete && ![...next.values()].some(value => value === 'unconfirmed' || value === 'partial' || typeof value === 'object')) props.intents.close();
+              const posted = submission.complete ? postedOutcomes(next) : undefined;
+              if (posted) props.intents.close(posted);
             } finally {
               setBusy(false);
             }

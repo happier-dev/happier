@@ -4180,8 +4180,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.designWarnings'
     | 'plugins.social.compose.failed'
     | 'plugins.social.compose.handoff'
-    | 'plugins.social.compose.handoffRefused'
+    | 'plugins.social.compose.handoffRefusedImage'
     | 'plugins.social.compose.hint.designAlt'
+    | 'plugins.social.compose.hint.designWarnings'
     | 'plugins.social.compose.hint.none'
     | 'plugins.social.compose.hint.over'
     | 'plugins.social.compose.hint.project'
@@ -4222,12 +4223,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.published'
     | 'plugins.social.compose.reconnect'
     | 'plugins.social.compose.removeMedia'
+    | 'plugins.social.compose.removed'
     | 'plugins.social.compose.retry'
     | 'plugins.social.compose.schedule'
     | 'plugins.social.compose.scheduled'
     | 'plugins.social.compose.text'
     | 'plugins.social.compose.title'
     | 'plugins.social.compose.unconfirmed'
+    | 'plugins.social.compose.undoRemove'
     | 'plugins.social.compose.visuals'
     | 'plugins.social.compose.when'
     | 'plugins.social.compose.when.now'
@@ -4300,6 +4303,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.plug.scheduled'
     | 'plugins.social.plug.text'
     | 'plugins.social.plug.title'
+    | 'plugins.social.posted.approval'
+    | 'plugins.social.posted.now'
+    | 'plugins.social.posted.scheduled'
+    | 'plugins.social.posted.view'
+    | 'plugins.social.posted.viewQueue'
     | 'plugins.social.publish.unconfirmed'
     | 'plugins.social.published'
     | 'plugins.social.published.empty'
@@ -10119,8 +10127,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.designWarnings",
   "plugins.social.compose.failed",
   "plugins.social.compose.handoff",
-  "plugins.social.compose.handoffRefused",
+  "plugins.social.compose.handoffRefusedImage",
   "plugins.social.compose.hint.designAlt",
+  "plugins.social.compose.hint.designWarnings",
   "plugins.social.compose.hint.none",
   "plugins.social.compose.hint.over",
   "plugins.social.compose.hint.project",
@@ -10161,12 +10170,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.published",
   "plugins.social.compose.reconnect",
   "plugins.social.compose.removeMedia",
+  "plugins.social.compose.removed",
   "plugins.social.compose.retry",
   "plugins.social.compose.schedule",
   "plugins.social.compose.scheduled",
   "plugins.social.compose.text",
   "plugins.social.compose.title",
   "plugins.social.compose.unconfirmed",
+  "plugins.social.compose.undoRemove",
   "plugins.social.compose.visuals",
   "plugins.social.compose.when",
   "plugins.social.compose.when.now",
@@ -10239,6 +10250,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.plug.scheduled",
   "plugins.social.plug.text",
   "plugins.social.plug.title",
+  "plugins.social.posted.approval",
+  "plugins.social.posted.now",
+  "plugins.social.posted.scheduled",
+  "plugins.social.posted.view",
+  "plugins.social.posted.viewQueue",
   "plugins.social.publish.unconfirmed",
   "plugins.social.published",
   "plugins.social.published.empty",

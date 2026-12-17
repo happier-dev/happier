@@ -57,7 +57,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(onStatus).toHaveBeenLastCalledWith('Ask the Work owner for export access.');
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
         await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
-        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(button => button.textContent === 'tokens-json')!.click());
+        await act(async () => host.querySelector<HTMLButtonElement>('[role="menuitemradio"][data-format="tokens-json"]')!.click());
         expect(presentFailure).toHaveBeenCalledTimes(2);
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
     });
@@ -523,7 +523,7 @@ describe('hosted Design editor mounted observation', () => {
             expect(openSurface).not.toHaveBeenCalled();
 
             missingAlt = false;
-            await click('Preflight');
+            await click('Run checks');
             expect(host.textContent).toContain('The text backdrop could not be measured.');
             const checks = () => host.querySelector('[aria-label="Design checks"]');
             expect(checks()?.textContent).toContain('Contrast AA: Not checked');
@@ -547,7 +547,7 @@ describe('hosted Design editor mounted observation', () => {
                 await act(async () => option!.click());
             }
         }
-        await click('Open Composer');
+        await click('Open in Social Composer');
         await act(async () => { await openSurface.mock.results[0]?.value; });
         if (carousel) {
             const launch = openSurface.mock.calls[0]?.[1] as { compose: { media: { artifactId: string }[] } };
@@ -582,7 +582,12 @@ describe('hosted Design editor mounted observation', () => {
         expect(hint.textContent).toContain('Add alt text');
         await editAlt('Pricing plans for solo and Team accounts.');
         expect(submit.getAttribute('aria-disabled')).not.toBe('true');
-        if (hasHeadline) expect(hint.textContent).toContain('The text backdrop could not be measured.');
+        if (hasHeadline) {
+            // The footer points at the per-image list instead of naming one warning as if it were the only one.
+            expect(hint.textContent).toBe('1 ready · Design warnings are under each image');
+            expect(document.querySelector('[data-testid="social.compose.media.0.checks"]')?.textContent)
+                .toContain('The text backdrop could not be measured.');
+        }
         expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 2 : 1);
         expect(storageRead).not.toHaveBeenCalled();
         const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
@@ -670,7 +675,7 @@ describe('hosted Design editor mounted observation', () => {
             }
             await click('Export / Code');
             await click('Image');
-            await click('Preflight');
+            await click('Run checks');
             await click('Image needs non-empty alternative text.');
             expect(host.querySelector('[role="treeitem"][aria-selected="true"]')?.textContent).toContain('Cover image');
             await click('Edit alt text');
@@ -893,7 +898,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
         const formats = [...host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Export formats"] [role="menuitemradio"]')];
         expect(formats).toHaveLength(10);
-        await act(async () => formats.find(option => option.textContent === 'tokens-json')!.click());
+        await act(async () => formats.find(option => option.dataset.format === 'tokens-json')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportTokens,
             { ref: { serverId: 'home', artifactId: 'work' }, format: 'tokens-json', revision }, expect.anything());
     });

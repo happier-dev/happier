@@ -567,7 +567,12 @@ async function postsPage(
   const calls: Called = [];
   const intents = { ...recorder<SocialPostIntents>(POST_INTENTS, calls), ...options.extraIntents };
   const composer = {
-    submit: async (draft: SocialComposerDraft) => { calls.push(['submit', draft]); return { complete: true, settled: new Map() }; },
+    // As the real surface answers a success: every account in the draft has its own outcome.
+    submit: async (draft: SocialComposerDraft) => {
+      calls.push(['submit', draft]);
+      const outcome = draft.scheduledAt === null ? 'published' as const : 'scheduled' as const;
+      return { complete: true, settled: new Map(draft.accounts.map(account => [account.accountId, outcome])) };
+    },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
     ...(options.attach ? { attachArtifact: async () => { calls.push(['attachArtifact']); return [LAUNCH_CARD]; } } : {}),
   };
@@ -1138,6 +1143,14 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.getByRole('radio', { name: 'Post now' }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     expect(locations).toHaveBeenCalledOnce();
+
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    expect(locations).toHaveBeenCalledOnce();
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await vi.waitFor(() => expect(locations).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
+    await page.dispose();
   });
 
   it('explains why Instagram and DEV Community cannot publish a text-only draft', async () => {
@@ -1169,6 +1182,36 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Retry 1 accounts'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
+  });
+
+  it.each([
+    { name: 'an approval request', networks: ['x', 'bluesky'], replies: ['approval'],
+      said: 'Awaiting approval for 2 accounts.', not: 'Posted', view: undefined },
+    { name: 'a refused account posted on retry', networks: ['x', 'bluesky'], replies: ['partial', 'published'],
+      said: 'Posted to 2 accounts.', not: 'Awaiting', view: 'View posts' },
+    { name: 'a refused account held for approval on retry', networks: ['x', 'bluesky'], replies: ['partial', 'approval'],
+      said: 'Posted to 1 accounts. Awaiting approval for 1 accounts.', not: 'Scheduled', view: 'View posts' },
+  ])('confirms what the Composer settled after $name', async ({ networks, replies, said, not, view }) => {
+    const pending = [...replies];
+    const page = await liveComposer(networks, () => null, {}, {
+      'post-publish': input => {
+        const reply = pending.shift();
+        if (reply === 'approval') return { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'happier.social/post-publish' };
+        const { targets } = input as { targets: { account: ReturnType<typeof accountFor> }[] };
+        return { targets: targets.map(({ account }) => ({ account, outcome: reply === 'partial' && account.accountId === 'bluesky'
+          ? { status: 'failed', cause: { code: 'provider_rejected' } } : { status: 'published', posts: [] } })) };
+      },
+    });
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    if (replies.length > 1) {
+      expect(byTestId('social.posted')).toBeNull();
+      await page.press(await buttonNamed(page, 'Retry 1 accounts'));
+    }
+    expect(byTestId('social.compose')).toBeNull();
+    const row = byTestId('social.posted');
+    expect(row?.textContent).toContain(said);
+    expect(row?.textContent).not.toContain(not);
+    expect([...row!.querySelectorAll('[role="button"],button')].map(button => button.textContent)).toEqual(view ? [view] : []);
   });
 
   it('hands scheduling to a Session and stays open without claiming the post is scheduled', async () => {
@@ -1445,6 +1488,8 @@ describe('Growth → Social → New post', () => {
       project: { machineId: 'machine-1', directory: '/work/lumen' }, scheduledAt: expect.any(Number),
     })));
     expect(byTestId('social.compose')).toBeNull();
+    expect(byTestId('social.posted')?.textContent).toContain('Scheduled 2 posts.');
+    expect(byTestId('social.posted')?.textContent).not.toContain('Posted');
   });
 
   it('defaults scheduled publishing to the Machine when a Cloud site is available', async () => {
@@ -1496,10 +1541,27 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Post to 2 accounts'));
     const [, draft] = calls.find(([name]) => name === 'submit') ?? [];
     expect((draft as SocialComposerDraft).media).toEqual([{ ...LAUNCH_CARD, altText: 'Four feature tiles for Lumen 1.43' }]);
+    // The settled post closes the Composer and says what went out, with the way to the posts.
+    expect(byTestId('social.compose')).toBeNull();
+    expect(byTestId('social.posted')?.textContent).toContain('Posted to 2 accounts.');
+    await page.press(await page.getByRole('button', { name: 'View posts' }));
+    expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Published');
+    expect(byTestId('social.posted')).toBeNull();
+    await page.dispose();
+    mounted.splice(mounted.indexOf(page), 1);
 
     const again = await postsPage({ compose: true, plugins: ALL_PLUGINS, media: [LAUNCH_CARD] });
+    await enterText('Alt text for launch-card.png', 'Four feature tiles');
     await again.page.press(await again.page.getByRole('button', { name: 'Remove launch-card.png' }));
-    expect(byTestId('social.compose.visuals')?.textContent).not.toContain('launch-card.png');
+    expect(byTestId('social.compose.media.0')).toBeNull();
+    // Undo puts the same image back where it was, its alt text included.
+    expect(byTestId('social.compose.removed')?.textContent).toContain('Removed launch-card.png.');
+    await again.page.press(await again.page.getByRole('button', { name: 'Undo' }));
+    expect(byTestId('social.compose.removed')).toBeNull();
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('launch-card.png');
+    expect(byTestId('social.compose.media.0.alt-described')).not.toBeNull();
+    await again.page.press(await again.page.getByRole('button', { name: 'Remove launch-card.png' }));
+    expect(byTestId('social.compose.media.0')).toBeNull();
     await enterText('Post text', 'Lumen 1.43 ships today.');
     await again.page.press(await buttonNamed(again.page, 'Post to 2 accounts'));
     const [, sent] = again.calls.find(([name]) => name === 'submit') ?? [];
@@ -1776,6 +1838,32 @@ describe('Social surface: Send to Social', () => {
     expect(alt?.value).toBe('Lumen 1.43 launch card');
     await page.press(await page.getByRole('button', { name: 'Back to posts' }));
     expect(byTestId('social.compose')).toBeNull();
+  });
+
+  it('lists every Design warning under its image and names each refused image with the owner’s reason', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const check = (code: string, message: string) => ({ code, severity: 'warning', frameId: 'f1', nodeId: 'n1', message });
+    const warned = { ...capture, designChecks: [check('contrast', 'Headline contrast is 3.1:1.'), check('safe_zone', 'Logo sits in the Story chrome.')] };
+    await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'media/prepare') {
+          const artifactId = (input as { artifactId: string }).artifactId;
+          if (artifactId === 'denied-card') throw new PluginError({ code: 'denied' });
+          if (artifactId === 'gone-card') throw new PluginError({ code: 'media_file_missing', message: 'The saved image is gone.' });
+          return { path: 'attachment.png', ...(input as object) } as never;
+        }
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [warned, { ...capture, artifactId: 'denied-card' }, { ...capture, artifactId: 'gone-card' }] } });
+    const checks = byTestId('social.compose.media.0.checks')?.textContent;
+    expect(checks).toContain('Headline contrast is 3.1:1.');
+    expect(checks).toContain('Logo sits in the Story chrome.');
+    expect(byTestId('social.compose.media.1')).toBeNull();
+    expect(byTestId('social.compose.handoffRefused.1')?.textContent).toContain('This isn’t allowed here.');
+    expect(byTestId('social.compose.handoffRefused.2')?.textContent).toContain('The saved image is gone.');
+    expect(byTestId('social.compose.handoffRefused.0')).toBeNull();
   });
 
   it('previews the same three attachments as an X grid, LinkedIn carousel and Instagram pages', async () => {

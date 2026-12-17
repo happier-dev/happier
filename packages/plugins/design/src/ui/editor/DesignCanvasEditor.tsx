@@ -166,7 +166,7 @@ import {
 } from './designWorkProjection.js';
 import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { DesignCodeSection, DesignExport, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
+import { DESIGN_EXPORT_CSS, DesignCodeSection, DesignExport, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
 
 export type DesignEditorChrome = 'studio' | 'details' | 'touch';
 export type DesignEditorPerson = Readonly<{
@@ -1254,6 +1254,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const exportBody = () => exportPlacement && (
     <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} presentFailure={props.presentExportFailure} revision={props.exportRevision}
       modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
+      resolveAsset={props.resolveAsset} fonts={props.fonts}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
       renderExports={props.renderExports} onIssue={({ issue, viewportId }) => {
         const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(issue.frameId));
@@ -1564,7 +1565,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   if (chrome === 'touch' && filling) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS} />
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
         <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
@@ -1584,7 +1585,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     }
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
         {figmaInput}
         <Canvas
           store={store}
@@ -1689,7 +1690,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   return (
     <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
-      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
       {figmaInput}
       {studio && !focus ? (
         <header className="dce-band">

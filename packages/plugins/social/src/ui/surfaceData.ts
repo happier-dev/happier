@@ -193,7 +193,9 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
         return { ...attachment.parse(prepared), ...(designChecks === undefined ? {} : { designChecks }) };
       }));
       const attached = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-      return { attached, refused: media.length - attached.length };
+      // Each refused image keeps its hand-over position and the owner's typed rejection for the page to project.
+      const refused = settled.flatMap((result, position) => result.status === 'rejected' ? [{ position, reason: result.reason as unknown }] : []);
+      return { attached, refused };
     };
   }, [parsed]);
   const [result] = useSocialRead(host, read);

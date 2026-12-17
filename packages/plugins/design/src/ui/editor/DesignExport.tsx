@@ -1,15 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { isPluginError } from '@happier-dev/plugin-sdk';
 import { DesignForm } from '../DesignForm.js';
+import { DesignFramePreview } from '../designPanelCard.js';
 import { designPngArchive, saveDesignFile } from './designDownload.js';
-import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, type DesignRasterScale } from '../../artifacts/designExport.js';
+import {
+  DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, designExportFormatFacts, type DesignRasterScale,
+} from '../../artifacts/designExport.js';
 import type { DesignLintChecksV1, DesignLintIssueV1 } from '../../artifacts/designLint.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import { resolveDesignRenderScene } from '../../render/resolveDesignRenderScene.js';
 import type { DesignCanvasEditorProps } from './DesignCanvasEditor.js';
 import { DesignMenu } from './DesignMenu.js';
-import { DesignIcon } from './designIcons.js';
-import { designFramePlacements, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
+import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
+import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { useFirstSeen } from './useFirstSeen.js';
+import { designFramePlacements, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
 type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
@@ -33,33 +39,95 @@ const DESIGN_CHECKS = {
 
 const CHECK_STATUS = { passed: 'Passed', issues: 'Issues', not_checked: 'Not checked' } satisfies Record<DesignLintChecksV1[keyof DesignLintChecksV1], string>;
 
-type DownloadFile = Readonly<{ name: string; hint: string } & (
-  | { format: DesignEditorExportFormat; type: string }
-  | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
-  | { type: 'application/zip'; scope: 'frame' | 'work' }
-  | { type: 'application/pdf'; scope: 'frame' | 'work' }
-)>;
+/** The Design render owner's typed refusal when no connected Machine has managed Chromium (`designRenderActions.ts`). */
+const PDF_NEEDS_MACHINE = 'design_pdf_requires_chromium';
 
-const DESIGN_DOWNLOADS: readonly DownloadFile[] = [
-  { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
-  { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
-  { name: 'tokens.css', format: 'css-tokens', type: 'text/css', hint: 'CSS custom properties' },
-  { name: 'DESIGN.md', format: 'design-md', type: 'text/markdown', hint: 'Design notes and tokens' },
-  { name: 'frame.png', type: 'image/png', hint: 'PNG image' },
-  { name: 'frame.jpg', type: 'image/jpeg', hint: 'JPEG image' },
-  { name: 'frame-transparent.png', type: 'image/png', hint: 'PNG without the frame background', transparent: true },
-  { name: 'frame.zip', type: 'application/zip', scope: 'frame', hint: 'Current frame at each available viewport' },
-  { name: 'all-frames.zip', type: 'application/zip', scope: 'work', hint: 'All frames across this design as PNGs' },
-  { name: 'frame.pdf', type: 'application/pdf', scope: 'frame', hint: 'Current frame on a connected Machine' },
-  { name: 'all-frames.pdf', type: 'application/pdf', scope: 'work', hint: 'One page per frame on a connected Machine' },
-];
+type CodeFile = Readonly<{ name: string; hint: string; format: DesignEditorExportFormat; type: string }>;
+
+const CODE_DOWNLOADS: readonly CodeFile[] = ([
+  ['html-css', 'Standalone page'],
+  ['svg', 'Vector image'],
+  ['css-tokens', 'CSS custom properties'],
+  ['design-md', 'Design notes and tokens'],
+] as const).map(([format, hint]) => {
+  const { filename, mimeType } = designExportFormatFacts(format);
+  return { name: filename, format, type: mimeType, hint };
+});
+
+export const DESIGN_EXPORT_CSS = `
+.dce-exportmenu:has(> .dce-xp){padding:0;overflow:hidden}
+.dce-xp{display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"fm pv" "acts acts";max-height:calc(100vh - 120px)}
+.dce-xp > .fm{grid-area:fm;display:flex;flex-direction:column;gap:2px;padding:8px;border-right:1px solid var(--dce-divider)}
+.dce-xp > .pv{grid-area:pv;min-width:0;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:14px 16px}
+.dce-xp > .acts,.dce-xacts{display:flex;align-items:center;gap:8px}
+.dce-xp > .acts{grid-area:acts;padding:10px 12px;border-top:1px solid var(--dce-divider)}
+.dce-xp > .acts .sp,.dce-xacts .sp{flex:1}
+.dce-xp > .acts .dim,.dce-xacts .dim{font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-xcode{display:flex;flex-direction:column;gap:8px;padding:10px 0 12px}
+.dce-xp .dce-xcode{padding:0}
+.dce-xfmt{display:flex;align-items:flex-start;gap:10px;width:100%;min-height:44px;padding:8px 10px;border-radius:10px;text-align:left;color:var(--dce-text)}
+.dce-xfmt:hover,.dce-xfmt[aria-checked=true]{background:var(--dce-row-sel)}
+.dce-xfmt .g{width:18px;height:20px;display:grid;place-items:center;color:var(--dce-text2);flex:none}
+.dce-xfmt .x{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.dce-xfmt .x b{font-weight:var(--dce-semi)}
+.dce-xfmt .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-xfmt .ck{display:grid;height:20px;place-items:center;color:var(--dce-text2);flex:none}
+.dce-xr{display:grid;grid-template-columns:minmax(96px,132px) minmax(0,1fr);align-items:center;gap:12px;min-width:0}
+.dce-xr > .l{display:flex;flex-direction:column;color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-xr > .l em{font-style:normal;color:var(--dce-text3)}
+.dce-xr.tg > :last-child{justify-self:end}
+.dce-xr .dce-slider{min-width:0}
+.dce-xpv{display:flex;flex-direction:column;gap:6px;margin:0}
+.dce-xpv .img{display:grid;place-items:center;min-height:120px;padding:8px;border-radius:8px;background:var(--dce-field);overflow:hidden}
+.dce-xpv .img img{display:block;max-width:100%;max-height:220px;object-fit:contain}
+.dce-xpv .tbg{background-color:#fff;background-image:conic-gradient(#e7e5e0 25%,transparent 0 50%,#e7e5e0 0 75%,transparent 0);background-size:16px 16px}
+.dce-xstrip{display:flex;gap:8px;padding:8px;border-radius:8px;background:var(--dce-field);overflow-x:auto;scrollbar-width:thin}
+.dce-xstrip .fr{flex:none;width:58px;border-radius:4px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
+.dce-xfacts{margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.dce-xfacts .mono{color:var(--dce-text2)}
+.dce-xnote{display:flex;gap:8px;align-items:flex-start;margin:0;padding:8px 10px;border-radius:8px;background:var(--dce-field);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-xnote > svg{flex:none;margin-top:2px}
+.dce-xnote.warn{color:var(--dce-text)}
+.dce-xnote.warn > svg{color:var(--happier-plugin-color-orange,#E0890B)}
+.dce-xtiles{display:flex;gap:10px;overflow-x:auto;scrollbar-width:thin;padding:2px 2px 4px;margin:-2px}
+.dce-xtile{position:relative;flex:none;width:96px;display:flex;flex-direction:column;gap:4px;min-width:0;text-align:left;color:var(--dce-text)}
+.dce-xtile .fr{display:block;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
+.dce-xtile[aria-checked=false] .fr{opacity:.55}
+.dce-xtile .cb{position:absolute;top:6px;left:6px;z-index:1;width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--dce-base);box-shadow:inset 0 0 0 1.5px var(--dce-border);color:transparent}
+.dce-xtile[aria-checked=true] .cb{background:var(--dce-accent);box-shadow:none;color:var(--dce-on-accent)}
+.dce-xtile .cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-xlist{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2)}
+.dce-xlist li{display:flex;gap:8px;align-items:flex-start}
+.dce-xlist li svg{flex:none;margin-top:3px;color:var(--dce-text3)}
+.dce-xlist b{color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-xchecks{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin-top:auto;padding-top:10px;border-top:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-xchecks .h{color:var(--dce-text2);font-weight:var(--dce-semi)}
+.dce-xchecks .ok{display:inline-flex;gap:4px;align-items:center}
+.dce-xchecks .warn{color:var(--dce-text)}
+.dce-xchecks .warn::before{content:"";display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);vertical-align:middle}
+.dce-xerr{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 12px;border-radius:8px;background:var(--dce-field)}
+.dce-xerr b{font-weight:var(--dce-semi)}
+.dce-xerr span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dce-xcodef{display:flex;flex-wrap:wrap;gap:4px 6px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums}
+.dce-xcodef .mono{color:var(--dce-text2)}
+.dce-xcodef .warn{color:var(--dce-text)}
+/* Phone: one tall sheet: choices, the chosen pane, then the actions pinned at the sheet's foot. */
+.dce-sheet .dce-xp{display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
+.dce-sheet .dce-xp > .fm{padding:0 0 8px;border:0}
+.dce-sheet .dce-xp > .pv{overflow:visible;padding:4px 0 16px}
+.dce-sheet .dce-xp > .acts{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float);border-top:1px solid var(--dce-divider)}
+.dce-sheet .dce-xp > .acts .dim,.dce-sheet .dce-xp > .acts .sp{display:none}
+.dce-sheet .dce-xp > .acts .dce-btn{flex:1;height:44px;justify-content:center}
+.dce-sheet .dce-xp > .acts .dce-btn.icon{flex:none;width:44px;padding:0}
+.dce-sheet .dce-xp > .acts .dce-btn.icon .t{display:none}
+`;
 
 function DownloadMenu({ files, download }: {
-  files: readonly DownloadFile[];
-  download(file: DownloadFile): Promise<void>;
+  files: readonly CodeFile[];
+  download(file: CodeFile): Promise<void>;
 }) {
   return (
-    <DesignMenu label="Download files" triggerLabel="Download" triggerClassName="dce-btn secondary sm" menuClassName="dce-dlmenu" align="end"
+    <DesignMenu label="Download files" triggerLabel="Download" triggerClassName="dce-btn primary sm" menuClassName="dce-dlmenu" align="end"
       trigger={<><DesignIcon name="drop" size={14} />Download</>}>
       {(close) => files.map(file => (
         <button key={file.name} type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); void download(file); }}>
@@ -71,28 +139,43 @@ function DownloadMenu({ files, download }: {
   );
 }
 
-export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, presentFailure, download }: {
+/**
+ * Code: one format menu over every `designExport.ts` output, Selection or Frame scope, and the exact file, scope, mode,
+ * size and revision it was read at. A failed read leaves the Work as it is and offers Try again in place.
+ */
+export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewportId, viewportSize, nodeId, scopeName, revision,
+  readCode, presentFailure, download, scope, layout }: {
   frameId: string;
+  frameTitle?: string;
   modeId?: string;
+  modeName?: string;
   viewportId?: string;
+  viewportSize?: string;
   nodeId?: string;
+  scopeName?: string;
   revision?: DesignCanvasEditorProps['exportRevision'];
   readCode: DesignCanvasEditorProps['readCode'];
   presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
-  download?(file: DownloadFile): Promise<void>;
+  download?(file: CodeFile): Promise<void>;
+  scope?: ReactNode;
+  /** Places the code and its actions; Export puts the actions in its shared footer. */
+  layout?(body: ReactNode, actions: ReactNode): ReactNode;
 }) {
   const [format, setFormat] = useState<DesignEditorExportFormat>('react-tailwind');
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{ key: string; revision: typeof revision; code: string | null; failure: string | null }>(
     { key: '', revision, code: null, failure: null },
   );
   const [copyFailed, setCopyFailed] = useState(false);
-  const key = JSON.stringify([frameId, format, modeId, viewportId, nodeId]);
+  const facts = designExportFormatFacts(format);
+  const key = JSON.stringify([frameId, format, modeId, viewportId, nodeId, attempt]);
   useEffect(() => {
     let live = true;
     readCode(frameId, format, modeId, viewportId, nodeId).then(
       (code) => live && setState({ key, revision, code, failure: null }),
       async (error: unknown) => {
-        const failure = await presentFailure?.(error) ?? (error instanceof Error ? error.message : 'The export could not be generated.');
+        const failure = await presentFailure?.(error)
+          ?? (error instanceof Error && error.message ? error.message : 'Your design is unchanged.');
         if (live) setState({ key, revision, code: null, failure });
       },
     );
@@ -102,6 +185,7 @@ export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revisio
   }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision, presentFailure]);
   const current = state.key === key && state.revision === revision;
   const code = current ? state.code : null;
+  const failure = current ? state.failure : null;
   const copy = async () => {
     if (code === null) return;
     try {
@@ -111,34 +195,82 @@ export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revisio
       setCopyFailed(true);
     }
   };
-  return (
-    <section className="dce-sec">
+  const where = facts.tokens ? 'Whole Work · all modes'
+    : [scopeName || frameTitle, modeName, viewportSize].filter(Boolean).join(' · ');
+  const body = (
+    <>
       <div className="dce-row2">
         <DesignMenu label="Export formats" triggerLabel="Export format" triggerClassName="dce-f dce-fmtpick" menuClassName="dce-fmtmenu"
-          trigger={<><span className="v">{format}</span><DesignIcon name="chevD" size={12} /></>}>
+          trigger={<><span className="v">{facts.label}</span><DesignIcon name="chevD" size={12} /></>}>
           {(close) => ([['Frame', DESIGN_CODE_EXPORT_FORMATS], ['Tokens', DESIGN_TOKEN_EXPORT_FORMATS]] as const).map(([group, formats]) => (
             <div key={group} role="group" aria-label={group}>
               <div className="h" aria-hidden="true">{group}</div>
-              {formats.map((value) => (
-                <button key={value} type="button" role="menuitemradio" aria-checked={format === value} className={`dce-mi2${format === value ? ' on' : ''}`}
-                  onClick={() => { close(); setCopyFailed(false); setFormat(value); }}>{value}</button>
-              ))}
+              {formats.map((value) => {
+                const option = designExportFormatFacts(value);
+                return (
+                  <button key={value} type="button" role="menuitemradio" aria-checked={format === value} data-format={value}
+                    className={`dce-mi2${format === value ? ' on' : ''}`}
+                    onClick={() => { close(); setCopyFailed(false); setFormat(value); }}>
+                    <span className="t">{option.label}</span>
+                    <span className="c mono">{option.filename}</span>
+                  </button>
+                );
+              })}
             </div>
           ))}
         </DesignMenu>
-        <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
-        {download ? <DownloadMenu files={DESIGN_DOWNLOADS.filter(file => 'format' in file)} download={download} /> : null}
+        {facts.tokens ? null : scope}
       </div>
-        {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}
-      {current && state.failure
-        ? <p role="alert">{state.failure}</p>
-        : <pre className="dce-code" aria-busy={state.key !== key}>{code ?? ''}</pre>}
-    </section>
+      {failure !== null ? (
+        <div className="dce-xerr" role="alert">
+          <b>Couldn’t read {facts.label}{frameTitle ? ` for ${frameTitle}` : ''}.</b>
+          <span>{failure}</span>
+          <button type="button" className="dce-btn secondary sm" onClick={() => setAttempt(value => value + 1)}>Try again</button>
+        </div>
+      ) : <pre className="dce-code" aria-busy={!current}>{code ?? ''}</pre>}
+      <div className="dce-xcodef" aria-label="Code facts">
+        <span className="mono">{facts.filename}</span>
+        {where ? <span>· {where}</span> : null}
+        {typeof revision === 'number' ? <span>· revision {revision}</span> : null}
+        {copyFailed ? <span className="warn" role="status">· Copy was blocked. Select the code and copy it.</span> : null}
+      </div>
+    </>
   );
+  const actions = (
+    <>
+      <span className="dim">Each file is read at this revision</span>
+      <span className="sp" />
+      <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
+      {download ? <DownloadMenu files={CODE_DOWNLOADS} download={download} /> : null}
+    </>
+  );
+  return layout ? layout(body, actions) : <div className="dce-xcode">{body}<div className="dce-xacts">{actions}</div></div>;
 }
 
+type ExportPane = 'Code' | 'Image' | 'Send to Social';
+type ImageFormat = 'png' | 'jpeg' | 'pdf';
+/** One file of the shown size, every size of this frame, or every frame of the Work. */
+type ImageScope = 'size' | 'sizes' | 'frames';
+type RasterType = 'image/png' | 'image/jpeg';
+type RasterOptions = Readonly<{ scale: DesignRasterScale; type: RasterType; transparent: boolean; quality: number }>;
 
-function RasterPreview({ image, width, height }: { image: Blob; width: number; height: number }) {
+const PANES: readonly Readonly<{ name: ExportPane; icon: DesignIconName; detail: string }>[] = [
+  { name: 'Code', icon: 'code', detail: 'React, Vue, Svelte, HTML, SVG and tokens' },
+  { name: 'Image', icon: 'image', detail: 'PNG or JPEG here · PDF on a Machine' },
+  { name: 'Send to Social', icon: 'share', detail: 'PNGs and alt text into a Social draft' },
+];
+
+function fileStem(title: string) {
+  return title.trim().toLowerCase().replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'design';
+}
+
+function byteSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function RasterPreview({ image, transparent }: { image: Blob; transparent: boolean }) {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
     const next = URL.createObjectURL(image);
@@ -146,17 +278,35 @@ function RasterPreview({ image, width, height }: { image: Blob; width: number; h
     return () => URL.revokeObjectURL(next);
   }, [image]);
   return (
-    <figure>
-      {url ? <img src={url} alt="Export preview" style={{ display: 'block', maxWidth: '100%', maxHeight: '30vh', objectFit: 'contain' }} /> : null}
-      <figcaption>{width} × {height} px · {image.size} bytes</figcaption>
-    </figure>
+    <div className={`img${transparent ? ' tbg' : ''}`}>
+      {url ? <img src={url} alt="Export preview" /> : null}
+    </div>
   );
 }
 
-type ExportPane = 'Code' | 'Image' | 'Send to Social';
+/** Draws a frame once it comes near view, so a large Work mounts only the previews a person reaches. */
+function NearFramePreview({ height, ...preview }: ComponentProps<typeof DesignFramePreview>) {
+  const [near, setNear] = useState(false);
+  const ref = useFirstSeen(() => setNear(true));
+  return <div ref={ref} style={{ height }}>{near ? <DesignFramePreview {...preview} height={height} /> : null}</div>;
+}
 
+function ChecksStrip({ checks, run, busy }: { checks?: DesignLintChecksV1; run?: () => void; busy: boolean }) {
+  return (
+    <div className="dce-xchecks" aria-label="Design checks">
+      <span className="h">Design checks</span>
+      {checks ? (Object.keys(DESIGN_CHECKS) as Array<keyof DesignLintChecksV1>).map(check => (
+        <span key={check} className={checks[check] === 'issues' ? 'warn' : 'ok'}>
+          {checks[check] === 'passed' ? <DesignIcon name="check" size={12} /> : null}
+          {DESIGN_CHECKS[check]}: {CHECK_STATUS[checks[check]]}
+        </span>
+      )) : null}
+      {run ? <button type="button" className="dce-btn ghost sm" disabled={busy} onClick={run}>{checks ? 'Check again' : 'Run checks'}</button> : null}
+    </div>
+  );
+}
 
-export function DesignExport({ work, placement, modeId, revision, readCode, presentFailure, rasterMedia, repoTokenModes,
+export function DesignExport({ work, placement, modeId, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
   renderExports, nodeId, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
@@ -167,6 +317,8 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
   repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
+  resolveAsset?: DesignCanvasEditorProps['resolveAsset'];
+  fonts?: DesignCanvasEditorProps['fonts'];
   renderExports?: DesignRenderExports;
   onIssue(item: DesignExportIssue): void;
   canFixAlt?(frameId: string): boolean;
@@ -174,27 +326,39 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   onUndo?: DesignCanvasEditorProps['onUndo'];
 }) {
   const [pane, setPane] = useState<ExportPane>('Code');
+  const [format, setFormat] = useState<ImageFormat>('png');
   const [scale, setScale] = useState<DesignRasterScale>(2);
-  const [quality, setQuality] = useState(92);
-  const [scope, setScope] = useState<'selection' | 'frame'>('selection');
+  const [quality, setQuality] = useState(90);
+  const [transparentChoice, setTransparent] = useState(false);
+  const [imageScope, setImageScope] = useState<ImageScope>('size');
+  const [codeScope, setCodeScope] = useState<'selection' | 'frame'>('selection');
   const [chosen, setChosen] = useState(() => new Set([placement.key]));
   const [checking, setChecking] = useState(false);
   const [appliedAlt, setAppliedAlt] = useState(false);
   const [fix, setFix] = useState<{ item: DesignExportIssue; alt: string }>();
-  const [preview, setPreview] = useState<{ work: DesignWorkV1; key: string; image: Blob }>();
-  const [status, setStatus] = useState<{ work: DesignWorkV1; key: string; message: string; issues?: readonly DesignExportIssue[]; failed?: boolean }>();
+  const [preview, setPreview] = useState<{ inputs: readonly unknown[]; image?: Blob; failed?: boolean }>();
+  const [status, setStatus] = useState<{ work: DesignWorkV1; key: string; message: string; issues?: readonly DesignExportIssue[];
+    failed?: boolean; needsMachine?: boolean }>();
   const [preflight, setPreflight] = useState<{ work: DesignWorkV1; key: string; checks: DesignLintChecksV1 }>();
+  const { frameId, viewport } = placement;
+  const pdfAvailable = Boolean(renderExports);
+  const imageFormat: ImageFormat = format === 'pdf' && !pdfAvailable ? 'png' : format;
+  const transparent = imageFormat === 'png' && transparentChoice;
+  const type: RasterType = imageFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
   const checkKey = JSON.stringify([placement.key, modeId, scale]);
   const checks = preflight?.work === work && preflight.key === checkKey ? preflight.checks : undefined;
-  const { frameId, viewport } = placement;
+  // Only the Social tiles and an all-frames export read every placement of the Work.
+  const listsFrames = pane === 'Send to Social' || (pane === 'Image' && imageScope === 'frames');
+  const allPlacements = useMemo(() => listsFrames ? work.roots.flatMap(page => designFramePlacements(work, page)) : [], [work, listsFrames]);
+  const fixedViewport = work.frames[frameId]!.viewportId;
+  const frameSizes = designViewports(work).filter(size => !fixedViewport || size.id === fixedViewport);
   const targetOf = (frameId: string, viewportId: string) => ({
     frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId,
   });
-  const targets = pane === 'Send to Social'
-    ? work.roots.flatMap(page => designFramePlacements(work, page)) : [];
-  const selected = targets.filter(frame => chosen.has(frame.key));
+  const selected = allPlacements.filter(frame => chosen.has(frame.key));
   const key = pane === 'Send to Social'
-    ? JSON.stringify([pane, modeId, [...chosen]]) : JSON.stringify([pane, placement.key, modeId, scale, quality]);
+    ? JSON.stringify([pane, modeId, [...chosen]])
+    : JSON.stringify([pane, placement.key, modeId, imageFormat, scale, quality, transparent, imageScope]);
   const current = status?.work === work && status.key === key ? status : undefined;
   async function run(label: string, operation: () => Promise<readonly DesignExportIssue[] | void>, success: string) {
     setChecking(true);
@@ -205,178 +369,320 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       const issues = result || undefined;
       setStatus({ work, key, message: success, issues, failed: issues?.some(({ issue }) => issue.severity === 'error') });
     } catch (error) {
-      setStatus({ work, key, failed: true, message: await presentFailure?.(error) ?? (error instanceof Error ? error.message : 'The Design action could not be completed.') });
+      if (isPluginError(error) && error.code === PDF_NEEDS_MACHINE) {
+        setStatus({ work, key, failed: true, needsMachine: true, message: '' });
+        return;
+      }
+      setStatus({ work, key, failed: true, message: await presentFailure?.(error)
+        ?? (error instanceof Error ? error.message : 'The Design action could not be completed.') });
     } finally {
       setChecking(false);
     }
   }
 
-  function previewImage(mime: 'image/png' | 'image/jpeg', transparent?: boolean) {
-    void run('Preparing preview…', async () => {
-      setPreview(undefined);
-      setPreview({ work, key, image: await raster(frameId, viewport.id, mime, transparent) });
-    }, 'Preview ready.');
-  }
-
-  function raster(id: string, viewportId: string, mime: 'image/png' | 'image/jpeg', transparent?: boolean) {
+  function raster(id: string, viewportId: string, options: RasterOptions) {
     const scene = resolveDesignRenderScene(work, targetOf(id, viewportId), undefined, repoTokenModes);
     if (!scene.ok) throw new Error('The selected frame is unavailable.');
     return rasterizeMountedDesignFrame(document, {
       frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...rasterMedia,
-    }, { scale, mime, transparent, quality: mime === 'image/jpeg' ? quality / 100 : undefined });
+    }, { scale: options.scale, mime: options.type, transparent: options.transparent || undefined,
+      quality: options.type === 'image/jpeg' ? options.quality / 100 : undefined });
   }
+  const chosenRaster: RasterOptions = { scale, type, transparent, quality };
 
-  async function archive(allFrames: boolean) {
-    const fixed = work.frames[frameId]!.viewportId;
-    const placements = allFrames
-      ? work.roots.flatMap(page => designFramePlacements(work, page)).map((frame, index) => {
-        const name = `${frame.frameId}-${frame.viewport.id}`.replace(/[^\w.-]/g, '_');
-        return { frameId: frame.frameId, viewportId: frame.viewport.id, path: `${index + 1}-${name}.png` };
-      })
-      : designViewports(work).filter(viewport => !fixed || viewport.id === fixed)
-        .map(viewport => ({ frameId, viewportId: viewport.id, path: `${viewport.id}.png` }));
-    return designPngArchive(placements.map(({ frameId, viewportId, path }) => ({
-      path, png: () => raster(frameId, viewportId, 'image/png'),
+  const imagePlacements = imageScope === 'frames'
+    ? allPlacements.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }))
+    : imageScope === 'sizes'
+      ? frameSizes.map(size => ({ frameId, viewportId: size.id, name: size.id }))
+      : [{ frameId, viewportId: viewport.id, name: viewport.id }];
+
+  // A single image is shown as the file it saves. Download hands over those same bytes until an input changes.
+  const single = pane === 'Image' && imageFormat !== 'pdf' && imagePlacements.length === 1 ? imagePlacements[0] : undefined;
+  const encodeInputs = [work, rasterMedia?.assets, rasterMedia?.fontFaces, repoTokenModes,
+    JSON.stringify([single?.frameId, single?.viewportId, modeId, type, scale, quality, transparent])];
+  const isCurrent = (inputs: readonly unknown[]) => encodeInputs.every((input, index) => input === inputs[index]);
+  const encoded = useRef<{ inputs: readonly unknown[]; image: Promise<Blob> } | undefined>(undefined);
+  function encodeSingle(item: typeof imagePlacements[number]) {
+    const last = encoded.current;
+    if (last && isCurrent(last.inputs)) return last.image;
+    const image = Promise.resolve().then(() => raster(item.frameId, item.viewportId, chosenRaster));
+    encoded.current = { inputs: encodeInputs, image };
+    // A failed encode is not kept, so Download tries again.
+    image.catch(() => { if (encoded.current?.image === image) encoded.current = undefined; });
+    return image;
+  }
+  useEffect(() => {
+    if (!single) return;
+    let live = true;
+    encodeSingle(single).then(
+      image => live && setPreview({ inputs: encodeInputs, image }),
+      () => live && setPreview({ inputs: encodeInputs, failed: true }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [Boolean(single), ...encodeInputs]); // eslint-disable-line react-hooks/exhaustive-deps -- these name every input `raster` reads
+  const shown = single && preview && isCurrent(preview.inputs) ? preview : undefined;
+
+  const pdfPages = () => {
+    if (imageScope === 'size') return [targetOf(frameId, viewport.id)];
+    if (imageScope === 'sizes') return frameSizes.map(size => targetOf(frameId, size.id));
+    const pages = new Map<string, DesignExportTarget>();
+    for (const frame of allPlacements) if (!pages.has(frame.frameId)) pages.set(frame.frameId, targetOf(frame.frameId, frame.viewport.id));
+    return [...pages.values()];
+  };
+  const stem = fileStem(imageScope === 'frames' ? 'all-frames' : placement.title);
+  const outputName = imageFormat === 'pdf' ? `${stem}.pdf`
+    : imagePlacements.length > 1 ? `${stem}.zip` : `${stem}.${imageFormat === 'jpeg' ? 'jpg' : 'png'}`;
+  const imageCount = imageFormat === 'pdf' ? pdfPages().length : imagePlacements.length;
+
+  function archive(items: readonly Readonly<{ frameId: string; viewportId: string; name: string }>[], options: RasterOptions) {
+    const ext = options.type === 'image/jpeg' ? 'jpg' : 'png';
+    return designPngArchive(items.map(({ frameId, viewportId, name }, index) => ({
+      path: `${index + 1}-${name.replace(/[^\w.-]/g, '_')}.${ext}`, png: () => raster(frameId, viewportId, options),
     })));
   }
 
-  const download = (file: DownloadFile) => run(`Preparing ${file.name}…`, async () => {
+  const downloadImage = () => run(`Preparing ${outputName}…`, async () => {
     let output: Blob;
-    if ('format' in file) {
-      output = new Blob([await readCode(frameId, file.format, modeId, viewport.id)], { type: file.type });
-    } else if (file.type === 'application/pdf') {
-      if (!renderExports) throw new Error('Choose a connected Machine with managed Chromium to export PDF.');
-      const pages = new Map<string, DesignExportTarget>();
-      if (file.scope === 'work') {
-        for (const page of work.roots) {
-          for (const frame of designFramePlacements(work, page)) {
-            if (!pages.has(frame.frameId)) pages.set(frame.frameId, targetOf(frame.frameId, frame.viewport.id));
-          }
-        }
-      }
-      const [first, ...rest] = pages.values();
-      output = await renderExports.pdf(first ?? targetOf(frameId, viewport.id), rest);
-    } else if (file.type === 'application/zip') {
-      output = await archive(file.scope === 'work');
+    if (imageFormat === 'pdf') {
+      const [first, ...rest] = pdfPages();
+      output = await renderExports!.pdf(first!, rest);
+    } else if (imagePlacements.length > 1) {
+      output = await archive(imagePlacements, chosenRaster);
     } else {
-      output = await raster(frameId, viewport.id, file.type, file.transparent);
+      output = await encodeSingle(imagePlacements[0]!);
     }
-    saveDesignFile(file.name, output);
+    saveDesignFile(outputName, output);
+  }, `Downloaded ${outputName}.`);
+
+  const downloadCode = (file: CodeFile) => run(`Preparing ${file.name}…`, async () => {
+    saveDesignFile(file.name, new Blob([await readCode(frameId, file.format, modeId, viewport.id)], { type: file.type }));
   }, `Downloaded ${file.name}.`);
 
-  return (
-    <section className="dce-sec" aria-busy={checking}>
-      <div className="dce-seg" role="group" aria-label="Export types">
-        {(['Code', 'Image', ...(renderExports?.sendToSocial ? ['Send to Social'] : [])] as ExportPane[]).map(name => (
-          <button key={name} type="button" aria-pressed={pane === name} className={pane === name ? 'on' : ''}
-            onClick={() => setPane(name)}>{name}</button>
+  const runChecks = renderExports ? () => void run('Checking frame…', async () => {
+    setPreflight(undefined);
+    const result = await renderExports.preflight(targetOf(frameId, viewport.id), scale);
+    if (result.checks) setPreflight({ work, key: checkKey, checks: result.checks });
+    return result.issues;
+  }, 'Checks complete.') : undefined;
+
+  const socialFile = selected.length === 1
+    ? `${fileStem(selected[0]!.title)}.png` : `${fileStem(placement.title)}-${selected.length}-images.zip`;
+  const downloadSocialPngs = () => run(`Preparing ${socialFile}…`, async () => {
+    const png: RasterOptions = { scale, type: 'image/png', transparent: false, quality };
+    const ordered = selected.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }));
+    saveDesignFile(socialFile, ordered.length === 1
+      ? await raster(ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(ordered, png));
+  }, `Downloaded ${socialFile}.`);
+
+  const modeName = work.themeModes.find(mode => mode.id === modeId)?.name;
+  const nodeName = nodeId && codeScope === 'selection' ? designLayerName(work.frames[frameId]!, nodeId) : undefined;
+  const downloadLabel = imageFormat === 'pdf' ? 'Download PDF'
+    : imagePlacements.length > 1 ? 'Download .zip' : `Download ${imageFormat.toUpperCase()}`;
+
+  const statusLine = current && !current.needsMachine ? (
+    <div role={current.failed ? 'alert' : 'status'} className="dce-xfacts">
+      {current.failed && current.issues?.length ? null : current.message}
+      {current.issues?.length ? <ul>{current.issues.map(item => {
+        const { issue, viewportId } = item;
+        const node = work.frames[issue.frameId]?.layerTree.nodes[issue.nodeId];
+        const canFix = onFixAlt && canFixAlt?.(issue.frameId) && issue.code === 'missing_alt' && node?.kind === 'element';
+        return (
+          <li key={JSON.stringify([issue.frameId, viewportId, issue.nodeId, issue.code])}>
+            <button type="button" className="dce-btn ghost sm" onClick={() => onIssue(item)}>{issue.message}</button>
+            {canFix && fix?.item !== item ? (
+              <button type="button" className="dce-btn secondary sm" onClick={() => {
+                onIssue(item);
+                setFix({ item, alt: node.attributes.alt ?? '' });
+              }}>Edit alt text</button>
+            ) : null}
+            {canFix && fix?.item === item ? (
+              <DesignForm onSubmit={() => {
+                const alt = fix.alt.trim();
+                if (!alt) return;
+                onFixAlt(item, alt);
+                setFix(undefined);
+                setAppliedAlt(true);
+              }}>
+                <label>Alt text <input aria-label="Alt text" value={fix.alt} onChange={event => setFix({ item, alt: event.currentTarget.value })} /></label>
+                <button type="submit" className="dce-btn primary sm" disabled={!fix.alt.trim()}>Apply alt text</button>
+              </DesignForm>
+            ) : null}
+          </li>
+        );
+      })}</ul> : null}
+    </div>
+  ) : null;
+
+  // Desktop: descriptive choices on the left, the chosen pane on the right, its actions in one footer. A phone sheet stacks them.
+  // The section and its choices stay mounted across panes, so the chosen radio keeps focus.
+  const paneBody = (body: ReactNode, actions: ReactNode) => (
+    <>
+      <div className="pv">
+        {body}
+        {pane !== 'Code' && appliedAlt && onUndo ? <button type="button" className="dce-btn ghost sm" onClick={() => { onUndo(); setAppliedAlt(false); }}>Undo edit</button> : null}
+        {statusLine}
+      </div>
+      <div className="acts dce-xacts">{actions}</div>
+    </>
+  );
+  const shell = (content: ReactNode) => (
+    <section className="dce-xp" aria-busy={checking}>
+      <div className="fm" role="radiogroup" aria-label="Export types">
+        {PANES.filter(({ name }) => name !== 'Send to Social' || renderExports?.sendToSocial).map(({ name, icon, detail }) => (
+          <button key={name} type="button" role="radio" aria-checked={pane === name} aria-label={name} className="dce-xfmt"
+            onClick={() => setPane(name)}>
+            <span className="g"><DesignIcon name={icon} size={16} /></span>
+            <span className="x"><b>{name}</b><span>{detail}</span></span>
+            {pane === name ? <span className="ck"><DesignIcon name="check" size={14} /></span> : null}
+          </button>
         ))}
       </div>
-      {pane === 'Code' ? (
-        <>
-          {nodeId ? (
-            <div className="dce-seg" role="group" aria-label="Code scope">
-              <button type="button" aria-pressed={scope === 'selection'} onClick={() => setScope('selection')}>Selection</button>
-              <button type="button" aria-pressed={scope === 'frame'} onClick={() => setScope('frame')}>Frame</button>
-            </div>
-          ) : null}
-          <DesignCodeSection frameId={frameId} revision={revision} viewportId={viewport.id} modeId={modeId}
-            nodeId={scope === 'selection' ? nodeId : undefined} readCode={readCode} presentFailure={presentFailure} download={download} />
-        </>
-      ) : pane === 'Image' ? (
-        <>
-          <div className="dce-seg" role="group" aria-label="Image scale">
-            {DESIGN_RASTER_SCALES.map(value => (
-              <button type="button" key={value} aria-pressed={scale === value} onClick={() => setScale(value)}>{value}×</button>
-            ))}
-          </div>
-          <label>JPEG quality {quality}% <input aria-label="JPEG quality" type="range" min={0} max={100} value={quality}
-            onChange={event => setQuality(event.currentTarget.valueAsNumber)} /></label>
-          <div className="dce-row2 wrap">
-            <button type="button" className="dce-btn secondary sm" disabled={checking} onClick={() => previewImage('image/png')}>Preview PNG</button>
-            <button type="button" className="dce-btn secondary sm" disabled={checking} onClick={() => previewImage('image/jpeg')}>Preview JPEG</button>
-            <button type="button" className="dce-btn secondary sm" disabled={checking} onClick={() => previewImage('image/png', true)}>Preview transparent PNG</button>
-          </div>
-          <div className="dce-row2 wrap">
-          <DownloadMenu files={DESIGN_DOWNLOADS.filter(file => !('format' in file) && (file.type !== 'application/pdf' || renderExports))} download={download} />
-          {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
-            onClick={() => void run('Saving image…', () => renderExports.saveImage!(targetOf(frameId, viewport.id)), 'Image saved to Artifacts.')}>Save as image</button> : null}
-          {renderExports ? <button type="button" className="dce-btn secondary sm" disabled={checking}
-            onClick={() => void run('Checking frame…', async () => {
-              setPreflight(undefined);
-              const result = await renderExports.preflight(targetOf(frameId, viewport.id), scale);
-              if (result.checks) setPreflight({ work, key: checkKey, checks: result.checks });
-              return result.issues;
-            }, 'Preflight complete.')}>Preflight</button> : null}
-          </div>
-        </>
-      ) : (
-        <>
-          <fieldset>
-            <legend>Frames to attach</legend>
-            {targets.map(frame => (
-              <label key={frame.key}>
-                <input type="checkbox" data-export-placement={frame.key} checked={chosen.has(frame.key)} onChange={event => {
-                  const checked = event.currentTarget.checked;
-                  setChosen(current => {
-                    const next = new Set(current);
-                    if (checked) next.add(frame.key);
-                    else next.delete(frame.key);
-                    return next;
-                  });
-                }} />
-                {frame.title} · {frame.viewport.name} · {frame.viewport.width} × {frame.viewport.height}
-              </label>
-            ))}
-          </fieldset>
-          <button type="button" className="dce-btn primary" disabled={checking || !selected.length}
-            onClick={() => void run('Preparing Social attachments…',
-              () => renderExports!.sendToSocial!(selected.map(frame => targetOf(frame.frameId, frame.viewport.id))),
-              'Images ready in Social.')}>Open Composer</button>
-        </>
-      )}
-      {pane !== 'Code' && checks ? (
-        <section aria-label="Design checks">
-          <small>Current frame · {scale}×</small>
-          <ul>{(Object.keys(DESIGN_CHECKS) as Array<keyof DesignLintChecksV1>).map(check => (
-            <li key={check}>{DESIGN_CHECKS[check]}: {CHECK_STATUS[checks[check]]}</li>
-          ))}</ul>
-        </section>
-      ) : null}
-      {pane !== 'Code' && appliedAlt && onUndo ? <button type="button" className="dce-btn ghost sm" onClick={() => { onUndo(); setAppliedAlt(false); }}>Undo edit</button> : null}
-      {current ? <div role={current.failed ? 'alert' : 'status'}>
-        {current.failed && current.issues?.length ? null : current.message}
-        {pane === 'Image' && preview?.work === work && preview.key === key
-          ? <RasterPreview image={preview.image} width={viewport.width * scale} height={viewport.height * scale} /> : null}
-        {current.issues?.length ? <ul>{current.issues.map(item => {
-          const { issue, viewportId } = item;
-          const node = work.frames[issue.frameId]?.layerTree.nodes[issue.nodeId];
-          const canFix = onFixAlt && canFixAlt?.(issue.frameId) && issue.code === 'missing_alt' && node?.kind === 'element';
-          return (
-            <li key={JSON.stringify([issue.frameId, viewportId, issue.nodeId, issue.code])}>
-              <button type="button" className="dce-btn ghost sm" onClick={() => onIssue(item)}>{issue.message}</button>
-              {canFix && fix?.item !== item ? (
-                <button type="button" className="dce-btn secondary sm" onClick={() => {
-                  onIssue(item);
-                  setFix({ item, alt: node.attributes.alt ?? '' });
-                }}>Edit alt text</button>
-              ) : null}
-              {canFix && fix?.item === item ? (
-                <DesignForm onSubmit={() => {
-                  const alt = fix.alt.trim();
-                  if (!alt) return;
-                  onFixAlt(item, alt);
-                  setFix(undefined);
-                  setAppliedAlt(true);
-                }}>
-                  <label>Alt text <input aria-label="Alt text" value={fix.alt} onChange={event => setFix({ item, alt: event.currentTarget.value })} /></label>
-                  <button type="submit" className="dce-btn primary sm" disabled={!fix.alt.trim()}>Apply alt text</button>
-                </DesignForm>
-              ) : null}
-            </li>
-          );
-        })}</ul> : null}
-      </div> : null}
+      {content}
     </section>
   );
+
+  if (pane === 'Code') {
+    return shell(
+      <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
+        viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
+        nodeId={codeScope === 'selection' ? nodeId : undefined} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode}
+        scope={nodeId ? <Segmented name="Code scope" value={codeScope}
+          options={[['selection', 'Selection'], ['frame', 'Frame']]} onPick={setCodeScope} /> : null}
+        layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,
+    );
+  }
+
+  if (pane === 'Image') {
+    const sizeById = new Map([...designViewports(work), viewport, ...allPlacements.map(frame => frame.viewport)].map(size => [size.id, size]));
+    const exportSizes = new Set(imagePlacements.map(item => sizeById.get(item.viewportId)).map(size => size && `${size.width * scale} × ${size.height * scale}`));
+    const pixels = exportSizes.size === 1 ? ` · ${[...exportSizes][0] ?? `${viewport.width * scale} × ${viewport.height * scale}`}` : ` · ${exportSizes.size} sizes`;
+    return shell(paneBody(
+      <>
+        <div className="dce-xr">
+          <span className="l">Format</span>
+          <Segmented name="Image format" value={imageFormat} onPick={setFormat}
+            options={[['png', 'PNG'], ['jpeg', 'JPEG'], ...(pdfAvailable ? [['pdf', 'PDF'] as const] : [])]} />
+        </div>
+        {imageFormat === 'jpeg' ? (
+          <Slider name="JPEG quality" value={quality} min={10} max={100} step={5} unit="%" onCommit={setQuality} />
+        ) : null}
+        {imageFormat === 'pdf' ? null : (
+          <div className="dce-xr">
+            <span className="l">Scale</span>
+            <Segmented name="Image scale" value={String(scale)}
+              onPick={value => setScale(current => DESIGN_RASTER_SCALES.find(option => String(option) === value) ?? current)}
+              options={DESIGN_RASTER_SCALES.map(option => [String(option), `${option}×`] as const)} />
+          </div>
+        )}
+        <div className="dce-xr tg">
+          <span className="l">Transparent background{imageFormat === 'png' ? null : <em>PNG only</em>}</span>
+          <DesignSwitch name="Transparent background" on={transparent} disabled={imageFormat !== 'png'}
+            onFlip={() => setTransparent(value => !value)} />
+        </div>
+        <div className="dce-xr">
+          <span className="l">{imageFormat === 'pdf' ? 'Pages' : 'Frames'}</span>
+          <Segmented name="Frames to export" value={imageScope} onPick={setImageScope}
+            options={[['size', 'This size'], ['sizes', 'All sizes'], ['frames', 'All frames']]} />
+        </div>
+        {imageFormat === 'pdf' ? (
+          <>
+            {current?.needsMachine ? (
+              <p className="dce-xnote warn" role="alert"><DesignIcon name="warn" size={14} />
+                <span>No connected Machine can render PDF right now. PNG, JPEG and .zip still work here.</span></p>
+            ) : (
+              <p className="dce-xnote"><DesignIcon name="info" size={14} />
+                <span>PDF is rendered on a connected Machine with managed Chromium.</span></p>
+            )}
+            <p className="dce-xfacts" data-export-facts><span className="mono">{outputName}</span>
+              {` · ${imageCount} ${imageCount === 1 ? 'page' : 'pages'}`}</p>
+          </>
+        ) : (
+          <figure className="dce-xpv">
+            {imagePlacements.length > 1 ? (
+              <div className={`dce-xstrip${transparent ? ' tbg' : ''}`} aria-label="Images in this export">
+                {imagePlacements.map(item => {
+                  const size = sizeById.get(item.viewportId);
+                  return (
+                    <span key={item.name} className="fr">
+                      <NearFramePreview work={work} frameId={item.frameId} viewportId={item.viewportId} modeId={modeId ?? null}
+                        height={size ? Math.round(58 * size.height / Math.max(1, size.width)) : 58}
+                        {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
+                    </span>
+                  );
+                })}
+              </div>
+            ) : shown?.image ? <RasterPreview image={shown.image} transparent={transparent} />
+              : <div className={`img${transparent ? ' tbg' : ''}`} aria-busy={!shown}>
+                {shown?.failed ? <span className="dce-xfacts">Preview unavailable</span> : null}</div>}
+            <figcaption className="dce-xfacts" data-export-facts>
+              <span className="mono">{outputName}</span>
+              {` · ${imageCount} ${imageCount === 1 ? 'image' : 'images'}${pixels}`}
+              {shown?.image ? ` · ${byteSize(shown.image.size)}` : ''}
+            </figcaption>
+          </figure>
+        )}
+        <ChecksStrip checks={checks} run={runChecks} busy={checking} />
+      </>,
+      <>
+        <span className="dim">Current revision</span>
+        <span className="sp" />
+        {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
+          onClick={() => void run('Saving image…', () => renderExports.saveImage!(targetOf(frameId, viewport.id)), 'Image saved to Artifacts.')}>Save as image</button> : null}
+        <button type="button" className="dce-btn primary sm" disabled={checking} onClick={() => void downloadImage()}>
+          <DesignIcon name="drop" size={14} />{downloadLabel}
+        </button>
+      </>,
+    ));
+  }
+
+  const sizesOf = new Map<string, number>();
+  for (const frame of allPlacements) sizesOf.set(frame.frameId, (sizesOf.get(frame.frameId) ?? 0) + 1);
+  const chosenSizes = [...new Map(selected.map(frame => [frame.viewport.id, frame.viewport])).values()];
+  const sizeFacts = chosenSizes.length === 1 ? ` · ${chosenSizes[0]!.name} · ${chosenSizes[0]!.width} × ${chosenSizes[0]!.height}`
+    : chosenSizes.length > 1 ? ` · ${chosenSizes.length} sizes` : '';
+  return shell(paneBody(
+    <>
+      <div className="dce-xtiles" role="group" aria-label="Frames to attach">
+        {allPlacements.map(frame => {
+          const on = chosen.has(frame.key);
+          return (
+            <button key={frame.key} type="button" role="checkbox" aria-checked={on} className="dce-xtile" data-export-placement={frame.key}
+              aria-label={`${frame.title} · ${frame.viewport.name}`}
+              onClick={() => setChosen(current => {
+                const next = new Set(current);
+                if (on) next.delete(frame.key);
+                else next.add(frame.key);
+                return next;
+              })}>
+              <span className="cb" aria-hidden="true"><DesignIcon name="check" size={12} /></span>
+              <span className="fr">
+                <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeId ?? null}
+                  height={Math.round(96 * frame.viewport.height / Math.max(1, frame.viewport.width))}
+                  {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
+              </span>
+              <span className="cap">{frame.title}{(sizesOf.get(frame.frameId) ?? 0) > 1 ? ` · ${frame.viewport.name}` : ''}</span>
+            </button>
+          );
+        })}
+      </div>
+      <ul className="dce-xlist" aria-label="Social draft facts">
+        <li><DesignIcon name="image" size={14} /><span><b>{selected.length} {selected.length === 1 ? 'PNG' : 'PNGs'}</b>{sizeFacts}</span></li>
+        <li><DesignIcon name="text" size={14} /><span>Alt text drafted from each frame’s text</span></li>
+        <li><DesignIcon name="info" size={14} /><span>Opens a draft in Social. Nothing posts until you press Post.</span></li>
+      </ul>
+      <ChecksStrip checks={checks} run={runChecks} busy={checking} />
+    </>,
+    <>
+      <span className="dim">PNGs keep the Work’s frame order</span>
+      <span className="sp" />
+      <button type="button" className="dce-btn secondary sm icon" aria-label="Download PNGs" disabled={checking || !selected.length}
+        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">Download PNGs</span></button>
+      <button type="button" className="dce-btn primary sm" disabled={checking || !selected.length}
+        onClick={() => void run('Preparing Social attachments…',
+          () => renderExports!.sendToSocial!(selected.map(frame => targetOf(frame.frameId, frame.viewport.id))),
+          'Images ready in Social.')}>Open in Social Composer</button>
+    </>,
+  ));
 }

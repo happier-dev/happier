@@ -2,6 +2,7 @@
 import { act, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
@@ -331,6 +332,161 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Code read failure keeps the Work and retries in place; PDF without a Machine says so in the Image pane', async () => {
+    const work = createPricingWork();
+    let reads = 0;
+    const readCode = vi.fn(async (frameId: string) => {
+      reads += 1;
+      if (reads === 1) throw new Error('The Work changed while it was being read.');
+      return `<frame id="${frameId}" />`;
+    });
+    let refusals = 0;
+    const pdf = vi.fn(async () => {
+      if (refusals++ > 0) return new Blob(['pdf'], { type: 'application/pdf' });
+      throw new PluginError({ code: 'design_pdf_requires_chromium', message: 'Choose a connected Machine with managed Chromium to export PDF.' });
+    });
+    const editor = await mount({ work, chrome: 'studio', readCode, exportRevision: 14,
+      initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') },
+      renderExports: { pdf, preflight: async () => ({ issues: [] }) } });
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      const alert = () => editor.container.querySelector('.dce-xerr[role="alert"]');
+      await vi.waitFor(() => expect(alert()?.textContent).toContain('Couldn’t read React + Tailwind for Pricing.'));
+      expect(alert()?.textContent).toContain('The Work changed while it was being read.');
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      await act(async () => [...alert()!.querySelectorAll('button')].find(button => button.textContent === 'Try again')!.click());
+      await vi.waitFor(() => expect(editor.container.querySelector('.dce-code')?.textContent).toBe('<frame id="pricing-page" />'));
+      expect(alert()).toBeNull();
+      expect(readCode).toHaveBeenCalledTimes(2);
+      // The read names its file, the selected layer it was scoped to, the mode, the size and the exact revision.
+      const codeFacts = editor.container.querySelector('[aria-label="Code facts"]')?.textContent;
+      for (const fact of ['DesignFrame.tsx', 'Start a Team', '1440 × 900', 'revision 14']) expect(codeFacts).toContain(fact);
+
+      await act(async () => editor.button('Image')!.click());
+      const pdfOption = [...editor.container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Image format"] [role="radio"]')]
+        .find(option => option.textContent === 'PDF')!;
+      await act(async () => pdfOption.click());
+      expect(editor.container.querySelector('[role="radiogroup"][aria-label="Image scale"]')).toBeNull();
+      expect(editor.container.querySelector('[data-export-facts]')?.textContent).toBe('pricing.pdf · 1 page');
+      const downloadPdf = [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-xacts button')]
+        .find(button => button.textContent === 'Download PDF')!;
+      await act(async () => downloadPdf.click());
+      await vi.waitFor(() => expect(editor.container.querySelector('.dce-xnote.warn[role="alert"]')?.textContent)
+        .toBe('No connected Machine can render PDF right now. PNG, JPEG and .zip still work here.'));
+      expect(pdf).toHaveBeenCalledTimes(1);
+      expect(editor.container.textContent).not.toContain('design_pdf_requires_chromium');
+
+      // A Machine that comes back ends the refusal: the retry at the same size saves and the warning goes.
+      const saved: string[] = [];
+      const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+      URL.createObjectURL = () => 'blob:design';
+      URL.revokeObjectURL = () => undefined;
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        saved.push(this.download);
+      });
+      try {
+        await act(async () => downloadPdf.click());
+        await vi.waitFor(() => expect(saved).toEqual(['pricing.pdf']));
+        expect(editor.container.querySelector('.dce-xnote.warn')).toBeNull();
+        expect(editor.container.querySelector('.dce-xp [role="status"]')?.textContent).toBe('Downloaded pricing.pdf.');
+      } finally {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        click.mockRestore();
+        URL.createObjectURL = urls.create;
+        URL.revokeObjectURL = urls.revoke;
+      }
+    } finally {
+      await editor.unmount();
+    }
+  });
+
+  it('mounts Social tiles as they come near view, not every frame of a large Work', async () => {
+    const work = createPricingWork();
+    const page = work.roots[0]!;
+    const copies = Array.from({ length: 30 }, (_, index) => `copy-${index}`);
+    for (const id of copies) {
+      work.frames[id] = structuredClone(work.frames['pricing-page']!);
+      work.nodes[id] = { ...structuredClone(work.nodes['pricing-page']!), title: id };
+      work.nodes[page]!.children.push(id);
+    }
+    const watched = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly seen: IntersectionObserverCallback) {}
+      observe(node: Element) { watched.set(node, this.seen); }
+      disconnect() {}
+    });
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null,
+      renderExports: { pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), sendToSocial: async () => undefined } });
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      await act(async () => editor.button('Send to Social')!.click());
+      const tiles = [...editor.container.querySelectorAll<HTMLButtonElement>('[aria-label="Frames to attach"] [role="checkbox"]')];
+      expect(tiles).toHaveLength(67);
+      const drawn = () => tiles.filter(tile => tile.querySelector('.dpc-preview')).map(tile => tile.dataset.exportPlacement);
+      expect(drawn()).toEqual([]);
+      const near = [...watched].filter(([node]) => tiles.slice(0, 4).some(tile => tile.contains(node)));
+      await act(async () => {
+        for (const [target, seen] of near) seen([{ isIntersecting: true, target } as IntersectionObserverEntry], {} as IntersectionObserver);
+      });
+      expect(drawn()).toEqual(tiles.slice(0, 4).map(tile => tile.dataset.exportPlacement));
+    } finally {
+      await editor.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Send to Social shows each frame as a tile in Work order and downloads the chosen PNGs', async () => {
+    const work = createPricingWork();
+    const sendToSocial = vi.fn(async () => undefined);
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null,
+      renderExports: { pdf: async () => new Blob(), preflight: async () => ({ issues: [] }), sendToSocial } });
+    const saved: string[] = [];
+    const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = () => 'blob:design';
+    URL.revokeObjectURL = () => undefined;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    });
+    const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
+    const hadDecode = 'decode' in image;
+    if (!hadDecode) image.decode = async () => undefined;
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({ drawImage: vi.fn(), fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
+      .mockImplementation((done, type) => done(new Blob(['png'], { type })));
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      await act(async () => editor.button('Send to Social')!.click());
+      const tiles = () => [...editor.container.querySelectorAll<HTMLButtonElement>('[aria-label="Frames to attach"] [role="checkbox"]')];
+      expect(tiles().map(tile => tile.dataset.exportPlacement)).toEqual([
+        'pricing-page:desktop', 'pricing-page:mobile', 'checkout:mobile', 'welcome:desktop', 'welcome:mobile',
+        'connect:desktop', 'connect:mobile',
+      ]);
+      expect(tiles().every(tile => tile.querySelector('.dpc-preview'))).toBe(true);
+      expect(tiles().filter(tile => tile.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+      await act(async () => tiles().find(tile => tile.dataset.exportPlacement === 'checkout:mobile')!.click());
+      expect(editor.container.querySelector('.dce-xlist')?.textContent).toContain('2 PNGs · 2 sizes');
+      const action = (label: string) => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-xacts button')]
+        .find(button => button.textContent === label)!;
+      await act(async () => action('Download PNGs').click());
+      await vi.waitFor(() => expect(saved).toEqual(['pricing-2-images.zip']));
+      await act(async () => action('Open in Social Composer').click());
+      expect(sendToSocial).toHaveBeenCalledWith([
+        expect.objectContaining({ frameId: 'pricing-page', viewportId: 'desktop' }),
+        expect.objectContaining({ frameId: 'checkout', viewportId: 'mobile' }),
+      ]);
+    } finally {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      URL.createObjectURL = urls.create;
+      URL.revokeObjectURL = urls.revoke;
+      click.mockRestore();
+      context.mockRestore();
+      toBlob.mockRestore();
+      if (!hadDecode) delete image.decode;
+      await editor.unmount();
+    }
+  });
+
   it('opens inline text editing when pointer capture retargets the double-click to the canvas', async () => {
     const work = createPricingWork();
     const editor = await mount({ work, chrome: 'studio' });
@@ -417,7 +573,9 @@ describe('DesignCanvasEditor', () => {
       await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
       const formats = editor.container.querySelector('[role="menu"][aria-label="Export formats"]')!;
       await act(async () => [...formats.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-        .find(option => option.textContent === 'tokens-json')!.click());
+        .find(option => option.dataset.format === 'tokens-json')!.click());
+      expect(editor.container.querySelector('button[aria-label="Export format"]')?.textContent).toBe('Token JSON');
+      expect(editor.container.querySelector('[aria-label="Code facts"]')?.textContent).toBe('design.tokens.json· Whole Work · all modes');
       expect(editor.container.querySelector('.dce-code')?.textContent).toBe('{"tokens":{}}');
     } finally {
       await editor.unmount();
@@ -678,88 +836,121 @@ describe('DesignCanvasEditor', () => {
       })).toBe('code:css-tokens');
       expect(editor.container.querySelectorAll('select, dialog')).toHaveLength(0);
 
-      // jsdom supplies neither a browser image decoder nor a 2D canvas.
+      // jsdom supplies neither a browser image decoder nor a 2D canvas. Each stand-in canvas remembers the SVG it drew, and
+      // its encoded bytes name the canvas size and whether the frame background was drawn.
       const drawn = vi.fn<(image: HTMLImageElement, x: number, y: number, width: number, height: number) => void>();
       const qualityUsed = vi.fn<(quality?: number) => void>();
       const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
       const hadDecode = 'decode' in image;
       if (!hadDecode) image.decode = async () => undefined;
+      const drewOn = new WeakMap<HTMLCanvasElement, string>();
       const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
-        .mockReturnValue({ drawImage: drawn, fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+        .mockImplementation(function (this: HTMLCanvasElement) {
+          const canvas = this;
+          return { fillRect: vi.fn(), drawImage: (source: HTMLImageElement, x: number, y: number, width: number, height: number) => {
+            drewOn.set(canvas, decodeURIComponent(source.src));
+            drawn(source, x, y, width, height);
+          } } as unknown as CanvasRenderingContext2D;
+        });
       const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
         .mockImplementation(function (this: HTMLCanvasElement, done, type, quality) {
           if (type === 'image/jpeg') qualityUsed(quality);
-          const bytes = new TextEncoder().encode(`${this.width}×${this.height}`);
+          const svg = drewOn.get(this) ?? '';
+          const background = ['#102030', '#203040', '#304050', '#405060'].find(color => svg.includes(color)) ?? 'clear';
+          const bytes = new TextEncoder().encode(`${this.width}×${this.height} ${background}`);
           done(Object.assign(new Blob([bytes], { type }), { arrayBuffer: async () => bytes.buffer }));
         });
+      const readSaved = (blob: Blob) => new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = reject;
+        reader.readAsArrayBuffer(blob);
+      });
+      const radio = (group: string, label: string) => [...editor.container
+        .querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)]
+        .find(option => option.textContent === label)!;
+      const pick = async (group: string, label: string) => {
+        expect(radio(group, label), `${group} offers ${label}`).toBeDefined();
+        await act(async () => radio(group, label).click());
+      };
+      const download = async (label: string, name: string, type: string) => {
+        const button = [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-xacts button')]
+          .find(candidate => candidate.textContent === label);
+        expect(button, label).toBeDefined();
+        await act(async () => button!.click());
+        await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name, blob: { type } }));
+        return saved.at(-1)!.blob;
+      };
+      const text = async (blob: Blob) => new TextDecoder().decode(await readSaved(blob));
       try {
         const codeReads = readCode.mock.calls.length;
         await act(async () => editor.button('Image')!.click());
-        for (const [name, mime] of [['frame.png', 'image/png'], ['frame.jpg', 'image/jpeg'],
-          ['frame-transparent.png', 'image/png'], ['frame.zip', 'application/zip']] as const) {
-          await choose(name);
-          await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name, blob: { type: mime } }));
-        }
+        expect(radio('Image format', 'PNG').getAttribute('aria-checked')).toBe('true');
+        expect(radio('Image format', 'PDF')).toBeUndefined();
+        // At rest the pane shows the file it saves: the encoded 2× PNG of the shown frame, its name, size and bytes.
+        await vi.waitFor(() => expect(editor.container.querySelector('img[alt="Export preview"]')?.getAttribute('src')).toBe('blob:design'));
+        const facts = () => editor.container.querySelector('[data-export-facts]')?.textContent;
+        expect(facts()).toBe(`pricing.png · 1 image · 2880 × 1800 · ${new TextEncoder().encode('2880×1800 #102030').length} B`);
+        // Download saves the bytes already shown instead of encoding the frame a second time.
+        expect(toBlob).toHaveBeenCalledTimes(1);
+        expect(await text(await download('Download PNG', 'pricing.png', 'image/png'))).toBe('2880×1800 #102030');
+        expect(toBlob).toHaveBeenCalledTimes(1);
+
+        await pick('Image format', 'JPEG');
+        expect(await text(await download('Download JPEG', 'pricing.jpg', 'image/jpeg'))).toBe('2880×1800 #102030');
+        // Transparency is a PNG choice: the switch is off and says so for JPEG, and on for PNG it drops the background.
+        const transparentSwitch = () => editor.container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Transparent background"]')!;
+        expect(transparentSwitch().disabled).toBe(true);
+        expect(transparentSwitch().closest('.dce-xr')?.textContent).toContain('PNG only');
+        await pick('Image format', 'PNG');
+        await act(async () => transparentSwitch().click());
+        expect(transparentSwitch().getAttribute('aria-checked')).toBe('true');
+        await vi.waitFor(() => expect(editor.container.querySelector('.dce-xpv .img.tbg img')).not.toBeNull());
+        expect(await text(await download('Download PNG', 'pricing.png', 'image/png'))).toBe('2880×1800 clear');
+        await act(async () => transparentSwitch().click());
         expect(readCode.mock.calls).toHaveLength(codeReads);
-        const [normal, jpeg, transparent] = drawn.mock.calls;
-        expect(decodeURIComponent(normal![0].src)).toContain('foreignObject');
-        expect(decodeURIComponent(normal![0].src)).toContain('#102030');
-        expect(decodeURIComponent(transparent![0].src)).not.toContain('#102030');
-        expect(jpeg!.slice(3)).toEqual(normal!.slice(3));
-        expect(work.viewports.some(view => view.width * 2 === normal![3] && view.height * 2 === normal![4])).toBe(true);
-        const openSavedArchive = async () => {
-          const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as ArrayBuffer);
-            reader.onerror = reject;
-            reader.readAsArrayBuffer(saved.at(-1)!.blob);
-          });
-          return openZipEntriesV1(new Uint8Array(bytes));
-        };
-        const archive = await openSavedArchive();
+
+        const openSavedArchive = async (blob: Blob) => openZipEntriesV1(new Uint8Array(await readSaved(blob)));
+        const encodedBeforeArchive = toBlob.mock.calls.length;
+        await pick('Frames to export', 'All sizes');
+        // Images differ in size, so an archive states no byte figure and encodes nothing until it is downloaded.
+        expect(facts()).toBe('pricing.zip · 2 images · 2 sizes');
+        expect(toBlob).toHaveBeenCalledTimes(encodedBeforeArchive);
+        const sizes = await openSavedArchive(await download('Download .zip', 'pricing.zip', 'application/zip'));
         try {
-          expect(archive.entries.map(entry => entry.path)).toEqual(work.viewports.map(view => `${view.id}.png`));
-          for (const view of work.viewports) {
-            expect(new TextDecoder().decode(await archive.read(`${view.id}.png`))).toBe(`${view.width * 2}×${view.height * 2}`);
+          expect(sizes.entries.map(entry => entry.path)).toEqual(work.viewports.map((view, index) => `${index + 1}-${view.id}.png`));
+          for (const [index, view] of work.viewports.entries()) {
+            expect(new TextDecoder().decode(await sizes.read(`${index + 1}-${view.id}.png`))).toBe(`${view.width * 2}×${view.height * 2} #102030`);
           }
-        } finally { await archive.close(); }
-        const priorDraws = drawn.mock.calls.length;
-        await choose('all-frames.zip');
-        await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name: 'all-frames.zip', blob: { type: 'application/zip' } }));
-        const allFrames = await openSavedArchive();
+        } finally { await sizes.close(); }
+        await pick('Frames to export', 'All frames');
+        const allFrames = await openSavedArchive(await download('Download .zip', 'all-frames.zip', 'application/zip'));
         const expected = [
-          ['1-pricing-page-desktop.png', '2880×1800', '#102030'], ['2-pricing-page-mobile.png', '780×1688', '#102030'],
-          ['3-checkout-mobile.png', '780×1688', '#203040'], ['4-welcome-desktop.png', '2880×1800', '#304050'],
-          ['5-welcome-mobile.png', '780×1688', '#304050'], ['6-connect-desktop.png', '2880×1800', '#405060'],
-          ['7-connect-mobile.png', '780×1688', '#405060'],
+          ['1-pricing-page-desktop.png', '2880×1800 #102030'], ['2-pricing-page-mobile.png', '780×1688 #102030'],
+          ['3-checkout-mobile.png', '780×1688 #203040'], ['4-welcome-desktop.png', '2880×1800 #304050'],
+          ['5-welcome-mobile.png', '780×1688 #304050'], ['6-connect-desktop.png', '2880×1800 #405060'],
+          ['7-connect-mobile.png', '780×1688 #405060'],
         ] as const;
         try {
           expect(allFrames.entries.map(entry => entry.path)).toEqual(expected.map(([path]) => path));
-          for (const [index, [path, dimensions, color]] of expected.entries()) {
-            expect(new TextDecoder().decode(await allFrames.read(path))).toBe(dimensions);
-            expect(decodeURIComponent(drawn.mock.calls[priorDraws + index]![0].src)).toContain(color);
-          }
+          for (const [path, contents] of expected) expect(new TextDecoder().decode(await allFrames.read(path))).toBe(contents);
         } finally { await allFrames.close(); }
 
-        await act(async () => editor.button('3×')!.click());
+        await pick('Frames to export', 'This size');
+        await pick('Image scale', '3×');
+        await pick('Image format', 'JPEG');
         const quality = editor.container.querySelector<HTMLInputElement>('input[aria-label="JPEG quality"]');
         expect(quality).not.toBeNull();
         await act(async () => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(quality, '65');
           quality!.dispatchEvent(new Event('input', { bubbles: true }));
+          quality!.dispatchEvent(new Event('change', { bubbles: true }));
         });
-        await choose('frame.jpg');
-        await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name: 'frame.jpg', blob: { type: 'image/jpeg' } }));
+        expect(await text(await download('Download JPEG', 'pricing.jpg', 'image/jpeg'))).toBe('4320×2700 #102030');
         expect(qualityUsed).toHaveBeenLastCalledWith(0.65);
-        await act(async () => editor.button('Preview PNG')!.click());
-        expect(editor.container.querySelector('img[alt="Export preview"]')?.getAttribute('src')).toBe('blob:design');
-        const output = drawn.mock.calls.at(-1);
-        const dimensions = work.viewports.find(view => view.width * 3 === output?.[3] && view.height * 3 === output?.[4]);
-        expect(dimensions).toBeDefined();
-        const width = dimensions!.width * 3;
-        const height = dimensions!.height * 3;
-        const bytes = new TextEncoder().encode(`${width}×${height}`).length;
-        expect(editor.container.querySelector('figure figcaption')?.textContent).toContain(`${width} × ${height} px · ${bytes} bytes`);
+        await vi.waitFor(() => expect(facts()).toBe(`pricing.jpg · 1 image · 4320 × 2700 · ${new TextEncoder().encode('4320×2700 #102030').length} B`));
+        expect(drawn.mock.calls.every(([, , , width, height]) => work.viewports
+          .some(view => [1, 2, 3].some(scale => view.width * scale === width && view.height * scale === height)))).toBe(true);
       } finally {
         if (!hadDecode) delete image.decode;
         context.mockRestore();

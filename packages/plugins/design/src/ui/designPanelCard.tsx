@@ -119,11 +119,11 @@ export function designImageResolver(
 /** The live preview height of the B card: fixed, so nothing in the transcript moves. */
 export const DESIGN_PANEL_CARD_PREVIEW_HEIGHT = 420;
 
-function viewportOf(work: DesignWorkV1, frameId: string) {
+function viewportOf(work: DesignWorkV1, frameId: string, viewportId?: string) {
   const frame = work.frames[frameId];
   const viewports = designViewports(work);
   return (
-    viewports.find((viewport) => viewport.id === frame?.viewportId) ??
+    viewports.find((viewport) => viewport.id === (viewportId ?? frame?.viewportId)) ??
     viewports[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 }
   );
 }
@@ -137,6 +137,8 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   modeId: string | null;
   height: number | '100%';
   marks?: readonly DesignPreviewMark[];
+  /** A linked frame drawn at this viewport instead of its own (one Social format of a template). */
+  viewportId?: string;
   /**
    * A comparison slider covers the box left of this fraction of its width: each mark's number slides right to stay on
    * the uncovered side while its ring stays on the layer.
@@ -154,7 +156,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   const [width, setWidth] = useState(0);
   const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
   const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
-  const viewport = viewportOf(props.work, props.frameId);
+  const viewport = viewportOf(props.work, props.frameId, props.viewportId);
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;

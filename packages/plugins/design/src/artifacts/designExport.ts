@@ -33,6 +33,22 @@ const tokenInfo = {
     'design-md': { filename: 'DESIGN.md', mimeType: 'text/markdown' },
     'tokens-json': { filename: 'design.tokens.json', mimeType: 'application/json' },
 } satisfies Record<DesignTokenExportFormat, ExportInfo>;
+const formatLabels = {
+    'react-tailwind': 'React + Tailwind', 'react-inline': 'React inline styles', 'html-css': 'HTML + CSS', vue: 'Vue',
+    svelte: 'Svelte', svg: 'SVG', 'css-tokens': 'CSS variables', 'tailwind-config': 'Tailwind config',
+    'design-md': 'DESIGN.md', 'tokens-json': 'Token JSON',
+} satisfies Record<DesignCodeExportFormat | DesignTokenExportFormat, string>;
+
+function isDesignCodeExportFormat(format: DesignCodeExportFormat | DesignTokenExportFormat): format is DesignCodeExportFormat {
+    return format in codeInfo;
+}
+
+/** The name a person reads for an export format, the file and type it is saved as, and whether it reads the Work's tokens. */
+export function designExportFormatFacts(format: DesignCodeExportFormat | DesignTokenExportFormat) {
+    const code = isDesignCodeExportFormat(format);
+    const { filename, mimeType } = code ? codeInfo[format] : tokenInfo[format];
+    return { label: formatLabels[format], filename, mimeType, tokens: !code };
+}
 
 type FrameExport = Readonly<{
     frame: DesignFrameV1;
