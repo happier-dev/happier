@@ -8,12 +8,14 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdtemp, mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+
+import { writeRunnerReleaseZip } from '../../../apps/cli/scripts/writeRunnerReleaseZip.mjs';
 
 import {
   RUNNER_PUBLICATION_ELIGIBLE_TARGET_IDS,
@@ -79,14 +81,9 @@ test('macOS candidate admission verifies the complete unchanged stapled bundle a
       notarization: { submissionId: 'fixture-submission', status: 'Accepted', archiveSha256: 'a'.repeat(64), ticketDelivery: 'stapled', stapled: true },
     };
     await writeFile(evidencePath, JSON.stringify(evidence));
-    const archive = (await import('archiver')).default('zip');
-    await new Promise((resolvePromise, reject) => {
-      const output = createWriteStream(archivePath);
-      output.on('close', resolvePromise); output.on('error', reject); archive.on('error', reject);
-      archive.pipe(output);
+    await writeRunnerReleaseZip(archivePath, (archive) => {
       archive.append(null, { name: 'Happier Runner.app/', mode: 0o755 });
       archive.directory(bundlePath, 'Happier Runner.app');
-      void archive.finalize();
     });
     const commands = [];
     const options = { archivePath, archiveName, macOSNotarizationOutput: evidencePath, runCommand: command => { commands.push(command); return ''; } };
@@ -140,16 +137,11 @@ test('Windows finalization signs and verifies both exact portable executables wi
     const archiveName = 'happier-runner-v0.3.0-dev.1-windows-x64.zip';
     const archivePath = join(payloadPath, archiveName);
     const layout = resolveRunnerPackageLayout('windows-x64');
-    const archive = (await import('archiver')).default('zip');
-    await new Promise((resolvePromise, reject) => {
-      const output = createWriteStream(archivePath);
-      output.on('close', resolvePromise); output.on('error', reject); archive.on('error', reject);
-      archive.pipe(output);
+    await writeRunnerReleaseZip(archivePath, (archive) => {
       archive.append(null, { name: `${layout.payloadRootName}/`, mode: 0o755 });
       for (const entryPath of [layout.executablePath, layout.sidecarPath]) {
         archive.file(join(payloadPath, entryPath.split('/').at(-1)), { name: entryPath, mode: 0o755 });
       }
-      void archive.finalize();
     });
     const admission = { archivePath, archiveName, windowsSigningIdentity: thumbprint, platform: 'win32', runCommand: options.runCommand };
     assert.equal((await verifyRunnerArchiveAdmission(admission)).length, 3);
@@ -523,8 +515,6 @@ test('release admission derives Runner payload shape and publication eligibility
   // the builder's workspace-artifact import, so eligibility and layout
   // ownership stay checkable in every lane.
   const { verifyReleaseArchiveAdmission } = await import('./verify-artifacts.mjs');
-  const archiver = (await import('archiver')).default;
-  const { createWriteStream } = await import('node:fs');
   const root = await mkdtemp(join(tmpdir(), 'happier-runner-admission-'));
   try {
     const payloadPath = join(root, 'payload');
@@ -532,13 +522,8 @@ test('release admission derives Runner payload shape and publication eligibility
 
     const pack = async (archiveName, entryName) => {
       const archivePath = join(root, archiveName);
-      await new Promise((resolvePromise, reject) => {
-        const output = createWriteStream(archivePath, { flags: 'wx', mode: 0o600 });
-        const archive = archiver('zip', { zlib: { level: 9 } });
-        output.on('close', resolvePromise); output.on('error', reject); archive.on('error', reject);
-        archive.pipe(output);
+      await writeRunnerReleaseZip(archivePath, (archive) => {
         archive.file(payloadPath, { name: entryName, mode: 0o755, date: new Date(0) });
-        void archive.finalize();
       });
       return archivePath;
     };

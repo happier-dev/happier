@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { createWriteStream } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import archiver from 'archiver';
+
+import { writeRunnerReleaseZip } from '../../../../apps/cli/scripts/writeRunnerReleaseZip.mjs';
 
 import {
   finalizePreparedBinaryArtifacts,
@@ -95,15 +95,8 @@ async function writeProductEvidence(artifactsDir, suffix) {
 }
 
 async function writeRunnerArchive(archivePath) {
-  await new Promise((resolvePromise, reject) => {
-    const output = createWriteStream(archivePath, { flags: 'wx', mode: 0o600 });
-    const archive = archiver('zip', { zlib: { level: 9 } });
-    output.on('close', resolvePromise);
-    output.on('error', reject);
-    archive.on('error', reject);
-    archive.pipe(output);
+  await writeRunnerReleaseZip(archivePath, (archive) => {
     archive.append('runner\n', { name: 'happier-runner', mode: 0o755, date: new Date(0) });
-    void archive.finalize();
   });
 }
 

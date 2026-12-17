@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createWriteStream } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+
+import { writeRunnerReleaseZip } from '../../../apps/cli/scripts/writeRunnerReleaseZip.mjs';
 
 import { packageRunnerBinary, RUNNER_BINARY_TARGETS } from './build-runner-binaries.mjs';
 import { RUNNER_PUBLICATION_ELIGIBLE_TARGET_IDS, resolveRunnerPublicationEligibleBinaryTargets } from './lib/runner-packaging.mjs';
@@ -191,17 +192,11 @@ test('the Windows Runner package is the closed portable directory with its pinne
       /Runner target is not eligible for publication/u,
     );
 
-    const archiver = (await import('archiver')).default;
     const renamedPath = join(root, 'happier-runner-v0.3.0-dev.2-windows-x64.zip');
-    await new Promise((resolvePromise, reject) => {
-      const output = createWriteStream(renamedPath, { flags: 'wx', mode: 0o600 });
-      const archive = archiver('zip', { zlib: { level: 9 } });
-      output.on('close', resolvePromise); output.on('error', reject); archive.on('error', reject);
-      archive.pipe(output);
+    await writeRunnerReleaseZip(renamedPath, (archive) => {
       archive.append(null, { name: 'Happier Runner/', date: new Date(0), mode: 0o755 });
       archive.file(join(payloadRoot, 'Happier Runner.exe'), { name: 'Happier Runner/Happier Runner.exe', mode: 0o755, date: new Date(0) });
       archive.file(join(payloadRoot, 'happier-runner-core.exe'), { name: 'Happier Runner/core.exe', mode: 0o755, date: new Date(0) });
-      void archive.finalize();
     });
     await assert.rejects(
       smokeTestArchive({ archivePath: renamedPath }),

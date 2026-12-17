@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 // @ts-check
 
-import { createWriteStream } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import archiver from 'archiver';
 import { resolveReleaseArtifactArchiveName } from '@happier-dev/release-runtime/assets';
 import { bundleWorkspaceDeps } from '../../../apps/cli/scripts/bundleWorkspaceDeps.mjs';
+import { writeRunnerReleaseZip } from '../../../apps/cli/scripts/writeRunnerReleaseZip.mjs';
 
 import {
   CLI_STACK_TARGETS, commandExists, compileBunBinary, ensureFileExists, execOrThrow, maybeSignFile,
@@ -86,11 +85,7 @@ export async function packageRunnerBinary({ product = 'happier-runner', version,
   } else {
     await chmod(payloadPath, 0o755);
   }
-  await new Promise((resolvePromise, reject) => {
-    const output = createWriteStream(archivePath, { flags: 'wx', mode: 0o600 });
-    const archive = archiver('zip', { zlib: { level: 9 } });
-    output.on('close', resolvePromise); output.on('error', reject); archive.on('error', reject);
-    archive.pipe(output);
+  await writeRunnerReleaseZip(archivePath, (archive) => {
     if (portableEntries) {
       archive.append(null, { name: `${layout.payloadRootName}/`, mode: 0o755, date: new Date(0) });
       for (const entryPath of portableEntries) {
@@ -99,7 +94,6 @@ export async function packageRunnerBinary({ product = 'happier-runner', version,
     } else {
       archive.file(payloadPath, { name: layout.payloadRootName, mode: 0o755, date: new Date(0) });
     }
-    void archive.finalize();
   });
   return { name: archiveName, path: archivePath, os: target.os, arch: target.arch };
 }
