@@ -796,8 +796,10 @@ before it failed. CLI self-update callers are ≥ 0.2.13; current desktop hsetup
 an installed 0.2.12 CLI to satisfy its 0.2.13 setup floor. The persisted
 formats a new daemon may migrate at start are forward-tolerant within 0.2 (settings
 `SUPPORTED_SCHEMA_VERSION` 6 is unchanged since 0.2.12 and a newer schema only logs a warning). No
-0.2 release forbids rollback; the first release whose migration an older reader cannot read must add
-a rollback floor to this transaction before it ships.
+0.2 release forbids automatic rollback. An incompatible migration must wait until the activation
+transaction commits or establish a rollback floor. The first borrowed-terminal descendant
+checkpoint can take the existing home-wide activation lock only outside an active update,
+and checks that the running managed CLI is still selected before it writes.
 
 **K5 — per-machine update facts.** `readCliUpdateFacts` (`apps/cli/src/cli/runtime/update/cliUpdateFacts.ts`,
 schema `CliUpdateFactsSchema` in `@happier-dev/protocol`) reports `currentVersion`, the ring-filtered
@@ -1958,7 +1960,41 @@ In the development source, daemon startup reattachment uses the same terminal
 serviceability publication owner as live session reports. This retains the exact
 attachment identity and borrowed lifecycle before runner exit, even if the runner
 releases its local descriptor first; exit retirement cannot clear a replacement
-attachment's serviceability.
+attachment's serviceability. A borrowed terminal can outlive its runner. Stop
+recovery (`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) uses
+runner absence when the local borrowed descriptor matches the session's attachment metadata
+or when that metadata records retirement and the local descriptor is absent. If the
+exact borrowed descriptor remains, Stop retries release through the existing
+terminal disposition owner and leaves the user's shell open. Release requires
+confirmed exit of any recorded native client process before publishing retirement
+and removing the descriptor. A cleanup failure keeps Stop available for retry
+and yields an incomplete result. A failed process census or newly observed child
+leaves a retained launcher running so its descendants can still be found on retry.
+Before a successful census can authorize signaling, the shared process-tree owner
+records its verified descendants in the exact borrowed descriptor under the existing
+attachment lock. If discovery loses a descendant's ancestry mid-check, the
+descriptor retains its observed birth identity as evidence. A live child with an
+unreadable birth can also keep retirement pending. Stop preserves any birth
+already recorded for that PID. A PID-only observation cannot authorize a signal.
+If the child is reparented before Stop can prove its birth and ancestry, Stop
+keeps the descriptor until the PID exits. Closing that client makes Stop retryable.
+A retry in the runner or daemon rechecks the recorded birth identities
+even after the launcher dies and a child is reparented. The descriptor stays in
+place until every retained generation is gone. A concurrent caller with a
+captured descriptor can confirm an earlier release when the file is absent and
+its captured identities have exited.
+The first descendant checkpoint advances the on-disk descriptor from v3 to
+v4. While managed activation holds the home lock, Stop remains incomplete and can be retried.
+A managed candidate left running after rollback also cannot advance the descriptor. The restored
+CLI can still read the v3 attachment. If a manual downgrade encounters an already committed v4
+checkpoint, the older CLI leaves it in place. Use a CLI that supports v4 to finish Stop.
+Retrying an already published retirement keeps its original observation.
+Runner absence requires a dead `hostPid` and a conclusive absence result from
+`classifySessionRunnerLockPresence`. A resumed runner claims that lock before
+it connects or rewrites `hostPid`, so metadata can still name the departed
+runner. A live or suspended holder blocks recovery, and unreadable lock
+evidence produces a missing-topology result. An older borrowed descriptor without
+native client custody can also use a positively dead exact pane and an absent lock.
 Owned runner exit also invokes the existing disconnected-host supervisor: a
 positively dead pane retires its exact attachment, while an alive independent
 provider host remains recoverable rather than being closed on controller loss.
@@ -2004,7 +2040,9 @@ per-surface action availability and approvals remain the policy owners.
 After proving runner exit, Stop supplies its captured attachment to that owner:
 if normal exit already removed the descriptor, the same owned-host disposal and
 metadata-retirement pipeline still completes. Borrowed attachments release control
-without closing the user's pane. The canonical descriptor reader distinguishes
+without closing the user's pane. When the descriptor retains a native launcher,
+the process-tree terminator rechecks the launcher and its captured children's
+process identities before each signal. The canonical descriptor reader distinguishes
 absence from unreadable evidence; a replacement or unreadable descriptor never
 counts as successful completion. No separate supervisor-deferral mechanism is
 needed for this overlap.

@@ -1,7 +1,7 @@
 import type { TerminalAttachmentId, TerminalHostAdapter } from '@/integrations/terminalHost/_types';
 import { evaluateTerminalHostLivenessForRecovery } from '@/integrations/terminalHost/livenessPolicy';
 import { logger } from '@/ui/logger';
-import { retireTerminalClientProcess } from '@/terminal/runtime/terminalClientCustody';
+import { retireBorrowedTerminalClient } from '@/terminal/runtime/terminalClientCustody';
 import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
@@ -142,7 +142,9 @@ export async function executeTerminalHostDisposition(input: Readonly<{
       }
       if (current.version === 3 && current.nativeClientProcess) {
         try {
-          await retireTerminalClientProcess(current.nativeClientProcess);
+          await retireBorrowedTerminalClient({ happyHomeDir: input.happyHomeDir, sessionId: input.sessionId,
+            attachmentId: current.attachmentId, identity: current.nativeClientProcess,
+            capturedDescendants: current.nativeClientDescendants });
         } catch {
           logger.infoFile('[TERMINAL HOST] Borrowed native client cleanup incomplete; retaining exact custody');
           return { status: 'parked', reason: 'destroy_failed' };

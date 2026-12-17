@@ -168,7 +168,7 @@ import {
 } from './sessions/terminalControlServiceabilityProjection';
 import { publishReportedTerminalControlServiceability } from './sessions/publishReportedTerminalControlServiceability';
 import { retireExactTerminalControlServiceability } from './sessions/retireTerminalControlServiceability';
-import { proveStrandedBorrowedRunnerExit, recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
+import { recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
 import { waitForVisibleConsoleSessionWebhook } from './sessions/visibleConsoleSpawnWaiter';
 import { createStopSession, type StopSessionOptions } from './sessions/stopSession';
 import {
@@ -2518,16 +2518,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const stopSessionCore = createStopSession({
           pidToTrackedSession,
           loadTerminalHostAdapters,
-          proveStrandedBorrowedRunnerExit: async ({ sessionId, attachmentInfo }) => (
-            await proveStrandedBorrowedRunnerExit({ credentials, currentMachineId: machineId, sessionId, attachmentInfo })
-            && (await probeSessionRunnerServiceability(sessionId)).state === 'runner_absent'
-          ),
-          recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachmentId }) => await recoverStrandedTerminalControlServiceability({
+          recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachment }) => await recoverStrandedTerminalControlServiceability({
             credentials,
             currentMachineId: machineId,
             happyHomeDir: configuration.happyHomeDir,
             sessionId,
-            ...(expectedAttachmentId ? { expectedAttachmentId } : {}),
+            ...(expectedAttachment ? { expectedAttachment } : {}),
             loadTerminalHostAdapters,
             retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForCurrentAccount,
           }),

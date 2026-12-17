@@ -154,7 +154,7 @@ import { isTmuxAvailable } from '@/integrations/tmux';
 import { createPtyTerminalHostAdapter } from '@/integrations/pty';
 import { HERDR_CORE_TERMINAL_ENV_KEYS, parseAdoptedSessionName } from '@/integrations/herdrCore/sessionIdentity';
 import { launchForegroundPtyProcess } from '@/terminal/runtime/launchForegroundPtyProcess';
-import { readTerminalClientProcessState } from '@/terminal/runtime/terminalClientCustody';
+import { readTerminalClientProcessState, retireBorrowedTerminalClient, retireTerminalClientProcess } from '@/terminal/runtime/terminalClientCustody';
 import { createWindowsTerminalZellijForegroundClientLauncher } from '@/integrations/zellij/windowsForegroundClient';
 import { configuration } from '@/configuration';
 import {
@@ -1236,6 +1236,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
   let handle: TerminalHostHandle | null = null;
   let terminalHostLifecycle: 'owned' | 'borrowed' = 'owned';
   let currentTerminalProcess: Pick<OwnedTerminalProcess, 'whenExited' | 'terminate'> | Awaited<ReturnType<typeof launchForegroundPtyProcess>> | null = null;
+  let terminalAttachmentPublication: Promise<NonNullable<Metadata['terminal']> | null> | undefined;
   let runtimeExitError: unknown;
   // The process owner coalesces termination, retains success, and permits retry
   // after failure. A second promise cache here would override that contract.
@@ -1419,11 +1420,19 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         const adapter = createPtyTerminalHostAdapter({ presentation: handle,
           providerTerminalEnvKeys: HERDR_CORE_TERMINAL_ENV_KEYS,
           promptSubmitVerification: createClaudePromptSubmitVerificationPolicy() });
+        const attachmentId = handle.attachmentId!;
         const pty = await launchForegroundPtyProcess({ adapter, handle, spawn: launchSpawn, cwd: opts.path,
           terminalRootPid: placement.pid,
           processGroup: placement.processGroup,
           deadline: Date.now() + configuration.claudeUnifiedTerminalStartupReadinessTimeoutMs,
           signal: terminalSubmissionSignal,
+          retireNativeClient: async identity => {
+            const sessionId = opts.happySessionId?.trim();
+            if (!sessionId || !await terminalAttachmentPublication?.catch(() => null)) {
+              return await retireTerminalClientProcess(identity);
+            }
+            await retireBorrowedTerminalClient({ happyHomeDir: configuration.happyHomeDir, sessionId, attachmentId, identity });
+          },
         });
         hostResolution = { ...hostResolution, adapter };
         currentTerminalProcess = pty;
@@ -1662,13 +1671,14 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       unregisterConnectedServiceExactApplicationHandler = typeof unregister === 'function' ? unregister : null;
     }
 
-    terminalAttachment = await persistTerminalHostAttachmentInfoIfAvailable({
+    terminalAttachmentPublication = persistTerminalHostAttachmentInfoIfAvailable({
       sessionId: opts.happySessionId,
       handle: activeHandle,
       lifecycle: terminalHostLifecycle,
       ...(nativeClientProcess ? { nativeClientProcess } : {}),
       persist: opts.persistTerminalHostAttachmentInfo ?? persistDefaultTerminalHostAttachmentInfo,
     });
+    terminalAttachment = await terminalAttachmentPublication;
     if (terminalAttachment) {
       await opts.onTerminalHostReady?.({
         handle: activeHandle,

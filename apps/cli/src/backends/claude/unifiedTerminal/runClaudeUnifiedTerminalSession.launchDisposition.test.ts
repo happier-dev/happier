@@ -13,7 +13,7 @@ import type {
   TerminalHostAdapter,
   TerminalHostHandle,
 } from '@/integrations/terminalHost/_types';
-import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { readTerminalAttachmentInfo, writeTerminalAttachmentInfo, type TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 
 import { runClaudeUnifiedTerminalSession } from './runClaudeUnifiedTerminalSession';
 import { buildClaudeUnifiedTerminalSpawn } from './buildClaudeUnifiedTerminalSpawn';
@@ -24,7 +24,7 @@ import { launchOwnedTerminalProcess } from '@/terminal/runtime/ownedTerminalProc
 import { prepareOwnedTerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { createClaudeProviderActivityLedger } from '../providerActivity/createClaudeProviderActivityLedger';
 import { createClaudeProviderRuntimeActivityAdapter } from '../providerActivity/createClaudeProviderRuntimeActivityAdapter';
 import type { SessionHookData } from '../utils/startHookServer';
@@ -112,21 +112,20 @@ function baseOptions(
 it.runIf(process.platform !== 'win32')('retires a saved borrowed Core attachment whose exact native client has exited', async () => {
   const identity = { terminalId: 't1', sessionName: 'adopted-t1-123-456', socketPath: '/tmp/test-core.sock' };
   const savedHandle = { ...existingHandle, kind: 'herdr_core', ...identity, paneId: identity.terminalId } as const;
-  let saved: TerminalAttachmentInfo | null = {
-    version: 3, lifecycle: 'borrowed', sessionId: 'happy-adopted-resume', attachmentId,
+  const target = { happyHomeDir: configuration.happyHomeDir, sessionId: 'saved-borrowed-core-client' };
+  await writeTerminalAttachmentInfo({
+    ...target, lifecycle: 'borrowed', attachmentId,
     handle: { ...savedHandle, attachmentId },
     terminal: { mode: 'herdr_core', herdrCore: identity },
     nativeClientProcess: { pid: 2_147_483_647, processInstanceFingerprint: 'former-native-client' },
-    updatedAt: 1,
-  };
+  });
   const adapter = createAdapter({ createOrAttachHost: vi.fn(async () => { throw new Error('test launch boundary'); }) });
-  const removeAttachment = vi.fn(async () => { saved = null; });
   await expect(runClaudeUnifiedTerminalSession({
     ...baseOptions(adapter, new AbortController()),
-    readTerminalHostAttachmentInfo: async () => saved,
-    removeTerminalHostAttachmentInfo: removeAttachment,
+    happySessionId: target.sessionId,
+    readTerminalHostAttachmentInfo: async () => await readTerminalAttachmentInfo(target),
   })).rejects.toThrow('test launch boundary');
-  expect(removeAttachment).toHaveBeenCalledWith(expect.objectContaining({ expectedAttachmentId: attachmentId }));
+  await expect(readTerminalAttachmentInfo(target)).resolves.toBeNull();
   expect(adapter.dispose).not.toHaveBeenCalled();
 });
 
