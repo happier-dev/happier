@@ -21,6 +21,7 @@ import type {
   ProviderConnectionRuntimeSummary,
   ProviderConnectionServiceDeps,
   ProviderConnectionServiceResult,
+  ProviderConnectionServiceSnapshot,
   ProviderConnectionView,
 } from './types';
 import {
@@ -59,6 +60,7 @@ export async function describeProviderConnections(
     lifetime?: ProviderOperationLifetime;
     admitSavedSecrets?: boolean;
   }>,
+  admittedSnapshot?: ProviderConnectionServiceSnapshot,
 ): Promise<ProviderConnectionServiceResult<ProviderConnectionDescription>> {
   if (!deps.featureGate.isEnabled('providers')) {
     return {
@@ -81,7 +83,7 @@ export async function describeProviderConnections(
   // already-started lifetime and registry projection so their final read never
   // restarts DNS or switches contribution generations.
   const lifetime = input.lifetime ?? createProviderOperationLifetime({});
-  const snapshot = await deps.loadSnapshot(input.registryProjection,
+  const snapshot = admittedSnapshot ?? await deps.loadSnapshot(input.registryProjection,
     input.admitSavedSecrets ? { ...(input.connectionId ? { connectionId: input.connectionId } : {}) } : undefined,
     lifetime.signal, 'settled');
   const read = { settings: snapshot.providerSettings, diagnostics: snapshot.providerSettingsDiagnostics ?? [] };

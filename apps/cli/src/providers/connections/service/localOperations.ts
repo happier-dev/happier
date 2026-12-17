@@ -43,17 +43,16 @@ export function createProviderLocalOperations(context: ProviderConnectionService
     if (machineError) return { status: 'error', error: machineError };
 
     const lifetime = createProviderOperationLifetime({});
-    const initialSnapshot = await deps.loadSnapshot();
+    const snapshot = await deps.loadSnapshot(undefined, undefined, lifetime.signal);
     const registryProjection = {
-      registry: initialSnapshot.registry,
-      ...(initialSnapshot.registryGeneration ? { generation: initialSnapshot.registryGeneration } : {}),
+      registry: snapshot.registry,
+      ...(snapshot.registryGeneration ? { generation: snapshot.registryGeneration } : {}),
     };
 
     const described = await describe({
       machineId: input.machineId,
-      registryProjection,
       lifetime,
-    });
+    }, snapshot);
     if (described.status === 'error') return described;
     const candidate = described.discoveryCandidates.find((entry) => entry.candidateId === input.candidateId);
     if (!candidate
@@ -64,7 +63,6 @@ export function createProviderLocalOperations(context: ProviderConnectionService
       }) };
     }
 
-    const snapshot = await deps.loadSnapshot(registryProjection);
     const resolved = resolveProviderContributionRegistryEntry(snapshot.registry, candidate.contributionKey);
     const contribution = resolved?.contribution;
     if (!resolved || !contribution?.definition.discovery) {

@@ -200,12 +200,16 @@ describe('runtime Provider connection composition', () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     let materialReads = 0;
     let referenceReads = 0;
+    let rowsReadBeforeWrite = 0;
+    let catalogWritten = false;
     let materialAvailable = true;
     let materialStatus = 200;
     vi.mocked(axios.get).mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-        status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+      if (path === '/v1/account/entity-rows/provider-connections') {
+        if (!catalogWritten) rowsReadBeforeWrite++;
+        return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+      }
       if (path === '/v1/account/saved-secrets/resources') {
         referenceReads++;
         if (materialStatus !== 200) throw new Error('Home reference catalog unavailable');
@@ -233,6 +237,7 @@ describe('runtime Provider connection composition', () => {
         content: (body as { content: unknown }).content });
       if (opened.status !== 'opened') throw new Error('fixture_unopenable_provider_link');
       catalog = opened.catalog;
+      catalogWritten = true;
       return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
     });
     const source = catalog.connections[0]!.source;
@@ -264,6 +269,7 @@ describe('runtime Provider connection composition', () => {
       expect(await services.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', connectionId,
         candidateId, displayName: null, savedSecretId: resourceId })).toMatchObject({ status: 'success' });
       expect(catalog.machineGrants).toMatchObject([{ connectionId, machineId: 'machine-a' }]);
+      expect(rowsReadBeforeWrite).toBe(2);
     } else {
       const preview = await services.service.previewCreateContribution({ machineId: 'machine-a', connectionId,
         contributionKey, displayName: null, selectedCandidateId: candidateId });

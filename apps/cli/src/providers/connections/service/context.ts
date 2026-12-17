@@ -9,7 +9,7 @@ export type ProviderConnectionServiceContext = Readonly<{
   deps: ProviderConnectionServiceDeps;
   featureError(connectionId?: string): ProviderErrorV1;
   assertMachine(machineId: string, connectionId?: string): ProviderErrorV1 | null;
-  describe: (input: Parameters<typeof describeProviderConnections>[1]) =>
+  describe: (input: Parameters<typeof describeProviderConnections>[1], admittedSnapshot?: Parameters<typeof describeProviderConnections>[2]) =>
     ReturnType<typeof describeProviderConnections>;
 }>;
 
@@ -25,6 +25,6 @@ export function createProviderConnectionServiceContext(
       machineId === deps.machineId ? null : createProviderErrorV1('provider_not_enabled_on_machine', {
         ...(connectionId ? { connectionId } : {}), machineId,
       }),
-    describe: (input) => describeProviderConnections(deps, input),
+    describe: (input, admittedSnapshot) => describeProviderConnections(deps, input, admittedSnapshot),
   });
 }
