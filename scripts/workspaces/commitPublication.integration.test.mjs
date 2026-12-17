@@ -856,7 +856,7 @@ test('only a single bundled plugin source change can share quick preparation cap
 for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
   'same viewer input', 'changed viewer input', 'expanded viewer input', 'verified manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
-  'imported CLI source', 'packet-imported CLI source']) {
+  'lazy CLI source', 'eager and lazy CLI source', 'imported CLI source', 'packet-imported CLI source']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
     const viewerReplay = scenario.endsWith('viewer input');
@@ -867,7 +867,9 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const packetImportsCli = scenario === 'packet-imported CLI source';
     const alsoImported = scenario === 'also imported tooling source';
     const packaging = scenario === 'packaging-only source' || alsoImported;
-    const importedCliSource = scenario === 'imported CLI source' || packetImportsCli || alsoImported;
+    const eagerCommand = scenario === 'eager and lazy CLI source';
+    const lazyCommand = scenario === 'lazy CLI source' || eagerCommand;
+    const importedCliSource = scenario === 'imported CLI source' || packetImportsCli || alsoImported || eagerCommand;
     const retry = suppliedManifest || viewerReplay || appSourceReplay
       || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
@@ -900,6 +902,20 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       [schema]: 'original',
       [pluginMetadata]: 'export const label = "initial";',
       [unrelatedCli]: 'export const unrelated = 0;',
+      ...(lazyCommand && {
+        'apps/cli/src/cli/commandDescriptors.ts': `
+          import './firstClassSessionCommands.ts';
+          const lazyCommandHandler = load => async () => (await load()).run();
+          export const handler = lazyCommandHandler(async () => import('./handler.mjs'));
+          ${eagerCommand ? 'export { suffix } from "./handler.mjs";' : 'export const suffix = "";'}
+        `,
+        'apps/cli/src/cli/firstClassSessionCommands.ts': `
+          export function delegateToCompiledActionCliCommand() {
+            return async () => (await import('./handler.mjs')).run();
+          }
+        `,
+        'apps/cli/src/cli/handler.mjs': 'export { suffix } from "../unrelated/generatorInput.mjs"; export function run() {}',
+      }),
       [unrelatedStack]: 'export const unrelated = 0;',
       ...(packaging && {
         [compiler]: 'export const suffix = "";',
@@ -944,7 +960,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
         import { appendFileSync, writeFileSync } from 'node:fs';
         import { pathToFileURL } from 'node:url';
         ${packaging ? 'import "./bundledPlugins/runtimeWorkspaces.mjs";' : ''}
-        import { suffix } from '${alsoImported ? '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs' : '../../src/unrelated/generatorInput.mjs'}';
+        import { suffix } from '${alsoImported ? '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'
+          : lazyCommand ? '../../src/cli/commandDescriptors.ts' : '../../src/unrelated/generatorInput.mjs'}';
         const { renderIndexedBundledDeclaration } = await import(pathToFileURL(${JSON.stringify(codec)}).href);
         if (${scenario === 'membership changed'} && !process.argv.includes('--workspace')) {
           const { readdirSync, readFileSync } = await import('node:fs');
@@ -990,9 +1007,9 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
         parent = commit(codec, decoder);
       } else if (appSourceReplay) {
-        const path = packaging ? compiler : packetImportsCli ? packetInput : importedCliSource ? importedCli
+        const path = packaging ? compiler : packetImportsCli ? packetInput : importedCliSource || lazyCommand ? importedCli
           : scenario === 'unrelated CLI source' ? unrelatedCli : unrelatedStack;
-        parent = commit(path, importedCliSource ? 'export const suffix = " latest";' : 'export const unrelated = 1;');
+        parent = commit(path, importedCliSource || lazyCommand ? 'export const suffix = " latest";' : 'export const unrelated = 1;');
       } else if (!viewerReplay) parent = commit(schema, 'new parent');
       // The bundle repairs the parent's manifest back to the exact previous
       // bytes. Its presence in the output delta newly selects the viewer.

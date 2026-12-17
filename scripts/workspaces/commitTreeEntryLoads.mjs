@@ -665,11 +665,17 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     }
     if (!runtimePaths.length) continue;
     if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
-      // The source writer never requests --package-artifacts. Only that mode
-      // loads the workspace builder here. Follow every other route to it.
-      follow: (path, importer) => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
-        && !(importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
-          && path === 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'),
+      follow: (path, importer, callback) => {
+        // The source writer never requests --package-artifacts.
+        if (importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
+          && path === 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs') return false;
+        // The registry checks command paths without invoking handlers. Keep
+        // eager imports and the independent plugin walk below.
+        if (importer === 'apps/cli/src/cli/commandDescriptors.ts' && callback === 'lazyCommandHandler') return false;
+        if (importer === 'apps/cli/src/cli/firstClassSessionCommands.ts'
+          && (callback === 'delegateToSessionCommand' || callback === 'delegateToCompiledActionCliCommand')) return false;
+        return !path.startsWith('packages/plugins/') && !isPluginProductOutput(path);
+      },
     }).length) return new Set(bundled.keys());
 
     // Include all plugin authoring sources. The generator chooses additional

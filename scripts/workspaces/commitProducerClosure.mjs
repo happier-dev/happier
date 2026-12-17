@@ -20,6 +20,19 @@ const SOURCE_GLOBS = ['*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs
 
 const nul = text => text.split('\0').filter(Boolean);
 
+// Keep the occurrence, not just the module: an eager and a deferred import
+// of the same target can coexist. Only the walker knows which callbacks run.
+function callbackOwner(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (!ts.isArrowFunction(parent)) continue;
+    const owner = parent.parent;
+    if (ts.isCallExpression(owner) && ts.isIdentifier(owner.expression) && owner.arguments[0] === parent)
+      return owner.expression.text;
+    if (ts.isReturnStatement(owner) && ts.isBlock(owner.parent) && ts.isFunctionDeclaration(owner.parent.parent))
+      return owner.parent.parent.name?.text;
+  }
+}
+
 export function isNativeMjsImport(file, specifier) {
   return file.endsWith('.mjs') && specifier.endsWith('.mjs')
     && (specifier.startsWith('./') || specifier.startsWith('../'));
@@ -469,7 +482,8 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
         || ts.isIdentifier(node.expression) && node.expression.text === 'require' && isModuleRequire(node))
         && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
-        imports.push({ specifier: node.arguments[0].text, names: [] });
+        imports.push({ specifier: node.arguments[0].text, names: [],
+          callback: node.expression.kind === ts.SyntaxKind.ImportKeyword ? callbackOwner(node) : undefined });
       } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
         let qualifier = node.qualifier;
         while (qualifier && ts.isQualifiedName(qualifier)) qualifier = qualifier.left;
@@ -829,10 +843,10 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   const importTargets = (file, runtimeOnly) => {
     if (runtimeOnly && runtimeTargets.has(file)) return runtimeTargets.get(file);
     const targets = [];
-    for (const { specifier, names, typeNames } of importsOf(file).imports) {
+    for (const { specifier, names, typeNames, callback } of importsOf(file).imports) {
       if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
       const target = resolveImport(file, specifier);
-      if (target.kind === 'file' || target.kind === 'asset') targets.push(target);
+      if (target.kind === 'file' || target.kind === 'asset') targets.push(callback ? { ...target, callback } : target);
     }
     if (runtimeOnly) runtimeTargets.set(file, targets);
     return targets;
@@ -860,7 +874,8 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
         const readers = parents.get(target.path);
         if (readers) readers.add(file);
         else parents.set(target.path, new Set([file]));
-        if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path) || !follow(target.path, file)) continue;
+        if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path)
+          || !follow(target.path, file, target.callback)) continue;
         seen.add(target.path);
         next.push(target.path);
       }
