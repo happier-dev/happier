@@ -15,8 +15,36 @@ vi.mock('ps-list', async importOriginal => {
 import { isPidAlive, spawnInlineNodeParentWithChild, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import { logger } from '@/ui/logger';
+import { killProcessTree as terminateProcessTree } from '../../../../scripts/process_tree.cjs';
 
 describe('killProcessTree', () => {
+  it('reports incomplete cleanup if a retained client exits before its live child ancestry can be confirmed', async () => {
+    const pid = 123_456_789;
+    const childPid = pid + 1;
+    let originalRootAlive = true;
+    const signals = vi.spyOn(process, 'kill').mockImplementation((targetPid) => {
+      if (targetPid === pid && !originalRootAlive) {
+        throw Object.assign(new Error('root exited'), { code: 'ESRCH' });
+      }
+      return true;
+    });
+    let reads = 0;
+    try {
+      await expect(terminateProcessTree({ pid, processInstanceFingerprint: 'root-start' }, {
+        graceMs: 1,
+        readProcessInstanceFingerprint: (targetPid) => targetPid === childPid
+          ? 'child-start' : originalRootAlive ? 'root-start' : null,
+      }, async () => {
+        if (++reads === 1) return [{ pid: childPid, ppid: pid }];
+        originalRootAlive = false;
+        return [];
+      })).rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
+      expect(signals.mock.calls.filter(([target, signal]) => target === childPid && signal !== 0)).toEqual([]);
+    } finally {
+      signals.mockRestore();
+    }
+  });
+
   it.runIf(process.platform !== 'win32').each(['lost', 'captured'] as const)('does not signal an exited root while cleaning %s descendants discovered across its exit', async discovery => {
     await withTempDir('process-tree-discovery-exit-', async directory => {
       const ackPath = join(directory, 'provider-alive');

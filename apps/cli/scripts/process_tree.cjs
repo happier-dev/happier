@@ -192,9 +192,14 @@ async function killProcessTree(proc, opts, enumerate = psList) {
           else if (isAlive(childPid)) probeFailed = true;
         }
         const retainedDescendants = new Set(await resolveDescendantPids(pid, enumerate));
-        descendants = stillOwned(pid)
-          ? descendants.filter(childPid => retainedDescendants.has(childPid) && expectedFingerprints.has(childPid))
-          : [];
+        const rootStillOwned = stillOwned(pid);
+        descendants = descendants.filter(childPid => {
+          if (!expectedFingerprints.has(childPid)) return false;
+          if (rootStillOwned && retainedDescendants.has(childPid)) return true;
+          // Losing ancestry does not grant signal authority or establish exit.
+          if (stillOwned(childPid)) discoveryFailed = true;
+          return false;
+        });
       }
     }
   } catch (error) {

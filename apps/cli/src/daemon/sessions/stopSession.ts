@@ -171,7 +171,9 @@ async function forceKillTrackedRunner(params: Readonly<{
       }
       await killProcessTree(params.expectedSession.childProcess, { graceMs: 1 });
     } else {
-      await killProcessTree({ pid: runner.pid }, { graceMs: 1 });
+      await killProcessTree(runner.processInstanceFingerprint
+        ? { pid: runner.pid, processInstanceFingerprint: runner.processInstanceFingerprint }
+        : { pid: runner.pid }, { graceMs: 1 });
     }
     logger.debug(
       `[DAEMON RUN] Requested forced process-tree termination for session ${params.normalizedSessionId} (pid=${runner.pid})`,
