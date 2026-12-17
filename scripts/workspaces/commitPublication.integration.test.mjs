@@ -2577,6 +2577,34 @@ function protectedRenderFixture(t, refuses = false, availableKiB) {
   return { repo, git, base, commit, candidate, ref, dto, expected };
 }
 
+for (const fixed of [false, true]) {
+  test('a refused import after rendering ' + (fixed ? 'recovers when the producer lands' : 'survives unrelated parent movement without repeating work'), async t => {
+    const { repo, git, base, commit, ref, dto, expected } = protectedRenderFixture(t);
+    const candidate = commit('apps/example/consumer.mjs', "export { missing } from './producer.mjs';\n");
+    git('read-tree', base);
+    const parent = fixed ? commit('apps/example/producer.mjs', 'export const missing = 1;\n')
+      : commit('unrelated.txt', 'first concurrent writer');
+    let turns = 0;
+    const logs = [];
+    t.mock.method(console, 'error', line => logs.push(String(line)));
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+      if (turns++ === 0) git('update-ref', ref, parent, base);
+      return await run();
+    });
+    if (fixed) {
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(git('rev-parse', ref + '^'), parent);
+      assert.equal(git('show', ref + ':' + dto), expected);
+    } else {
+      assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
+      assert.match(result.gate.findings.join('\n'), /producer/u);
+      assert.equal(git('rev-parse', ref), parent);
+    }
+    assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 1, 'one render for unchanged generator inputs');
+    assert.equal(logs.filter(line => line.includes('"check":"local import closure"')).length, fixed ? 2 : 1);
+  });
+}
+
 const protectedRenderTest = (outcome, refuses) => test('after two moved parents a rendering packet ' + outcome, async t => {
   const { repo, git, base, commit, candidate, ref, dto, expected } = protectedRenderFixture(t, refuses);
   git('read-tree', base);

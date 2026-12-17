@@ -119,6 +119,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
   cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
+  const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
   const previous = !intervening && replay?.checked;
@@ -138,7 +139,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
   if (migrations.length) return refusal('migrations', migrations);
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
     const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
-    const prior = replay?.passed;
+    const prior = failedImports ?? replay?.passed;
     if (intervening) {
       importFindings?.push(...prior.importFindings);
     } else {
@@ -153,8 +154,11 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
       }
       let observe = prior?.observe;
       let findings = prior?.importFindings;
-      if (sameSourceSlice && prior
-        && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree, moved })) {
+      // An import refusal did not reach replay.checked. Compare it against
+      // its own revisions, even if an earlier parent passed the whole gate.
+      if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
+        && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree,
+          moved: prior.base === previous?.base && prior.tree === previous?.tree ? moved : undefined })) {
         onCheck?.('reused local import closure', 0);
       } else {
         observe = replay && { files: sourcePaths, missingDirectories: new Set(),
@@ -164,7 +168,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
         onCheck?.('local import closure', Math.round(performance.now() - started));
       }
       if (findings.length && !importFindings) {
-        if (replay) replay.failedImports = observe;
+        if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings };
         return refusal('local import closure', findings);
       }
       importFindings?.push(...findings);
@@ -393,6 +397,7 @@ async function finalizeAdmittedCommit({
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
   const replay = {};
+  let previous;
   const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
@@ -517,6 +522,9 @@ async function finalizeAdmittedCommit({
         }
       } else tree = replaceOutputs(tree, runtime.entries, env);
     }
+    // A later refusal cannot undo the renderer's successful work. Keep it
+    // for the existing input comparison if the parent moves during checks.
+    if (!intervening && runtime) previous = { head, runtime };
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
     const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
@@ -525,7 +533,7 @@ async function finalizeAdmittedCommit({
     if (replayGate.verdict !== 'pass') {
       const changedTooling = currentTooling('replay-check');
       if (changedTooling) return changedTooling;
-      const failedImports = replay.failedImports;
+      const failedImports = replay.failedImports?.observe;
       if (!intervening && failedImports && !retainedOutputs.length) {
         // A source rename can require the lane's exact generated module until the
         // rolling writer derives its authoritative bytes on the published source.
@@ -644,7 +652,6 @@ async function finalizeAdmittedCommit({
       // holding the publication ref lock or starting another dependency refresh.
       await withDependencyConsumption({ installDir: repo, refresh: false }, () => {});
     };
-    let previous;
     const prepareHead = async head => {
       let runtime;
       let bundled;
@@ -663,7 +670,6 @@ async function finalizeAdmittedCommit({
       }
       const prepared = await prepare(head, [], undefined, runtime, bundled, previous?.runtime)
         .then(value => ({ value }), error => ({ error }));
-      if (prepared.value?.commit) previous = prepared.value;
       return prepared;
     };
     do {
