@@ -946,6 +946,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const { actionDeps: executionRunActionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId } = createCliExecutionRunActionDeps(params, {
     sessionRpcAuthority,
     resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure,
+    dispatchOriginalAccountMachineAction,
     readActionAutomationPort: () => actionDeps.actionAutomations,
   });
 

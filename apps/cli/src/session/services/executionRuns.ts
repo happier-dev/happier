@@ -12,6 +12,7 @@ import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErro
 import { configuration } from '@/configuration';
 import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import type {
     SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -121,7 +122,7 @@ function isFallbackSafeExecutionRunServiceError(result: Readonly<{ code: string;
     return classifyExecutionRunServiceFallback(result) !== null;
 }
 
-function executionRunNotFound(): ExecutionRunServiceResult<unknown> {
+function executionRunNotFound(): ExecutionRunServiceFailure {
     return {
         ok: false,
         code: 'execution_run_not_found',
@@ -215,11 +216,30 @@ async function listRetainedExecutionRuns(sessionId: string): Promise<readonly Ex
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
-async function getRetainedExecutionRun(params: Readonly<{ sessionId: string; runId: string }>): Promise<ExecutionRunPublicState | null> {
+async function getRetainedExecutionRun(
+    params: Readonly<{ sessionId: string; runId: string; requesterAccountId?: string }>,
+): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
     const record = await reconcileRetainedExecutionRunRecord(params.runId, { nowMs: Date.now() });
-    if (!record || record === 'unavailable') return null;
-    if (record.state.sessionId !== params.sessionId || record.state.status === 'running') return null;
-    return projectExecutionRunPublicState(record.state);
+    if (record === 'unavailable') return { ok: false, code: 'execution_run_target_unavailable' };
+    if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
+    if (params.requesterAccountId !== undefined && !isExecutionRunInRequesterAccountScope(
+        record, params.requesterAccountId, record.state.personStarterAccountId,
+    )) return executionRunNotFound();
+    if (record.state.status === 'running') return { ok: false, code: 'execution_run_target_unavailable' };
+    return { ok: true, data: { run: projectExecutionRunPublicState(record.state) } };
+}
+
+/** The installed Action can inspect retained state for its admitted requester. */
+export async function readRetainedAttachedExecutionRun(params: Readonly<{
+    sessionId: string;
+    runId: string;
+    requesterAccountId: string;
+    signal?: AbortSignal;
+}>): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
+    params.signal?.throwIfAborted();
+    const retained = await getRetainedExecutionRun(params);
+    params.signal?.throwIfAborted();
+    return retained;
 }
 
 async function getMarkerBackedExecutionRun(params: Readonly<{ sessionId: string; runId: string }>): Promise<ExecutionRunPublicState | null> {
@@ -330,7 +350,7 @@ async function buildExecutionRunGetFallbackRun(
     params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
 ): Promise<ExecutionRunPublicState | null> {
     const retained = await getRetainedExecutionRun({ sessionId: params.sessionId, runId: params.runId });
-    if (retained) return retained;
+    if (retained.ok) return retained.data.run;
     const transcriptRun = await tryGetTranscriptBackedExecutionRun(params);
     if (transcriptRun) {
         return transcriptRun;
@@ -346,7 +366,7 @@ async function tryBuildExecutionRunGetFallbackRun(
     params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
 ): Promise<Readonly<{ ok: true; run: ExecutionRunPublicState | null }> | Readonly<{ ok: false }>> {
     const retained = await getRetainedExecutionRun({ sessionId: params.sessionId, runId: params.runId });
-    if (retained) return { ok: true, run: retained };
+    if (retained.ok) return { ok: true, run: retained.data.run };
     let transcriptLookupOk = true;
     try {
         const transcriptRun = await getTranscriptBackedExecutionRun(params);
@@ -887,7 +907,7 @@ type ExecutionRunWaitContext = ExecutionRunRpcContext | Readonly<{
     invokeWait?: (request: unknown, signal?: AbortSignal) => Promise<unknown>;
 }>;
 
-function projectTerminalExecutionRunWaitResult(data: unknown): WaitForExecutionRunResult | null {
+export function projectTerminalExecutionRunWaitResult(data: unknown): WaitForExecutionRunResult | null {
     if (!isRecord(data) || !isRecord(data.run) || !isExecutionRunTerminalStatus(data.run.status)) {
         return null;
     }

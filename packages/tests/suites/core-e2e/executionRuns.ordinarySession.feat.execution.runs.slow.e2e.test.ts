@@ -40,6 +40,13 @@ import { waitFor } from '../../src/testkit/timing';
 import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
+import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 const run = createRunDirs({ runLabel: 'core' });
 let fixture: StartedConnectedServicesClaudeDaemonFixture | undefined;
@@ -451,3 +458,111 @@ describe('ordinary native turn control', () => {
     expect((await readSession()).active).toBe(true);
   }, 0);
 });
+
+it('reads and waits for an attached Run after its Session host exits on SQLite', async () => {
+  const testDir = run.testDir('attached-run-session-host-loss');
+  const project = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+    serverEnv: { HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1' },
+  });
+  try {
+    const account = await project.createAccount('attached-run-host-loss-owner');
+    await project.claimHomeOwner(account);
+    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [] });
+    const machine = await project.enrollDaemon(account, { env: {
+      HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
+    } });
+    const execute = await project.resolveSessionControlExecute(account, machine);
+    const launched = await execute('session.spawn_new', {
+      executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+    });
+    if (!launched.ok) throw new Error(`Session launch refused (${launched.errorCode})`);
+    const creation = SessionSpawnNewActionResultV1Schema.parse(launched.result);
+    if (creation.type !== 'success') throw new Error(`Session launch did not settle (${creation.type})`);
+    const { sessionId } = creation;
+    const localInputId = randomUUID();
+    const started = await execute('execution.run.start', {
+      sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      modelSelection: null, connectedServices: null, permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      localInputId, instructions: 'Reply ready in the retained Run.',
+    });
+    if (!started.ok) throw new Error(`Attached Run launch refused (${started.errorCode})`);
+    const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+    const address = { sessionId, runId };
+    const observed = await execute('execution.run.get', { ...address, waitForInputId: localInputId });
+    if (!observed.ok) throw new Error(`Live attached Run read refused (${observed.errorCode})`);
+    expect(ExecutionRunGetResponseSchema.parse(observed.result).run).toMatchObject({
+      runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } },
+    });
+    const tracked = await daemonControlPostJson<{ children: Array<{ happySessionId: string; pid: number }> }>({
+      port: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken, path: '/list', body: {},
+    });
+    expect(tracked.status).toBe(200);
+    const pid = tracked.data.children.find(child => child.happySessionId === sessionId)?.pid;
+    if (!pid || pid === machine.daemon.state.pid) throw new Error('Exact Session host PID unavailable');
+    process.kill(pid, 'SIGKILL');
+
+    const readSession = () => fetchSessionV2(project.server.baseUrl, account.auth.token, sessionId);
+    await waitFor(async () => (await readSession()).active === false,
+      { context: 'reopening the same Session after its host exits' });
+    const reopened = await readSession();
+    expect(reopened).toMatchObject({ id: sessionId, active: false });
+    const [get, wait] = await Promise.all([
+      execute('execution.run.get', address),
+      execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 30 }),
+    ]);
+    const result = { run: { runId, status: 'failed', error: { code: 'execution_run_host_lost' } } };
+    expect.soft(get.ok ? ExecutionRunGetResponseSchema.parse(get.result) : { errorCode: get.errorCode }).toMatchObject(result);
+    expect.soft(wait.ok ? ExecutionRunWaitResultSchema.parse(wait.result) : { errorCode: wait.errorCode })
+      .toMatchObject({ ok: true, status: 'failed', result });
+    if (!get.ok || !wait.ok) return;
+
+    const defaultWait = await execute('execution.run.wait', address);
+    if (!defaultWait.ok) throw new Error(`Default terminal Wait refused (${defaultWait.errorCode})`);
+    expect(ExecutionRunWaitResultSchema.parse(defaultWait.result)).toMatchObject({ ok: true, status: 'failed', result });
+
+    const guest = await project.createAccount('attached-run-host-loss-guest');
+    const ownerId = readAccountIdFromToken(account.credentials.token);
+    const guestId = readAccountIdFromToken(guest.credentials.token);
+    if (!ownerId || !guestId || guestId === ownerId) throw new Error('Distinct owner and guest Accounts required');
+    await setUsername(project.server.baseUrl, account.credentials.token, 'run_loss_owner');
+    await setUsername(project.server.baseUrl, guest.credentials.token, 'run_loss_guest');
+    await addFriend(project.server.baseUrl, account.credentials.token, guestId);
+    await addFriend(project.server.baseUrl, guest.credentials.token, ownerId);
+    await account.withPersonActionClient(async ownerAction => {
+      expect(await ownerAction('machines.access.grant.set', {
+        ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view',
+      })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+      expect(await ownerAction('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
+      expect(await ownerAction('session.access.grant.set', {
+        sessionId, subject: { kind: 'account', accountId: guestId }, accessLevel: 'view', canApprovePermissions: false,
+      })).toMatchObject({ ok: true, result: { changed: true } });
+    });
+    expect(await fetchSessionV2(project.server.baseUrl, guest.auth.token, sessionId)).toMatchObject({ id: sessionId, active: false });
+
+    for (const actionId of ['execution.run.get', 'execution.run.wait'] as const) {
+      project.takeRequestObservations();
+      const readAsGuest = (lookupId: string) => dispatchOriginalAccountAction({
+        actionId, input: { sessionId, runId: lookupId }, requestId: randomUUID(),
+        target: { kind: 'machine', machineId: machine.target.machineId }, credentials: guest.credentials,
+        serverHttpBaseUrl: project.actionServerApiUrl, serverIdentityId: project.serverId,
+      });
+      const foreign = await readAsGuest(runId);
+      const missing = await readAsGuest(`run_${randomUUID()}`);
+      // Home starts a post-quantum guest's Sessions on another person's Machine without their sign-in.
+      // The sender refuses before minting, alike for a foreign and a missing Run.
+      expect(foreign).toEqual(missing);
+      expect(foreign).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+        failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+      expect(project.takeRequestObservations()).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: bindExternalActionExecutionAuthorizationHttpPathV1(actionId) }),
+      ]));
+    }
+  } finally {
+    await project.stop();
+  }
+}, 0);

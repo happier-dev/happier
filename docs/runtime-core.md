@@ -5659,7 +5659,10 @@ Existing process supervision records proven host death or PID reuse as
 recognition. The interrupted input
 fails, the native handle determines recoverability, and the retained failure
 points to the partial transcript. The same fact feeds reads, waits and the
-existing acceptance-ACKed WorkerUpdate path. Neither an unpaired transcript
+existing acceptance-ACKed WorkerUpdate path. After an attached Session reopens
+inactive, its signed Get and one-shot terminal Wait can read the retained Run
+from the exact Machine for the admitted requester. An unreachable Machine gives
+no evidence that the Run ended. Neither an unpaired transcript
 call nor a historical `running` result proves current liveness. Resumable control
 state survives marker collection; ephemeral terminal state follows the existing
 terminal visibility lifetime once pending parent delivery is settled.

@@ -2,10 +2,10 @@ import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
-import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -22,9 +22,9 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
+import type { CliMachineActionCall, CliMachineActionServerScopeCurrent, CliOriginalAccountMachineActionDispatch } from './machineTransport';
 
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 
@@ -63,6 +63,7 @@ export type CliExecutionRunHost = Readonly<{
     resumeRequest?: SessionResumeRequestV1;
   }>) => Promise<InactiveSessionResumeResult>;
   callMachineAction: CliMachineActionCall;
+  dispatchOriginalAccountMachineAction: CliOriginalAccountMachineActionDispatch;
   isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
   normalizeStringValue: (value: unknown) => string | null;
   isExecutionRunActionAbort: (error: unknown, signal?: AbortSignal) => boolean;
@@ -336,6 +337,38 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!target.ok) return executionRunActionFailure(target.errorCode);
     return await describeExecutionRunProtocolV2(callMachineAction, target.machineId, requirement, opts);
   };
+  // Once Home sees the Session inactive, the exact Machine can still read the
+  // retained Run for the requester admitted by the original Machine Action.
+  const observeInactiveAttachedRun = async (
+    actionId: typeof EXECUTION_RUN_GET_ACTION_ID_V1 | typeof EXECUTION_RUN_WAIT_ACTION_ID_V1,
+    transport: ResolvedSessionTransport,
+    request: ReturnType<typeof ExecutionRunGetRequestSchema.parse>
+      | Parameters<CliExecutionRunActionDeps['executionRunWait']>[1],
+    opts?: ExecutionRunActionTransportOptions,
+  ): Promise<ActionExecuteResult | null> => {
+    if (transport.rawSession.active !== false || !opts?.runtimeAccountContext) return null;
+    const machineId = readExecutionRunTransportMachineId(transport);
+    if (!machineId) return null;
+    const context = opts.runtimeAccountContext;
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    if (!binding) return await host.dispatchOriginalAccountMachineAction({ actionId, machineId,
+      input: { ...request, sessionId: transport.sessionId }, context, ...(opts.signal ? { signal: opts.signal } : {}) });
+    if (binding.actionId !== actionId) return null;
+    if (binding.target?.kind !== 'machine'
+      || binding.machineId !== machineId || binding.target.machineId !== machineId
+      || binding.installationId !== params.externalActionMachineInstallationId
+      || params.machineActionDirectTargetTransport?.machineId !== machineId) {
+      return executionRunActionFailure('execution_run_target_unavailable');
+    }
+    const { readRetainedAttachedExecutionRun, projectTerminalExecutionRunWaitResult } = await import('@/session/services/executionRuns');
+    const retained = await readRetainedAttachedExecutionRun({ sessionId: transport.sessionId, runId: request.runId,
+      requesterAccountId: binding.accountId, signal: opts.signal });
+    if (!retained.ok) return executionRunActionFailure(retained.code, retained.message);
+    if (actionId === EXECUTION_RUN_GET_ACTION_ID_V1) return { ok: true, result: retained.data };
+    const terminal = projectTerminalExecutionRunWaitResult(retained.data);
+    return terminal ? { ok: true, result: terminal } : executionRunActionFailure('execution_run_target_unavailable');
+  };
+
   const actionDeps: CliExecutionRunActionDeps = {
     detachedSessionDelete: async ({ input, context }) => readMachineActionRpcResult(await callMachineAction({
       machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: input,
@@ -472,6 +505,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
+      const retained = await observeInactiveAttachedRun(EXECUTION_RUN_GET_ACTION_ID_V1, transport,
+        ExecutionRunGetRequestSchema.parse(request), opts);
+      if (retained) return retained.ok ? { ok: true, data: retained.result } : retained;
       const { getExecutionRun } = await import("@/session/services/executionRuns");
       return await getExecutionRun({
         ...transport,
@@ -729,6 +765,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
 
+      if (!opts?.onSnapshot && (request.condition === undefined || request.condition === 'terminal')) {
+        const retained = await observeInactiveAttachedRun(EXECUTION_RUN_WAIT_ACTION_ID_V1, transport, request, opts);
+        if (retained) return retained.ok ? ExecutionRunWaitResultSchema.parse(retained.result) : retained;
+      }
       const [{ waitForExecutionRun }, { normalizeExecutionRunWaitTimeoutMs }] = await Promise.all([import("@/session/services/executionRuns"), import("@/session/services/executionRunWaitTiming")]);
       return await waitForExecutionRun({
         ...transport,

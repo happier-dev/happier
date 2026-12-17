@@ -6140,6 +6140,34 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     expect(missing).not.toHaveProperty('failureCause');
   });
 
+  it('refuses retained attached Run reads with the wrong signed Machine or installation', async () => {
+    resolveSession(false);
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { EXECUTION_RUN_GET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const deps = createCliActionDeps({
+      token: credentials.token, credentials, serverId: 'server-a', serverIdentityId: 'home',
+      serverHttpBaseUrl: 'https://server-a.example.test', sessionId: 'session-current', mode: 'plain', ctx: null,
+      externalActionMachineInstallationId: 'installation-source',
+      machineActionDirectTargetTransport: {
+        machineId: 'machine-source',
+        invoke: async () => { throw new Error('A different Machine or installation cannot receive the read'); },
+      },
+    });
+    callSessionRpc.mockResolvedValue({ ok: false, errorCode: 'permission_denied', error: 'Not admitted' });
+    for (const [machineId, installationId] of [['machine-other', 'installation-source'], ['machine-source', 'installation-other']] as const) {
+      const target = { kind: 'machine', machineId } as const;
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
+        accountId: 'requester', custodianAccountId: 'account-owner', authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId, requestId: 'run-observation',
+        machineId, installationId, target, requestEnvelopeDigest: 'a'.repeat(43),
+      } });
+      await expect(deps.executionRunGet?.('session-1', { runId: 'run-fixture' }, { runtimeAccountContext: {
+        surface: 'cli', authority: 'present_user', actionRequestId: 'run-observation',
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+      } })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
+    }
+  });
+
   it.each(['account-owner', 'foreign-requester'])('uses exact signed historical rewind admission for %s', async accountId => {
     resolveSession(false, {
       runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-1',
