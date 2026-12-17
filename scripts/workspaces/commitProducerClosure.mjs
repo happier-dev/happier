@@ -621,10 +621,10 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     if (sharedScopeChanged) return;
     const checker = program.getTypeChecker();
     return {
-      visit(plan, view, visit) {
+      visit(plan, view, probes, visit) {
         const walk = node => {
           const key = probeKey(node);
-          const name = plan.probes.get(key);
+          const name = probes.get(key);
           if (name !== undefined) {
             const type = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? checker.getTypeAtLocation(node.expression)
               : ts.isIndexedAccessTypeNode(node) ? checker.getTypeFromTypeNode(node.objectType)
@@ -648,15 +648,14 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     let working = share ? committed : undefined;
     const findings = [];
     for (const plan of plans) {
-      const missing = new Set();
-      committed.visit(plan, 0, (key, type, member) => {
+      const missing = new Map();
+      committed.visit(plan, 0, plan.probes, (key, type, member) => {
         if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member
-          && matchesDirtyMemberDemand(plan.probes.get(key), plan.dirty)) missing.add(key);
+          && matchesDirtyMemberDemand(plan.probes.get(key), plan.dirty)) missing.set(key, plan.probes.get(key));
       });
       if (!missing.size) continue;
       working ??= compileMemberProbes(plans, [dirty], false);
-      working.visit(plan, share ? 1 : 0, (key, _type, member) => {
-        if (!missing.has(key)) return;
+      working.visit(plan, share ? 1 : 0, missing, (key, _type, member) => {
         const producer = member?.declarations?.map(node => working.originalFile(node.getSourceFile().fileName))
           .find(file => plan.dirty.has(file));
         if (!producer) return;
@@ -948,13 +947,21 @@ export function canReuseCommitImportCheck({ git, base, prior, intervening }) {
     && !changedSourcesMayImportRemovedExports(git, base, observe.reverseTerms, intervening);
 }
 
+// Every finding key begins with the consumer path and a NUL. Only that
+// consumer can produce the same finding on the parent revision.
+function removeInheritedFindings(findings, before, options) {
+  const consumers = new Set();
+  for (const key of findings.keys()) consumers.add(key.slice(0, key.indexOf('\0')));
+  for (const key of before.findings([...consumers], options).keys()) findings.delete(key);
+}
+
 function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, checkUncommitted = false }) {
   const packetRoots = paths
     .filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
   roots ??= packetRoots;
   const options = { localOnly: true, changed: new Set(packetRoots), checkUncommitted };
   const keys = roots.length ? readView(tree).findings(roots, options) : new Map();
-  if (keys.size) for (const key of readView(base).findings(roots, options).keys()) keys.delete(key);
+  if (keys.size) removeInheritedFindings(keys, readView(base), options);
   return { roots, options, keys };
 }
 
@@ -1035,10 +1042,8 @@ export function commitProducerClosure({ repo, base, tree, readView = createRevis
     }
     result.roots = roots.size;
     const fresh = after.findings([...roots]);
-    if (fresh.size) {
-      const inherited = prior().findings([...roots].filter(file => prior().blobs.has(file)));
-      for (const [key, message] of fresh) if (!inherited.has(key)) findings.push(message);
-    }
+    if (fresh.size) removeInheritedFindings(fresh, prior());
+    for (const message of fresh.values()) findings.push(message);
   }
   return { ...result, findings: findings.sort(), ms: Date.now() - started };
 }

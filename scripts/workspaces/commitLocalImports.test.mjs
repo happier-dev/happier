@@ -117,16 +117,17 @@ test('three consumers share the dirty producer probe behind a wide star barrel',
 
 test('repeated binding and member demand scans each dirty producer once and retains every stranded consumer', async t => {
   const { repo, write, commit } = await fixture(t);
-  await write(presets, 'export const value = { existing: 1 };\n');
+  await write(presets, 'export const value = { existing: 1, child: { existing: 1 } };\n');
   const base = commit('apps/ui');
   const consumers = [hook, query];
   await write(failure, "import { value } from './machinePresetsResource.js'; export const absent = value.notInEither;");
   await Promise.all(consumers.map(file => write(file, [
     "import { value } from './machinePresetsResource.js';",
     "export const used = [value.added, value['added'], value.existing, value.unknown, value.late, added(), added()];",
+    "export const nested = { existing: value.child.nested };",
   ].join('\n'))));
   const tree = commit(...consumers, failure);
-  const overlay = 'export const value = { existing: 1, added: 2, late: 3 };\nexport function added() {}\n';
+  const overlay = 'export const value = { existing: 1, added: 2, late: 3, child: { existing: 1, nested: true } };\nexport function added() {}\n';
   await write(presets, overlay);
 
   // Count reads of the actual dirty producer rather than using a host-dependent timer.
@@ -146,6 +147,7 @@ test('repeated binding and member demand scans each dirty producer once and reta
     `uncommitted producer export: ${file} calls added from ${presets}`,
     `uncommitted producer member: ${file} uses added from ${presets}`,
     `uncommitted producer member: ${file} uses late from ${presets}`,
+    `uncommitted producer member: ${file} uses nested from ${presets}`,
   ]).sort());
   assert.equal(scans, 1);
   assert.equal(healthyScans, 0, 'a committed member after the first hit needs no dirty source scan');
@@ -248,6 +250,28 @@ test('the commit gate checks erased imports against workspace source exports', a
   await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/artifact';\nexport type Startup = RoleEngine;\n");
   await write(deployments, "export type { Generated } from '@happier-dev/protocol/generated';\n");
   assert.equal((await runCommitGate({ repo, base, tree: commit(cli, deployments) })).verdict, 'pass');
+});
+
+test('one broken consumer does not pull healthy consumers’ old dependencies into the baseline', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, 'export const present = true;\n');
+  await write(hook, "import { present } from './machinePresetsResource.js'; export const value = present;\n");
+  await write(query, "import './old.js';\n");
+  const base = commit('apps/ui');
+  await write(hook, 'export const value = true;\n');
+  await write(query, "import './old.js'; import './new.js';\n");
+  const tree = commit(hook, query);
+  for (const check of [commitLocalImportClosure, commitProducerClosure]) {
+    const files = new Set();
+    const previous = createRevisionViewReader(repo, {
+      observe: { files, missingDirectories: new Set(), workingSources: new Map() },
+    });
+    const current = createRevisionViewReader(repo);
+    const readView = rev => rev === base ? previous(rev) : current(rev);
+    const result = check({ repo, base, tree, readView });
+    assert.deepEqual(result.findings, [`missing module: ${query} -> ./new.js`]);
+    assert.equal(files.has(presets), false, check.name);
+  }
 });
 
 test('revision export lookups reuse the complete result of recurring names across star barrels', async t => {
