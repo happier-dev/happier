@@ -184,6 +184,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
       // their fingerprints, then confirm the same candidates still descend
       // from the exact root before allowing any of them to be signalled.
       if (!stillOwned(pid)) {
+        discoveryFailed = descendants.length > 0;
         descendants = [];
       } else if (descendants.length > 0) {
         for (const childPid of descendants) {

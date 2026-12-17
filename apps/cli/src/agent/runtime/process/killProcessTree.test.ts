@@ -18,7 +18,7 @@ import { logger } from '@/ui/logger';
 import { killProcessTree as terminateProcessTree } from '../../../../scripts/process_tree.cjs';
 
 describe('killProcessTree', () => {
-  it('reports incomplete cleanup if a retained client exits before its live child ancestry can be confirmed', async () => {
+  it.each([1, 2])('reports incomplete cleanup if a retained client exits during census %i with a live child', async (exitDuringCensus) => {
     const pid = 123_456_789;
     const childPid = pid + 1;
     let originalRootAlive = true;
@@ -35,9 +35,9 @@ describe('killProcessTree', () => {
         readProcessInstanceFingerprint: (targetPid) => targetPid === childPid
           ? 'child-start' : originalRootAlive ? 'root-start' : null,
       }, async () => {
-        if (++reads === 1) return [{ pid: childPid, ppid: pid }];
-        originalRootAlive = false;
-        return [];
+        reads += 1;
+        if (reads === exitDuringCensus) originalRootAlive = false;
+        return reads === 1 ? [{ pid: childPid, ppid: pid }] : [];
       })).rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
       expect(signals.mock.calls.filter(([target, signal]) => target === childPid && signal !== 0)).toEqual([]);
     } finally {
