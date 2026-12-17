@@ -3166,12 +3166,16 @@ export function useMachineField<Section extends keyof MachineFieldContent, Field
   );
 }
 
+type AnyMachineFieldSpec = {
+  [Section in keyof MachineFieldContent]: Readonly<{ section: Section; field: keyof MachineFieldContent[Section] }>;
+}[keyof MachineFieldContent];
+
 export type MachineFieldSpec<
   Section extends keyof MachineFieldContent = keyof MachineFieldContent,
   Field extends keyof MachineFieldContent[Section] = keyof MachineFieldContent[Section],
 > = Readonly<{ section: Section; field: Field }>;
 
-type MachineFieldsTuple<Specs extends readonly MachineFieldSpec[]> = {
+type MachineFieldsTuple<Specs extends readonly AnyMachineFieldSpec[]> = {
   readonly [K in keyof Specs]: Specs[K] extends Readonly<{ section: infer S; field: infer F }>
     ? S extends keyof MachineFieldContent
       ? F extends keyof MachineFieldContent[S]
@@ -3182,7 +3186,7 @@ type MachineFieldsTuple<Specs extends readonly MachineFieldSpec[]> = {
 };
 
 /** Multiple admitted content fields on one Machine through a single store subscription. */
-export function useMachineFields<const Specs extends readonly MachineFieldSpec[]>(
+export function useMachineFields<const Specs extends readonly AnyMachineFieldSpec[]>(
   machineId: string,
   specs: Specs,
   options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
