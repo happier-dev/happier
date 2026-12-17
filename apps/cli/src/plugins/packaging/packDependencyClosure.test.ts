@@ -9,6 +9,13 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createTestNpmTarball, sriSha512 } from '../distribution/testkit/npmTarball';
 import * as tar from 'tar';
+import { createDaemonArchivePluginChangePreparer } from '../daemon/archiveChangePreparer';
+import { createDaemonPluginChangeService } from '../daemon/changeService';
+import { prepareInstallationOnly } from '../daemon/installationPreparation.testkit';
+import { createPluginReloadController } from '../runtime/reload/controller';
+import { createDaemonPluginRegistryRuntimeLifecycle } from '../runtime/reload/registryRuntimeLifecycle';
+import { resolveExecutablePluginRuntimeRegistry } from '../runtime/resolveExecutablePluginRuntimeRegistry';
+import { createPluginRegistryStateStore } from '../store/registry/currentState';
 import { packLocalPlugin } from './pack';
 
 const execFileAsync = promisify(execFile);
@@ -106,6 +113,112 @@ describe('plugin pack dependency closure', () => {
         triageMarker: 'channels-transitive',
       });
     } finally {
+      await registry.close();
+      await rm(parent, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('loads DuckDB from an adopted archive after the author source is gone', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'happier-native-pack-'));
+    const root = join(parent, 'author');
+    const happyHomeDir = join(parent, 'home');
+    const archivePath = join(parent, 'native.tgz');
+    const databasePath = join(parent, 'disposable.duckdb');
+    const registry = await createRegistry();
+    const reloadController = createPluginReloadController({ happyHomeDir });
+    const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController });
+    const stateStore = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
+    const service = createDaemonPluginChangeService({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle })),
+    });
+
+    try {
+      await mkdir(root);
+      await writeFile(join(root, 'package.json'), JSON.stringify({
+        name: 'happier-plugin-pack-native-fixture', version: '1.0.0', type: 'module',
+        bundleDependencies: ['@duckdb/node-api'],
+        keywords: ['happier-plugin'], happier: { manifest: '.happier-plugin/plugin.json' },
+        files: ['index.ts'],
+        dependencies: { '@happier-dev/plugin-sdk': '0.0.0', '@duckdb/node-api': '2.0.1-r.1' },
+      }));
+      await writeFile(join(root, '.npmrc'), '@happier-dev:registry=' + registry.origin + '\n@noble:registry=' + registry.origin + '\n');
+      await writeFile(join(root, 'index.ts'), [
+        'export const manifest = {',
+        "  schemaVersion: 2, id: 'acme.pack-native', version: '1.0.0', displayName: 'Pack native',",
+        "  engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },",
+        "  entrypoints: { daemon: './dist/index.js' }, hostAccess: { required: [], optional: [] },",
+        "  contributes: { actions: [{ id: 'open', title: 'Open DuckDB', scopes: ['global'],",
+        "    surfaces: ['cli'], execution: { target: 'daemon' }, dangerLevel: 'safe',",
+        "    inputSchema: { type: 'object', required: ['path'], properties: { path: { type: 'string' } },",
+        "      additionalProperties: false } }] },",
+        '};',
+        'export function activate(api) {',
+        "  api.actions.register('open', async ({ path }) => {",
+        "    const native = await import('@duckdb/node-api');",
+        '    const database = await native.DuckDBInstance.create(path);',
+        '    try {',
+        '      const connection = await database.connect();',
+        '      try {',
+        '        await connection.run("CREATE TABLE sample AS SELECT 9007199254740993 AS value");',
+        '        const result = await connection.runAndReadAll("SELECT value FROM sample");',
+        '        return { version: native.version(), value: String(result.getRows()[0][0]) };',
+        '      } finally { connection.closeSync(); }',
+        '    } finally { database.closeSync(); }',
+        '  });',
+        '}',
+      ].join('\n'));
+
+      const packed = await packLocalPlugin({ locator: root, outPath: archivePath, sdkRegistryOrigin: registry.origin });
+      expect(packed, packed.ok ? '' : JSON.stringify(packed.diagnostics)).toMatchObject({ ok: true });
+      if (!packed.ok) throw new Error('Expected the native author fixture to pack');
+      await rm(root, { recursive: true, force: true });
+      await stateStore.initialize();
+      const initial = await reloadController.acquireRuntimeRegistry({
+        resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir }),
+      });
+      await initial.release();
+      const requested = await service.requestPluginChange({
+        kind: 'installArchive', locator: packed.archivePath, expectedIntegrity: packed.archiveIntegrity,
+      });
+      expect(requested).toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation' });
+      if (requested.kind !== 'reviewRequired') throw new Error('Expected install review');
+      await expect(service.decidePluginChange({
+        pendingChangeId: requested.pendingChangeId, decision: 'installAndTrust',
+      })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.pack-native' });
+      const installedRoot = (await stateStore.read()).plugins['acme.pack-native']?.install.installedPath;
+      if (!installedRoot) throw new Error('Expected the adopted plugin generation');
+      const installed = await reloadController.acquireRuntimeRegistry();
+      try {
+        await expect(installed.registry.targetActionInvocations?.invoke({
+          pluginId: 'acme.pack-native', localId: 'open', input: { path: databasePath }, surface: 'cli',
+        })).resolves.toEqual({
+          status: 'executed', value: { version: 'v2.0.1', value: '9007199254740993' },
+        });
+      } finally {
+        await installed.release();
+      }
+
+      // Exercise the actual binding selector for foreign targets. The child
+      // intercepts dlopen so an executable for another OS is never loaded.
+      const daemonModule = join(installedRoot, 'dist', 'index.js');
+      for (const [platform, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['win32', 'arm64'], ['win32', 'x64']]) {
+        const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
+          import { createRequire } from 'node:module';
+          import { relative, sep } from 'node:path';
+          const [modulePath, rootPath, platform, arch] = process.argv.slice(1);
+          const pluginRequire = createRequire(modulePath);
+          const duckdbRequire = createRequire(pluginRequire.resolve('@duckdb/node-api'));
+          Object.defineProperty(process, 'platform', { value: platform });
+          Object.defineProperty(process, 'arch', { value: arch });
+          process.dlopen = (_, filename) => console.log(relative(rootPath, filename).split(sep).join('/'));
+          duckdbRequire('@duckdb/node-bindings');
+        `, '--', daemonModule, installedRoot, platform, arch], { env: { ...process.env, NODE_OPTIONS: '' } });
+        expect(stdout.trim()).toMatch(/^node_modules\//);
+        expect(stdout.trim()).toContain(`/@duckdb/node-bindings-${platform}-${arch}/duckdb.node`);
+      }
+    } finally {
+      await service.shutdown();
+      await reloadController.shutdown();
       await registry.close();
       await rm(parent, { recursive: true, force: true });
     }

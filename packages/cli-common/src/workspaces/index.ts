@@ -1513,7 +1513,8 @@ export function bundleInstalledPackageWithRuntimeDependencies(params: Readonly<{
 
       vendorRuntimeDependencyTree({
         packageJsonPath: resolved.packageJsonPath,
-        resolveFromPackageJsonPath: resolved.packageJsonPath,
+        // Match Node's resolution from the installed package's physical directory.
+        resolveFromPackageJsonPath: realpathSync(resolved.packageJsonPath),
         destNodeModulesDir: resolve(tempDir, 'node_modules'),
         activeSourcePackageDirs,
         validateResolvedPackage: params.validateResolvedPackage,

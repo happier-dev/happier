@@ -15,6 +15,7 @@ import { resolvePortablePluginRelativePath } from '@/plugins/manifest/portableRe
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '@/plugins/runtime/activationSources';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
+import { readBundledDaemonDependenciesFromRoot } from '../distribution/npm/bundledDaemonDependencies';
 import { isCanonicalAbsolutePathInsideRoot as isPathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { writePluginDaemonOutputManifest } from './daemonOutputManifest';
 import { realpathNearestExistingAncestor } from '@/utils/path/physicalAncestorPath';
@@ -762,6 +763,7 @@ export async function stagePluginDaemonRuntime(
      * remain self-contained.
      */
     firstPartyPackagedWorkspaceExternals?: readonly string[];
+    bundledDaemonDependencies?: ReadonlyMap<string, string>;
     typeScriptConfig?: PluginAuthorTypeScriptConfigBoundary;
   }>,
   deps: Readonly<{
@@ -895,6 +897,11 @@ export async function stagePluginDaemonRuntime(
     canonicalWorkspacePackageRoots: params.canonicalWorkspacePackageRoots,
     externalPackages: params.firstPartyPackagedWorkspaceExternals,
   });
+  const bundledDaemonDependencies = params.bundledDaemonDependencies ?? await readBundledDaemonDependenciesFromRoot(sourceRoot);
+  const externalPackages = [
+    ...firstPartyPackagedWorkspaceExternals,
+    ...[...bundledDaemonDependencies.keys()].flatMap((name) => [name, `${name}/*`]),
+  ];
   const canonicalWorkspaceImportResolver = await createCanonicalWorkspaceImportResolver(
     params.canonicalWorkspacePackageRoots,
     stagedRoot,
@@ -1018,9 +1025,7 @@ export async function stagePluginDaemonRuntime(
       platform: 'node',
       target: 'node20',
       packages: 'bundle',
-      ...(firstPartyPackagedWorkspaceExternals.length > 0
-        ? { external: [...firstPartyPackagedWorkspaceExternals] }
-        : {}),
+      ...(externalPackages.length > 0 ? { external: externalPackages } : {}),
       entryNames: '[dir]/[name]',
       chunkNames: `${posix.dirname(daemonRelativePath)}/.happier-chunks/[name]-[hash]`,
       outExtension: { '.js': daemonExtension },

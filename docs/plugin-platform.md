@@ -14407,6 +14407,16 @@ metadata without rewriting author source. A changed candidate returns
 `review_required` before an npm request. The prepared report is not a durable
 publish job, and closing the form does not promise cross-restart recovery.
 
+A code-defined daemon can use `package.json` `bundleDependencies` to retain
+named runtime dependencies as ordinary package imports. The pack operation's
+managed package installer prepares published optional bindings, and the
+existing runtime dependency projector writes the selected package trees into
+the archive. Registry and archive installs use the same staged inventory and
+immutable generation copier. Node resolves the vendored imports from the
+installed entrypoint, and each package owns runtime platform selection. This
+path requires prebuilt bindings and adds no install-time package manager or
+new Plugin SDK or manifest fields.
+
 The Bot template editor opens this same form after saving its private draft.
 The optional `botTemplate` input carries that draft's reviewed revision and BT2
 release projection; a generated package needs no source folder. The form's one

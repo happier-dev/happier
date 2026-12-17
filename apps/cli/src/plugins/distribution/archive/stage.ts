@@ -27,6 +27,7 @@ import {
 } from './types';
 import { normalizeNpmPackageName } from '../npm/normalize';
 import { readPortableNpmPackageFiles } from '../npm/packageFiles';
+import { readBundledDaemonDependencies } from '../npm/bundledDaemonDependencies';
 
 const PACKAGE_MANIFEST_PATH = '.happier-plugin/plugin.json';
 const UI_ARTIFACTS_ROOT = 'dist/happier-plugin-ui';
@@ -174,7 +175,7 @@ function readPackageContract(
   value: unknown,
   expectedPackage: StageNpmCompatiblePluginArchiveParams['expectedPackage'],
   manifestAuthority: StageNpmCompatiblePluginArchiveParams['manifestAuthority'],
-): Readonly<{ name: string; version: string; files: readonly string[] }> {
+): Readonly<{ name: string; version: string; files: readonly string[]; bundledRoots: readonly string[] }> {
   if (!isRecord(value)) reject('package_json_invalid', 'package.json must contain an object');
   if (typeof value.name !== 'string' || typeof value.version !== 'string') {
     reject('package_json_invalid', 'package.json must declare string name and version values');
@@ -208,32 +209,47 @@ function readPackageContract(
     }
   }
   let files: readonly string[];
+  let bundledRoots: readonly string[];
   try {
     files = readPortableNpmPackageFiles(value.files);
+    bundledRoots = manifestAuthority === 'bundled_first_party'
+      ? []
+      : [...readBundledDaemonDependencies(value).keys()].map((name) => `node_modules/${name}`);
   } catch (cause) {
     reject(
       'package_contract_invalid',
       cause instanceof Error ? cause.message : 'package.json files is not a valid selected-file inventory',
     );
   }
-  return { name: value.name, version: value.version, files };
+  return { name: value.name, version: value.version, files, bundledRoots };
 }
 
 function validatePortablePackageInventory(
   inventory: readonly PortableArchiveFile[],
   selectedPaths: readonly string[],
+  bundledRoots: readonly string[],
   manifestAuthority: StageNpmCompatiblePluginArchiveParams['manifestAuthority'],
 ): void {
-  if (inventory.some((file) => file.path === 'node_modules' || file.path.startsWith('node_modules/'))) {
-    reject('package_contract_invalid', 'Portable plugin artifacts must not contain a node_modules dependency tree');
+  const paths = new Set(inventory.map((file) => file.path));
+  const missingBundle = bundledRoots.find((root) => !paths.has(`${root}/package.json`));
+  if (missingBundle !== undefined) {
+    reject('package_contract_invalid', `Portable plugin artifact is missing bundled dependency ${missingBundle}`);
+  }
+  const unownedModule = inventory.find(({ path }) => (
+    (path === 'node_modules' || path.startsWith('node_modules/'))
+    && !bundledRoots.some((root) => path.startsWith(`${root}/`))
+  ));
+  if (unownedModule) {
+    reject('package_contract_invalid', 'Portable plugin artifacts must not contain an undeclared node_modules dependency tree');
   }
   const isSelected = (path: string, selectedPath: string): boolean => (
     path === selectedPath || path.startsWith(`${selectedPath}/`)
   );
+  const allSelectedPaths = [...selectedPaths, ...bundledRoots];
   const unselected = inventory.find((file) => (
     file.path !== 'package.json'
     && !(manifestAuthority === 'bundled_first_party' && file.path === PACKAGE_MANIFEST_PATH)
-    && !selectedPaths.some((selectedPath) => isSelected(file.path, selectedPath))
+    && !allSelectedPaths.some((selectedPath) => isSelected(file.path, selectedPath))
   ));
   if (unselected) {
     reject(
@@ -632,7 +648,7 @@ export async function validateStagedNpmCompatiblePluginTree(
       signal: params.signal,
     });
     const packageContract = readPackageContract(packageJson.value, params.expectedPackage, params.manifestAuthority);
-    validatePortablePackageInventory(params.inventory, packageContract.files, params.manifestAuthority);
+    validatePortablePackageInventory(params.inventory, packageContract.files, packageContract.bundledRoots, params.manifestAuthority);
     const packageIdentity = Object.freeze({
       name: packageContract.name,
       version: packageContract.version,

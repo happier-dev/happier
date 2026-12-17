@@ -909,6 +909,7 @@ export async function isPluginAuthorRootMaterialized(projectRoot: string): Promi
 export async function preparePluginAuthorDependencies(
   params: Readonly<{
     projectRoot: string;
+    includeForeignOptionalDependencies?: boolean;
     sdkRegistryOrigin?: string | null;
     signal?: AbortSignal;
   }>,
@@ -939,7 +940,13 @@ export async function preparePluginAuthorDependencies(
   try {
     const managedPnpm = await runManagedPluginPnpm({
       projectRoot,
-      args: ['install', '--ignore-scripts'],
+      args: [
+        'install',
+        '--ignore-scripts',
+        // Packing starts with a fresh operation root. Keep the published
+        // optional bindings so packages can choose at the destination.
+        ...(params.includeForeignOptionalDependencies ? ['--force', '--config.force-ignores-platform=true'] : []),
+      ],
       sdkRegistryOrigin: params.sdkRegistryOrigin,
       ...(params.signal ? { signal: params.signal } : {}),
     }, deps);

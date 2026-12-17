@@ -23,6 +23,7 @@ import {
 } from '@/utils/path/expandHomeDirPath';
 
 import { normalizeNpmPackageName } from '../distribution/npm/normalize';
+import { readBundledDaemonDependenciesFromRoot } from '../distribution/npm/bundledDaemonDependencies';
 import { readPortableNpmPackageFiles } from '../distribution/npm/packageFiles';
 import {
   createPortablePathRegistry,
@@ -1027,6 +1028,7 @@ async function resolvePackSource(locator: string): Promise<
 async function preparePackOperationAuthoringSource(
   operation: PackOperationSource,
   sdkRegistryOrigin: string | null,
+  bundledDaemonDependencies: ReadonlyMap<string, string>,
   signal?: AbortSignal,
 ): Promise<readonly PluginCompatibilityDiagnostic[] | null> {
   // Package-root author projects prepare only the operation copy. That keeps
@@ -1055,6 +1057,7 @@ async function preparePackOperationAuthoringSource(
   const { preparePluginAuthorDependencies } = await import('../authoring/toolchain');
   const preparation = await preparePluginAuthorDependencies({
     projectRoot: operation.operationRootPath,
+    includeForeignOptionalDependencies: bundledDaemonDependencies.size > 0,
     ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}),
     ...(signal ? { signal } : {}),
   });
@@ -1166,7 +1169,15 @@ export async function packLocalPlugin(params: Readonly<{
     // Evaluation, canonical projection, generated runtime/UI work, selected-file
     // traversal, and archive assembly all begin from this one operation-local
     // copy. No later phase rereads the mutable author tree.
-    const authoringPreparationDiagnostics = await preparePackOperationAuthoringSource(operation, sdkRegistryOrigin, params.signal);
+    let bundledDaemonDependencies: ReadonlyMap<string, string>;
+    try {
+      bundledDaemonDependencies = await readBundledDaemonDependenciesFromRoot(operation.operationRootPath);
+    } catch (error) {
+      return { ok: false, diagnostics: [createDiagnostic(error instanceof Error ? error.message : 'Plugin bundleDependencies declaration is invalid')] };
+    }
+    const authoringPreparationDiagnostics = await preparePackOperationAuthoringSource(
+      operation, sdkRegistryOrigin, bundledDaemonDependencies, params.signal,
+    );
     if (authoringPreparationDiagnostics) {
       return { ok: false, diagnostics: authoringPreparationDiagnostics };
     }
@@ -1336,10 +1347,27 @@ export async function packLocalPlugin(params: Readonly<{
           sourceEntryPath: resolvedSource.authorEntryPath,
           stagedRootPath: stagedRoot,
           daemonEntrypoint,
+          bundledDaemonDependencies,
           sessionRunnerFactories: resolvedSource.sessionRunnerFactories,
           ...(params.publication ? { effectiveManifest: resolvedSource.manifest } : {}),
         });
         generatedRuntimeSelectors = stagedRuntime.outputRelativePaths;
+      }
+      if (bundledDaemonDependencies.size > 0) {
+        if (resolvedSource.authorEntryPath === null) {
+          throw new Error('Plugin pack requires a code-defined daemon to bundle runtime dependencies');
+        }
+        const { bundleInstalledPackageWithRuntimeDependencies } = await import('@happier-dev/cli-common/workspaces');
+        const authorRoot = resolvedSource.pluginRootPath;
+        for (const [packageName, declaredSpec] of bundledDaemonDependencies) {
+          params.signal?.throwIfAborted();
+          bundleInstalledPackageWithRuntimeDependencies({
+            packageName, declaredSpec,
+            resolveFromPackageJsonPath: join(authorRoot, 'package.json'),
+            dereferenceRootDir: authorRoot,
+            destNodeModulesDir: join(stagedRoot, 'node_modules'),
+          });
+        }
       }
       await writeStagedPackageFiles({
         stagedRootPath: stagedRoot,
@@ -1354,7 +1382,11 @@ export async function packLocalPlugin(params: Readonly<{
           // Keep non-published tests and prepared dependencies in the operation
           // copy, replacing its public files with the finalized candidate bytes.
           // Running tests here cannot add test fixtures/output to the archive.
-          await cp(stagedRoot, resolvedSource.pluginRootPath, { recursive: true, force: true });
+          await cp(stagedRoot, resolvedSource.pluginRootPath, {
+            recursive: true,
+            force: true,
+            filter: (source) => source !== join(stagedRoot, 'node_modules'),
+          });
           const { runPreparedPluginAuthorTests } = await import('../authoring/toolchain');
           const tests = await runPreparedPluginAuthorTests({
             projectRoot: resolvedSource.pluginRootPath,
