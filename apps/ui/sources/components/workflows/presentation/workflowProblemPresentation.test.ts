@@ -4,6 +4,7 @@ import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflo
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 
@@ -135,6 +136,20 @@ describe('workflowProblemPresentation', () => {
         expect(presentation).toMatchObject({
             code, message,
             repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
+        });
+    });
+    it('explains why a Workflow cannot start on another person’s Machine', () => {
+        const projected = createPqAccountForeignMachineFailure();
+        const failure = WorkflowActionFailureV1Schema.parse(projected);
+        const error = new WorkflowActionError({
+            rawCode: failure.errorCode, message: failure.error, failure, actionFailure: projected,
+        });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+            message: 'errors.pqAccountForeignMachine', repair: 'none', accessibilitySemantics: 'alert',
+            technicalDetails: expect.arrayContaining([
+                expect.objectContaining({ key: 'code', value: projected.errorCode }),
+                expect.objectContaining({ key: 'causePhase', value: 'execution_authorization' }),
+            ]),
         });
     });
     it('distinguishes a refused authorization from failed sign-in and retains its technical phase', () => {

@@ -11,6 +11,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
@@ -1197,7 +1198,10 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   automation_hosted_escrow_not_supported: workflowProblemCopy.hostedEscrowNotSupported,
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
-export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1, details?: unknown) {
+export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE, details?: unknown) {
+  if (code === PQ_ACCOUNT_FOREIGN_MACHINE) {
+    return { key: 'errors.pqAccountForeignMachine', text: PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } as const;
+  }
   if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
     && details.code === 'workflow_trigger_placement_mismatch') {
     return workflowProblemCopy.triggerPlacementMismatch;
@@ -1305,7 +1309,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.strictObject({ runId: WorkflowRunIdV1Schema }),
   }),
   z.extend(envelope, {
-    errorCode: z.enum(WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1),
+    errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE]),
   }),
   ]);
 });

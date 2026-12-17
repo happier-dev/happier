@@ -6104,6 +6104,14 @@ adapter or reverse-development-binary promise is added.
 
 ## Shared Workflow projections (0.3 development)
 
+Workflow Start carries the existing Home Machine admission refusal before a Run
+is created. The shared Action envelope keeps its existing fields and readers
+can still parse the refusal code, cause and no-effect evidence. Matching 0.3
+Workflow readers interpret the additional closed code. Earlier strict Workflow
+readers can still read existing codes and use the shared Action envelope for
+the admission refusal. Transport diagnostics keep their HTTP owner's public
+shape. The Workflow operation code list and the Run record keep their formats.
+
 Saved Workflow headers carry optional `previewReviewScopes`, using the existing
 Review scopes `changes` and `repository`. Saves and generic Artifact writes or
 revision restores derive this deduplicated fact from explicit literal

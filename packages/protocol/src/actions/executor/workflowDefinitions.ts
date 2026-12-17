@@ -35,6 +35,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '../../workflows/workflowAuthoringEqualityV1.js';
 import { WorkflowDefinitionIdV1Schema } from '../../workflows/workflowIdsV1.js';
+import { WorkflowOperationErrorCodeV1Schema } from '../../workflows/workflowProgressV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import type { WorkflowPluginSourceReaderV1, WorkflowPluginSourceV1 } from '../../workflows/workflowPluginSourceContractV1.js';
 import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
@@ -421,7 +422,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             // Preserve the typed failure and never retry with an unfiltered census.
             const failure = normalizeWorkflowActionThrownError(error, undefined, true);
             if (failure.errorCode === 'cancelled') throw error;
-            triggerSummaryErrorCode = failure.errorCode;
+            // The summary row carries the Workflow operation code set.
+            const operationCode = WorkflowOperationErrorCodeV1Schema.safeParse(failure.errorCode);
+            triggerSummaryErrorCode = operationCode.success ? operationCode.data : 'storage_unavailable';
           }
         }
         const listedRows = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'

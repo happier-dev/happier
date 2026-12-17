@@ -473,6 +473,7 @@ import { BotTemplateActionIdV1Schema, BotTemplateActionOutputSchemasV1,
 import { executeDocReadV1, executeDocDiscussionWriteV1, executeDocEditDecisionV1,
   prepareDocEditProposalInputV1 } from './executor/docCollaborationActions.js';
 import { getArtifactKindPolicyV1, isAddressedArtifactReadAllowedV1 } from '../artifacts/artifactSharingV1.js';
+import { readProjectedExternalActionHttpFailureV1 } from './externalActionHttpError.js';
 import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.js';
 import type { ActionUiPlacement } from './actionUiPlacements.js';
 import type { MemorySearchQueryV1, MemorySearchResultV1 } from '../memory/memorySearch.js';
@@ -6339,9 +6340,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // the caller's existing confirmation presenter.
         if (failure.errorCode === 'action_interactive_review_required') return failure;
         const workflowFailure = WorkflowActionFailureV1Schema.safeParse(failure);
-        return workflowFailure.success
-          ? workflowFailure.data
-          : { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+        if (workflowFailure.success) return workflowFailure.data;
+        return readProjectedExternalActionHttpFailureV1(failure) ?? {
+          ok: false, errorCode: 'action_failed', error: 'action_failed',
+          ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+          ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+          ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
+        };
       }
 
       const occurrenceId = isActionFamilyId(actionId, AutomationOccurrenceActionIdSchema) ? actionId : null;

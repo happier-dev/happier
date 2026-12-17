@@ -271,11 +271,12 @@ export function resolveWorkflowProblemPresentation(
 ): WorkflowProblemPresentation {
     const problem = resolveWorkflowProblemCopy(error, scope);
     const actionFailure = error instanceof WorkflowActionError ? error.actionFailure : undefined;
-    if (problem.code === null && problem.repair === 'retry' && actionFailure) {
+    const refusedAtAuthorization = actionFailure?.failureCause?.phase === 'execution_authorization';
+    if (problem.code === null && actionFailure && (refusedAtAuthorization || problem.repair === 'retry')) {
         const presented = presentActionExecutionFailure(actionFailure, problem.message, { closedCodesOnly: true });
         const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
             || describeActionExecutionPrerequisite(actionFailure.errorCode) !== null
-            || actionFailure.failureCause?.phase === 'execution_authorization';
+            || refusedAtAuthorization;
         return { ...problem, message: presented.reason, technicalDetails: presented.technicalDetails,
             ...(refused ? { repair: 'none', repairLabel: null } as const : {}) };
     }

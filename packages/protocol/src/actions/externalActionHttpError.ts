@@ -220,6 +220,51 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
   };
 }
 
+/**
+ * A closed Action family can also receive public refusals before its operation
+ * was opened. Admit the HTTP producer's projected shape without accepting
+ * arbitrary family details or exception text.
+ */
+export function readProjectedExternalActionHttpFailureV1(failure: ActionExecuteFailure): ActionExecuteFailure | null {
+  const { details, ...envelope } = failure;
+  const { errorCode, error } = envelope;
+  const http = ExternalActionHttpErrorSchema.safeParse(details);
+  if (http.success) {
+    const projected = projectExternalActionHttpFailureV1(http.data);
+    // Only the HTTP variants whose whole redacted envelope is the diagnostic.
+    // The authentication envelopes' opaque details are never echoed here.
+    if (projected.details === http.data && projected.errorCode === errorCode && projected.error === error) {
+      return { ...failure, details: projected.details };
+    }
+  }
+  if (ExternalActionMachineReachDeniedHttpErrorSchema.shape.code.safeParse(errorCode).success && error === errorCode) {
+    const denial = MachineReachDenialDetailsV1Schema.safeParse(details);
+    return denial.success ? { ...envelope, details: denial.data } : envelope;
+  }
+  const code = ExternalActionHttpErrorCodeSchema.safeParse(errorCode);
+  if (!code.success) return null;
+  const projected = projectExternalActionHttpFailureV1(projectExternalActionHttpError(code.data).payload);
+  if (projected.error !== error) return null;
+  if (details === undefined) return failure;
+  if (code.data === 'credential_scope_denied') {
+    const denial = z.strictObject({ reason: ApiTokenGrantDenialReasonV1Schema }).safeParse(details);
+    if (denial.success) return { ...envelope, details: denial.data };
+  }
+  if (code.data === 'target_unavailable') {
+    const availability = MachineAvailabilityDiagnosticV1Schema.safeParse(details);
+    if (availability.success) return { ...failure, details: availability.data };
+  }
+  if (code.data === 'action_not_admitted' || code.data === 'action_outcome_unknown') {
+    const attributed = ExternalActionRequestIdV1Schema.safeParse(failure.requestId);
+    if (!attributed.success) return envelope;
+    const diagnostic = z.strictObject({ requestId: z.literal(attributed.data) }).safeParse(details);
+    if (diagnostic.success) return { ...failure, details: diagnostic.data };
+  }
+  // Keep the declared public code and settlement when its details lack a
+  // public shape. Family-private payloads stay at the producer.
+  return envelope;
+}
+
 function isExternalActionHttpAuthenticationErrorCode(
   code: ExternalActionHttpErrorCode,
 ): code is typeof EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES[number] {

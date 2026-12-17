@@ -9,6 +9,9 @@ import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionR
 import { getBuiltinWorkflowCatalogV1 } from '../workflows/builtins/catalog.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from './externalActionHttpError.js';
+import { createPqAccountForeignMachineFailure } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../workflows/builtins/planWithAPanel.js';
 import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
@@ -448,6 +451,31 @@ describe('createActionExecutor (Workflow family)', () => {
     await expect(executor.execute('workflow.run.start', input, { surface: 'ui' })).resolves.toMatchObject(refusal);
   });
 
+  it('preserves the Home Machine admission refusal on Workflow Start', async () => {
+    const refusal = createPqAccountForeignMachineFailure();
+    const http = projectExternalActionHttpError(refusal.errorCode, undefined, undefined, undefined, undefined, undefined, refusal.failureCause);
+    const projected = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(http.payload));
+    const executor = createActionExecutor({ workflowAction: async () => projected } as unknown as ActionExecutorDeps);
+
+    const result = await executor.execute('workflow.run.start', {
+      runId: '11111111-1111-4111-8111-111111111111', source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' },
+    }, { surface: 'ui' });
+    expect(result).toEqual({ ok: false, errorCode: refusal.errorCode, error: refusal.error,
+      effectAttempted: false, failureCause: refusal.failureCause });
+    expect(WorkflowActionFailureV1Schema.parse(result)).toEqual(result);
+  });
+
+  it.each([
+    { error: 'invalid_token', authorizationRefusal: 'effect_family' },
+    { error: 'credential_scope_denied', details: { reason: 'action_not_granted' } },
+  ])('preserves the typed Home refusal for $error on Workflow Start', async (http) => {
+    const failure = { ...projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(http)), effectAttempted: false };
+    const executor = createActionExecutor({ workflowAction: async () => failure } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('workflow.run.start', {
+      runId: '11111111-1111-4111-8111-111111111111', source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' },
+    }, { surface: 'ui' })).resolves.toEqual(failure);
+  });
+
   it('does not publish an unrecognized Workflow operation error', async () => {
     const executor = createActionExecutor({
       workflowAction: vi.fn(async () => ({
@@ -461,8 +489,8 @@ describe('createActionExecutor (Workflow family)', () => {
       definition: { blocks: ['Summarize'] },
     }, { surface: 'ui' })).resolves.toEqual({
       ok: false,
-      errorCode: 'content_unavailable',
-      error: 'content_unavailable',
+      errorCode: 'action_failed',
+      error: 'action_failed',
     });
   });
 
@@ -480,8 +508,8 @@ describe('createActionExecutor (Workflow family)', () => {
       runId: 'missing-run',
     }, { surface: 'ui' })).resolves.toEqual({
       ok: false,
-      errorCode: 'content_unavailable',
-      error: 'content_unavailable',
+      errorCode: 'action_failed',
+      error: 'action_failed',
     });
   });
 
@@ -518,8 +546,8 @@ describe('createActionExecutor (Workflow family)', () => {
       definition: { blocks: ['Summarize'] },
     }, { surface: 'ui' })).resolves.toEqual({
       ok: false,
-      errorCode: 'content_unavailable',
-      error: 'content_unavailable',
+      errorCode: 'action_failed',
+      error: 'action_failed',
     });
   });
 });
