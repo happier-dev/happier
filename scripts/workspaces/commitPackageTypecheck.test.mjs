@@ -939,6 +939,19 @@ test('apps/server, apps/cli and apps/ui are selected when the range touches the 
   assert.deepEqual(commitTypecheckApps({ repo, base: `${unrelatedSha}^`, tree: unrelatedSha }), []);
 });
 
+test('a rolling app follows a changed producer through a workspace without its own compiler', async t => {
+  const { repo, commit, write } = await workspace(t);
+  await write('packages/bridge/package.json', JSON.stringify({
+    name: '@x/bridge', dependencies: { '@x/leaf': 'workspace:*' },
+  }));
+  const base = await commit('apps/cli/package.json', JSON.stringify({
+    name: '@x/cli', dependencies: { '@x/bridge': 'workspace:*' },
+  }));
+  const tree = await commit('packages/leaf/src/index.ts', 'export const value = 2;\n');
+  assert.deepEqual(commitTypecheckApps({ repo, base, tree }), ['apps/cli']);
+  assert.deepEqual(commitTypecheckPackages({ repo, base, tree }).packages, ['packages/leaf']);
+});
+
 test('an app reports a new diagnostic when the same commit fixes another error with the same code', async t => {
   const { repo } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();

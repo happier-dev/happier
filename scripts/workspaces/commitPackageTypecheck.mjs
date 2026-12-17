@@ -156,8 +156,9 @@ function commitWorkspaceCompilerInputs({ repo, base, tree }) {
 const workspaceDependencies = manifest => Object.keys({ ...manifest.dependencies, ...manifest.devDependencies,
   ...manifest.peerDependencies, ...manifest.optionalDependencies });
 
-/** Typed workspaces affected by this range, in producer order. The three dedicated app lanes are separate. */
-export function commitTypecheckPackages(request) {
+// Follow dependencies through every workspace before separating the app lanes
+// and filtering out producers that have no compilation of their own.
+function compilerSelection(request) {
   const { workspaces, typed, touched } = commitWorkspaceCompilerInputs(request);
   const selected = new Set(touched);
   for (let grew = true; grew;) {
@@ -179,7 +180,18 @@ export function commitTypecheckPackages(request) {
     if (eligible(name)) ordered.push(workspaces.get(name).root);
   };
   for (const name of [...selected].sort()) visit(name);
-  return { touched: [...touched].filter(eligible).map(name => workspaces.get(name).root).sort(), packages: ordered };
+  const roots = new Set([...selected].map(name => workspaces.get(name).root));
+  return {
+    touched: [...touched].filter(eligible).map(name => workspaces.get(name).root).sort(),
+    packages: ordered,
+    apps: ROLLING_APP_SCOPES.filter(dir => roots.has(dir)),
+  };
+}
+
+/** Typed workspaces affected by this range, in producer order. The three dedicated app lanes are separate. */
+export function commitTypecheckPackages(request) {
+  const { touched, packages } = compilerSelection(request);
+  return { touched, packages };
 }
 
 /** Compiler inputs directly changed by the packet, without transitive consumers. */
@@ -201,27 +213,8 @@ export function commitGateTypecheckPlan({ repo, base, tree }) {
   return { blocking: scopes.filter(dir => !isAppScope(dir)), detached: scopes.filter(isAppScope) };
 }
 
-/** The rolling app scopes a range can change: the app's own compiler inputs, or a packages/* workspace
- * it depends on directly or through the packages/* producers of that dependency. */
-export function commitTypecheckApps({ repo, base, tree }) {
-  const git = gitAt(repo);
-  const changed = nulList(git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree])).filter(path => COMPILER_INPUT.test(path));
-  if (!changed.length) return [];
-  // Package names whose sources changed, plus the packages/* dependents commitTypecheckPackages selects.
-  const packageDirs = new Set(commitTypecheckPackages({ repo, base, tree }).packages);
-  for (const path of changed) {
-    const match = /^packages\/(?:plugins\/)?([^/]+)\//u.exec(path);
-    if (match) packageDirs.add(path.startsWith('packages/plugins/') ? `packages/plugins/${match[1]}` : `packages/${match[1]}`);
-  }
-  const nameOf = dir => { try { return JSON.parse(git(['show', `${tree}:${dir}/package.json`])).name; } catch { return undefined; } };
-  const changedNames = new Set([...packageDirs].map(nameOf).filter(Boolean));
-  return ROLLING_APP_SCOPES.filter(dir => {
-    let manifest;
-    try { manifest = JSON.parse(git(['show', `${tree}:${dir}/package.json`])); } catch { return false; }
-    if (changed.some(path => path.startsWith(`${dir}/`))) return true;
-    return Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies })
-      .some(name => changedNames.has(name));
-  });
+export function commitTypecheckApps(request) {
+  return compilerSelection(request).apps;
 }
 
 /** One state directory per host and repository for exact-tree results, replays, and rolling verdicts. */
@@ -3706,9 +3699,9 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
     modes.push('--rolling-census');
   }
   // A repository without a requested report or a typecheckable workspace has nothing to follow.
-  if (readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))
-    || rollingScopeDirs({ repo, base: EMPTY_TREE, head: 'HEAD', scope: 'packages' }).length
-    || commitTypecheckApps({ repo, base: EMPTY_TREE, tree: 'HEAD' }).length) {
+  const requested = readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT));
+  const selection = !requested && compilerSelection({ repo, base: EMPTY_TREE, tree: 'HEAD' });
+  if (requested || selection.packages.length || selection.apps.length) {
     modes.push('--rolling', '--rolling-entry-loads', '--rolling-reports');
   }
   const git = gitAt(repo);
@@ -4390,10 +4383,10 @@ function legacyRollingBoundary(git, lines, head) {
 function rollingCompilerScopes(repo, git, baseline, tree) {
   const sharedInputsChanged = baseline && nulList(git(['diff', '--name-only', '-z', baseline, tree])).some(path =>
     /^(?:pnpm-(?:lock|workspace)\.yaml$|package\.json$|\.npmrc$|tsconfig[^/]*\.json$|patches\/|\.github\/feature-policy\/|scripts\/workspaces\/)/u.test(path));
-  const range = { repo, base: !baseline || sharedInputsChanged ? EMPTY_TREE : baseline, tree };
+  const { packages, apps } = compilerSelection({ repo, base: !baseline || sharedInputsChanged ? EMPTY_TREE : baseline, tree });
   return new Map([
-    ['packages', commitTypecheckPackages(range).packages],
-    ...commitTypecheckApps(range).map(scope => [scope, [scope]]),
+    ['packages', packages],
+    ...apps.map(scope => [scope, [scope]]),
   ]);
 }
 
