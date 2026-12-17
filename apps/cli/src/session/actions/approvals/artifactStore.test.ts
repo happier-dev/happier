@@ -80,6 +80,7 @@ function batchFixtureItem(artifactId: string, raw: unknown) {
 vi.mock('axios', () => ({
   default: {
     defaults: {},
+    interceptors: { request: { use: vi.fn() } },
     get: vi.fn(async (url: string, config?: unknown) => {
       if (url.endsWith('/recipients')) {
         const artifactId = decodeURIComponent(url.split('/').at(-3) ?? '');
@@ -306,6 +307,7 @@ describe('createCliApprovalsArtifactStore', () => {
     let revision = 1;
     let value: Extract<PromptLibraryRecordV1, { key: 'folders' }> = { key: 'folders', value: { v: 1, folders: [{ id: 'personal', name: 'Personal' }] } };
     let retireOnHeaderRead = false;
+    const headerBatches: ReadonlyArray<string>[] = [];
     let writes = 0;
     const shared = { id: 'received', ownerAccountId: 'other-account', access: 'view', encryptionMode: 'plain',
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -330,10 +332,14 @@ describe('createCliApprovalsArtifactStore', () => {
     });
     mockPost.mockImplementation(async (url: string, input: unknown) => {
       if (new URL(url).pathname === '/v1/artifacts/read') {
-        expect(input).toEqual({ artifactIds: ['received'], projection: 'headers' });
+        const batch = input as { artifactIds: string[]; projection: string };
+        expect(batch.projection).toBe('headers');
+        headerBatches.push(batch.artifactIds);
         if (retireOnHeaderRead) setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
           loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'replacement-home' });
-        return { status: 200, data: { projection: 'headers', items: [{ artifactId: shared.id, ok: true, artifact: { ...shared, publicAudience: 'none' } }] } };
+        return { status: 200, data: { projection: 'headers', items: batch.artifactIds.map(artifactId => ({
+          artifactId, ok: true, artifact: { ...shared, id: artifactId, publicAudience: 'none' },
+        })) } };
       }
       expect(new URL(url).pathname).toBe('/v1/account/entity-rows/prompt-library/folders');
       const mutation = PromptLibraryRowMutationV1Schema.parse(input);
@@ -348,6 +354,11 @@ describe('createCliApprovalsArtifactStore', () => {
           coverage: 'complete', nextCursor: null });
       expect(await executeArtifactFolderActionV1({ port, actionId: 'artifact.folders.read', input: { folderId: 'personal' } }))
         .toEqual({ status: 'ready', item: { id: 'personal', name: 'Personal', parentId: null }, revision: 1, coverage: 'complete' });
+      await expect(executeArtifactFolderActionV1({ port, actionId: 'artifact.folders.list',
+        input: { artifactIds: ['received', 'also-received'] } })).resolves.toMatchObject({ placements: [
+          { artifactId: 'received', folderId: null }, { artifactId: 'also-received', folderId: null },
+        ] });
+      expect(headerBatches).toEqual([['received', 'also-received']]);
       expect(await executeArtifactFolderActionV1({ port, actionId: 'artifact.folder.set',
         input: { artifactId: shared.id, folderId: 'personal', expectedRevision: 1 } }))
         .toEqual({ status: 'updated', revision: 2 });

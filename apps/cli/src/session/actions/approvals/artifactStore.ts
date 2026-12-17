@@ -213,11 +213,15 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       }
       return result;
     }),
-    readArtifactHeader: async (artifactId, signal) => runWithServerHttpBaseUrl(folderBaseUrl, async () => {
+    readArtifactHeaders: async (artifactIds, signal) => runWithServerHttpBaseUrl(folderBaseUrl, async () => {
       folderStore.assertCurrent(); signal?.throwIfAborted();
-      const artifact = await accountArtifactStore.readHeader(artifactId, { signal, prepareRecipients: false });
+      const results = await accountArtifactStore.readHeaders(artifactIds, { signal, prepareRecipients: false });
       folderStore.assertCurrent(); signal?.throwIfAborted();
-      return artifact ? { header: artifact.header, owned: artifact.access === 'owner' } : null;
+      return results.flatMap(result => {
+        if (result.status === 'rejected') throw result.reason;
+        const artifact = result.value;
+        return artifact ? [{ artifactId: artifact.artifactId, header: artifact.header, owned: artifact.access === 'owner' }] : [];
+      });
     }),
   };
 
