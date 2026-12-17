@@ -13,6 +13,7 @@ import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestSchema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ApprovalRequest, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, buildWidgetDefinitionArtifactHeaderV1, WidgetInstanceActionOutputSchemasV1, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
+import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { configuration } from '@/configuration';
@@ -1550,10 +1551,12 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const context = { surface: 'cli' as const,
       actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'session' };
     await expect(executor.execute('artifact.create', { artifactId, header: { kind: 'html' }, body: '<h1>Private HTML</h1>' },
-      { ...context, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } } });
+      { ...context, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } },
+        automationNotices: [{ code: 'action_automations_not_checked', reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] });
     await expect(executor.execute('artifact.update', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
       header: { kind: 'html' }, uploadPath: 'document.html' }, { ...context, presentUserConfirmation: { actionId: 'artifact.update' } }))
-      .resolves.toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } } });
+      .resolves.toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } },
+        automationNotices: [{ code: 'action_automations_not_checked', reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] });
     const read = await executor.execute('artifact.get', { artifactId }, context);
     expect(read).toMatchObject({ ok: true, result: { artifact: { header: { kind: 'html' },
       body: { mime: 'text/html', sizeBytes: Buffer.byteLength('<h1>Published HTML</h1>') } } } });
@@ -1561,7 +1564,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(read).not.toHaveProperty('result.previewError');
     const published = await executor.execute('artifact.publish_from_file', { path: 'document.html' },
       { ...context, presentUserConfirmation: { actionId: 'artifact.publish_from_file' } });
-    expect(published).toEqual({ ok: true, result: { artifactId: row.id, revision: { headerVersion: 3, bodyVersion: 3 } } });
+    expect(published).toEqual({ ok: true, result: { artifactId: row.id, revision: { headerVersion: 3, bodyVersion: 3 } },
+      automationNotices: [{ code: 'action_automations_not_checked', reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] });
     expect(decodePlainArtifactStoredContent(row.header as string)).toMatchObject({ kind: 'html', mime: 'text/html' });
     expect(http.post.mock.calls.some(([url]) => String(url).includes('/public-shares'))).toBe(false);
     expect(http.get.mock.calls.some(([url]) => String(url).endsWith('/html-preview'))).toBe(false);
@@ -1592,7 +1596,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const context = { surface: 'cli', actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
       defaultSessionId: 'session', runtimeAccountId: 'owner', presentUserConfirmation: { actionId: 'artifact.publish_from_file' } } as const;
     const result = await executor.execute('artifact.publish_from_file', { path: 'site', entrypoint: 'pages/index.html', title: 'Experiment' }, context);
-    expect(result).toEqual({ ok: true, result: { artifactId: publication.id, revision: { headerVersion: 1, bodyVersion: 1 } } });
+    expect(result).toEqual({ ok: true, result: { artifactId: publication.id, revision: { headerVersion: 1, bodyVersion: 1 } },
+      automationNotices: [{ code: 'action_automations_not_checked', reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] });
     expect(decodePlainArtifactStoredContent(String(publication.header))).toMatchObject({ title: 'Experiment', kind: 'html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 });
     const blob = ArtifactBlobWriteV1Schema.parse(publication.blob);
     if (!blob.content || blob.content.t !== 'plain') throw new Error('Expected plaintext publication blob');
