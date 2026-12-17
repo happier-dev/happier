@@ -50,11 +50,15 @@ export type OpenedAccountSettingsStoredContent = Readonly<{
     format: AccountScopedCiphertextFormat | 'plain' | 'empty';
 }>;
 
-type OpenAccountSettingsStoredContentParams = Readonly<{
+type AccountSettingsStoredEnvelopeInput = Readonly<{
     content: unknown;
     expectedMode?: AccountSettingsStorageMode;
-}> & (Readonly<{ encryption: Encryption | null; material?: never }>
+}>;
+
+type OpenAccountSettingsStoredContentParams = AccountSettingsStoredEnvelopeInput & (Readonly<{ encryption: Encryption | null; material?: never }>
     | Readonly<{ material: AccountScopedContentCryptoMaterial | null; encryption?: never; predecessorHistory?: RecoverySelectedResealHistory | null }>);
+
+export type ReadAccountSettingsStoredContent = (input: AccountSettingsStoredEnvelopeInput) => Promise<OpenedAccountSettingsStoredContent>;
 
 export function openAccountSettingsStoredContent(
     params: OpenAccountSettingsStoredContentParams & Readonly<{ content: AccountSettingsStoredContentEnvelope }>,
@@ -65,6 +69,36 @@ export function openAccountSettingsStoredContent(
 export function openAccountSettingsStoredContent(
     params: OpenAccountSettingsStoredContentParams,
 ): OpenedAccountSettingsStoredContent {
+    return openAccountSettingsStoredEnvelope(params, ciphertext => {
+        const opened = params.material
+            ? openAccountScopedBlobCiphertext({
+                kind: 'account_settings',
+                source: 'trusted_stored_field',
+                material: params.material,
+                predecessorHistory: params.predecessorHistory,
+                ciphertext,
+            })
+            : requireSettingsEncryption(params.encryption).openStoredAccountSettings(ciphertext);
+        return projectOpenedAccountSettings(opened);
+    });
+}
+
+export function createAccountSettingsStoredContentReader(encryption: Encryption | null, signal?: AbortSignal) {
+    const reader = encryption?.createStoredAccountSettingsReader(signal);
+    function open(input: AccountSettingsStoredEnvelopeInput & Readonly<{ content: AccountSettingsStoredContentEnvelope }>):
+        Promise<OpenedAccountSettingsStoredContent & Readonly<{ raw: Record<string, unknown> }>>;
+    function open(input: AccountSettingsStoredEnvelopeInput): Promise<OpenedAccountSettingsStoredContent>;
+    async function open(input: AccountSettingsStoredEnvelopeInput): Promise<OpenedAccountSettingsStoredContent> {
+        return openAccountSettingsStoredEnvelope(input,
+            async ciphertext => projectOpenedAccountSettings(await requireSettingsEncryption(reader).open(ciphertext)));
+    }
+    return { open, dispose: () => reader?.dispose() };
+}
+
+function openAccountSettingsStoredEnvelope<T>(
+    params: AccountSettingsStoredEnvelopeInput,
+    openEncrypted: (ciphertext: string) => T,
+): OpenedAccountSettingsStoredContent | T {
     if (params.content === null) {
         return {
             mode: params.expectedMode ?? 'plain',
@@ -91,22 +125,20 @@ export function openAccountSettingsStoredContent(
     if (content.t === 'plain') {
         return { mode, raw: content.v, format: 'plain' };
     }
-    if (!params.material && !params.encryption) {
+    return openEncrypted(content.c);
+}
+
+function requireSettingsEncryption<T>(encryption: T | null | undefined): T {
+    if (!encryption) {
         throw new AccountSettingsStoredContentUnavailableError(
             'account_settings_encryption_material_unavailable',
             'Account settings encryption material is unavailable',
         );
     }
+    return encryption;
+}
 
-    const opened = params.material
-        ? openAccountScopedBlobCiphertext({
-            kind: 'account_settings',
-            source: 'trusted_stored_field',
-            material: params.material,
-            predecessorHistory: params.predecessorHistory,
-            ciphertext: content.c,
-        })
-        : params.encryption?.openStoredAccountSettings(content.c);
+function projectOpenedAccountSettings(opened: ReturnType<typeof openAccountScopedBlobCiphertext>): OpenedAccountSettingsStoredContent {
     if (!opened?.value || typeof opened.value !== 'object' || Array.isArray(opened.value)) {
         throw new AccountSettingsStoredContentUnavailableError(
             'account_settings_content_unreadable',
@@ -114,7 +146,7 @@ export function openAccountSettingsStoredContent(
         );
     }
     return {
-        mode,
+        mode: 'e2ee',
         raw: opened.value as Record<string, unknown>,
         format: opened.format,
     };

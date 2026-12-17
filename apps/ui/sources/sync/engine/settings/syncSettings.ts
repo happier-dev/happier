@@ -52,6 +52,7 @@ import {
     normalizeAccountSettingsForServerStorage,
     openAccountSettingsStoredContent,
     AccountSettingsStoredContentUnavailableError,
+    type ReadAccountSettingsStoredContent,
 } from '@/sync/domains/settings/accountSettingsNormalization';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { hasAccountEncryptionObservationSource, lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
@@ -212,6 +213,8 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         endpointUrl: string;
         request: ServerFetch;
         readTransport?: CapturedServerReadTransport;
+        /** The read lifetime already borrowed by an explicit Settings history restore. */
+        readStoredContent?: ReadAccountSettingsStoredContent;
         /** Already opened on this captured transport; fresh identity is verified before sealing. */
         admittedBaseline?: Readonly<{
             accountMode: 'plain' | 'e2ee';
@@ -382,7 +385,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     // can supply the witness without an extra HTTP currentness read.
     const coldBaseline = openingScope && !admittedBaseline && hasAccountEncryptionObservationSource(capturedRequest)
         && !readRetainedAccountSettingsRawSnapshot(openingScope)
-        ? await readAccountSettingsBaseline({ request, credentials, encryption, accountMode: resolveAccountMode })
+        ? await readAccountSettingsBaseline({ request, credentials, encryption, accountMode: resolveAccountMode,
+            readStoredContent: requestContext?.readStoredContent })
         : undefined;
     const accountMode = await resolveAccountMode();
     const accountIdentity = admittedBaseline ? undefined : writeMaterial.identity;
@@ -524,6 +528,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             credentials,
             encryption,
             accountMode,
+            readStoredContent: requestContext?.readStoredContent,
         });
         const migrated = migrateRawServerIdentityKeys(fetched.raw);
         if (accountMode === 'plain') {
@@ -541,11 +546,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             (typeof data.currentSettings === 'string' || data.currentSettings === null
                 ? (data.currentSettings ? { t: 'encrypted', c: data.currentSettings } : null)
                 : null)) as AccountSettingsStoredContentEnvelope | null;
-        const opened = openAccountSettingsStoredContent({
-            content: currentContent,
-            encryption,
-            expectedMode: accountMode,
-        });
+        const opening = { content: currentContent, expectedMode: accountMode };
+        const opened = requestContext?.readStoredContent
+            ? await requestContext.readStoredContent(opening)
+            : openAccountSettingsStoredContent({ ...opening, encryption });
         const migrated = migrateRawServerIdentityKeys(opened.raw);
         if (opened.mode === 'plain') {
             assertUiAccountEncryptionModeAllowed({

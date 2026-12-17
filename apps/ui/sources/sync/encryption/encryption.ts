@@ -32,7 +32,7 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCR
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -463,6 +463,30 @@ export class Encryption {
             if (opened !== undefined) return opened;
         }
         return settingsMaterial ? open(settingsMaterial) : null;
+    }
+
+    /** A finite Settings operation shares one authenticated predecessor read across its envelopes. */
+    createStoredAccountSettingsReader(signal?: AbortSignal) {
+        const fingerprint = this.rotatedContentKeyFingerprint;
+        const history = createAccountScopedBlobHistoryReader(fingerprint
+            ? () => this.readAdmittedAccountResealHistory(fingerprint, signal)
+            : undefined);
+        const isCurrent = () => this.isAccountMaterialCurrent() && !signal?.aborted;
+        return {
+            open: async (ciphertext: string) => {
+                if (!isCurrent()) return null;
+                if (fingerprint && ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+                    && !(this.rotatedContentRoot instanceof Uint8Array)) {
+                    await this.readRotatedContentRoot();
+                    if (!isCurrent()) return null;
+                }
+                const current = this.openStoredAccountSettings(ciphertext);
+                if (current || !fingerprint) return current;
+                const predecessor = await history.openPredecessor({ kind: 'account_settings', source: 'trusted_stored_field', ciphertext });
+                return isCurrent() ? predecessor : null;
+            },
+            dispose: history.dispose,
+        };
     }
 
     async openActionOperationSnapshotRaw(ciphertext: string): Promise<unknown | null> {

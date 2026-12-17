@@ -1,7 +1,7 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { HappyError } from '@/utils/errors/errors';
-import { openAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
+import { openAccountSettingsStoredContent, type ReadAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
 import { AccountSettingsV2GetResponseSchema, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER,
     ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PushTokensRemoteAlertProjectionV2Schema, type PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
@@ -106,15 +106,14 @@ export async function readAccountSettingsBaseline(params: Readonly<{
     credentials: AuthCredentials;
     encryption: Encryption | null;
     accountMode: 'plain' | 'e2ee' | (() => Promise<'plain' | 'e2ee'>);
+    readStoredContent?: ReadAccountSettingsStoredContent;
 }>): Promise<AccountSettingsBaselineContent> {
     const readAccountMode = () => typeof params.accountMode === 'function' ? params.accountMode() : params.accountMode;
     try {
         const fetched = await fetchSettingsV2Content(params);
-        const opened = openAccountSettingsStoredContent({
-            content: fetched.content,
-            encryption: params.encryption,
-            expectedMode: await readAccountMode(),
-        });
+        const opening = { content: fetched.content, expectedMode: await readAccountMode() };
+        const opened = params.readStoredContent ? await params.readStoredContent(opening)
+            : openAccountSettingsStoredContent({ ...opening, encryption: params.encryption });
         return {
             api: 'v2',
             ...(fetched.remoteAlertPolicyWriteSupported ? { remoteAlertPolicyWriteSupported: true } : {}),
@@ -130,11 +129,9 @@ export async function readAccountSettingsBaseline(params: Readonly<{
             throw new Error('Settings v2 is required but not supported by this server');
         }
         const fetched = await fetchSettingsV1Content(params);
-        const opened = openAccountSettingsStoredContent({
-            content: fetched.content,
-            encryption: params.encryption,
-            expectedMode: 'e2ee',
-        });
+        const opening = { content: fetched.content, expectedMode: 'e2ee' as const };
+        const opened = params.readStoredContent ? await params.readStoredContent(opening)
+            : openAccountSettingsStoredContent({ ...opening, encryption: params.encryption });
         return {
             api: 'v1',
             content: fetched.content,

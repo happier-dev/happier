@@ -24,7 +24,7 @@ import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccount
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
-    openAccountSettingsStoredContent,
+    createAccountSettingsStoredContentReader,
     type OpenedAccountSettingsStoredContent,
 } from '@/sync/domains/settings/accountSettingsNormalization';
 
@@ -433,7 +433,7 @@ export async function normalizeAccountSettingsHistoryAfterTransfer(params: Reado
     expectedProfileTransferRevision?: number | 'absent';
     savedSecretRecovery?: AccountSettingsHistorySavedSecretRecoveryV1;
     /** An incumbent transfer/Action lifetime; never recapture a different Home. */
-    requestContext?: Readonly<{ request: ServerFetch; isCurrent(): boolean; dispose?(): void }>;
+    requestContext?: Readonly<{ request: ServerFetch; signal?: AbortSignal; isCurrent(): boolean; dispose?(): void }>;
 }>): Promise<AccountSettingsHistoryCleanupResult> {
     const captured = params.requestContext ?? await captureAccountSettingsRequest(params);
     if (!captured) throwStaleRestoreScope();
@@ -482,7 +482,7 @@ export async function normalizeAccountSettingsHistoryAfterTransfer(params: Reado
 
 /** Waits for the Account's running pass, then defers to a covering later pass or runs its own. */
 async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
-    captured: Readonly<{ request: ServerFetch; isCurrent(): boolean }>): Promise<AccountSettingsHistoryCleanupResult> {
+    captured: Readonly<{ request: ServerFetch; signal?: AbortSignal; isCurrent(): boolean }>): Promise<AccountSettingsHistoryCleanupResult> {
     while (true) {
         const running = runningAccountPass(own.params);
         if (running) {
@@ -510,7 +510,8 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
     const checkpoint: AccountSettingsHistoryNormalizationCheckpointV1 = previous
         && sameHistoryNormalizationAccount(previous.params, params) ? { ...previous.checkpoint }
         : { verifiedUnchanged: readVerifiedHistoryRows(key) };
-    const result = normalizeAccountSettingsHistoryClientV1({ destinationAuthority: params.destinationAuthority, checkpoint,
+    const reader = createAccountSettingsStoredContentReader(params.encryption, captured.signal);
+    const completed = await normalizeAccountSettingsHistoryClientV1({ destinationAuthority: params.destinationAuthority, checkpoint,
         ...(params.savedSecretRecovery ? { savedSecretRecovery: params.savedSecretRecovery } : {}),
         ...(params.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: params.expectedProfileTransferRevision }), ports: {
         ...withHandedSnapshots(createHistoryCapturePorts({ ...params, ...captured }), own.fetched),
@@ -526,7 +527,11 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
             // Settings writes can advance independently of the encryption witness.
             return { ...witness, settingsVersion: headAtStart };
         },
-        openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
+        openSnapshot: async content => {
+            const opened = await reader.open({ content });
+            if (!captured.isCurrent()) throwStaleRestoreScope();
+            return opened.raw;
+        },
         resealSnapshot: async (raw, recorded, currentness) => {
             if (recorded.t === 'plain') return { t: 'plain', v: raw };
             const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
@@ -543,8 +548,7 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
                 material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
                 payload: raw, randomBytes: getRandomBytes }) };
         },
-    } });
-    const completed = await result;
+    } }).finally(reader.dispose);
     if (!captured.isCurrent()) throwStaleRestoreScope();
     // Verified-unchanged rows are evidence too: a later head move re-reads only new rows.
     if (checkpoint.completed || checkpoint.settledPending || checkpoint.verifiedUnchanged?.size) {
@@ -594,6 +598,7 @@ export async function restoreAccountSettingsFromHistorySnapshot(
     const captured = await captureAccountSettingsRequest(params);
     if (!captured) return throwStaleRestoreScope();
     const { request, isCurrent } = captured;
+    const reader = createAccountSettingsStoredContentReader(params.encryption, captured.signal);
 
     try {
         const detail = await fetchHistorySnapshot(request, params.historyVersion, isCurrent);
@@ -606,7 +611,7 @@ export async function restoreAccountSettingsFromHistorySnapshot(
         // below reseals the merged document to the current Account mode.
         let opened: OpenedAccountSettingsStoredContent;
         try {
-            opened = openAccountSettingsStoredContent({ content: detail.content, encryption: params.encryption });
+            opened = await reader.open({ content: detail.content });
         } catch (error) {
             throw new AccountSettingsHistoryRestoreUnavailableError(0,
                 error instanceof Error ? error.message : 'Historical snapshot cannot be opened');
@@ -618,7 +623,7 @@ export async function restoreAccountSettingsFromHistorySnapshot(
             credentials: params.credentials,
             encryption: params.encryption,
             settingsScope: params.settingsScope,
-            requestContext: captured,
+            requestContext: { ...captured, readStoredContent: reader.open },
             settingsSecretsKey: params.settingsSecretsKey ?? null,
             settingsSecretsReadKeys: params.settingsSecretsReadKeys,
             // Restore never carries pending deltas: unflushed pending settings make
@@ -676,6 +681,7 @@ export async function restoreAccountSettingsFromHistorySnapshot(
         if (!isCurrent()) return throwStaleRestoreScope();
         throw error;
     } finally {
+        reader.dispose();
         captured.dispose();
     }
 }

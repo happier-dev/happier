@@ -13,6 +13,7 @@ import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchest
 export type CapturedAccountSettingsRequest = AccountEncryptionMigrationScope & Readonly<{
     endpointUrl: string;
     request: ServerFetch;
+    signal: AbortSignal;
     target: Readonly<{
         serverUrl: string;
         serverId: string;
@@ -96,6 +97,7 @@ export async function captureAccountSettingsRequest(params: Readonly<{
         scope: params.settingsScope,
         endpointUrl: activeServer.serverUrl,
         request,
+        signal: abortController.signal,
         target: {
             serverUrl: activeServer.serverUrl,
             serverId: params.settingsScope.serverId,

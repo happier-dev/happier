@@ -9,7 +9,7 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import tweetnacl from 'tweetnacl';
 
 /**
- * An Account whose recovery key was replaced once, as its Home serves it: the history response is
+ * An Account whose recovery key was replaced, as its Home serves it: the history response is
  * sealed and signed by the same Protocol owners the rotation writer uses.
  */
 export async function createRotatedRecoveryAccountFixture(input: Readonly<{
@@ -17,6 +17,7 @@ export async function createRotatedRecoveryAccountFixture(input: Readonly<{
     accountId: string;
     previousSecret: Uint8Array;
     currentSecret: Uint8Array;
+    additionalPredecessorRoots?: readonly Uint8Array[];
 }>) {
     const { homeId, accountId, previousSecret, currentSecret } = input;
     const encode = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
@@ -27,7 +28,8 @@ export async function createRotatedRecoveryAccountFixture(input: Readonly<{
     const signingSeed = deriveAccountSigningSeedV2(currentSecret);
     const recipientPublicKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(currentSecret));
     const capsule = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator }, recoverySecret: currentSecret,
-        legacyContentKey, legacySecretboxKey: previousSecret, predecessorContentRoots: [previousRoot], randomBytes });
+        legacyContentKey, legacySecretboxKey: previousSecret,
+        predecessorContentRoots: [previousRoot, ...(input.additionalPredecessorRoots ?? [])], randomBytes });
     const binding = { v: 2 as const, homeId, accountId, ed25519Pk: encode(locator),
         mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encode(recipientPublicKey),
         previousBindingDigest: computeAccountRecoveryHistoryDigestV1(previousRoot),
