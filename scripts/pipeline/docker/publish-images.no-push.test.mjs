@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-test('--no-push builds every image for both platforms without registry login, push, published-index checks or Sentry tracking', () => {
+test('--no-push builds images for both platforms without writing to registries or GitHub Actions caches', () => {
   const repoRoot = process.cwd();
   const out = execFileSync(process.execPath, [
     path.join(repoRoot, 'scripts/pipeline/docker/publish-images.mjs'),
@@ -13,7 +13,7 @@ test('--no-push builds every image for both platforms without registry login, pu
     cwd: repoRoot,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GITHUB_ACTIONS: 'false', HAPPIER_DOCKER_SERVER_VERSION: '0.3.0-dev.1', HAPPIER_DOCKER_CLI_VERSION: '0.3.0-dev.1' },
+    env: { ...process.env, GITHUB_ACTIONS: 'true', HAPPIER_DOCKER_SERVER_VERSION: '0.3.0-dev.1', HAPPIER_DOCKER_CLI_VERSION: '0.3.0-dev.1' },
   });
   const builds = out.split('\n').filter((line) => line.includes('docker buildx build'));
   assert.equal(builds.length, 3);
@@ -22,7 +22,7 @@ test('--no-push builds every image for both platforms without registry login, pu
     assert.match(build, /--output type=cacheonly/);
     assert.match(build, /--sbom=true/);
     assert.match(build, /--provenance=true/);
-    assert.doesNotMatch(build, /--push|--metadata-file/);
+    assert.doesNotMatch(build, /--push|--metadata-file|type=gha/);
   }
   assert.doesNotMatch(out, /docker login|imagetools inspect|sentry release tracking/i);
 });

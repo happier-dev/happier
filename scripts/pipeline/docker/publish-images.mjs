@@ -687,7 +687,7 @@ async function main() {
     }
   }
 
-  const useGhaCache = String(process.env.GITHUB_ACTIONS ?? '').toLowerCase() === 'true';
+  const useGhaCache = !noPush && isGithubActions();
   const releaseArtifactInputs = buildRelay || buildDevBox
     ? await resolveDockerReleaseArtifactInputs({
       channel,

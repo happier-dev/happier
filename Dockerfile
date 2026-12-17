@@ -158,16 +158,8 @@ ENV EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY=""
 
 COPY .github/feature-policy ./.github/feature-policy
 COPY apps/ui ./apps/ui
-COPY packages/agents ./packages/agents
-COPY packages/brand ./packages/brand
-COPY packages/cli-common ./packages/cli-common
-COPY packages/connection-supervisor ./packages/connection-supervisor
-COPY packages/deployment-protocol ./packages/deployment-protocol
-COPY packages/protocol ./packages/protocol
-COPY packages/plugin-sdk ./packages/plugin-sdk
-COPY packages/plugin-ui ./packages/plugin-ui
-COPY packages/release-runtime ./packages/release-runtime
-COPY packages/transfers ./packages/transfers
+# Protocol postinstall follows the bundled plugin entry graphs into workspace packages.
+COPY packages ./packages
 COPY scripts/pipeline/release/precompress-ui-web-assets.mjs ./scripts/pipeline/release/precompress-ui-web-assets.mjs
 COPY apps/stack/scripts/build/precompress_ui_web_assets.mjs ./apps/stack/scripts/build/precompress_ui_web_assets.mjs
 

@@ -479,8 +479,6 @@ jobs:
           cache-binary: false
       - name: Build release images without publishing
         env:
-          # Keep the rehearsal's build layers on the ephemeral runner.
-          GITHUB_ACTIONS: "false"
           CHANNEL: ${{ inputs.channel }}
           BUILD_RELAY: ${{ inputs.build_relay }}
           BUILD_DEV_BOX: ${{ inputs.build_dev_box }}

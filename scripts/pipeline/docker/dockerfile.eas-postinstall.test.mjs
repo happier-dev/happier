@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript";
 
 import { collectWorkspacePackageJsonPaths } from "../../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs";
+import { readPluginHostInputManifests } from "../../../packages/protocol/scripts/pluginHostProtocolReferences.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 
@@ -63,6 +64,24 @@ test("Dockerfile deps stages copy shared workspace build tooling for derived wor
       copyIndex < installIndex,
       `${marker} must copy the canonical bootstrap invocation owner before installation`,
     );
+  }
+});
+
+test("the webapp builder supplies the plugin sources consumed by Protocol postinstall", async () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
+  assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
+  const copyInputs = [...builder.slice(0, buildIndex).matchAll(/^COPY\s+([^\s]+)\s+[^\s]+$/gm)]
+    .map(([, input]) => input.replace(/\/$/, ""));
+
+  const protocolRoot = path.join(repoRoot, "packages/protocol");
+  const { pluginRoots } = await readPluginHostInputManifests(protocolRoot);
+  assert.ok(pluginRoots.length > 0, "Protocol must discover the bundled plugins from the CLI manifest");
+  for (const root of pluginRoots) {
+    const source = path.relative(repoRoot, path.join(root, "src")).split(path.sep).join("/");
+    assert.ok(copyInputs.some((input) => source === input || source.startsWith(`${input}/`)),
+      `webapp builder must copy ${source} before Protocol postinstall`);
   }
 });
 
