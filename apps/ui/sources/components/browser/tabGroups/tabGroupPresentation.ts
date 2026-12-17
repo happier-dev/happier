@@ -2,16 +2,9 @@ import type { BrowserBridgeTabGroupSummaryV1 } from '@happier-dev/protocol/actio
 
 import { t } from '@/text';
 
-const MINUTE_MS = 60_000;
+import type { BrowserTabGroupStatus } from '../../../../../browser-extension/tabGroupStatus.js';
 
-/** What needs the person leads, then a skipped tab, then the agent's step of this minute (as the extension popup reads it). */
-export type BrowserTabGroupStatus = 'paused' | 'skipped' | 'working' | 'idle';
-
-export function readBrowserTabGroupStatus(group: BrowserBridgeTabGroupSummaryV1, nowMs: number): BrowserTabGroupStatus {
-    if (group.pausedTabCount) return 'paused';
-    if (group.skippedTabs?.length) return 'skipped';
-    return group.lastStep && nowMs - group.lastStep.at < MINUTE_MS ? 'working' : 'idle';
-}
+export { readBrowserTabGroupStatus, type BrowserTabGroupStatus } from '../../../../../browser-extension/tabGroupStatus.js';
 
 /** The Session's name as its group carries it: Chrome shows "happier · Auth refactor", Happier drops its own name. */
 export function presentBrowserTabGroupName(title: string): string {

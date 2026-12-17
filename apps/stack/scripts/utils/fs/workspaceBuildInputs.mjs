@@ -306,7 +306,10 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
         // the guest/daemon closure does not otherwise include the server.
         'apps/server/scripts/prismaInstallLayout.mjs',
         'apps/cli/scripts/build-owned/bundledPluginMembership.ts',
-        ...(component === 'expo' ? ['patches'] : []),
+        ...(component === 'expo' ? [
+          'patches',
+          'apps/browser-extension/tabGroupStatus.js',
+        ] : []),
         // This collector imports the generator's path owner even when the
         // component closure does not otherwise include CLI tooling.
         'apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs',

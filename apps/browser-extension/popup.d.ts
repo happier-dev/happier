@@ -1,3 +1,5 @@
+import type { BrowserTabGroupStatus } from './tabGroupStatus.js';
+
 /** Public boundary of the browser extension's JavaScript popup. */
 type PopupTabGroup = {
   key: string;
@@ -5,7 +7,7 @@ type PopupTabGroup = {
   label: string;
   count: number;
   color: string;
-  status: 'idle' | 'working' | 'paused' | 'skipped';
+  status: BrowserTabGroupStatus;
   activity: string;
   skippedCount: number;
 };

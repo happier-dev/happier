@@ -263,6 +263,7 @@ if (cacheBust) {
 // In CI/e2e and stack builds, prefer Metro's Node filesystem crawler (slower but deterministic).
 const isStackRun = Boolean((process.env.HAPPIER_STACK_STACK ?? '').toString().trim());
 const monorepoRoot = path.resolve(__dirname, "../../");
+const browserBridgePresentationRoot = path.resolve(__dirname, "../browser-extension");
 
 function parseEnvBool(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
@@ -693,6 +694,11 @@ for (const folder of installedModuleWatchRoots) {
     return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
   });
   if (!covered) config.watchFolders.push(folder);
+}
+
+// The unpacked Browser Bridge extension and the App use the same tab group classifier.
+if (!config.watchFolders.includes(browserBridgePresentationRoot)) {
+  config.watchFolders.push(browserBridgePresentationRoot);
 }
 
 // Keep Expo's default workspace watch roots even when Watchman is disabled so the config stays aligned with Expo's

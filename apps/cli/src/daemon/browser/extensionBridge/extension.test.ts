@@ -1649,7 +1649,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
       sessionId: 'sess-1',
       count: 2,
       color: 'blue',
-      status: 'recent',
+      status: 'working',
       activity: 'clicked “Sign in”',
       skippedCount: 0,
     });

@@ -1,5 +1,6 @@
 import { createAgentPointerRenderer } from './agentPointer.js';
 import { runActiveTabCapture } from './capture.js';
+import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 export const NATIVE_HOST_NAME = 'dev.happier.browser';
 export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
@@ -274,10 +275,21 @@ export function createExtensionController(chromeApi) {
   function publishToolbarDot() {
     const groups = describeTabGroups();
     // None without a group: the worker drops its idle connection, so being disconnected says nothing on its own.
-    const next = groups.length === 0 ? null
-      : !connected ? 'offline'
-        : groups.some((group) => group.pausedTabCount) ? 'paused'
-          : groups.some((group) => group.skippedTabs) ? 'skipped' : 'live';
+    let next = null;
+    if (groups.length > 0) {
+      next = connected ? 'live' : 'offline';
+      if (connected) {
+        const now = Date.now();
+        for (const group of groups) {
+          const status = readBrowserTabGroupStatus(group, now);
+          if (status === 'paused') {
+            next = status;
+            break;
+          }
+          if (status === 'skipped') next = status;
+        }
+      }
+    }
     if (next === toolbarDot || !chromeApi.action?.setBadgeText) return;
     toolbarDot = next;
     if (next) void Promise.resolve(chromeApi.action.setBadgeBackgroundColor?.({ color: TOOLBAR_DOT_COLORS[next] })).catch(() => {});

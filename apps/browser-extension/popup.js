@@ -1,3 +1,5 @@
+import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
+
 const DESTINATION_STORAGE_KEY = 'happierDefaultCaptureDestination';
 function normalizeLabel(value, fallback = 'session') {
   if (typeof value === 'string' && value.trim()) {
@@ -27,18 +29,17 @@ function describeStep({ kind, target }) {
 export function presentTabGroups(groups, now = Date.now()) {
   return (Array.isArray(groups) ? groups : []).map((group) => {
     const skipped = group.skippedTabs ?? [];
-    const minutes = group.lastStep ? Math.max(0, Math.floor((now - group.lastStep.at) / MINUTE_MS)) : null;
-    let status = 'idle';
-    let activity = minutes ? `last step ${formatMinutes(minutes)} ago` : '';
-    if (group.pausedTabCount) {
-      status = 'paused';
+    const status = readBrowserTabGroupStatus(group, now);
+    let activity = '';
+    if (status === 'paused') {
       activity = 'waiting for you';
-    } else if (skipped.length > 0) {
-      status = 'skipped';
+    } else if (status === 'skipped') {
       activity = skipped.length === 1 ? `skipped ${skipped[0].title}` : `skipped ${skipped.length} tabs`;
-    } else if (minutes === 0) {
-      status = 'recent';
+    } else if (status === 'working') {
       activity = describeStep(group.lastStep);
+    } else if (group.lastStep) {
+      const minutes = Math.floor((now - group.lastStep.at) / MINUTE_MS);
+      activity = `last step ${formatMinutes(minutes)} ago`;
     }
     return {
       key: group.browserSessionId,
@@ -207,7 +208,7 @@ function buildGroupRow(group) {
   } else if (group.status === 'paused') {
     badge.classList.add('amb');
     badge.textContent = 'Paused';
-  } else if (group.status === 'recent') {
+  } else if (group.status === 'working') {
     badge.textContent = 'Recent activity';
   } else {
     badge.classList.add('idle');
