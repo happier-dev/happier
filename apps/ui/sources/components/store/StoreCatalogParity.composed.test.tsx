@@ -409,6 +409,7 @@ it('shows every picture of only the selected asset pack version on the shared li
         { version: '3', labels: ['New wave'] },
     ].map(({ version, labels }) => ({
         summary: { sourceId, kind: 'asset', itemId, title: 'Hello', version,
+            iconUrl: 'https://artwork.test/pack-summary.png',
             assetPackMetadata: { itemType: 'sticker', itemCount: labels.length } },
         payload: { kind: 'asset', itemType: 'sticker', version, items: labels.map((label, index) => ({
             id: `item-${index}`, label, mediaType: 'image/png', contentBase64: png,

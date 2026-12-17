@@ -171,13 +171,13 @@ export function StoreItemMark(
         color={theme.colors.text.primary}
       />
     );
+  if (facts.packArtwork)
+    return <StorePackPicture asset={facts.packArtwork} size={{ width: size, height: size }} testID="store.asset.mark" />;
   const art = hasArtwork(facts.brand) ? facts.brand : bundled;
   // A plugin, or an App listing without artwork, stands on its name's initial: in a list of apps the kind glyph
   // repeated on every row says nothing about which app it is (DR4 D9). An App with no catalog origin keeps its glyph.
   if (art || facts.kind === 'plugin' || (facts.kind === 'app' && facts.listing === true))
     return <HappierBrandMark brand={art ?? { displayName: facts.title }} pixelSize={size} externallyLabelled />;
-  if (facts.packArtwork)
-    return <StorePackPicture asset={facts.packArtwork} size={{ width: size, height: size }} testID="store.asset.mark" />;
   if (facts.kind === 'skill')
     return <SkillKindGlyph size={glyphSize(size)} />;
   return (
