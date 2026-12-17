@@ -38,7 +38,7 @@ const agent: ResolvedAgentContribution = {
     }) },
 };
 
-describe('native review clarification through the Run and Action owners', () => {
+describe('native Run clarification through the Run and Action owners', () => {
     let directory: string;
     let pluginRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
     beforeAll(async () => {
@@ -53,17 +53,24 @@ describe('native review clarification through the Run and Action owners', () => 
     });
     afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); rmSync(directory, { recursive: true, force: true }); });
 
-    it.each([
+    const reviewCases = [
         ...(['detached', 'attached'] as const).flatMap(scope => (['answer', 'freeText', 'reject', 'stop'] as const)
             .map(completion => ({ scope, completion, runClass: 'bounded' as const, standalone: false }))),
         ...(['detached', 'attached'] as const).map(scope => ({ scope, completion: 'answer' as const, runClass: 'long_lived' as const, standalone: false })),
         ...(['answer', 'claudeChoice', 'stop'] as const).map(completion => ({ scope: 'detached' as const, completion, runClass: 'bounded' as const, standalone: true })),
-    ])('delivers a $scope $runClass reviewer $completion without authorizing writes (standalone=$standalone)', async ({ scope, completion, runClass, standalone }) => {
+    ];
+    it.each([
+        ...reviewCases.map(testCase => ({ ...testCase, intent: 'review' as const })),
+        { scope: 'attached', completion: 'answer', runClass: 'long_lived', standalone: false, intent: 'delegate' } as const,
+    ])('$intent Run publishes an answerable question ($scope $runClass $completion standalone=$standalone)', async ({ scope, completion, runClass, standalone, intent }) => {
+        const isReview = intent === 'review';
+        const permissionMode = isReview ? 'read_only' : 'workspace_write';
+        const instructions = isReview ? 'Review the code' : 'Work on the selected files';
         let state: AgentState = {};
         const publications: string[] = [];
         let attachedStore: AgentStateRequestStore | null = null;
         const session = createMutableApiSessionClientFixture({ sessionId: 'cmwec73r300gamcvijq3b0p9z',
-            metadata: createTestMetadata({ path: directory, machineId: 'machine', permissionMode: 'read_only' }),
+            metadata: createTestMetadata({ path: directory, machineId: 'machine', permissionMode }),
             overrides: { bindAgentStateRequestStore: value => { attachedStore = value; }, getAgentStateRequestStore: () => attachedStore } });
         const readState = () => scope === 'attached' ? session.getAgentStateSnapshot() ?? {} : state;
         const recordPublications = () => {
@@ -97,10 +104,12 @@ describe('native review clarification through the Run and Action owners', () => 
                                     type: 'singleChoice', required: true, allowCustom: true,
                                     choices: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: '21' }] }]
                                 : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] }));
-                    decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Write workspace',
-                        subject: { kind: 'tool', name: 'Write', input: { path: join(directory, 'unsafe.ts'), content: 'unsafe' } } }));
-                    decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Approve a tool',
-                        subject: { kind: 'tool', name: 'AskUserQuestion', input: {} } }));
+                    if (isReview) {
+                        decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Write workspace',
+                            subject: { kind: 'tool', name: 'Write', input: { path: join(directory, 'unsafe.ts'), content: 'unsafe' } } }));
+                        decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Approve a tool',
+                            subject: { kind: 'tool', name: 'AskUserQuestion', input: {} } }));
+                    }
                     listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant',
                         text: JSON.stringify({ summary: 'Review finished', findings: [],
                             questions: [{ id: 'final-question', text: 'Confirm the review conclusions?', status: 'open' }] }) });
@@ -162,26 +171,28 @@ describe('native review clarification through the Run and Action owners', () => 
                     readAppliedChildSelection: async () => ({ status: 'applied' as const,
                         backendTarget: { kind: 'builtInAgent' as const, agentId: backendId }, modelId: null, connectedServices: null }) } } : {}),
             resolveExecutionRunProfileCatalog: () => ({ profileCatalog: buildExecutionRunProfileCatalog([]), engineRegistry }) });
-        const startReview = () => manager.start({ sessionId: scope === 'attached' ? session.sessionId : null, intent: 'review', instructions: 'Review the code',
+        const startRun = () => manager.start({ sessionId: scope === 'attached' ? session.sessionId : null, intent, instructions,
             backendTarget: { kind: 'builtInAgent', agentId: backendId }, modelSelection: null,
-            permissionMode: 'read_only', retentionPolicy: standalone ? 'resumable' : 'ephemeral', runClass,
+            permissionMode, retentionPolicy: standalone || !isReview ? 'resumable' : 'ephemeral', runClass,
             ioMode: runClass === 'bounded' && !standalone ? 'request_response' : 'streaming',
             ...(runClass === 'long_lived' ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
-            resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
+            ...(isReview ? { resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }) } : {}),
             ...(standalone ? { requesterWorkAttributionV1: requester }
                 : { localInputId: 'review-input', getPermissionRequestStore: readStore }) });
         const readPendingIds = (runId: string) => standalone
             ? (manager.getPublic(runId)?.attention?.requestIds ?? [])
             : Object.keys(readState().requests ?? {});
         try {
-            const started = await startReview();
+            const started = await startRun();
+            if (!isReview) expect(manager.getPublic(started.runId)).toMatchObject({ intent, permissionMode, runClass });
             if (runClass === 'long_lived') {
-                expect(await manager.send(started.runId, { message: 'Review the code', localInputId: 'review-input',
+                expect(await manager.send(started.runId, { message: instructions, localInputId: 'review-input',
                     permissionRequestStore: readStore()! })).toMatchObject({ ok: true });
             }
-            await vi.waitFor(() => expect(readPendingIds(started.runId), JSON.stringify({
+            await vi.waitFor(() => expect(readPendingIds(started.runId).length + decisions.length).toBeGreaterThan(0), { timeout: 10_000 });
+            expect(readPendingIds(started.runId), JSON.stringify({
                 run: manager.getPublic(started.runId), decisions,
-            })).toHaveLength(1), { timeout: 10_000 });
+            })).toHaveLength(1);
             const requestId = readPendingIds(started.runId)[0]!;
             if (standalone) {
                 expect(manager.getPublic(started.runId)?.attention).toMatchObject({ kind: 'user_action_required' });
@@ -226,7 +237,7 @@ describe('native review clarification through the Run and Action owners', () => 
                 expect(manager.getPublic(started.runId)).toMatchObject({ status: 'cancelled' });
                 expect(readPendingIds(started.runId)).toEqual([]);
                 expect(await answerQuestion(started.runId, requestId)).toMatchObject({ ok: false });
-                const retry = await startReview();
+                const retry = await startRun();
                 await vi.waitFor(() => expect(readPendingIds(retry.runId)).toHaveLength(1));
                 const retryRequestId = readPendingIds(retry.runId)[0]!;
                 expect(retryRequestId).not.toBe(requestId);
@@ -254,11 +265,12 @@ describe('native review clarification through the Run and Action owners', () => 
             if (runClass === 'bounded') {
                 await manager.waitForTerminal(started.runId);
                 expect(manager.getPublic(started.runId), JSON.stringify({ run: manager.getPublic(started.runId), decisions })).toMatchObject({ status: 'succeeded' });
-            } else {
+            } else if (isReview) {
                 await vi.waitFor(() => expect(manager.get(started.runId)?.structuredMeta?.payload).toMatchObject({
                     questions: [{ id: 'final-question', status: 'open' }],
                 }));
             }
+            await vi.waitFor(() => expect(decisions).toHaveLength(isReview ? 3 : 1));
             expect(decisions[0]).toMatchObject(completion === 'reject' ? { status: 'userCancelled' }
                 : completion === 'claudeChoice' ? { status: 'answered', answers: {
                     'adulthood-age': { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'choice-1' } },
@@ -266,12 +278,14 @@ describe('native review clarification through the Run and Action owners', () => 
                 : { status: 'answered', answers: { scope: completion === 'freeText'
                     ? { kind: 'singleChoice', answer: { kind: 'custom', value: 'src and tests' }, note: 'Include regressions' }
                     : { kind: 'text', value: 'src' } } });
-            expect(decisions[1]).toMatchObject({ status: 'declined' });
-            expect(decisions[2]).toMatchObject({ status: 'declined' });
             if (!standalone) expect(publications).toHaveLength(1);
-            expect(manager.get(started.runId)?.structuredMeta?.payload).toMatchObject({
-                questions: [{ id: 'final-question', status: 'open' }],
-            });
+            if (isReview) {
+                expect(decisions[1]).toMatchObject({ status: 'declined' });
+                expect(decisions[2]).toMatchObject({ status: 'declined' });
+                expect(manager.get(started.runId)?.structuredMeta?.payload).toMatchObject({
+                    questions: [{ id: 'final-question', status: 'open' }],
+                });
+            }
             expect(readPendingIds(started.runId)).toHaveLength(0);
             expect(await answerQuestion(started.runId, requestId)).toMatchObject({ ok: false });
         } finally { await manager.dispose(); }

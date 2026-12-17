@@ -86,6 +86,19 @@ describe('resolveExecutionRunPermissionInteractionMode', () => {
     },
   );
 
+  it('allows an attached Auto question through its exact response target while keeping tool approval deterministic', () => {
+    const context = {
+      intent: 'delegate', runClass: 'long_lived', ioMode: 'streaming', retentionPolicy: 'resumable',
+      permissionMode: 'workspace_write', parentSessionId: 'session-1', interactionTargetAvailable: true,
+      backendCapabilities: { canRespondToPermission: true, canSurfaceParentSessionPrompt: true },
+    } as const;
+    expect(resolveExecutionRunPermissionInteractionMode({ ...context, requestKind: 'question' })).toBe('prompt_in_execution_scope');
+    expect(resolveExecutionRunPermissionInteractionMode({ ...context, requestKind: 'permission' })).toBe('deterministic');
+    expect(resolveExecutionRunPermissionInteractionMode({ ...context, requestKind: 'question', interactionTargetAvailable: false }))
+      .toBe('interaction_unavailable');
+    expect(resolveExecutionRunPermissionInteractionMode({ ...context, requestKind: 'question', parentSessionId: null })).toBe('deterministic');
+  });
+
   it('routes a detached general Agent through its run-scoped interaction target', () => {
     expect(resolveExecutionRunPermissionInteractionMode({
       intent: 'agent',

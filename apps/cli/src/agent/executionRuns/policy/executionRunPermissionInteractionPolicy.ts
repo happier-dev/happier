@@ -91,21 +91,17 @@ export function resolveExecutionRunPermissionInteractionMode(
 ): ExecutionRunPermissionInteractionMode {
   const profile = resolveExecutionRunIntentProfile(context.intent);
   const canonicalPermissionMode = normalizePermissionMode(context.permissionMode);
-  const reviewQuestion = profile.intent === 'review' && context.requestKind === 'question';
+  const promptCapable = isPromptCapableIntent(profile.intent);
+  // An attached Auto Run can ask its parent a question without granting tool authority.
+  const scopedQuestion = context.requestKind === 'question' && (profile.intent === 'review'
+    || (promptCapable && canonicalPermissionMode === 'safe-yolo' && Boolean(context.parentSessionId)));
 
-  if (!reviewQuestion && (canonicalPermissionMode === 'read-only' || canonicalPermissionMode === 'plan')) {
+  if (!scopedQuestion && (!promptCapable || canonicalPermissionMode === 'read-only'
+    || canonicalPermissionMode === 'plan' || canonicalPermissionMode === 'safe-yolo')) {
     return 'deterministic';
   }
 
-  if (!reviewQuestion && canonicalPermissionMode === 'safe-yolo') {
-    return 'deterministic';
-  }
-
-  if (!reviewQuestion && !isPromptCapableIntent(profile.intent)) {
-    return 'deterministic';
-  }
-
-  if (context.interactionTargetAvailable !== true && (reviewQuestion || !context.parentSessionId)) {
+  if (context.interactionTargetAvailable !== true && (scopedQuestion || !context.parentSessionId)) {
     return 'interaction_unavailable';
   }
 
