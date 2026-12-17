@@ -22659,7 +22659,7 @@ const de: WorkflowTriggersCopy = {
         modeNotify: "Nur benachrichtigen",
         waitNote: "Die Aktion wartet, bis der Lauf dieses Workflows abgeschlossen ist.",
         notifyNote: "Die Aktion läuft weiter; dieser Workflow startet daneben.",
-        ifItFails: "Wenn er fehlschlägt",
+        ifItFails: "Bei Fehlschlag",
         failRefuse: "Ablehnen",
         failAsk: "Eine Person entscheiden lassen",
         refuseNote: "Ein fehlgeschlagener Lauf lehnt die Aktion mit seinem Grund ab.",
@@ -22765,7 +22765,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         loading: "Testergebnisse werden geladen…",
     },
     stepFailure: {
-        title: 'Wenn er fehlschlägt',
+        title: 'Bei Fehlschlag',
         stop: 'Ausführung stoppen',
         continue: 'Fortfahren',
         attempts: 'Versuche',

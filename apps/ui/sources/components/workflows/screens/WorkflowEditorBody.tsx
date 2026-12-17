@@ -760,7 +760,7 @@ function WorkflowEditorIdentity(props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     testIDPrefix: string;
     hasPageCommands: boolean;
-    chromeOptions: Readonly<{ headerTitle: string }>;
+    chromeOptions: Readonly<{ headerTitle: string; headerShown?: boolean }>;
     backControl: React.ComponentProps<typeof NavigationBackChromeProvider>['control'];
     entityItem: React.ComponentProps<typeof WorkspaceDestinationRow>['entityItem'];
     header: Omit<React.ComponentProps<typeof PageHeader>, 'title' | 'titleEditor' | 'description' | 'descriptionEditor'>;
@@ -1066,6 +1066,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Declared here, its route leaf, so the retained phone bar and the Expo stack read the same title.
     const chromeTitle = t('workflows.page.chromeTitle');
     const chromeOptions = React.useMemo(() => ({ headerTitle: chromeTitle }), [chromeTitle]);
+    // A phone step page is a page of its own with its own Back line (lab io-agent 390), so the route header steps aside.
+    const stepPageChromeOptions = React.useMemo(() => ({ headerTitle: chromeTitle, headerShown: false }), [chromeTitle]);
     const inheritedBackControl = useNavigationBackControl();
     const { present: appShellPresent, columnVisible } = useAppShellColumn();
     // Hosted destinations have no Expo header; their existing Back belongs in the page-header slot.
@@ -1902,7 +1904,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             draftStore={draftStore}
             testIDPrefix={testIDPrefix}
             hasPageCommands={hasPageCommands}
-            chromeOptions={chromeOptions}
+            chromeOptions={compactLayout && settingsPopoverShown ? stepPageChromeOptions : chromeOptions}
             backControl={columnVisible ? null : hasPageCommands && (hostedDestination || appShellPresent) ? pageBackControl : inheritedBackControl}
             entityItem={props.currentWorkflowRef && props.accountLifetime?.scope ? {
                 kind: 'workflow', scope: props.accountLifetime.scope, workflowId: props.currentWorkflowRef,

@@ -1,6 +1,7 @@
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import {
@@ -72,7 +73,7 @@ const retireEditorContents: Array<() => Promise<void>> = [];
 let executeWorkflowCommand: (commandId: KeyboardCommandId) => boolean = () => false;
 let restoreKeyboardWindow: (() => void) | undefined;
 // The react-native mock is evaluated during the hoisted imports, so the window it reads is hoisted with it.
-const viewport = vi.hoisted(() => ({ window: { width: 1200, height: 800 } }));
+const viewport = vi.hoisted(() => ({ window: { width: 1200, height: 800 }, statusBar: 0 }));
 // These are fixture inputs to the real storage/pane owners, not pane decisions.
 const paneState = {
     detailsAvailable: true,
@@ -248,6 +249,7 @@ beforeEach(() => {
     executeWorkflowCommand = () => false;
     restoreKeyboardWindow = withPopoverWebGlobals();
     viewport.window = { width: 1200, height: 800 };
+    viewport.statusBar = 0;
     paneState.detailsAvailable = true;
     paneState.rightOpen = false;
     getStorage().setState({ settings: settingsDefaults, localSettings: localSettingsDefaults });
@@ -475,7 +477,10 @@ async function renderBody(
             },
         } as never);
     }
-    return renderScreen(<Body />, renderOptions);
+    return renderScreen(
+        <SafeAreaInsetsContext.Provider value={{ top: viewport.statusBar, right: 0, bottom: 0, left: 0 }}><Body /></SafeAreaInsetsContext.Provider>,
+        renderOptions,
+    );
 }
 
 it('detail-navigation.T1/T2/T6 keeps the editor draft and undo across page and companion selection without Save or Start', async () => {
@@ -4814,6 +4819,24 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(screen.findByTestId('workflow-editor-inspector-options')).toBeNull();
         // One pane at a time on a phone: no Expand there.
         expect(screen.findByTestId('workflow-editor-step-io-expand')).toBeNull();
+    });
+
+    it('lets a phone step page own its Back line: the route header steps aside while it is open', async () => {
+        viewport.window = { width: 390, height: 844 };
+        viewport.statusBar = 47;
+        const { StyleSheet } = await import('react-native');
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, { onRunNow: () => {} });
+        const headerShown = () => (screen.findAll((node) => node.type === 'StackScreen').at(-1)?.props.options as { headerShown?: boolean } | undefined)?.headerShown;
+        expect(headerShown()).not.toBe(false);
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
+        // One Back line on the page, naming the workflow, beside the step's pager and Test (lab io-agent 390).
+        expect(headerShown()).toBe(false);
+        // With the route header gone, the Back line itself clears the status bar.
+        expect(StyleSheet.flatten(screen.findHostByTestId('workflow-editor-step-io-back-line')?.props.style)).toMatchObject({ marginTop: 47 });
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        expect(headerShown()).not.toBe(false);
     });
 
     it('renames the step in its header, writing the draft through the block-name edit', async () => {

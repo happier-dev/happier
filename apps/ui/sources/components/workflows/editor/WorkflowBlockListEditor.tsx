@@ -1818,6 +1818,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                 content={`${t('workflows.stepFailure.title')} · ${block.onFailure?.then === 'continue'
                   ? t('workflows.sentence.thenContinue') : t('workflows.sentence.thenStopRun')}`}
                 labelTestID={`${testIDPrefix}-${block.id}-on-failure-label`}
+                tone="failure"
               >
                 <WorkflowBlockListEditor
                   {...props}

@@ -23185,7 +23185,7 @@ const pl: WorkflowTriggersCopy = {
         modeNotify: "Tylko powiadom",
         waitNote: "Akcja czeka, aż uruchomienie tego workflow się zakończy.",
         notifyNote: "Akcja przebiega dalej; ten workflow startuje obok niej.",
-        ifItFails: "Jeśli się nie powiedzie",
+        ifItFails: "W razie błędu",
         failRefuse: "Odrzuć",
         failAsk: "Pozwól zatwierdzić osobie",
         refuseNote: "Nieudane uruchomienie odrzuca akcję z podaniem powodu.",
@@ -23291,7 +23291,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         loading: "Ładowanie wyników próby…",
     },
     stepFailure: {
-        title: 'Jeśli się nie powiedzie',
+        title: 'W razie błędu',
         stop: 'Zatrzymaj uruchomienie',
         continue: 'Kontynuuj',
         attempts: 'Próby',

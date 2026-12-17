@@ -92,6 +92,7 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         columnGap: theme.space.s12,
         rowGap: theme.space.s4,
+        justifyContent: 'space-between',
         paddingHorizontal: theme.space.s8,
         paddingVertical: theme.space.s8,
         borderTopWidth: StyleSheet.hairlineWidth,
@@ -99,7 +100,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     add: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, paddingHorizontal: theme.space.s4 },
     addLabel: { ...Typography.variant('label'), color: theme.colors.text.secondary },
-    note: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1, marginLeft: 'auto' },
+    // Beside Add it stands at the row's end; on a line of its own it starts on Add's edge.
+    note: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1, paddingHorizontal: theme.space.s4 },
     sheet: { gap: theme.space.s12, padding: theme.space.s16 },
     sheetLabel: { ...Typography.variant('label'), color: theme.colors.text.secondary },
     remove: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, alignSelf: 'flex-start', paddingVertical: theme.space.s4 },

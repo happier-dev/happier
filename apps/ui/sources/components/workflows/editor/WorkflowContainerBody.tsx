@@ -78,6 +78,8 @@ export function WorkflowContainerLane(props: Readonly<{
     children: React.ReactNode;
     /** What ends the lane before it joins back (a loop's stop rule and round limit). */
     footer?: React.ReactNode;
+    /** A step's "If it fails" lane: its label reads in the failure colour, as on the Canvas. */
+    tone?: 'failure';
 }>): React.ReactElement {
     const grid = useWorkflowDocumentGridStyles();
     const { theme } = useUnistyles();
@@ -90,7 +92,8 @@ export function WorkflowContainerLane(props: Readonly<{
         ? <InlineTextField editor={{ ...props.nameEditor, testID: props.labelTestID }}
             style={[workflowEditorStyles.laneLabelInput, { width: nameWidth ?? undefined, maxWidth: '100%' }]} />
         : onPressLabel === undefined
-            ? <Text testID={props.labelTestID} numberOfLines={props.content === undefined ? 1 : 2} style={workflowEditorStyles.laneLabel}>{words}</Text>
+            ? <Text testID={props.labelTestID} numberOfLines={props.content === undefined ? 1 : 2}
+                style={[workflowEditorStyles.laneLabel, props.tone === 'failure' ? { color: theme.colors.state.danger.textForeground } : null]}>{words}</Text>
             : (
                 <View ref={labelAnchorRef} collapsable={false} style={workflowEditorStyles.laneLabelButton}>
                     <HappierPressable

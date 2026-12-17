@@ -28,6 +28,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -446,6 +447,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const remembered = useWorkflowStepIoPaneWidths();
   // A phone's floating tab bar covers the surface's foot: the open tab ends above it.
   const chromeClearance = useFloatingChromeClearance();
+  // A phone's step page hides the route header, so its Back line clears the status bar itself.
+  const statusBarInset = useChromeSafeAreaInsets().top;
   const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
   const [expanded, setExpanded] = React.useState(false);
   const renderStepTab = props.renderStepTab ?? null;
@@ -497,7 +500,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const header = (
     <>
     {pushed ? (
-      <View style={[styles.backLine, props.compact ? styles.headerCompact : null]}>
+      <View testID={`${id}-back-line`} style={[styles.backLine, props.compact ? [styles.headerCompact, { marginTop: statusBarInset }] : null]}>
         <View style={styles.backLabel}>
           <StepIoBack label={props.backLabel!} onPress={props.onClose} testID={`${id}-close`} />
         </View>
@@ -567,7 +570,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const body = tabs ? (
     <View style={[styles.fill, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
-      <View style={styles.centreTabs}>
+      <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
         <SegmentedTabBar<WorkflowStepIoTab>
           tabs={[
             ...(hasInput ? [{ id: 'input' as const, label: t('workflows.run.stepIo.input') }] : []),
@@ -802,4 +805,6 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
+  /** A phone page's tabs stand evenly between the rules above and below them. */
+  pageTabs: { paddingTop: theme.space.s12 },
 }));
