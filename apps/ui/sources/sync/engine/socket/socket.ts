@@ -1891,8 +1891,11 @@ export async function handleUpdateContainer(params: {
             };
         }
         const agentState = nextSession.agentState;
-        const readyAdvanced = clientAllowsSessionContent(updateData.body.id)
-            && observeSocketReadyProjection(currentSession, updateData.body, onReadyProjection);
+        const readyAdvanced = observeSocketReadyProjection(
+            currentSession,
+            updateData.body,
+            clientAllowsSessionContent(updateData.body.id) ? onReadyProjection : undefined,
+        );
         enqueueSocketSessionApplyGuarded(applySessions, [nextSession], shouldContinue);
         if (readyAdvanced || isTurnEndOrNewRequest(currentSession, nextSession)
             || currentSession.cloudCopyLeftAt !== nextSession.cloudCopyLeftAt) {

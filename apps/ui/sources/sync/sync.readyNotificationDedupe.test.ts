@@ -515,6 +515,7 @@ describe('Sync ready notification dedupe', () => {
 
         await syncForTest.handleUpdate(readyProjectionUpdate(sessionId, 2));
 
+        expect(storage.getState().sessions[sessionId]?.latestReadyEventSeq).toBe(2);
         expect(observedActivityReady).not.toHaveBeenCalled();
         expect(voiceOnReadyMock).not.toHaveBeenCalled();
     });
