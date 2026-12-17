@@ -1980,6 +1980,7 @@
 | `./database` | `DATABASE_CAPTURE_STATUS_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1` | value | any |
+| `./database` | `DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1` | value | any |
 | `./database` | `DATABASE_CELL_READ_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_CONNECTION_RESOURCE_ID_V1` | value | any |
 | `./database` | `DATABASE_DESCRIBE_ACTION_ID_V1` | value | any |
