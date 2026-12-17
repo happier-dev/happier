@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -13,10 +13,17 @@ const REQUIRED_KEYS = ['OPENAI_API_KEY'];
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const presenceByOrigin = new Map<string, boolean>();
-installSessionActionRpcBoundary((request, context) => {
+let heldPreview: ReturnType<typeof createDeferred<void>> | undefined;
+let heldSignal: AbortSignal | undefined;
+installSessionActionRpcBoundary(async (request, context) => {
     if (!request.method.endsWith('preview-env')) return {};
     if (!context.serverUrl) throw new Error('The scoped RPC boundary must identify its Home');
-    const isSet = presenceByOrigin.get(new URL(context.serverUrl).origin) ?? false;
+    const origin = new URL(context.serverUrl).origin;
+    if (origin === originB && heldPreview) {
+        heldSignal = context.signal;
+        await heldPreview.promise;
+    }
+    const isSet = presenceByOrigin.get(origin) ?? false;
     return {
         policy: 'redacted',
         values: { OPENAI_API_KEY: { value: null, isSet, isSensitive: true,
@@ -65,7 +72,57 @@ describe('useMachineEnvPresence', () => {
         await homes.reset();
         invalidateMachineEnvPresence();
         presenceByOrigin.clear();
+        heldSignal = undefined;
         vi.restoreAllMocks();
+    });
+
+    it('withdraws the old Home’s credential presence while a different Home answers for the same Machine id', async () => {
+        const hook = await renderHook((serverId: string) => useMachineEnvPresence('m1', REQUIRED_KEYS, { serverId }),
+            { initialProps: serverA });
+        heldPreview = createDeferred<void>();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().meta.OPENAI_API_KEY?.isSet).toBe(true));
+            await hook.rerender(serverB);
+            await vi.waitFor(() => expect(hook.getCurrent().isLoading).toBe(true));
+            const pending = hook.getCurrent();
+            heldPreview.resolve();
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                isLoading: false, isPreviewEnvSupported: true, meta: { OPENAI_API_KEY: { isSet: false } },
+            }));
+            expect(pending).toMatchObject({ isPreviewEnvSupported: false, refreshedAt: null });
+            expect(pending.meta.OPENAI_API_KEY).toBeUndefined();
+        } finally {
+            heldPreview.resolve();
+            heldPreview = undefined;
+            await hook.unmount();
+        }
+    });
+
+    it('withdraws the full preview on a Home change and ignores the superseded Home reply', async () => {
+        const { useEnvironmentVariables } = await import('../server/useEnvironmentVariables');
+        const hook = await renderHook((serverId: string) => useEnvironmentVariables('m1', REQUIRED_KEYS, { serverId }),
+            { initialProps: serverA });
+        heldPreview = createDeferred<void>();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().meta.OPENAI_API_KEY?.isSet).toBe(true));
+            await hook.rerender(serverB);
+            await vi.waitFor(() => expect(heldSignal).toBeDefined());
+            const pending = hook.getCurrent();
+
+            await hook.rerender(serverA);
+            await vi.waitFor(() => {
+                expect(heldSignal?.aborted).toBe(true);
+                expect(hook.getCurrent().meta.OPENAI_API_KEY?.isSet).toBe(true);
+            });
+            heldPreview.resolve();
+            await flushHookEffects();
+            expect(hook.getCurrent()).toMatchObject({ isLoading: false, meta: { OPENAI_API_KEY: { isSet: true } } });
+            expect(pending).toEqual({ variables: {}, meta: {}, policy: null, isLoading: true, isPreviewEnvSupported: false });
+        } finally {
+            heldPreview.resolve();
+            heldPreview = undefined;
+            await hook.unmount();
+        }
     });
 
     it('refreshes every Home cache entry for a Machine when invalidating by Machine id', async () => {

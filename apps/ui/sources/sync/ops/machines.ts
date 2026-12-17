@@ -301,7 +301,8 @@ interface PreviewEnvRequest {
 
 export type MachinePreviewEnvResult =
     | { supported: true; response: PreviewEnvResponse }
-    | { supported: false };
+    | { supported: false }
+    | { supported: null; errorCode?: string };
 
 export type BugReportCollectDiagnosticsResult = BugReportMachineDiagnosticsSnapshot;
 
@@ -317,7 +318,8 @@ export type BugReportLogTailResult =
  * - effective env = { ...daemon.process.env, ...expand(extraEnv) }
  * - applies `HAPPIER_ENV_PREVIEW_SECRETS` policy for sensitive variables
  *
- * If the daemon is old and doesn't support `preview-env`, returns `{ supported: false }`.
+ * Only an absent method permits legacy probing. A refused or failed preview
+ * leaves support unknown and supplies no environment data.
  */
 export async function machinePreviewEnv(
     machineId: string,
@@ -333,19 +335,18 @@ export async function machinePreviewEnv(
             ...(options?.signal ? { signal: options.signal } : {}),
         });
 
-        // Older daemons (or errors) return an encrypted `{ error: ... }` payload.
-        // Treat method-not-found as “unsupported” and fallback to bash-based probing.
         if (isRpcMethodNotFoundResult(result)) return { supported: false };
-        // For any other error, degrade gracefully in UI by using fallback behavior.
-        if (isPlainObject(result) && typeof result.error === 'string') return { supported: false };
+        if (isPlainObject(result) && typeof result.errorCode === 'string') {
+            return { supported: null, errorCode: result.errorCode };
+        }
 
         // Basic shape validation (be defensive for mixed daemon versions).
         if (
-            !isPlainObject(result) ||
+            !isPlainObject(result) || typeof result.error === 'string' || result.ok === false ||
             (result.policy !== 'none' && result.policy !== 'redacted' && result.policy !== 'full') ||
             !isPlainObject(result.values)
         ) {
-            return { supported: false };
+            return { supported: null };
         }
 
         const rawValues = result.values as Record<string, unknown>;
@@ -404,8 +405,10 @@ export async function machinePreviewEnv(
             values,
         };
         return { supported: true, response };
-    } catch {
-        return { supported: false };
+    } catch (error) {
+        if (isRpcMethodNotFoundError(error)) return { supported: false };
+        const errorCode = readRpcErrorCode(error);
+        return errorCode ? { supported: null, errorCode } : { supported: null };
     }
 }
 

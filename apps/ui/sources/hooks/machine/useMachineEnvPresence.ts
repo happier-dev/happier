@@ -20,6 +20,7 @@ type CacheEntry = {
     meta: EnvPresenceMeta;
 };
 
+const emptyMeta: EnvPresenceMeta = Object.freeze({});
 const cache = new ProbedResourceCache<CacheEntry>({
     // Call sites may use per-hook `ttlMs` freshness checks.
     staleTimeMs: 0,
@@ -109,16 +110,10 @@ export function useMachineEnvPresence(
     }, [machineId, normalizedKeys, serverId]);
 
     const [state, setState] = React.useState<{
+        cacheKey: string;
         isLoading: boolean;
-        isPreviewEnvSupported: boolean;
-        meta: EnvPresenceMeta;
-        refreshedAt: number | null;
-    }>(() => ({
-        isLoading: false,
-        isPreviewEnvSupported: false,
-        meta: {},
-        refreshedAt: null,
-    }));
+        entry: CacheEntry | null;
+    } | null>(null);
 
     const refresh = React.useCallback(() => {
         if (cacheKey) cache.delete(cacheKey);
@@ -127,12 +122,7 @@ export function useMachineEnvPresence(
 
     React.useEffect(() => {
         if (!machineId || normalizedKeys.length === 0 || !cacheKey) {
-            setState({
-                isLoading: false,
-                isPreviewEnvSupported: false,
-                meta: {},
-                refreshedAt: null,
-            });
+            setState(null);
             return;
         }
 
@@ -143,21 +133,14 @@ export function useMachineEnvPresence(
         const isFresh = cached ? now - cached.updatedAt <= ttlMs : false;
 
         if (cached && isFresh) {
-            setState({
-                isLoading: false,
-                isPreviewEnvSupported: cached.isPreviewEnvSupported,
-                meta: cached.meta,
-                refreshedAt: cached.updatedAt,
-            });
+            setState({ cacheKey, isLoading: false, entry: cached });
             return;
         }
 
-        // Keep any cached meta while refreshing (so UI doesn't flicker).
+        // A refresh may retain the same target's last preview only.
         setState((prev) => ({
-            isLoading: true,
-            isPreviewEnvSupported: cached?.isPreviewEnvSupported ?? prev.isPreviewEnvSupported,
-            meta: cached?.meta ?? prev.meta,
-            refreshedAt: cached?.updatedAt ?? prev.refreshedAt,
+            cacheKey, isLoading: true,
+            entry: cached ?? (prev?.cacheKey === cacheKey ? prev.entry : null),
         }));
 
         const run = async (signal: AbortSignal): Promise<CacheEntry> => {
@@ -200,21 +183,16 @@ export function useMachineEnvPresence(
             p.then((next) => {
                 if (cancelled) return;
                 if (!next) {
-                    setState((prev) => ({ ...prev, isLoading: false }));
+                    setState((prev) => prev?.cacheKey === cacheKey ? { ...prev, isLoading: false } : prev);
                     return;
                 }
-                setState({
-                    isLoading: false,
-                    isPreviewEnvSupported: next.isPreviewEnvSupported,
-                    meta: next.meta,
-                    refreshedAt: next.updatedAt,
-                });
+                setState({ cacheKey, isLoading: false, entry: next });
             }),
             {
                 tag: 'useMachineEnvPresence.refresh',
                 onError: () => {
                     if (cancelled) return;
-                    setState((prev) => ({ ...prev, isLoading: false }));
+                    setState((prev) => prev?.cacheKey === cacheKey ? { ...prev, isLoading: false } : prev);
                 },
             },
         );
@@ -225,8 +203,13 @@ export function useMachineEnvPresence(
         };
     }, [cacheKey, machineId, normalizedKeys, refreshNonce, serverId, ttlMs]);
 
+    // Hide the previous scope on the render that changes target, before effects run.
+    const current = state?.cacheKey === cacheKey ? state : null;
     return {
-        ...state,
+        isLoading: current?.isLoading ?? (cacheKey !== null),
+        isPreviewEnvSupported: current?.entry?.isPreviewEnvSupported ?? false,
+        meta: current?.entry?.meta ?? emptyMeta,
+        refreshedAt: current?.entry?.updatedAt ?? null,
         refresh,
     };
 }

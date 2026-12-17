@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '@happier-dev/protocol/profiles/environmentVariables';
 import { machineBash, machinePreviewEnv, type EnvPreviewSecretsPolicy, type PreviewEnvValue } from '@/sync/ops';
 import {
@@ -20,6 +20,11 @@ interface UseEnvironmentVariablesResult {
     isPreviewEnvSupported: boolean;
     isLoading: boolean;
 }
+
+const emptyPreview: UseEnvironmentVariablesResult = {
+    variables: Object.freeze({}), meta: Object.freeze({}), policy: null, isPreviewEnvSupported: false, isLoading: false,
+};
+const pendingPreview = { ...emptyPreview, isLoading: true };
 
 interface UseEnvironmentVariablesOptions {
     /**
@@ -65,14 +70,9 @@ export function useEnvironmentVariables(
     varNames: string[],
     options?: UseEnvironmentVariablesOptions
 ): UseEnvironmentVariablesResult {
-    const [variables, setVariables] = useState<EnvironmentVariables>({});
-    const [meta, setMeta] = useState<Record<string, PreviewEnvValue>>({});
-    const [policy, setPolicy] = useState<EnvPreviewSecretsPolicy | null>(null);
-    const [isPreviewEnvSupported, setIsPreviewEnvSupported] = useState(false);
-    const [isLoading, setIsLoading] = useState(false);
-
-    // Memoize sorted var names for stable dependency (avoid unnecessary re-queries)
-    const sortedVarNames = useMemo(() => [...varNames].sort().join(','), [varNames]);
+    // Validate before building the key so invalid names cannot alias a batch of valid names.
+    const validVarNames = useMemo(() => varNames.filter(name => /^[A-Z_][A-Z0-9_]*$/.test(name)), [varNames]);
+    const sortedVarNames = useMemo(() => [...validVarNames].sort().join(','), [validVarNames]);
     const extraEnvKey = useMemo(() => {
         const entries = Object.entries(options?.extraEnv ?? {}).sort(([a], [b]) => a.localeCompare(b));
         return JSON.stringify(entries);
@@ -82,53 +82,44 @@ export function useEnvironmentVariables(
         return JSON.stringify(entries);
     }, [options?.sensitiveKeys]);
 
-    // IMPORTANT:
-    // We intentionally use a layout effect so `isLoading` flips to true before any consumer `useEffect`
-    // (e.g. auto-prompt logic) can run in the same commit. This prevents a race where:
-    // - consumer sees `isLoading=false` (initial) + `isSet=false` (initial)
-    // - and incorrectly treats the requirement as "missing" before the preflight check begins.
-    const useSafeLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+    // Match publication to the same inputs that trigger the RPC. A consumer can render
+    // under a different Home or Machine before the previous effect has been cleaned up.
+    const request = useMemo(() => machineId && sortedVarNames ? {
+        machineId, serverId: options?.serverId, keys: validVarNames,
+        extraEnv: options?.extraEnv, sensitiveKeys: options?.sensitiveKeys,
+    } : null, [extraEnvKey, machineId, options?.serverId, sensitiveKeysKey, sortedVarNames]);
+    const [published, setPublished] = useState<{
+        request: NonNullable<typeof request>;
+        result: UseEnvironmentVariablesResult;
+    } | null>(null);
 
-    useSafeLayoutEffect(() => {
-        // Early exit conditions
-        if (!machineId || varNames.length === 0) {
-            setVariables({});
-            setMeta({});
-            setPolicy(null);
-            setIsPreviewEnvSupported(false);
-            setIsLoading(false);
+    useEffect(() => {
+        if (!request) {
+            setPublished(null);
             return;
         }
-
         let cancelled = false;
         const controller = new AbortController();
-        setIsLoading(true);
+        const { machineId, serverId, keys: validVarNames, extraEnv, sensitiveKeys } = request;
 
         const fetchVars = async () => {
             const results: EnvironmentVariables = {};
             const metaResults: Record<string, PreviewEnvValue> = {};
-
-            // SECURITY: Validate all variable names to prevent bash injection
-            // Only accept valid environment variable names: [A-Z_][A-Z0-9_]*
-            const validVarNames = varNames.filter(name => /^[A-Z_][A-Z0-9_]*$/.test(name));
-
-            if (validVarNames.length === 0) {
-                // No valid variables to query
-                setVariables({});
-                setMeta({});
-                setPolicy(null);
-                setIsPreviewEnvSupported(false);
-                setIsLoading(false);
-                return;
-            }
+            const publish = (policy: EnvPreviewSecretsPolicy | null) => {
+                if (cancelled) return;
+                setPublished({ request, result: {
+                    variables: results, meta: metaResults, policy,
+                    isPreviewEnvSupported: policy !== null, isLoading: false,
+                } });
+            };
 
             // Prefer daemon-native env preview if supported (more accurate + supports secret policy).
             const preview = await machinePreviewEnv(machineId, {
                 keys: validVarNames,
-                extraEnv: options?.extraEnv,
-                sensitiveKeys: options?.sensitiveKeys,
+                extraEnv,
+                sensitiveKeys,
             }, {
-                serverId: options?.serverId,
+                serverId,
                 signal: controller.signal,
             });
 
@@ -155,31 +146,28 @@ export function useEnvironmentVariables(
                     }
                 });
 
-                if (!cancelled) {
-                    setVariables(results);
-                    setMeta(metaResults);
-                    setPolicy(response.policy);
-                    setIsPreviewEnvSupported(true);
-                    setIsLoading(false);
-                }
+                publish(response.policy);
                 return;
             }
 
-            // Fallback (older daemon): use bash probing for non-sensitive variables only.
-            // Never fetch secret-like values into UI memory via bash.
-            const sensitiveKeysSet = new Set(options?.sensitiveKeys ?? []);
-            const safeVarNames = validVarNames.filter((name) => !SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name) && !sensitiveKeysSet.has(name));
-
-            // Mark excluded keys as hidden (conservative).
+            // A refusal cannot authorize a different probe or establish presence.
+            // Only older daemons retain the existing hidden-secret convention.
+            const legacy = preview.supported === false;
+            const sensitiveKeysSet = new Set(sensitiveKeys ?? []);
+            const safeVarNames: string[] = [];
             validVarNames.forEach((name) => {
-                if (safeVarNames.includes(name)) return;
                 const isForcedSensitive = SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name);
+                const isSensitive = isForcedSensitive || sensitiveKeysSet.has(name);
+                if (legacy && !isSensitive) {
+                    safeVarNames.push(name);
+                    return;
+                }
                 metaResults[name] = {
                     value: null,
-                    isSet: true,
-                    isSensitive: true,
+                    isSet: legacy,
+                    isSensitive,
                     isForcedSensitive,
-                    sensitivitySource: isForcedSensitive ? 'forced' : 'hinted',
+                    sensitivitySource: isForcedSensitive ? 'forced' : isSensitive ? 'hinted' : 'none',
                     display: 'hidden',
                 };
                 results[name] = null;
@@ -194,21 +182,14 @@ export function useEnvironmentVariables(
             //
             // Use a shell-only null-delimited protocol so the fallback remains binary-safe and can still
             // preserve multiline values while distinguishing unset from empty-string variables.
-            const command = buildEnvironmentVariableShellFallbackCommand(safeVarNames);
-
             try {
                 if (safeVarNames.length === 0) {
-                    if (!cancelled) {
-                        setVariables(results);
-                        setMeta(metaResults);
-                        setPolicy(null);
-                        setIsPreviewEnvSupported(false);
-                        setIsLoading(false);
-                    }
+                    publish(null);
                     return;
                 }
 
-                const result = await machineBash(machineId, command, '/', { serverId: options?.serverId, signal: controller.signal });
+                const command = buildEnvironmentVariableShellFallbackCommand(safeVarNames);
+                const result = await machineBash(machineId, command, '/', { serverId, signal: controller.signal });
 
                 if (cancelled) return;
 
@@ -253,11 +234,7 @@ export function useEnvironmentVariables(
                         display: value === null ? 'unset' : 'full',
                     };
                 });
-                setVariables(results);
-                setMeta(metaResults);
-                setPolicy(null);
-                setIsPreviewEnvSupported(false);
-                setIsLoading(false);
+                publish(null);
             }
         };
 
@@ -268,7 +245,8 @@ export function useEnvironmentVariables(
             cancelled = true;
             controller.abort();
         };
-    }, [extraEnvKey, machineId, options?.serverId, sensitiveKeysKey, sortedVarNames]);
+    }, [request]);
 
-    return { variables, meta, policy, isPreviewEnvSupported, isLoading };
+    if (!request) return emptyPreview;
+    return published?.request === request ? published.result : pendingPreview;
 }
