@@ -396,8 +396,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                     if (method !== "createMany") return operation;
                     return async (...values: unknown[]) => {
                         if (!withdrawal) {
+                            // Withdrawal shares the enclosing writer's Account fence.
+                            // Start it here and join it after the birth releases that fence.
                             withdrawal = inTx(peer => revokeMachineInTx(peer, { accountId: account.id, machineId: machine.id }));
-                            await expect(withdrawal).resolves.toMatchObject({ ok: true });
                         }
                         return Reflect.apply(operation, model, values);
                     };
@@ -406,10 +407,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         } });
         try {
             expect(await createOrRejoinLayout1SessionByTag(input, authentication)).toMatchObject({ kind: "created" });
+            expect(withdrawal).toBeDefined();
+            await expect(withdrawal).resolves.toMatchObject({ ok: true });
             expect(await createOrRejoinLayout1SessionByTag({ ...input, tag: randomUUID(),
                 initialTriggers: [{ ...initialTrigger(machine.id), enabled: false }] }, authentication))
                 .toMatchObject({ kind: "rejected", rejection: { reason: "session-initial-trigger-invalid", code: "invalid_input" } });
-            expect(withdrawal).toBeDefined();
             expect(await db.session.count({ where: { accountId: account.id } })).toBe(1);
             expect(await db.automation.count({ where: { accountId: account.id } })).toBe(1);
             expect(await db.automationRun.count({ where: { accountId: account.id } })).toBe(0);
@@ -457,7 +459,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                                 }
                                 return revokeMachineInTx(peer, { accountId: account.id, machineId: machine.id });
                             });
-                            await expect(withdrawal).resolves.toMatchObject({ ok: true });
                         }
                         return Reflect.apply(operation, model, values);
                     };
@@ -469,10 +470,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 await acquireAccountChangePublicationLocksInTx(tx, [account.id], { includeSingleAccount: true });
                 await replaceAutomationAssignmentsTx({ tx, accountId: account.id, automationId: automation.id, templateCiphertext: automation.templateCiphertext,
                     assignments: [{ machineId: machine.id, enabled: true, priority: 1 }] });
+                expect(await tx.automationAssignment.findMany({
+                    where: { automationId: automation.id },
+                    select: { machineId: true, enabled: true, priority: true },
+                })).toEqual([{ machineId: machine.id, enabled: true, priority: 1 }]);
                 await markAccountChanged(tx, { accountId: account.id, kind: "automation", entityId: automation.id });
             }, { isolationLevel: "ReadCommitted" });
             await expect(write).resolves.toBeUndefined();
             expect(withdrawal).toBeDefined();
+            await expect(withdrawal).resolves.toMatchObject({ ok: true });
             const next = await db.automation.create({ data: { accountId: account.id, name: "Next assignment",
                 enabled: false, templateCiphertext: "{}" } });
             try {
@@ -480,7 +486,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                     templateCiphertext: next.templateCiphertext, assignments: [{ machineId: machine.id, enabled: true }] })))
                     .rejects.toMatchObject({ name: "AutomationValidationError" });
             } finally { await db.automation.delete({ where: { id: next.id } }); }
-            expect(await db.automationAssignment.count({ where: { automationId: automation.id } })).toBe(1);
+            expect(await db.automationAssignment.count({ where: { automationId: automation.id } })).toBe(replacement ? 1 : 0);
             expect(await db.accountChange.count({ where: { accountId: account.id, kind: "automation", entityId: automation.id } })).toBe(1);
         } finally {
             db.$transaction = transaction;
@@ -520,7 +526,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                     if (property !== "sessionTeamCredentialBinding") return delegate;
                     return new Proxy(delegate, { get(model, method, modelReceiver) {
                         const operation = Reflect.get(model, method, modelReceiver);
-                        if (method !== "upsert") return operation;
+                        if (method !== "createMany") return operation;
                         return async (...values: unknown[]) => {
                             if (!withdrawal) {
                                 withdrawal = inTx(peer => updateTeamCredentialResourceInTx(peer, { actorAccountId: account.id,
@@ -585,15 +591,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
             if (peer || typeof callback !== "function") return Reflect.apply(target, receiver, args);
             return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(inner, property, innerReceiver) {
                 const delegate = Reflect.get(inner, property, innerReceiver);
-                // The Session row exists, and grant admission has finished. Pause
-                // at the native persistence boundary before a grant is visible.
-                const boundary = "sessionGrant";
+                // A primary-Team birth checks membership but writes no direct grant.
+                const boundary = admission === "grant" ? "sessionGrant" : "teamMembership";
                 if (property !== boundary) return delegate;
                 return new Proxy(delegate, { get(model, method, modelReceiver) {
                     const operation = Reflect.get(model, method, modelReceiver);
-                    if (method !== "create") return operation;
+                    if (method !== (admission === "grant" ? "create" : "findUnique")) return operation;
                     return async (...values: unknown[]) => {
-                        if (!withdrawal) {
+                        const membershipRead = admission === "primary-team"
+                            ? await Reflect.apply(operation, model, values)
+                            : undefined;
+                        if (!withdrawal && (admission === "grant" || membershipRead?.id === membership.id)) {
                             peer = true;
                             withdrawal = inTx(async peerTx => {
                                 await setTeamMembershipStatusInTx(peerTx, { teamId: team.id, membershipId: membership.id,
@@ -602,7 +610,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                             }).finally(() => { peer = false; });
                             await withdrawal;
                         }
-                        return Reflect.apply(operation, model, values);
+                        return admission === "grant" ? Reflect.apply(operation, model, values) : membershipRead;
                     };
                 } });
             } })), ...args.slice(1)]);
