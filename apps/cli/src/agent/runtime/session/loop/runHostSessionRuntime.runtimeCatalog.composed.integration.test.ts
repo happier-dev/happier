@@ -14903,16 +14903,35 @@ describe('runHostSessionRuntime', () => {
     expect(unmounts[1]).toHaveBeenCalledTimes(1);
   });
 
-  it('uses static remote control instead of Ink for daemon-started tmux sessions', async () => {
+  it('stops tmux remote keyboard control before the native terminal inherits its input', async () => {
     const harness = createHarness();
     harness.opts.startedBy = 'daemon';
     harness.opts.terminalRuntime = { mode: 'tmux' };
+    harness.opts.startingMode = 'terminal';
     harness.config.shouldRenderTerminalDisplay = () => true;
-    setTerminalRemoteModeLoop(harness.config, createTerminalRemoteModeLoopFixture());
 
     const renderFn = vi.fn(() => ({ unmount: vi.fn() }));
     const stopStaticControl = vi.fn(async () => undefined);
     const startRemoteModeStaticControlFn = vi.fn(() => ({ stop: stopStaticControl }));
+    const launch = vi.fn(async () => {
+      expect(stopStaticControl).toHaveBeenCalledOnce();
+      return { type: 'process_exited' as const, exitCode: 0 };
+    });
+    const { createNativeAgentTerminalModeBinding } = await import('../terminal/nativeAgentModeBinding');
+    const { terminalRemoteModeLoop } = createNativeAgentTerminalModeBinding({
+      runtime: harness.runtime,
+      terminal: { launch },
+      agentId: 'claude',
+      sessionId: 'session-1',
+      directory: harness.opts.directory ?? process.cwd(),
+      readMetadata: () => ({}),
+      async runWithTerminalModelSelection(effect) {
+        return { status: 'completed', value: await effect(null, async action => ({ status: 'completed', value: await action() })) };
+      },
+      host: null,
+    });
+    if (!terminalRemoteModeLoop) throw new Error('expected the native terminal mode loop');
+    setTerminalRemoteModeLoop(harness.config, terminalRemoteModeLoop);
 
     const stdoutDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
     const stdinDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
@@ -14930,6 +14949,7 @@ describe('runHostSessionRuntime', () => {
       if (stdinDescriptor) Object.defineProperty(process.stdin, 'isTTY', stdinDescriptor);
     }
 
+    expect(launch).toHaveBeenCalledOnce();
     expect(renderFn).not.toHaveBeenCalled();
     expect(startRemoteModeStaticControlFn).toHaveBeenCalledWith(expect.objectContaining({
       providerName: 'Qwen Code',

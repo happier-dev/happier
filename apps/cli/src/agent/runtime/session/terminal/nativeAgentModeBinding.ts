@@ -168,6 +168,7 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
     const modeLoop: HostSessionTerminalRemoteModeLoop = Object.freeze({
         startingMode: 'remote',
         remoteExitCode: 0,
+        ownsCurrentTerminalDisplay: true,
         async runTerminal() {
             const transcriptFollow = params.host?.transcriptFollow;
             let transcriptFollowBinding: HostTerminalTranscriptFollowBinding | null = null;
