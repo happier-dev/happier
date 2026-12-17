@@ -35,7 +35,7 @@ import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusErro
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionRollbackRpcParamsSchema } from '@happier-dev/protocol/sessions/rollback';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
@@ -332,6 +332,26 @@ describe('workspace sync read Action transport', () => {
 });
 
 describe('workspace sync resolution Action transport', () => {
+  function mockControllerHostFacts() {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    const readHostFacts = vi.fn(async () => ({
+      status: 200,
+      data: { machine: {
+        id: 'machine-a', kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        active: true, revokedAt: null, replacedByMachineId: null,
+        access: { custodian: { accountId: 'account', displayName: 'Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } },
+    }));
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (config?.headers?.Accept === 'application/json;happier-machine-projection=host-facts') {
+        expect(url).toBe('https://server-a.example.test/v1/machines/machine-a');
+        return await readHostFacts();
+      }
+      return await get(url, config);
+    });
+    return readHostFacts;
+  }
+
   const accountSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
     'workspace.sync.conflict.resolve': { approvalRequiredSurfaces: ['agent'] },
   }, approvalWaivedSurfaces: {
@@ -451,6 +471,7 @@ describe('workspace sync resolution Action transport', () => {
       return await handler(request, { signal: signal ?? new AbortController().signal });
     });
     mockProjectRowReads(refs, definitions);
+    mockControllerHostFacts();
     try {
       for (const definition of definitions) await controller.ensure(definition);
       const { executor } = createCliActionExecutorHarness({
@@ -520,6 +541,10 @@ describe('workspace sync resolution Action transport', () => {
         ] } } },
       });
       expect(applied).toEqual(['workspace-a']);
+      expect(callMachineRpc).toHaveBeenLastCalledWith(expect.objectContaining({
+        machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE,
+        request: { actionReceiptId: 'approval-controller', actionInput: input },
+      }));
       await executor.execute('approval.request.decide', {
         artifactId: 'approval-controller', decision: 'approve',
       }, { surface: 'ui', authority: 'present_user', serverId: 'server-a' });
@@ -565,6 +590,7 @@ describe('workspace sync resolution Action transport', () => {
     { rpcCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, expected: { errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE } },
     { rpcCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, expected: { errorCode: 'workspace_sync_update_required', effectAttempted: false } },
   ])('settles an approved workspace conflict resolution after $rpcCode', async ({ rpcCode, expected }) => {
+    mockControllerHostFacts();
     const approvals = new Map<string, Record<string, unknown>>();
     const { executor } = createCliActionExecutorHarness({
       token: 'token', credentials: { token: 'token', encryption: null },
@@ -596,6 +622,7 @@ describe('workspace sync resolution Action transport', () => {
       defaultSessionId: 'session-c', defaultSessionMachineId: 'machine-a', actionRequestId: 'agent-old-controller',
     });
     expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { artifactId: 'approval-old-controller' } });
+    expect(callMachineRpc).not.toHaveBeenCalled();
     callMachineRpc.mockRejectedValueOnce(createRpcCallError({ error: 'Controller method unavailable', errorCode: rpcCode }));
     await expect(executor.execute('approval.request.decide', {
       artifactId: 'approval-old-controller', decision: 'approve',
@@ -603,6 +630,11 @@ describe('workspace sync resolution Action transport', () => {
       ok: true,
       result: { status: 'failed', execution: { ok: false, ...expected } },
     });
+    expect(callMachineRpc).toHaveBeenCalledTimes(1);
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE,
+      request: { actionReceiptId: 'approval-old-controller', actionInput: input },
+    }));
   });
 
   it('keeps a spoke Agent request deferred until a human approves and returns the controller partial result once', async () => {
@@ -619,6 +651,7 @@ describe('workspace sync resolution Action transport', () => {
       { workspaceRefId: 'workspace-a', status: 'applied' as const },
       { workspaceRefId: 'workspace-b', status: 'changed' as const },
     ] };
+    const readHostFacts = mockControllerHostFacts();
     const approvals = new Map<string, Record<string, unknown>>();
     callMachineRpc.mockResolvedValueOnce(partial);
     const { executor } = createCliActionExecutorHarness({
@@ -641,6 +674,15 @@ describe('workspace sync resolution Action transport', () => {
       isApprovalExecutionOriginCurrent: async () => true,
     });
     const agent = createActionToolExecutorBridge({ surface: 'agent', executor, defaultSessionMachineId: 'machine-a' });
+    readHostFacts.mockRejectedValueOnce(new Error('Home Machine inventory unavailable'));
+    await expect(agent.executeActionByToolName('action_execute', {
+      actionId: 'workspace.sync.conflict.resolve', input,
+    }, 'session-c', { actionRequestId: 'agent-inventory-unavailable' })).resolves.toMatchObject({
+      ok: false, errorCode: 'machine_inventory_unavailable',
+    });
+    expect(approvals.size).toBe(0);
+    expect(callMachineRpc).not.toHaveBeenCalled();
+
     const pending = await agent.executeActionByToolName('action_execute', {
       actionId: 'workspace.sync.conflict.resolve', input,
     }, 'session-c', { actionRequestId: 'agent-request-1' });
@@ -3401,7 +3443,7 @@ describe('createCliActionDeps hook dispatch', () => {
   });
 
   it.each([
-    { failure: Object.assign(new Error('Machine RPC call timeout'), { code: 'MACHINE_RPC_TIMEOUT' }), code: 'spawn_failed', retryable: true },
+    { failure: Object.assign(new Error('Machine RPC call timeout'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }), code: 'spawn_failed', retryable: true },
     { failure: createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN }), code: 'permission_denied', retryable: false },
   ])('returns a typed preparation failure without claiming the target is offline: $code', async ({ failure, code, retryable }) => {
     callExactMachineRpc.mockRejectedValue(failure);
@@ -3446,9 +3488,9 @@ describe('createCliActionDeps hook dispatch', () => {
     expect(result, JSON.stringify(result)).toEqual({
       type: 'error', code, retryable,
       ...(code === 'spawn_failed' ? {
-        launchError: { kind: 'launch_error', code: 'MACHINE_RPC_TIMEOUT', rpcErrorCode: 'MACHINE_RPC_TIMEOUT',
+        launchError: { kind: 'launch_error', code: MACHINE_RPC_TIMEOUT_ERROR_CODE, rpcErrorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE,
           message: 'Target Machine RPC timed out.' },
-        failureCause: { errorClass: 'Error', errorCode: null, httpStatus: null, phase: 'session.target_preparation' },
+        failureCause: { errorClass: 'Error', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE, httpStatus: null, phase: 'session.target_preparation' },
       } : {}),
     });
     expect(createSpawnedSession).not.toHaveBeenCalled();
