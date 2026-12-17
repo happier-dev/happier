@@ -20,6 +20,8 @@ import {
 } from '@/sync/ops';
 import { sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
 import { Modal } from '@/modal';
+import { useSignOutEverywhere } from '@/components/settings/account/useSignOutEverywhere';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { formatPathRelativeToHome, getSessionName, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { sync } from '@/sync/sync';
@@ -330,6 +332,8 @@ export default function MachineDetailScreen() {
         applySettings(buildMachineTerminalSettingsPatch({ settings, machineId, host: next }));
     }, [tmuxAvailable, machineId, applySettings, settings]);
 
+    const removalSignsOut = useFeatureEnabled('auth.signOutEverywhere');
+    const { confirmAndSignOutEverywhere } = useSignOutEverywhere();
     const handleRevokeMachine = useCallback(() => {
         if (!machineId || isRevokingMachine) return;
         if (machine?.revokedAt) return;
@@ -337,7 +341,7 @@ export default function MachineDetailScreen() {
         fireAndForget((async () => {
             const confirmed = await Modal.confirm(
                 t('machine.actions.removeMachine'),
-                t('machine.actions.removeMachineConfirmBody'),
+                t(removalSignsOut ? 'machine.actions.removeMachineConfirmBody' : 'machine.actions.removeMachineConfirmBodyStaysSignedIn'),
                 { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;
@@ -350,12 +354,23 @@ export default function MachineDetailScreen() {
                     return;
                 }
                 await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
+                if (result.signIn === 'replaced') {
+                    await Modal.alertAsync(
+                        t('machine.actions.removeMachineStillSignedIn'),
+                        t('machine.actions.removeMachineReplacedBody'),
+                    );
+                } else if (result.signIn === 'unknown') {
+                    await confirmAndSignOutEverywhere({
+                        title: t('machine.actions.removeMachineMaybeSignedIn'),
+                        body: t('machine.actions.removeMachineUnknownBody'),
+                    });
+                }
                 router.back();
             } finally {
                 setIsRevokingMachine(false);
             }
         })(), { tag: 'MachineDetailScreen.revokeMachine' });
-    }, [isRevokingMachine, machine?.revokedAt, machineId, router]);
+    }, [confirmAndSignOutEverywhere, isRevokingMachine, machine?.revokedAt, machineId, removalSignsOut, router]);
 
     const replacementCandidates = useMemo<MachineReplacementPickerCandidate[]>(() => {
         if (!machineId) return [];
@@ -1513,7 +1528,7 @@ export default function MachineDetailScreen() {
                     ) : null}
                     <Item
                         title={t('machine.actions.removeMachine')}
-                        subtitle={machine.revokedAt ? t('machine.actions.removeMachineAlreadyRemoved') : t('machine.actions.removeMachineSubtitle')}
+                        subtitle={machine.revokedAt ? t('machine.actions.removeMachineAlreadyRemoved') : t(removalSignsOut ? 'machine.actions.removeMachineSubtitle' : 'machine.actions.removeMachineSubtitleStaysSignedIn')}
                         subtitleLines={0}
                         destructive
                         showChevron={false}

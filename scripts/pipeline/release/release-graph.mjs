@@ -1,5 +1,5 @@
 import { selectsMobileNative, selectsMobileSubmit, shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
-import { planBundleCandidates } from '../tauri/bundle-candidate.mjs';
+import { BUNDLE_CANDIDATE_PLATFORMS } from '../tauri/bundle-candidate.mjs';
 import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
 
@@ -28,7 +28,8 @@ const ota = [
     withholdSharedSigningSecrets: true, deps: ['mobile:prepare-ota'] },
 ];
 const apk = [
-  { id: 'mobile:build-apk', placement: 'mobile-android', trusted: true, deps: [] },
+  { id: 'mobile:build-apk', placement: 'mobile-android', trusted: true, deps: [],
+    canRunOnMac: (env) => Boolean(env.JAVA_HOME && (env.ANDROID_HOME || env.ANDROID_SDK_ROOT)) },
   { id: 'mobile:publish-apk', placement: 'linux-release-shared', trusted: true, needsReleaseNotes: true, deps: ['mobile:build-apk'] },
 ];
 const native = ['android', 'ios'].map((platform) => ({
@@ -52,13 +53,13 @@ const devIos = {
 };
 export const devIosNodeIds = (submit) => ['mobile:build-ios', ...(submit ? ['mobile:submit-ios', testflight.id] : [])];
 
-const desktopBuilds = planBundleCandidates({}).buildMatrix.include.map(({ platform_key: platform, os: runner }) => ({
-  id: `desktop:build-${platform}`, platform, runner,
+const desktopBuilds = BUNDLE_CANDIDATE_PLATFORMS.map((platform) => ({
+  id: `desktop:build-${platform}`, platform,
   placement: platform.startsWith('darwin-') ? 'desktop-darwin-build' : `desktop-${platform.split('-')[0]}-build`,
   trusted: false, build: true, deps: [],
 }));
-const desktopFinalizers = desktopBuilds.map(({ id, platform, placement, runner }) => ({
-  id: `desktop:finalize-${platform}`, platform, runner, placement: placement === 'desktop-darwin-build' ? 'darwin' : placement.replace(/-build$/u, ''), trusted: true, deps: [id],
+const desktopFinalizers = desktopBuilds.map(({ id, platform, placement }) => ({
+  id: `desktop:finalize-${platform}`, platform, placement: placement === 'desktop-darwin-build' ? 'darwin' : placement.replace(/-build$/u, ''), trusted: true, deps: [id],
 }));
 const desktopValidation = {
   id: 'desktop:validate', placement: 'linux-untrusted', trusted: false, hosted: true,
@@ -126,7 +127,7 @@ const componentNodes = ['stack', 'server', 'ui-web'].flatMap((product) => {
 
 export const npmCandidateNodes = Object.freeze({ cli: validate.id, stack: 'stack:validate', server: 'server:validate' });
 const npm = { id: 'npm:publish', placement: 'npm-oidc', trusted: true, deps: [windows.id, ...Object.values(npmCandidateNodes)] };
-const uiAssetBuild = { id: 'release-notes:build', placement: 'linux-untrusted', trusted: false, deps: [] };
+const uiAssetBuild = { id: 'release-notes:build', placement: 'linux-untrusted', trusted: false, build: true, deps: [] };
 const uiAssetPublish = shared('release-notes:publish', uiAssetBuild.id);
 const needsUiAssets = (node) => node.id === 'ui-web:publish'
   || ['mobile:publish-ota', 'mobile:publish-apk', 'desktop:publish'].includes(node.id)
@@ -179,6 +180,22 @@ function deploymentRequested(admitted, component) {
 export const RELEASE_NODES = Object.freeze([
   windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
+
+export function canRunReleaseNodeInPlace(node, { mode, platform, env }) {
+  if (node.placement === 'coordinator') return true;
+  if (mode !== 'local' || platform !== 'darwin' || node.hosted) return false;
+  if (node.canRunOnMac) return node.canRunOnMac(env);
+  return node.target !== 'linux-x64'
+    && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
+}
+
+// Hosted jobs for these placements have read-only tokens and no release secrets.
+const unsignedBuildPlacements = new Set([
+  'linux-untrusted', 'windows', 'linux-arm64', 'desktop-darwin-build', 'desktop-linux-build', 'desktop-windows-build',
+]);
+export function canBuildBeforeSourceValidation(node) {
+  return node.build === true && node.trusted === false && !node.workflow && unsignedBuildPlacements.has(node.placement);
+}
 
 const enabled = (value) => value === true || value === 'true';
 
@@ -252,7 +269,6 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   const selected = RELEASE_NODES.filter((node) => {
     if (resumedIds) return resumedIds.has(node.id);
     const [product, phase] = node.id.split(':');
-    if (dryRun && !node.build) return false;
     if (deploymentNodes.some(({ id }) => id === node.id)) return deployIds.has(node.id);
     if (product === 'release-notes') return publishesUiAssets;
     if (product === 'mobile' || product === 'desktop') return uiIds.has(node.id);
@@ -269,14 +285,15 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
     if (phase === 'promote' && enabled(rollingComplete[product])) return false;
     return !resumedVersions[product] || !(node.build || phase === 'sign-darwin' || (product !== 'cli' && phase === 'publish'));
   });
-  const selectedIds = new Set(selected.map(({ id }) => id));
-  if (resumedIds && selectedIds.size !== resumedIds.size) {
+  if (resumedIds && selected.length !== resumedIds.size) {
     throw new Error('[release] resume contains unknown node IDs');
   }
-  const requiredProducts = selected.filter((entry) => (!entry.nonBlocking || entry.requiredDispatch)
+  const runnable = dryRun ? selected.filter((node) => canBuildBeforeSourceValidation(node) && node.id !== uiAssetBuild.id) : selected;
+  const selectedIds = new Set(runnable.map(({ id }) => id));
+  const requiredProducts = runnable.filter((entry) => (!entry.nonBlocking || entry.requiredDispatch)
     && !(dev && (entry.id === npm.id || entry.id === docker.id || entry.id.startsWith('desktop:')))
     && ![snapshot.id, issues.id, verifyRolling.id].includes(entry.id));
-  const graph = selected.map((node) => ({
+  const graph = runnable.map((node) => ({
     ...node,
     ...(node.id === docker.id ? { products: resumedIds?.has(docker.id)
       ? admitted.resumeDockerProducts

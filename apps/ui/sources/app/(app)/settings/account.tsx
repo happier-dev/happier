@@ -28,6 +28,7 @@ import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { ProviderIdentityItems } from '@/components/account/ProviderIdentityItems';
 import { isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { useSignOutEverywhere } from '@/components/settings/account/useSignOutEverywhere';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { fetchAccountEncryptionMigrationMachines, migrateAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMigrate';
@@ -73,6 +74,8 @@ export default React.memo(() => {
     const applyProfile = storage((state) => state.applyProfile);
     const encryptionAccountOptOutEnabled = useFeatureEnabled('encryption.accountOptOut');
     const plaintextMachineEnabled = useFeatureEnabled('encryption.plaintextMachine');
+    const signOutEverywhereEnabled = useFeatureEnabled('auth.signOutEverywhere');
+    const { isSigningOut, confirmAndSignOutEverywhere } = useSignOutEverywhere();
     const sessionDraftSyncEnabled = useFeatureEnabled('sessions.drafts');
 
     const [accountEncryptionMode, setAccountEncryptionMode] = useState<'e2ee' | 'plain' | null>(null);
@@ -660,6 +663,23 @@ export default React.memo(() => {
 
                 {/* Danger Zone */}
                 <ItemGroup title={t('settingsAccount.dangerZone')}>
+                    {signOutEverywhereEnabled && (
+                        <Item
+                            testID="settings-account-sign-out-everywhere"
+                            title={t('settingsAccount.signOutEverywhere')}
+                            subtitle={t('settingsAccount.signOutEverywhereSubtitle')}
+                            subtitleLines={0}
+                            icon={<Icon name="sign-out" size={29} color={theme.colors.state.danger.foreground} />}
+                            destructive
+                            showChevron={false}
+                            loading={isSigningOut}
+                            disabled={isSigningOut}
+                            onPress={() => confirmAndSignOutEverywhere({
+                                title: t('settingsAccount.signOutEverywhere'),
+                                body: t('settingsAccount.signOutEverywhereBody'),
+                            })}
+                        />
+                    )}
                     <Item
                         testID="settings-account-logout"
                         title={t('settingsAccount.logout')}

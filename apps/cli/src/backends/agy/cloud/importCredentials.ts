@@ -18,7 +18,7 @@ export async function importAgyCredentials(options: Readonly<{ source: string; s
       refreshToken = refreshed.refreshToken;
     } catch (error) {
       options.signal?.throwIfAborted();
-      throw new ConnectedServiceImportError(error instanceof ConnectedServiceOauthRefreshError && ['invalid_grant', 'provider_401', 'provider_403'].includes(error.category) ? 'reauthorization_required' : 'provider_error', 'Antigravity native login could not be imported');
+      throw new ConnectedServiceImportError(error instanceof ConnectedServiceOauthRefreshError && ['invalid_grant', 'provider_401'].includes(error.category) ? 'reauthorization_required' : 'provider_error', 'Antigravity native login could not be imported');
     }
   }
   let response: Response;

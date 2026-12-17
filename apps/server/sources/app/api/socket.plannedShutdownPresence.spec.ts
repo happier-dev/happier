@@ -70,6 +70,8 @@ vi.mock("@/storage/db", () => ({
         machine: {
             findFirst: vi.fn(async () => ({ id: "machine-1", revokedAt: null, replacedByMachineId: null })),
         },
+        account: { findUnique: vi.fn(async () => ({ signInEpoch: 0 })) },
+        terminalSignInMachine: { findUnique: vi.fn(async () => ({ endedAt: null })) },
     },
 }));
 

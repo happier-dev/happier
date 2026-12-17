@@ -718,6 +718,46 @@ describe('claudeUnifiedTerminalLauncher', () => {
     expect(mocks.runHerdrAttach).not.toHaveBeenCalled();
   });
 
+  it('borrows the current herdr-core terminal for a terminal-started unified Claude process, whatever host is selected', async () => {
+    setProcessTty(true);
+    const session = createSession({
+      startedBy: 'terminal',
+      terminalRuntime: {
+        mode: 'herdr_core',
+        requested: 'herdr_core',
+        herdrCore: { sessionName: 'adopted-t7-4242-4300', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' },
+        attachmentId: 'attachment-hc',
+      },
+    });
+    mocks.runClaudeUnifiedTerminalSession.mockResolvedValueOnce(undefined);
+
+    await claudeUnifiedTerminalLauncher(session, {
+      initialMode: {
+        permissionMode: 'default',
+        claudeUnifiedTerminalEnabled: true,
+        claudeUnifiedTerminalHost: 'tmux',
+      },
+    });
+
+    expect(mocks.runClaudeUnifiedTerminalSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialMode: expect.objectContaining({ claudeUnifiedTerminalHost: 'herdr_core' }),
+        currentTerminalHost: {
+          lifecycle: 'borrowed',
+          handle: {
+            kind: 'herdr_core',
+            sessionName: 'adopted-t7-4242-4300',
+            socketPath: '/run/user/1000/herdr-core/default.sock',
+            terminalId: 't7',
+            paneId: 't7',
+            attachmentId: 'attachment-hc',
+            attachMetadata: expect.objectContaining({ attachStrategy: 'terminal_host' }),
+          },
+        },
+      }),
+    );
+  });
+
   it('runs unified Claude as a child in the daemon-owned Herdr pane', async () => {
     setProcessTty(false);
     const session = createSession({

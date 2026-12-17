@@ -18,6 +18,7 @@ import { readAuthorizedServerBaseVersion } from './publishing/authorized-server-
 import { releaseNodeVersion, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { inspectImmutableReleaseCandidate, resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
 import { formatPublicReleaseChannel, getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
+import { UI_WEB_SOURCEMAPS_ARCHIVE, UI_WEB_SOURCEMAPS_DIR } from './lib/ui-web-sourcemaps.mjs';
 
 function rollingProductsForVerification(node, out, admitted) {
   return [...new Set([...Object.keys(admitted.resumeRollingComplete ?? {})
@@ -70,7 +71,7 @@ export async function stageCliPublicationAssets(deps, artifactDir, assets) {
 export function createReleaseNodeExecutor({
   controlRoot, candidateRoot, trustedRoot, env, secrets, artifactDir, readAppKeys = () => ({}),
 }) {
-  const candidate = (options) => candidateRoot(allowlistReleaseBuildEnv(env), options);
+  const sharedCandidate = (options) => candidateRoot(allowlistReleaseBuildEnv(env), options);
   const nodeScript = (root, script, args, environment, secretValues, cwd = root) =>
     runReleaseProcess(process.execPath, [join(root, script), ...args], { cwd, env: environment, secretValues });
   const run = (root, name, args, { cwd, env, secretValues }) =>
@@ -78,8 +79,13 @@ export function createReleaseNodeExecutor({
   const script = (root, name, args, environment, secretValues) => nodeScript(root, `scripts/pipeline/release/${name}.mjs`, args, environment, secretValues);
   const depsDirectory = (id) => artifactDir(id);
   let candidateLauncher;
-  const stageLauncher = (root) => candidateLauncher ??= stageFile(join(depsDirectory('shared:windows-launcher'), launcher), join(root, launcherPath));
-  const buildAndStageCliTargets = async (nodes, { admitted, env: nodeEnv = env }) => {
+  const stageLauncher = (root) => {
+    if (candidateLauncher?.root !== root) {
+      candidateLauncher = { root, copy: stageFile(join(depsDirectory('shared:windows-launcher'), launcher), join(root, launcherPath)) };
+    }
+    return candidateLauncher.copy;
+  };
+  const buildAndStageCliTargets = async (nodes, { admitted, env: nodeEnv = env, candidate = sharedCandidate }) => {
     const { sourceSha, environment } = admitted;
     const version = releaseNodeVersion(admitted, nodes[0].id);
     const channel = formatPublicReleaseChannel(normalizePublicReleaseChannel(environment));
@@ -109,8 +115,8 @@ export function createReleaseNodeExecutor({
     return cliBuildTail;
   };
   let desktopTail = Promise.resolve();
-  const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined }) => {
-    if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv });
+  const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined, candidate = sharedCandidate }) => {
+    if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv, candidate });
     const { sourceSha, repository, environment } = admitted;
     const ring = normalizePublicReleaseChannel(environment);
     const channel = formatPublicReleaseChannel(ring);
@@ -195,7 +201,7 @@ export function createReleaseNodeExecutor({
         const webEnv = { ...buildPolicy, ...resolveUiWebBuildEnvForChannel(ring, {}),
           EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme, EXPO_PUBLIC_SENTRY_RELEASE: version };
         await runReleaseProcess('corepack', ['yarn', '--cwd', 'apps/ui', 'tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: root, env: webEnv });
-        await script(root, 'build-ui-web-bundle', buildArgs, webEnv);
+        await script(root, 'build-ui-web-bundle', ['--source-maps', ...buildArgs], webEnv);
       }
       await stageFiles(join(root, assetsPath), dir, isArchive);
     } else if (phase === 'sign-darwin') {
@@ -219,26 +225,28 @@ export function createReleaseNodeExecutor({
           await stageCliPublicationAssets(node.deps.filter((id) => id.startsWith('cli:')), depsDirectory, assets);
         } else {
           const build = depsDirectory(`${product}:build`);
-          await stageFiles(build, assets, (name) => isArchive(name) && (product === 'ui-web' || !name.includes('-darwin-')));
+          await stageFiles(build, assets, (name) => isArchive(name)
+            && (product === 'ui-web' ? name !== UI_WEB_SOURCEMAPS_ARCHIVE : !name.includes('-darwin-')));
           if (product !== 'ui-web') {
             const signed = depsDirectory(`${product}:sign-darwin`);
             await Promise.all(darwinTargets.map((target) => stageFiles(join(signed, target), assets, (name) => !name.endsWith('.notary-log.json'))));
-          } else {
-            const release = `happier-ui-web-v${version}-web-any`;
+          } else if (credentials.env.SENTRY_AUTH_TOKEN) {
             const extractDir = join(dir, 'sourcemaps');
             try {
               await script(credentials.root, 'node-archive', [
-                '--extract-archive-path', join(assets, `${release}.tar.gz`), '--extract-dir', extractDir,
+                '--extract-archive-path', join(build, UI_WEB_SOURCEMAPS_ARCHIVE), '--extract-dir', extractDir,
               ], buildEnv);
               // The isolated install has the pinned uploader. Pass its project
               // identity directly so it never needs to start Expo configuration.
               const { SENTRY_PROJECT_CONFIG: project } = createRequire(import.meta.url)(join(credentials.root, 'apps/ui/appProjectConfig.cjs'));
               await nodeScript(credentials.root, 'scripts/pipeline/expo/sentry-upload-sourcemaps.mjs', [
-                '--ui-dir', join(credentials.root, 'apps/ui'), '--dist-dir', join(extractDir, release),
+                '--ui-dir', join(credentials.root, 'apps/ui'), '--dist-dir', join(extractDir, UI_WEB_SOURCEMAPS_DIR),
               ], {
                 ...buildEnv, SENTRY_AUTH_TOKEN: credentials.env.SENTRY_AUTH_TOKEN, SENTRY_RELEASE: version,
                 SENTRY_ORG: project.organization, SENTRY_PROJECT: project.project, SENTRY_URL: project.url,
               }, credentials.secretValues);
+            } catch (error) {
+              console.warn(`[release] web source maps could not be uploaded: ${error.message}`);
             } finally {
               await rm(extractDir, { recursive: true, force: true }).catch((error) => console.warn(`[release] source-map cleanup: ${error.message}`));
             }

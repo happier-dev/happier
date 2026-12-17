@@ -1,3 +1,5 @@
+import { createTestSignIn } from "./signInFixtures";
+
 export type RouteRequestFixture = {
     userId?: string;
     params: Record<string, unknown>;
@@ -45,6 +47,7 @@ export function createRouteRequest(overrides: RouteRequestOverrides = {}): Route
         params: params ?? {},
         query: query ?? {},
         headers: headers ?? {},
+        ...(typeof rest.userId === "string" && rest.userId ? { signIn: createTestSignIn(rest.userId) } : {}),
         ...rest,
     };
 }

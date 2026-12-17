@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
+import { createCurrentSignInTables } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createInTxHarness } from "../../testkit/txHarness";
 
@@ -14,7 +15,7 @@ const buildUpdateMachineUpdate = vi.fn((_machineId: string, updSeq: number, updI
     createdAt: 0,
 }));
 vi.mock("@/app/events/eventRouter", () => ({
-    eventRouter: { emitUpdate },
+    eventRouter: { emitUpdate, disconnectSockets: vi.fn() },
     buildNewMachineUpdate: vi.fn(),
     buildUpdateMachineUpdate,
 }));
@@ -54,17 +55,22 @@ const txDbMocks = createDbMocks({
     machine: ["findFirst", "update"],
     accessKey: ["deleteMany"],
     automationAssignment: ["deleteMany"],
+    terminalAuthRequest: ["deleteMany"],
+    accountAuthRequest: ["deleteMany"],
 } as const);
 
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: { ...createCurrentSignInTables(), ...dbMocks.db },
     isPrismaErrorCode: () => false,
 }));
 
 const harness = createInTxHarness(() => ({
+    ...createCurrentSignInTables(),
     machine: txDbMocks.db.machine,
     accessKey: txDbMocks.db.accessKey,
     automationAssignment: txDbMocks.db.automationAssignment,
+    terminalAuthRequest: txDbMocks.db.terminalAuthRequest,
+    accountAuthRequest: txDbMocks.db.accountAuthRequest,
 }));
 
 vi.mock("@/storage/inTx", () => ({

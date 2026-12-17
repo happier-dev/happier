@@ -2,7 +2,9 @@ import { z } from "zod";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { approveWhileSignedIn } from "@/app/auth/signIn/approveWhileSignedIn";
+import { linkApprovedPairingInTx, readApproverMachineIdsInTx } from "@/app/auth/signIn/machineSignIn";
+import { issueApprovedSignInToken } from "@/app/auth/signIn/signIn";
 import { debug } from "@/utils/logging/log";
 import { type Fastify } from "../../types";
 import { terminalAuthRequestExpiresAt, type TerminalAuthRequestPolicy } from "./terminalAuthRequestPolicy";
@@ -32,6 +34,17 @@ async function buildTerminalAuthAuthorizedPayload(params: {
         response: params.response,
         serverIdentityId: await getOrCreateServerIdentityId(process.env),
     };
+}
+
+function issueTerminalToken(approved: Readonly<{ id: string; responseAccountId: string }>): Promise<string | null> {
+    return issueApprovedSignInToken({
+        accountId: approved.responseAccountId,
+        terminalSignInId: approved.id,
+        isStillApproved: async () => await db.terminalAuthRequest.findUnique({
+            where: { id: approved.id },
+            select: { id: true },
+        }) !== null,
+    });
 }
 
 export function registerTerminalAuthRequestRoutes(
@@ -127,7 +140,8 @@ export function registerTerminalAuthRequestRoutes(
             if (answer.claimSecretHash) {
                 return reply.send({ state: "authorized" as const });
             }
-            const token = await auth.createToken(answer.responseAccountId!, { session: answer.id });
+            const token = await issueTerminalToken({ id: answer.id, responseAccountId: answer.responseAccountId });
+            if (!token) return reply.code(410).send({ error: "expired" as const });
             return reply.send(await buildTerminalAuthAuthorizedPayload({
                 token,
                 response: answer.response,
@@ -276,7 +290,8 @@ export function registerTerminalAuthRequestRoutes(
             }
         }
 
-        const token = await auth.createToken(authRequest.responseAccountId!, { session: authRequest.id });
+        const token = await issueTerminalToken({ id: authRequest.id, responseAccountId: authRequest.responseAccountId });
+        if (!token) return reply.code(410).send({ error: "consumed" as const });
         return reply.send(await buildTerminalAuthAuthorizedPayload({
             token,
             response: authRequest.response,
@@ -320,10 +335,24 @@ export function registerTerminalAuthRequestRoutes(
             return reply.code(404).send({ error: "Request not found" });
         }
         if (!authRequest.response) {
-            await db.terminalAuthRequest.update({
-                where: { id: authRequest.id },
-                data: { response: request.body.response, responseAccountId: request.userId },
+            const approval = await approveWhileSignedIn(request.signIn, async (tx) => {
+                const approverMachineIds = await readApproverMachineIdsInTx(tx, request.signIn);
+                if (!approverMachineIds) return false;
+                const approved = await tx.terminalAuthRequest.updateMany({
+                    where: { id: authRequest.id, response: null },
+                    data: { response: request.body.response, responseAccountId: request.userId },
+                });
+                if (approved.count > 0) {
+                    await linkApprovedPairingInTx(tx, {
+                        accountId: request.userId,
+                        terminalSignInId: authRequest.id,
+                        machineIds: approverMachineIds,
+                    });
+                }
+                return true;
             });
+            if (approval === "signed-out") return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
+            if (approval === "refused") return reply.code(403).send({ error: 'computer_sign_in_not_allowed' });
         }
         return reply.send({ success: true });
     });

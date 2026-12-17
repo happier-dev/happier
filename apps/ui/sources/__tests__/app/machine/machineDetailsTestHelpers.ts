@@ -17,12 +17,33 @@ const machineDetailsModuleState = vi.hoisted(() => ({
     options: {} as InstallMachineDetailsCommonModuleMocksOptions,
 }));
 
+const machineDetailsAccountState = vi.hoisted(() => ({
+    enabledFeatures: new Set<string>(),
+    credentials: { token: 'old', secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' },
+    loginWithCredentials: vi.fn(async () => {}),
+}));
+
+/** What the server supports, and the sign-in the page runs with. */
+export const machineDetailsAccount = machineDetailsAccountState;
+
 export function installMachineDetailsCommonModuleMocks(
     options: InstallMachineDetailsCommonModuleMocksOptions = {},
 ) {
     machineDetailsModuleState.options = options;
 
     vi.mock('react-native-reanimated', () => ({}));
+
+    vi.mock('@/auth/context/AuthContext', () => ({
+        useAuth: () => ({
+            isAuthenticated: true,
+            credentials: machineDetailsAccountState.credentials,
+            loginWithCredentials: machineDetailsAccountState.loginWithCredentials,
+        }),
+    }));
+
+    vi.mock('@/hooks/server/useFeatureEnabled', () => ({
+        useFeatureEnabled: (featureId: string) => machineDetailsAccountState.enabledFeatures.has(featureId),
+    }));
 
     vi.mock('react-native', async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
+import { createCurrentSignInTables } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createInTxHarness } from "../../testkit/txHarness";
 
@@ -26,11 +27,12 @@ const txDbMocks = createDbMocks({
 } as const);
 
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: { ...createCurrentSignInTables(), ...dbMocks.db },
     isPrismaErrorCode: (e: any, code: string) => e?.code === code,
 }));
 
 const harness = createInTxHarness(() => ({
+    ...createCurrentSignInTables(),
     accessKey: txDbMocks.db.accessKey,
     machine: txDbMocks.db.machine,
 }));

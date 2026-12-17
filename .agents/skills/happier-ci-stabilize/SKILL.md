@@ -22,7 +22,7 @@ Read [failure-collection.md](references/failure-collection.md) for a failing run
 2. **Collect once.** Let independent safe jobs reach terminal state. Then run `scripts/collect-actions-failures.mjs`; retain complete failed-job logs under `/tmp` and use its compact summary. Stop early only for an unsafe mutation, conflicting publisher, or proven wedge blocking a corrected run.
 3. **Cluster causes.** Collapse aggregators and repeated symptoms into the earliest causal signature and canonical owner. Use the shared testing taxonomy: production defect, stale test/expectation, harness/mock defect, release-control/setup defect, external service/configuration defect, resource/timeout defect, or inconclusive. Record dependent symptoms separately from the earliest cause. A timeout is only a symptom.
 4. **Correct one batch.** Reproduce every deterministic cluster that can be exercised locally. For each behavior change, prove the smallest meaningful RED, fix the canonical owner, and remove or update only coverage invalidated by that cause. Run all focused fixes together, then each affected lane.
-5. **Run canonical CI once.** Use the exact coherent SHA. The manual Blacksmith runner-pool input may accelerate approved non-secret Linux lanes; it selects a backend for the same reusable workflow and must not create a copied CI graph.
+5. **Run canonical CI once.** Use the exact coherent SHA.
 6. **Recover the cheapest safe way.** Choose a native failed-job rerun, immutable-candidate resume, or fresh release using [nightly-recovery.md](references/nightly-recovery.md). Preserve successful sibling candidates when their source and packaging identity remain valid.
 7. **Use one foreground monitor.** Keep exactly one poller bound to the run and attempt. Poll long setup, suites, builds, signing, notarization, store submission, and publication every 5-20 minutes. Long duration alone is not failure evidence.
 8. **Close from terminal evidence.** Require canonical CI success for the exact SHA. For a nightly, also inspect the terminal status artifact, immutable identities, required validation, promoted-reference verification, and requested side lanes. A green top-level badge alone is insufficient.
@@ -34,7 +34,7 @@ Do not enqueue the entire graph after every correction. After one complete failu
 1. reproduce each deterministic cluster with the smallest owner-level local command;
 2. run the affected package lane locally once the focused fixes are green;
 3. when the local machine cannot represent the hosted boundary, dispatch `tests-dispatch.yml` with `profile=custom`, only the affected `custom_checks`, and exact `ui_e2e_specs` when applicable;
-4. select a Blacksmith Linux pool only for eligible non-secret Linux work and keep macOS, Windows, self-hosted, credentialed, and release-mutation lanes on their canonical runners;
+4. keep every lane on its canonical GitHub-hosted or owner-run machine;
 5. after the correction batch is coherent, run the required full/release profile once on the exact final SHA.
 
 A GitHub native failed-job rerun is for the same SHA after a safe transient failure. It cannot validate code that exists only in a newer SHA. A custom dispatch on a corrected SHA is fast diagnostic evidence; it does not replace the final exact-SHA profile required by release policy.
@@ -46,7 +46,6 @@ gh workflow run tests-dispatch.yml \
   --repo happier-dev/happier \
   --ref dev \
   -f profile=custom \
-  -f runner_pool=github \
   -f custom_checks=release_contracts \
   -f installers_channel=stable \
   -f providers_preset=all \
@@ -66,7 +65,7 @@ For a same-workflow-SHA safe transient, retain successful jobs and rerun only fa
 gh run rerun <run-id> --repo happier-dev/happier --failed
 ```
 
-Blacksmith never fails over automatically. If an explicitly approved Blacksmith run is unavailable or exhausted, start a new manual dispatch with the same profile/check/spec inputs and `runner_pool=github`; do not claim that the original run migrated pools. Blacksmith is never the pool for macOS, Windows, self-hosted, secret-bearing, or release-mutation jobs.
+Use only GitHub's free hosted runners and the owner's own machines. Never add or start a usage-billed runner service such as Blacksmith: its spend cannot be capped (owner, 2026-12-16).
 
 ## Keep source CI and release admission separate
 

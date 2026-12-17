@@ -3,6 +3,7 @@ import tweetnacl from "tweetnacl";
 
 import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
 import { createEnvReset } from "../../testkit/env";
+import { createCurrentSignInTables } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createInTxHarness } from "../../testkit/txHarness";
 
@@ -44,11 +45,12 @@ const txDbMocks = createDbMocks({
 } as const);
 
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: { ...createCurrentSignInTables(), ...dbMocks.db },
     isPrismaErrorCode: () => false,
 }));
 
 const harness = createInTxHarness(() => ({
+    ...createCurrentSignInTables(),
     accessKey: txDbMocks.db.accessKey,
     machine: txDbMocks.db.machine,
 }));

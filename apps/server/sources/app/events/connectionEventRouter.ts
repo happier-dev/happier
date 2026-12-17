@@ -124,6 +124,11 @@ class EventRouter {
         this.io = null;
     }
 
+    /** Ends the sockets in these rooms, on every server process that shares the Socket.IO adapter. */
+    disconnectSockets(rooms: readonly string[]): void {
+        if (rooms.length > 0) this.io?.in([...rooms]).disconnectSockets(true);
+    }
+
     // === EVENT EMISSION METHODS ===
 
     emitUpdate(params: {

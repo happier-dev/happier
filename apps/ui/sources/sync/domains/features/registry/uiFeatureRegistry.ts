@@ -253,6 +253,9 @@ export const UI_FEATURE_REGISTRY = {
     'auth.recovery.providerReset': {
         settingsToggle: undefined,
     },
+    'auth.signOutEverywhere': {
+        settingsToggle: undefined,
+    },
     'auth.pairing.desktopQrMobileScan': {
         settingsToggle: undefined,
     },

@@ -402,7 +402,7 @@ async function main() {
     if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
       run(opts, 'yarn', ['typecheck'], { cwd: uiDir, env: candidateEnv });
     }
-    run(opts, 'yarn', ['expo', 'export', '--platform', platform, '--output-dir', inputDir], { cwd: uiDir, env: candidateEnv });
+    run(opts, 'yarn', ['expo', 'export', '--platform', platform, '--output-dir', inputDir, '--source-maps'], { cwd: uiDir, env: candidateEnv });
     if (!dryRun && phase === 'prepare') {
       writePreparedUpdateMetadata({ inputDir, sourceSha: preparedSourceSha, environment: normalizedEnvironment, platform, runtimeVersion, updateLane, easCliVersion });
     }
@@ -474,21 +474,16 @@ async function main() {
     }
   }
 
-  const upload = maybeUploadSentryExpoSourceMaps({
+  const upload = await maybeUploadSentryExpoSourceMaps({
     dryRun,
     uiDir,
     distDir: inputDir,
     env: process.env,
-    run: (cmd, args, extra) => {
-      run(opts, cmd, args, extra);
-    },
   });
   if (upload.status === 'uploaded') {
     console.log('[pipeline] uploaded Sentry source maps for OTA update');
-  } else if (upload.reason) {
+  } else if (upload.status === 'skipped') {
     console.log(`[pipeline] skipped Sentry source maps upload (${upload.reason})`);
-  } else {
-    console.log('[pipeline] skipped Sentry source maps upload');
   }
 }
 

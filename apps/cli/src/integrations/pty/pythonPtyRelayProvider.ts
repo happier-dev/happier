@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { spawn as spawnChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { delimiter, join } from 'node:path';
@@ -18,7 +19,7 @@ type PythonSpawnProcess = (
 const relayKillFallbackMs = 2_000;
 
 const PYTHON_PTY_RELAY_SOURCE = String.raw`
-import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+import base64, fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios
 
 argv = sys.argv[1:]
 if argv and argv[0] == '--':
@@ -92,6 +93,17 @@ def _terminate_child():
         except ProcessLookupError:
             pass
 
+def _apply_input(frame):
+    operation, *args = json.loads(frame)
+    if operation == 'write':
+        _write_all(master_fd, base64.b64decode(args[0], validate=True))
+    elif operation == 'resize':
+        cols, rows = args
+        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+    else:
+        raise ValueError('unknown PTY relay command')
+
+pending_input = bytearray()
 while True:
     watched = [master_fd]
     if child.poll() is None:
@@ -116,7 +128,18 @@ while True:
         if not data:
             _terminate_child()
             break
-        _write_all(master_fd, data)
+        frames = data.split(b'\n')
+        final_fragment = frames.pop()
+        for frame in frames:
+            pending_input.extend(frame)
+            try:
+                _apply_input(pending_input)
+            except OSError:
+                if child.poll() is None:
+                    raise
+                break
+            pending_input.clear()
+        pending_input.extend(final_fragment)
 
     if child.poll() is not None and master_fd not in readable:
         try:
@@ -271,13 +294,19 @@ function childToPtyProcess(child: ChildProcessWithoutNullStreams): PtyProcess {
     } satisfies PtyExitEvent);
   });
 
+  const command = (frame: readonly ['write', string] | readonly ['resize', number, number]) => {
+    assertRelayInputWritable(child, relayInputClosed);
+    child.stdin.write(`${JSON.stringify(frame)}\n`);
+  };
   return {
     write: (data) => {
-      assertRelayInputWritable(child, relayInputClosed);
-      child.stdin.write(data);
+      command(['write', Buffer.from(data).toString('base64')]);
     },
-    resize: () => {
-      throw new Error('terminal_resize_unavailable');
+    resize: (cols, rows) => {
+      if (![cols, rows].every(value => Number.isInteger(value) && value >= 2 && value <= 0xffff)) {
+        throw new RangeError('PTY size must fit the terminal window-size fields');
+      }
+      command(['resize', cols, rows]);
     },
     kill: requestRelayTermination,
     onData: (listener) => {

@@ -1,6 +1,8 @@
 import Fastify, { type FastifyServerOptions } from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
+import { createTestSignIn } from "./signInFixtures";
+
 export function createAuthenticatedTestApp(options: Pick<FastifyServerOptions, "trustProxy"> = {}) {
     const app = Fastify(options);
     app.setValidatorCompiler(validatorCompiler);
@@ -13,6 +15,7 @@ export function createAuthenticatedTestApp(options: Pick<FastifyServerOptions, "
             return reply.code(401).send({ error: "Unauthorized" });
         }
         request.userId = userId;
+        request.signIn = createTestSignIn(userId);
     });
 
     return typed;

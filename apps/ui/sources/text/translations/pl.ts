@@ -10404,6 +10404,12 @@ settingsSession: {
     crashReportsEnabled: "Raporty awarii są udostępniane",
     dangerZone: "Strefa niebezpieczna",
     logout: "Wyloguj",
+    signOutEverywhere: "Wyloguj wszędzie",
+    signOutEverywhereSubtitle: "Wylogowuje wszystkie inne urządzenia i komputery. To urządzenie pozostaje zalogowane.",
+    signOutEverywhereBody: "Wszystkie inne telefony, przeglądarki i komputery zostaną wylogowane i będą musiały zalogować się ponownie, także CLI Happier na tym komputerze. To urządzenie pozostaje zalogowane.\n\nJeśli Twoje konto ma klucz tajny, najpierw go zapisz: wylogowane urządzenia go zapominają. Każdy, kto ma klucz, nadal może się zalogować.",
+    signOutEverywhereDone: "Wylogowano wszędzie indziej",
+    signOutEverywhereDoneBody: "Tylko to urządzenie jest nadal zalogowane.",
+    signOutEverywhereFailed: "Nie udało się potwierdzić wylogowania innych urządzeń. Sprawdź połączenie i spróbuj ponownie.",
     logoutSubtitle: "Wyloguj się i wyczyść dane lokalne",
     logoutConfirm:
       "Czy na pewno chcesz się wylogować? Upewnij się, że masz kopię zapasową klucza tajnego!",
@@ -11282,10 +11288,14 @@ settingsSession: {
       renameFailed: "Nie udało się zmienić nazwy maszyny",
       actions: {
         removeMachine: "Usuń maszynę",
-        removeMachineSubtitle:
-          "Cofa uprawnienia tej maszyny i usuwa ją z Twojego konta.",
-        removeMachineConfirmBody:
-          "To cofnie dostęp z tej maszyny (w tym klucze dostępu i przypisania automatyzacji). Możesz połączyć ją ponownie, logując się jeszcze raz z CLI.",
+        removeMachineSubtitle: "Wylogowuje ten komputer i usuwa go z Twojego konta.",
+        removeMachineConfirmBody: "Komputer zostanie wylogowany z Twojego konta, a jego klucze dostępu i przypisania automatyzacji zostaną usunięte. Zachowa to, co już pobrał. Aby znów go używać, zaloguj się z CLI.",
+        removeMachineSubtitleStaysSignedIn: "Usuwa tę maszynę z Twojej listy. Pozostaje zalogowana.",
+        removeMachineConfirmBodyStaysSignedIn: "Komputer zostanie usunięty z Twojej listy razem z kluczami dostępu i przypisaniami automatyzacji. Nie zostanie wylogowany i może pojawić się tu ponownie. Aby go wylogować, najpierw uruchom na nim \"happier auth logout\".",
+        removeMachineStillSignedIn: "Nadal zalogowany",
+        removeMachineReplacedBody: "Ten komputer jest też na Twojej liście jako maszyna, która zastąpiła tę. Aby go wylogować, usuń również tamtą maszynę.",
+        removeMachineMaybeSignedIn: "Ten komputer może być nadal zalogowany",
+        removeMachineUnknownBody: "Został usunięty z Twojej listy, ale nie możemy ustalić, jakich logowań używa. Dla pewności wyloguj wszędzie: wszystkie inne telefony, przeglądarki i komputery będą musiały zalogować się ponownie, a to urządzenie pozostanie zalogowane.\n\nJeśli Twoje konto ma klucz tajny, najpierw go zapisz.",
         removeMachineAlreadyRemoved:
           "Ta maszyna została już usunięta z Twojego konta.",
       },

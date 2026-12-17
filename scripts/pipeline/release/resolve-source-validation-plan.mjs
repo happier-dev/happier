@@ -18,6 +18,7 @@ const packagedCliRunners = {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const output = resolvePreReleaseCheckPlan({
+      devPush: process.env.DEV_PUSH === 'true',
       cliOnlyHotfix: process.env.CLI_ONLY_HOTFIX === 'true',
       changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
       workspaceUiChanged: process.env.WORKSPACE_UI_CHANGED === 'true',
@@ -39,14 +40,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** Source CI owns selection; release callers keep their explicit selectors.
- * @param {{cliOnlyHotfix?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
+ * @param {{cliOnlyHotfix?: boolean; devPush?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
  */
 export function resolvePreReleaseCheckPlan({
-  changedPaths, cliOnlyHotfix = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
+  changedPaths, devPush = false, cliOnlyHotfix = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
 }) {
   const packagedCliMatrix = CLI_BINARY_TARGETS
-    // The Darwin signing job executes the native ARM64 archive.
-    .filter(({ os, arch }) => !(cliOnlyHotfix && os === 'darwin' && arch === 'arm64'))
+    // Signing smoke runs both Darwin archives (Intel via Rosetta). CLI hotfixes
+    // also keep a separate run on real Intel hardware.
+    .filter(({ os, arch }) => os !== 'darwin' || (!devPush && (!cliOnlyHotfix || arch === 'x64')))
     .map(({ os, arch }) => {
       const target = `${os}-${arch}`;
       const runner = packagedCliRunners[target];
@@ -57,15 +59,21 @@ export function resolvePreReleaseCheckPlan({
     /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
     || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
     || path === 'scripts/pipeline/release/resolve-source-validation-plan.mjs');
+  const mobileRunners = { android: 'ubuntu-24.04', ios: 'xcode-27' };
+  const sharedNativeInputs = common || sharedOrUnknownInputsChanged
+    || (workspaceUiChanged && changedPaths.some((path) => path.startsWith('packages/')));
+  const mobileNativeMatrix = Object.entries(mobileRunners)
+    .filter(([platform]) => sharedNativeInputs || changedPaths.some((path) =>
+      isNativeBuildInput(path, devPush ? platform : undefined)))
+    .map(([platform, runner]) => ({ platform, runner }));
   return {
     packaged_cli_matrix: JSON.stringify({ include: packagedCliMatrix }),
     run_self_host_schtasks: common || changedPaths.some((path) =>
       /^(?:apps\/stack\/|scripts\/install\/|packages\/cli-common\/(?:native\/windows\/|src\/(?:service|process)\/))/.test(path)),
     run_packaged_cli: common || changedPaths.some((path) =>
       /^(?:apps\/cli\/|packages\/|scripts\/pipeline\/release\/|scripts\/install\/)/.test(path)),
-    run_mobile_native: common || sharedOrUnknownInputsChanged || changedPaths.some((path) =>
-      isNativeBuildInput(path)
-      || (workspaceUiChanged && path.startsWith('packages/'))),
+    run_mobile_native: mobileNativeMatrix.length > 0,
+    mobile_native_matrix: JSON.stringify({ include: mobileNativeMatrix }),
   };
 }
 

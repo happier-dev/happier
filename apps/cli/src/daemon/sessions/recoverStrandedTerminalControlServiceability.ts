@@ -1,6 +1,7 @@
-import { isPidAliveBySignal } from '@/daemon/processRunState';
+import { isPidAliveBySignal, readProcessRunState } from '@/daemon/processRunState';
 import type { Metadata } from '@/api/types';
 import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
+import { parseAdoptedSessionName } from '@/integrations/herdrCore/sessionIdentity';
 import { evaluateTerminalHostLivenessForRecovery } from '@/integrations/terminalHost/livenessPolicy';
 import type { Credentials } from '@/persistence';
 import type { TerminalHostRegistry } from '@/integrations/terminalHost/registry';
@@ -9,14 +10,11 @@ import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessio
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol';
 import { readSessionRunnerLockStatus } from '@/daemon/sessionRunnerLock';
-import type { ExactTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { terminalAttachmentMatchesTerminal, type BorrowedTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { classifySessionRunnerLockPresence } from './isSessionRunnerActive';
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 
-export type StrandedTerminalAttachment = Readonly<{
-  version: ExactTerminalAttachmentInfo['version'];
-  attachmentId: string;
-}>;
+export type StrandedTerminalAttachment = Readonly<{ version: 2; attachmentId: string }> | BorrowedTerminalAttachmentInfo;
 
 function readHostPid(metadata: Readonly<{ hostPid?: unknown }>): number | null {
   const pid = metadata.hostPid;
@@ -35,7 +33,10 @@ async function proveRunnerAbsent(params: Readonly<{
 }>): Promise<'absent' | 'present' | 'unproven' | 'missing_host_pid'> {
   const pid = readHostPid(params.metadata);
   if (pid === null) return 'missing_host_pid';
-  if (isPidAliveBySignal(pid)) return 'present';
+  if (isPidAliveBySignal(pid)) {
+    const state = await readProcessRunState(pid);
+    if (state !== 'dead' && state !== 'zombie') return 'present';
+  }
   // Stop does not claim the lock, so a suspended holder is a live replacement that SIGCONT revives.
   const lockPresence = await classifySessionRunnerLockPresence({
     sessionId: params.sessionId,
@@ -52,32 +53,35 @@ function readNonEmptyString(value: unknown): string | null {
   return normalized ? normalized : null;
 }
 
-export async function recoverStrandedTerminalControlServiceability(params: Readonly<{
+type LocalSessionIdentity = Readonly<{
   credentials: Credentials;
   currentMachineId: string;
-  happyHomeDir: string;
   sessionId: string;
+  fetchSession?: (input: Readonly<{ token: string; sessionId: string }>) => Promise<RawSessionRecord | null>;
+}>;
+
+async function readLocalSessionMetadata(params: LocalSessionIdentity): Promise<Record<string, unknown> | null> {
+  const currentMachineId = params.currentMachineId.trim();
+  if (!currentMachineId) return null;
+  const fetchSession = params.fetchSession ?? fetchSessionByIdCompat;
+  const rawSession = await fetchSession({ token: params.credentials.token, sessionId: params.sessionId });
+  if (!rawSession) return null;
+  const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession });
+  return metadata && readNonEmptyString(metadata.machineId) === currentMachineId ? metadata : null;
+}
+
+export async function recoverStrandedTerminalControlServiceability(params: LocalSessionIdentity & Readonly<{
+  happyHomeDir: string;
   expectedAttachment?: StrandedTerminalAttachment;
   loadTerminalHostAdapters: () => Promise<TerminalHostRegistry>;
-  fetchSession?: (input: Readonly<{ token: string; sessionId: string }>) => Promise<RawSessionRecord | null>;
   retireExactTerminalControlServiceability: (input: Readonly<{
     sessionId: string;
     attachmentId: string;
     terminalMode: NonNullable<Metadata['terminal']>['mode'];
   }>) => Promise<'retired' | 'superseded'>;
 }>): Promise<StopSessionResult | null> {
-  const currentMachineId = params.currentMachineId.trim();
-  if (!currentMachineId) return null;
-
-  const fetchSession = params.fetchSession ?? fetchSessionByIdCompat;
-  const rawSession = await fetchSession({
-    token: params.credentials.token,
-    sessionId: params.sessionId,
-  });
-  if (!rawSession) return null;
-
-  const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession });
-  if (!metadata || readNonEmptyString(metadata.machineId) !== currentMachineId) return null;
+  const metadata = await readLocalSessionMetadata(params);
+  if (!metadata) return null;
 
   const parsedTerminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
   // createSessionMetadata omits terminal when no terminal runtime was requested.
@@ -92,17 +96,24 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   if (!parsedTerminal.success) return null;
   const terminal = parsedTerminal.data;
   const serviceability = terminal.controlServiceabilityV1;
-  const attachmentId = readNonEmptyString(serviceability?.attachmentId);
-  if (serviceability?.v !== 1 || !attachmentId) return null;
-
   const expectedAttachment = params.expectedAttachment;
-  const needsRunnerProof = expectedAttachment?.version === 3 || (!expectedAttachment && serviceability.retired === true);
-  if (!needsRunnerProof && (
-    serviceability.state !== 'servable' && serviceability.state !== 'recoverable_unservable'
-  )) return null;
-  if (expectedAttachment && attachmentId !== expectedAttachment.attachmentId) {
-    return incompleteStopSession('attachment_mismatch');
+  const attachmentId = readNonEmptyString(serviceability?.attachmentId);
+  if (expectedAttachment?.version === 3) {
+    if (!terminalAttachmentMatchesTerminal(expectedAttachment, terminal)
+      || (serviceability && attachmentId !== expectedAttachment.attachmentId)) {
+      return incompleteStopSession('attachment_mismatch');
+    }
+    // A private Herdr Core PTY can persist its exact native custody before its control is published.
+    const { handle, nativeClientProcess } = expectedAttachment;
+    if (!serviceability && (handle.kind !== 'herdr_core' || !nativeClientProcess
+      || !parseAdoptedSessionName(handle.sessionName))) return incompleteStopSession('missing_topology_proof');
+  } else {
+    if (serviceability?.v !== 1 || !attachmentId) return null;
+    if (expectedAttachment && attachmentId !== expectedAttachment.attachmentId) {
+      return incompleteStopSession('attachment_mismatch');
+    }
   }
+  const needsRunnerProof = expectedAttachment?.version === 3 || (!expectedAttachment && serviceability?.retired === true);
   if (needsRunnerProof) {
     // A borrowed pane can stay alive independently of its runner. Stop uses this proof
     // to finish release of any retained borrowed descriptor through the disposition owner.
@@ -116,7 +127,8 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
     return runner === 'present' ? incompleteStopSession('tracked_runner_absent') : null;
   }
 
-  if (!terminal.mode) return null;
+  if (!terminal.mode || !serviceability || !attachmentId
+    || (serviceability.state !== 'servable' && serviceability.state !== 'recoverable_unservable')) return null;
   const reconstructedHandle = buildTerminalHostHandleFromAttachmentMetadata(terminal);
   if (!reconstructedHandle) return incompleteStopSession('missing_topology_proof');
   const handle = reconstructedHandle.kind === 'zellij' && !reconstructedHandle.socketDir

@@ -41,10 +41,10 @@ test('hotfix preflight prepares cached package-manager downloads before exact na
   assert.equal(preflight.steps.some(step => /^actions\/cache(?:@|\/save@)/u.test(step.uses ?? '')), false, 'admission may restore caches but must never persist snapshot writes');
   const dispatch = preflight.steps.findIndex(step => step.id === 'analyze');
   const corepack = preflight.steps.findIndex(step => step.uses === './.github/actions/enable-corepack-yarn');
-  const cache = preflight.steps.findIndex(step => step.uses?.startsWith('actions/cache/restore@'));
+  const cache = preflight.steps.findIndex(step => step.uses === './.github/actions/install-yarn-dependencies'
+    && step.with['restore-only'] === 'true');
   assert.ok(corepack >= 0 && corepack < dispatch);
   assert.ok(cache > corepack && cache < dispatch);
-  assert.ok(preflight.steps[cache].with.path.includes('steps.downloads.outputs.path'));
   assert.equal(preflight['timeout-minutes'], undefined, 'independent exact snapshot installs use the containing hosted-job budget');
 });
 

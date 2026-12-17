@@ -3,6 +3,7 @@ import { z } from "zod";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { issueSignInToken } from "@/app/auth/signIn/signIn";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { type Fastify } from "../../types";
@@ -154,7 +155,7 @@ export function registerKeyChallengeAuthRoute(app: Fastify): void {
 
         return reply.send({
             success: true,
-            token: await auth.createToken(user.id)
+            token: await issueSignInToken(user.id)
         });
     });
 }

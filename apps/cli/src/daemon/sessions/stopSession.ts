@@ -7,6 +7,7 @@ import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
   removeTerminalAttachmentInfo,
+  type BorrowedTerminalAttachmentInfo,
   type BoundTerminalAttachmentInfo,
   type BorrowedTerminalAttachmentInfo,
   type ExactTerminalAttachmentInfo,
@@ -410,23 +411,21 @@ export function createStopSession(params: Readonly<{
       options?: { requireMatchingProjection: boolean },
     ): Promise<StopSessionResult> => {
       const retirementStartedAtMs = Date.now();
-      if (params.retireExactTerminalControlServiceability) {
-        const retirement = await params.retireExactTerminalControlServiceability({
+      const retireServiceability = async (currentAttachmentInfo: ExactTerminalAttachmentInfo) =>
+        await params.retireExactTerminalControlServiceability?.({
           happyHomeDir: configuration.happyHomeDir,
           sessionId: normalizedSessionId,
-          attachmentInfo,
-        }).catch(() => null);
-        if (retirement === null) {
-          return incompleteStopSession('terminal_control_serviceability_retirement_failed');
-        }
-        if (options?.requireMatchingProjection && retirement === 'superseded') {
-          return incompleteStopSession('attachment_mismatch');
+          attachmentInfo: currentAttachmentInfo,
+        });
+      if (options?.requireMatchingProjection) {
+        const retirement = await retireServiceability(attachmentInfo).catch(() => null);
+        if (retirement === null) return incompleteStopSession('terminal_control_serviceability_retirement_failed');
+        if (retirement === 'superseded') return incompleteStopSession('attachment_mismatch');
+        // Tracking can change while the current Account's projection is checked.
+        if ([...pidToTrackedSession].some(([pid, session]) => matchesTrackedSession(pid, session))) {
+          return incompleteStopSession('tracked_runner_absent');
         }
       }
-      logger.infoFile('[DAEMON STOP] Borrowed control serviceability retirement completed', {
-        sessionId: normalizedSessionId,
-        elapsedMs: Date.now() - retirementStartedAtMs,
-      });
       const disposition = await executeTerminalHostDisposition({
         happyHomeDir: configuration.happyHomeDir,
         sessionId: normalizedSessionId,
@@ -436,6 +435,11 @@ export function createStopSession(params: Readonly<{
         readAttachmentInfo,
         readAttachmentState,
         removeAttachmentInfo: params.removeAttachmentInfo ?? removeTerminalAttachmentInfo,
+        ...(!options?.requireMatchingProjection ? {
+          beforeDescriptorRetirement: async ({ attachmentInfo: currentAttachmentInfo }) => {
+            await retireServiceability(currentAttachmentInfo);
+          },
+        } : {}),
       });
       if (disposition.status !== 'retired') {
         return incompleteStopSession(

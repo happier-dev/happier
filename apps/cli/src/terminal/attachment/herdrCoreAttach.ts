@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 
 import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
-import { runsSession } from '@/integrations/herdrCore/adapter';
 import { createHerdrCoreClient } from '@/integrations/herdrCore/client';
+import { parseAdoptedSessionName, runsSession } from '@/integrations/herdrCore/sessionIdentity';
 
 import { createTerminalAttachPlan } from './terminalAttachPlan';
 
@@ -36,6 +36,9 @@ export async function runHerdrCoreAttach(params: Readonly<{
   });
   if (!runsSession(await client.get(plan.terminalId), plan.sessionName)) {
     throw new Error(`herdr-core terminal ${plan.terminalId} no longer runs this session`);
+  }
+  if (parseAdoptedSessionName(plan.sessionName)) {
+    throw new Error(`This session runs in borrowed herdr-core terminal ${plan.terminalId}. Switch to that terminal in Herdr.`);
   }
   const env = params.env ?? process.env;
   // Inside a terminal of the same core, `hc attach` would show the session a second time in this

@@ -89,12 +89,24 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
   }
 }
 
+async function findReusableRun(command, route, { repository, ref, actor, title }) {
+  // A release repeats validation of a recent source, so the latest 100 runs are enough.
+  const query = new URLSearchParams({ branch: ref, event: 'workflow_dispatch', actor, per_page: '100' });
+  const { workflow_runs: runs } = JSON.parse(await command(['api', `${route}/runs?${query}`]));
+  const matching = runs.filter((run) => run.display_title === title && run.event === 'workflow_dispatch'
+    && run.actor?.login === actor && run.head_branch === ref && run.head_repository?.full_name === repository);
+  return (matching.find((run) => run.status === 'completed' && run.conclusion === 'success')
+    ?? matching.find((run) => run.status !== 'completed'))?.id;
+}
+
 export async function dispatchAndAwaitRun(workflow, inputs, options) {
   const { repository, ref, env, onRun, resolveCommand } = options;
   const command = resolveCommand ? await resolveCommand() : options.command ?? createGitHubCommand(env);
-  const response = JSON.parse(await command([
+  const route = `repos/${repository}/actions/workflows/${workflow}`;
+  const reusableId = options.reuse && await findReusableRun(command, route, { repository, ref, ...options.reuse });
+  const response = reusableId ? { workflow_run_id: reusableId } : JSON.parse(await command([
     'api', '--method', 'POST', '-H', 'X-GitHub-Api-Version: 2022-11-28',
-    `repos/${repository}/actions/workflows/${workflow}/dispatches`, '--input', '-',
+    `${route}/dispatches`, '--input', '-',
   ], JSON.stringify({ ref, return_run_details: true, inputs })));
   const id = response.workflow_run_id;
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Dispatch of ${workflow} did not return a workflow run ID`);

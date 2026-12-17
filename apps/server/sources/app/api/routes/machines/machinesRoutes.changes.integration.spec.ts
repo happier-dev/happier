@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
+import { createCurrentSignInTables } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createInTxHarness } from "../../testkit/txHarness";
 
@@ -37,12 +38,13 @@ vi.mock("@/app/changes/markAccountChanged", () => ({ markAccountChanged }));
 vi.mock("@/utils/logging/log", () => ({ log: vi.fn() }));
 
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: { ...createCurrentSignInTables(), ...dbMocks.db },
     isPrismaErrorCode: () => false,
 }));
 
 vi.mock("@/storage/inTx", () => {
     const harness = createInTxHarness(() => ({
+            ...createCurrentSignInTables(),
             machine: {
                 create: vi.fn(async (args: any) => ({
                     ...args.data,

@@ -10044,6 +10044,12 @@ settingsSession: {
     crashReportsEnabled: "分享崩溃报告",
     dangerZone: "危险区域",
     logout: "登出",
+    signOutEverywhere: "在所有地方登出",
+    signOutEverywhereSubtitle: "登出所有其他设备和电脑。此设备保持登录。",
+    signOutEverywhereBody: "所有其他手机、浏览器和电脑都会被登出，需要重新登录，包括这台电脑上的 Happier CLI。此设备保持登录。\n\n如果你的账号有密钥，请先保存：被登出的设备会清除它。持有密钥的人仍然可以登录。",
+    signOutEverywhereDone: "已在其他所有地方登出",
+    signOutEverywhereDoneBody: "现在只有此设备仍处于登录状态。",
+    signOutEverywhereFailed: "无法确认其他设备是否已登出。请检查网络连接后重试。",
     logoutSubtitle: "登出并清除本地数据",
     logoutConfirm: "您确定要登出吗？请确保您已备份密钥！",
     encryptionUpdateFailed: "更新加密设置失败",
@@ -10908,10 +10914,14 @@ settingsSession: {
       renameFailed: "设备重命名失败",
       actions: {
         removeMachine: "移除设备",
-        removeMachineSubtitle:
-          "撤销此设备并将其从你的账号中移除。",
-        removeMachineConfirmBody:
-          "这将撤销此设备的访问权限（包括访问密钥与自动化分配）。你以后可以通过在 CLI 再次登录来重新连接。",
+        removeMachineSubtitle: "登出这台电脑，并将其从你的账号中移除。",
+        removeMachineConfirmBody: "这会让这台电脑登出你的账号，并删除它的访问密钥与自动化分配。它已下载的内容会保留。若要再次使用，请在 CLI 重新登录。",
+        removeMachineSubtitleStaysSignedIn: "将此设备从列表中移除。它仍保持登录。",
+        removeMachineConfirmBodyStaysSignedIn: "这会将这台电脑从列表中移除，并删除它的访问密钥与自动化分配。它不会被登出，并且可能再次出现在这里。若要登出，请先在那台电脑上运行 \"happier auth logout\"。",
+        removeMachineStillSignedIn: "仍处于登录状态",
+        removeMachineReplacedBody: "这台电脑还以替换了此设备的那台设备出现在你的列表中。若要登出它，请把那台设备也移除。",
+        removeMachineMaybeSignedIn: "这台电脑可能仍处于登录状态",
+        removeMachineUnknownBody: "它已从列表中移除，但我们无法确定它使用哪些登录。为确保安全，请在所有地方登出：所有其他手机、浏览器和电脑都需要重新登录，此设备保持登录。\n\n如果你的账号有密钥，请先保存。",
         removeMachineAlreadyRemoved:
           "此设备已从你的账号中移除。",
       },

@@ -17,9 +17,11 @@ The window accepts the same duration strings the defaults use (`1 minute`,
 
 **What it counts against** matters more than the number. `Account` limits are
 per signed-in account, so one busy user cannot exhaust another's budget.
+`Sign-in` limits count each device and computer of an account on its own, so
+one that was signed out cannot use up the budget of the one recovering the account.
 `IP address` limits apply before Happier knows who is calling — they protect
 unauthenticated routes, and behind a reverse proxy they are only as accurate as
-the forwarded client address your proxy sets. 29 of the 36 limits are
+the forwarded client address your proxy sets. 30 of the 37 limits are
 per-account.
 
 Two clusters are worth knowing about before a rollout, because they throttle
@@ -36,6 +38,7 @@ account from a headless machine.
 | `auth.pairing.request` | 30 / 1 minute | IP address | `HAPPIER_AUTH_PAIRING_REQUEST_RATE_LIMIT_MAX`<br />`HAPPIER_AUTH_PAIRING_REQUEST_RATE_LIMIT_WINDOW` |
 | `auth.pairing.start` | 60 / 1 minute | Account | `HAPPIER_AUTH_PAIRING_START_RATE_LIMIT_MAX`<br />`HAPPIER_AUTH_PAIRING_START_RATE_LIMIT_WINDOW` |
 | `auth.pairing.status` | 240 / 1 minute | Account | `HAPPIER_AUTH_PAIRING_STATUS_RATE_LIMIT_MAX`<br />`HAPPIER_AUTH_PAIRING_STATUS_RATE_LIMIT_WINDOW` |
+| `auth.signOutEverywhere` | 10 / 1 minute | Sign-in | `HAPPIER_AUTH_SIGN_OUT_EVERYWHERE_RATE_LIMIT_MAX`<br />`HAPPIER_AUTH_SIGN_OUT_EVERYWHERE_RATE_LIMIT_WINDOW` |
 | `billing.refresh` | 10 / 1 minute | Account | `HAPPIER_BILLING_REFRESH_RATE_LIMIT_MAX`<br />`HAPPIER_BILLING_REFRESH_RATE_LIMIT_WINDOW` |
 | `changes` | 600 / 1 minute | Account | `HAPPIER_CHANGES_RATE_LIMIT_MAX`<br />`HAPPIER_CHANGES_RATE_LIMIT_WINDOW` |
 | `connectedServices.deviceAuth.poll` | 240 / 1 minute | Account | `HAPPIER_CONNECTED_SERVICES_DEVICE_AUTH_POLL_RATE_LIMIT_MAX`<br />`HAPPIER_CONNECTED_SERVICES_DEVICE_AUTH_POLL_RATE_LIMIT_WINDOW` |

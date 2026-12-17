@@ -1,5 +1,6 @@
 import { parseBooleanEnv, parseIntEnv } from "@/config/env";
 import { auth } from "@/app/auth/auth";
+import { readSignIn } from "@/app/auth/signIn/signIn";
 
 export type ApiRouteRateLimitConfig =
     | false
@@ -51,7 +52,12 @@ function parseBearerTokenFromRequest(request: any): string | null {
 
 export function createApiRateLimitKeyGenerator(
     env: Record<string, string | undefined> = {},
-    opts?: Readonly<{ strategy?: ApiRateLimitKeyStrategy; scope?: "route" | "global" }>,
+    opts?: Readonly<{
+        strategy?: ApiRateLimitKeyStrategy;
+        scope?: "route" | "global";
+        /** Key each sign-in of a user apart, for a route an ended sign-in must not be able to block. */
+        perSignIn?: boolean;
+    }>,
 ): (request: any) => Promise<string> {
     const strategy =
         opts?.strategy ??
@@ -71,10 +77,12 @@ export function createApiRateLimitKeyGenerator(
         try {
             const verified = await auth.verifyToken(token);
             const userId = verified?.userId;
-            if (typeof userId === "string") {
+            if (verified && typeof userId === "string") {
                 const trimmed = userId.trim();
                 if (trimmed.length > 0 && trimmed.length <= API_RATE_LIMIT_MAX_USER_ID_LENGTH) {
-                    return `uid:${trimmed}`;
+                    if (!opts?.perSignIn) return `uid:${trimmed}`;
+                    const { epoch, terminalSignInId } = readSignIn(verified);
+                    return `uid:${trimmed}${terminalSignInId ? `:s:${terminalSignInId}` : ""}${epoch > 0 ? `:e:${epoch}` : ""}`;
                 }
             }
         } catch {

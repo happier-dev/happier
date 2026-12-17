@@ -999,6 +999,7 @@ async function readOverlayFromArgs(args: readonly string[], hookSettingsPath: st
       CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'true',
       HERDR_ENV: '1',
       HERDR_PANE_ID: 'w1:p2',
+      HC_TERMINAL_ID: 'current-terminal',
       HUGE_UNRELATED_ENV: 'y'.repeat(200_000),
       MY_EXPLICIT_CHILD_ENV: 'kept',
       [HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR]: JSON.stringify(['MY_EXPLICIT_CHILD_ENV']),
@@ -1014,7 +1015,10 @@ async function readOverlayFromArgs(args: readonly string[], hookSettingsPath: st
         envOverlay: {
           OVERLAY_ONLY: 'overlay-kept',
           CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'true',
+          HC_TERMINAL_ID: 'profile-terminal',
+          HC_SCOPE: 'profile-scope',
         },
+        terminalEnvKeys: ['HC_TERMINAL_ID', 'HC_SCOPE'],
         deps: {
           resolveClaudeCliPath: () => '/usr/local/bin/claude',
           isClaudeCliJavaScriptFile: () => false,
@@ -1043,6 +1047,10 @@ async function readOverlayFromArgs(args: readonly string[], hookSettingsPath: st
       expect(launchSpec.env?.HERDR_ENV).toBeUndefined();
       expect(launchSpec.envPassthroughKeys ?? []).not.toContain('HERDR_ENV');
       expect(spawn.spawnEnv.HERDR_ENV).toBeUndefined();
+      expect(launchSpec.env?.HC_TERMINAL_ID).toBeUndefined();
+      expect(launchSpec.env?.HC_SCOPE).toBeUndefined();
+      expect(launchSpec.envPassthroughKeys).toEqual(expect.arrayContaining(['HC_TERMINAL_ID', 'HC_SCOPE']));
+      expect(spawn.spawnEnv.HC_TERMINAL_ID).toBe('current-terminal');
     });
   });
 

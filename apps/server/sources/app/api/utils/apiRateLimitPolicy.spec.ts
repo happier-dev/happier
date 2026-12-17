@@ -112,6 +112,28 @@ describe("apiRateLimitPolicy", () => {
         expect(fallback).toBe("ip:203.0.113.9");
     });
 
+    it("keys a user's sign-ins apart only where asked, so an ended one can't block recovery but a user can't multiply budgets", async () => {
+        const signIns = [
+            { userId: "user-123", extras: { tokenEpoch: 2 } },
+            { userId: "user-123" },
+            { userId: "user-123", extras: { session: "pairing-1" } },
+        ];
+        const keysFor = async (keyGen: ReturnType<typeof createApiRateLimitKeyGenerator>) => {
+            const verifySpy = vi.spyOn(auth, "verifyToken");
+            for (const signIn of signIns) verifySpy.mockResolvedValueOnce(signIn as any);
+            const keys: string[] = [];
+            for (const token of ["after-sign-out-everywhere", "before-it", "removed-computer"]) {
+                keys.push(await keyGen({ headers: { authorization: `Bearer ${token}` }, ip: "203.0.113.9" }));
+            }
+            return keys;
+        };
+
+        expect(new Set(await keysFor(createApiRateLimitKeyGenerator())).size).toBe(1);
+        const perSignIn = await keysFor(createApiRateLimitKeyGenerator({}, { perSignIn: true }));
+        expect(new Set(perSignIn).size).toBe(3);
+        expect(perSignIn.every((key) => key.startsWith("uid:user-123"))).toBe(true);
+    });
+
     it("fails closed to the ip key without verifying absurdly large bearer tokens", async () => {
         const verifySpy = vi.spyOn(auth, "verifyToken");
         verifySpy.mockClear();

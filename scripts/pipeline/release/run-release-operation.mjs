@@ -1,21 +1,21 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { hasAdditionalReleaseValidationSuites, resolveReleaseValidationPlan } from '../release-validation/resolve-validation-plan.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
 import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.mjs';
-import { projectPublicReleaseStatus, renderHostedReleaseSummary, summarizeReleaseStatus } from './summarize-release-status.mjs';
+import { SOURCE_CI_ADMISSION_SURFACE, projectPublicReleaseStatus, renderHostedReleaseSummary, summarizeReleaseStatus } from './summarize-release-status.mjs';
 import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
@@ -64,7 +64,24 @@ export async function materialize(root, sha, directory, env, withGit) {
   await runReleaseProcess('tar', ['-xf', `../${basename(archive)}`], { cwd: directory, env });
 }
 
-function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys }) {
+async function relativizeCandidateLinks(directory) {
+  // Yarn's POSIX links are relative, but install hooks (such as the UI peer-link hook) can create absolute links.
+  const roots = [resolve(directory), await realpath(directory)];
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) continue;
+    const link = join(entry.parentPath, entry.name);
+    const target = await readlink(link);
+    if (!isAbsolute(target)) continue;
+    const absolute = resolve(target);
+    const root = roots.find((path) => absolute === path || absolute.startsWith(path + sep));
+    if (root === undefined) continue;
+    const sibling = join(directory, relative(root, absolute));
+    await unlink(link);
+    await symlink(relative(dirname(link), sibling) || '.', link);
+  }
+}
+
+function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys, local = false }) {
   let candidate;
   let candidateArchive;
   const controls = new Map();
@@ -76,29 +93,30 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
     await install?.(directory, buildEnv);
     return directory;
   }
-  return createReleaseNodeExecutor({
-    controlRoot: root, env, secrets, artifactDir, readAppKeys,
-    candidateRoot(buildEnv, { archive = false } = {}) {
-      if (archive) {
-        candidateArchive ??= checkout({
-          name: 'docker-source', sha: admitted.sourceSha, buildEnv, withGit: false,
-        });
-        return candidateArchive;
-      }
-      candidate ??= checkout({
-        name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
-        install: async (directory, env) => {
-          if (process.platform === 'win32' && !admitted.versions.desktop) return;
-          await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive', '--prefer-offline'], {
-            cwd: directory,
-            env: { ...env, YARN_PRODUCTION: 'false', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
-              HAPPIER_EMBEDDED_POLICY_ENV: resolveEmbeddedPolicyForChannel(ring),
-              ...resolveUiWebBuildEnvForChannel(ring, {}), EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme },
-          });
-        },
+  function candidateRoot(buildEnv, { archive = false } = {}) {
+    if (archive) {
+      candidateArchive ??= checkout({
+        name: 'docker-source', sha: admitted.sourceSha, buildEnv, withGit: false,
       });
-      return candidate;
-    },
+      return candidateArchive;
+    }
+    candidate ??= checkout({
+      name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
+      install: async (directory, env) => {
+        if (process.platform === 'win32' && !admitted.versions.desktop) return;
+        await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive', '--prefer-offline'], {
+          cwd: directory,
+          env: { ...env, YARN_PRODUCTION: 'false', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
+            HAPPIER_EMBEDDED_POLICY_ENV: resolveEmbeddedPolicyForChannel(ring),
+            ...resolveUiWebBuildEnvForChannel(ring, {}), EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme },
+        });
+        if (local) await relativizeCandidateLinks(directory);
+      },
+    });
+    return candidate;
+  }
+  const nodes = createReleaseNodeExecutor({
+    controlRoot: root, env, secrets, artifactDir, readAppKeys, candidateRoot,
     trustedRoot(nodeId) {
       if (nodeId === 'mobile:publish-ota') {
         otaControl ??= checkout({
@@ -124,6 +142,29 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
       return controls.get(profile);
     },
   });
+  if (!local) return nodes;
+  return {
+    ...nodes,
+    async execute(node, context) {
+      const buildEnv = allowlistReleaseBuildEnv(env);
+      let directory;
+      let copy;
+      const candidate = (options) => copy ??= (async () => {
+        const base = await candidateRoot(buildEnv, options);
+        directory = resolve(operationDir, `candidate-${randomUUID()}`);
+        // Local candidate execution is on macOS. Clone on APFS and preserve the relocated symlinks.
+        await runReleaseProcess('cp', ['-Rc', resolve(base), directory], { env: buildEnv });
+        return directory;
+      })();
+      try {
+        return await nodes.execute(node, { ...context, candidate });
+      } finally {
+        if (directory) {
+          await rm(directory, { recursive: true, force: true }).catch((error) => console.warn(`[release] candidate cleanup: ${error.message}`));
+        }
+      }
+    },
+  };
 }
 
 async function readLocalProductionAppKeys(repository, env) {
@@ -270,7 +311,7 @@ export async function writeHostedReleaseStatus({ operationDir, env }) {
     // Admission may fail before the runner can checkpoint. A bound hmaint
     // request still has enough identity to report that failure.
     if (operationPattern.test(request.operationId ?? '') && /^[0-9a-f]{40}$/u.test(request.sourceSha ?? '') && request.environment) {
-      await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(request, env, 'source_ci_admission', 'failed'));
+      await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(request, env, SOURCE_CI_ADMISSION_SURFACE, 'failed'));
     }
   }
 }
@@ -345,7 +386,7 @@ export async function runReleaseOperation(input, {
         try {
           await writePublicReleaseStatus(operationDir, hostedAdmissionStatus({
             ...input, sourceSha: error.run.sourceSha, ciRunId: String(error.run.id),
-          }, process.env, 'source_ci_admission', 'failed'));
+          }, process.env, SOURCE_CI_ADMISSION_SURFACE, 'failed'));
         } catch (statusError) {
           console.error('[release] Failed to record source CI admission status:', statusError);
         }
@@ -358,7 +399,7 @@ export async function runReleaseOperation(input, {
       if (input.decision && operationDir) {
         const idle = input.decision === 'already_current';
         await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(input, process.env,
-          idle ? 'rolling_release_current' : 'source_ci_admission', idle ? 'success' : 'failed'));
+          idle ? 'rolling_release_current' : SOURCE_CI_ADMISSION_SURFACE, idle ? 'success' : 'failed'));
       }
       if (input.decision === 'blocked_ci') throw new Error(input.skip);
       return;
@@ -375,7 +416,7 @@ export async function runReleaseOperation(input, {
   if (status === null && existsSync(statusPath)) throw new Error(`[release] operation ${operationId} already exists; use --resume`);
   const resume = status && resolveReleaseResume({ operationOrigin: true, status, expected: {
     operationId, repository: input.repository, channel: input.environment,
-    sourceSha: input.sourceSha, controlSha: hostedStatus?.run.controlSha ?? input.controlSha, ciRunId: input.ciRunId || undefined,
+    sourceSha: input.sourceSha, ciRunId: input.ciRunId || undefined,
   } });
   const resumedVersions = Object.fromEntries((status?.surfaces ?? [])
     .filter(({ id, identity }) => id.includes(':') && Object.hasOwn(RELEASE_PRODUCT_MANIFESTS, id.split(':')[0]) && identity?.version)
@@ -388,18 +429,26 @@ export async function runReleaseOperation(input, {
     () => mode === 'local' ? localSecrets(input.environment).env : process.env, mode);
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
-  const validateSource = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
-    const run = await dispatchAndAwaitRun('release-source-validation.yml', {
+  const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
+    const inputs = {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
       run_contracts: String(needs.contracts), run_mysql: String(Boolean(needs.mysql)),
       run_platform: String(Boolean(needs.platform)), run_trust_roots: String(Boolean(needs.trustRoots)),
       reuse_schtasks: String(reuse.self_host_schtasks === 'success'),
-    }, { repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand });
+    };
+    const run = await dispatchAndAwaitRun('release-source-validation.yml', inputs, {
+      repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand, detach: true,
+      // Ordered as in release-source-validation.yml's run-name.
+      reuse: { actor: 'happier-release-bot[bot]', title: `RELEASE source validation ${Object.values(inputs).join(' ')}` },
+    });
     console.log(`[release] Source validation ${run.url}`);
-    return { validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
-      gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
-        platform: needs.platform ? 'success' : reuse.platform_result,
-        trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
+    return async () => {
+      await awaitHostedRun(run, { repository: input.repository, resolveCommand });
+      return { validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
+        gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
+          platform: needs.platform ? 'success' : reuse.platform_result,
+          trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
+    };
   };
   const secrets = async () => {
     const bundle = localSecrets(admitted.environment);
@@ -457,8 +506,9 @@ export async function runReleaseOperation(input, {
         resumeDockerProducts: resume?.observed['docker:publish']?.identity.products, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
-        controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
-      }, { validateSource, devPlanningRefs });
+        // A local release always runs the checked-out control, so a resume can carry its correction.
+        controlSha: input.controlSha || (mode === 'hosted' && resume?.controlSha) || git(repoRoot, 'rev-parse', 'HEAD'),
+      }, { dispatchSourceValidation, deferSourceEvidence: true, devPlanningRefs });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);
         // Manual and nightly checkpoints use a synthetic operation ID, which
@@ -472,17 +522,19 @@ export async function runReleaseOperation(input, {
       }
       return admitted;
     },
-    prepare: async (request, selected) => {
+    prepare: async (request, selected, { hasHostedBuild }) => {
       admitted = await resolveVersions({ ...request, dryRun }, repoRoot, nodeProducts(selected), {
         ...request.versions,
         ...request.resumeVersions,
         ...resumedVersions,
       });
+      // Refuse missing dispatch authority before any unsigned build begins.
+      if (hasHostedBuild) await token();
       let appKeys;
       const readAppKeys = mode === 'local' && admitted.environment === 'production'
         ? () => appKeys ??= readLocalProductionAppKeys(admitted.repository, process.env)
         : undefined;
-      nodeExecutor = executor({ root: repoRoot, operationDir: dir, admitted, env: process.env, secrets, readAppKeys,
+      nodeExecutor = executor({ root: repoRoot, operationDir: dir, admitted, env: process.env, secrets, readAppKeys, local: mode === 'local',
         artifactDir: (id) => hostedArtifactDirectory(dir, id),
       });
       console.log(`[release] ${operationId} control=${admitted.controlSha} source=${admitted.sourceSha} status=${statusPath}`);
@@ -596,7 +648,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   const products = [...new Set([...nodeProducts(selected), ...dockerProducts, ...npmProducts, ...nodeProducts(Object.keys(upstream).map((id) => ({ id })))])];
   const admitted = await admitRelease({
     ...input, entry: 'node', repoRoot, sourceBranch: context.sourceBranch, publishCliBinariesNeeded: products.includes('cli'),
-  });
+  }, { unsignedBuildOnly: selected.every(canBuildBeforeSourceValidation) });
   if (products.some((product) => !versions[product])) {
     throw new Error('[release] hosted nodes require explicit versions for their selected products');
   }
@@ -625,7 +677,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       desktop_darwin: placement === 'darwin' && selected.some(({ id }) => id.startsWith('desktop:finalize-')),
       docker_hub: publishesDocker || has('docker:hosted-ui'),
       shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
-      workflow_writer: selected.some(({ id }) => id.startsWith('deploy:ref-')) || has('terminal:main') || has('terminal:sync-dev'),
+      sentry_source_maps: has('ui-web:publish') || has('mobile:publish-ota'),
       expo: selected.some(({ id }) => id.startsWith('mobile:')),
       google_play: admitted.environment === 'production' && (has('mobile:submit-android') || resolved.storeSubmit.includes('mobile:build-android')),
       apple_store: has('mobile:submit-ios') || placement === 'mobile-reconcile',
@@ -638,12 +690,6 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       const digest = nativeBuildCacheDigest(repoRoot, admitted.sourceSha, placement.slice('mobile-'.length));
       await appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
     }
-    if (selected.some(({ id }) => id.startsWith('desktop:build-'))) {
-      const cargoLockBlob = git(repoRoot, 'rev-parse', `${admitted.sourceSha}:apps/ui/src-tauri/Cargo.lock`);
-      await appendFile(process.env.GITHUB_OUTPUT, `cargo_lock_blob=${cargoLockBlob}\n`);
-    }
-    const runner = selected.find((node) => node.runner)?.runner;
-    if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
       `version=${resolved.versions.cli ?? ''}\nstack_version=${resolved.versions.stack ?? ''}\nserver_version=${resolved.versions.server ?? ''}\n`
       + npmProducts.map((product) => `publish_${product}=true\n`).join('')
@@ -705,9 +751,5 @@ export async function runHostedNodes({ repoRoot, requestFile, operationDir }) {
       available.set(node.id, result);
       remaining.delete(node);
     }));
-  }
-  // An unchanged fingerprint can skip the native build and still succeed.
-  if (process.env.GITHUB_OUTPUT && nodes.some((node) => node.placement === 'mobile-android' && available.get(node.id)?.artifact)) {
-    await appendFile(process.env.GITHUB_OUTPUT, 'android_native_built=true\n');
   }
 }

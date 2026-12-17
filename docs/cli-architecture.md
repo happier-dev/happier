@@ -1807,8 +1807,10 @@ and its `schema/README.md`, observed on `0.1.22`):
   the environment) as `not_started`. The adapter keeps the handoff when a launch error
   could have occurred after dispatch. Liveness, adoption, input and `happier attach`
   (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
-  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  the managed runner's command, or, for a terminal-started session's own terminal (below),
+  the root program it was adopted with. Herdr Core can restart a lost kept terminal as a shell
   with the same address and labels. Happier retires the attachment and leaves that shell available.
+  `dispose` and `releaseEndedHost` act only on terminals Happier launched.
   Herdr Core keeps a
   finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
   Herdr panes do not, so the shared confirmed-dead retirement in
@@ -1831,9 +1833,32 @@ host; a provider with no terminal presentation starts headless, as with every ot
 daemon also admits the running core before spawning the runner, resolving the socket from the
 runner's environment (a session or profile environment can name another core), so a missing or
 unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
-runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
-Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
-`happier attach` runs `hc attach <terminalId>` against the recorded socket.
+runner.
+
+`runClaude` calls `terminal/runtime/inheritedHerdrCoreRuntime.ts` for sessions started from a
+terminal with the unified runtime enabled and both input and output attached to a TTY. CLI
+dispatch resolves classic Herdr panes, and the Core resolver preserves an existing terminal
+mode. Other agent commands use their existing startup paths. The launch-origin parser checks
+the provider's option arity before treating `--started-by` as a runner flag.
+Herdr Core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
+report the terminal live, its root program to be an OS ancestor of the process, and the runner to
+hold that controlling terminal's foreground (`terminal/runtime/processAncestry.ts`, shared with native
+client custody). An inherited shell and the runner have distinct job-control process groups. A process running in an
+`hc` terminal cannot outlive the core that owns it, so a core that cannot be reached or admitted
+means stale inherited variables: the command warns on the console and keeps the normal host. A
+terminal that is gone, finished or not an ancestor is not adopted. The adopted identity's session
+name is `adopted-<address>-<root pid>-<process group>` (`adoptedHerdrCoreSessionName`). The root PID
+identifies where the session is displayed, and the process group controls the foreground viewer's
+suspend and resume. Claude runs in Happier's private PTY. The existing PTY host adapter owns app
+prompt delivery, controls, screen capture, and liveness. `launchForegroundPtyProcess` relays the
+private PTY's input and output in the current terminal. Claude keeps the `HC_*` variables used for
+its own status reports. The child startup receipt identifies the native client for the borrowed
+attachment, and Stop retires that process before removing the attachment. The shell can be reused
+after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
+`happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
+managed session. From inside that Core or for a borrowed attachment, it names the terminal to
+switch to in Herdr.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
@@ -2269,6 +2294,24 @@ availability fact; if no daemon serves an accepted request, that request can
 remain pending. The [compatibility notes](compatibility.md#quota-refresh-outcomes-02-development)
 describe the released plain/sealed wire shapes and mixed-version limits.
 
+### Connected-service refresh failure classification (development)
+
+A profile's credential health is shared through the server. Confirmed refresh
+failures, including `invalid_grant`, `invalid_client`, a token-endpoint 401,
+and a missing refresh token, can mark the profile `needs_reauth`. Provider
+checks can also establish that reconnect is required, for example when a
+Claude credential lacks the Claude Code scope.
+
+A token-endpoint 403 without `invalid_grant` or `invalid_client` leaves the
+grant's status uncertain. An edge or network policy can return that status.
+The refresh classifier reports `unknown` and records `refresh_failed_retryable`
+with the HTTP status and provider code. Other machines remain eligible to
+refresh the profile. A forced reprobe preserves an existing reconnect latch
+when its result is inconclusive. A successful eligible refresh or a reconnect
+can clear the latch. A quota-endpoint 403 still triggers a refresh probe. The
+quota coordinator can also require reconnect when the provider marks the quota
+failure itself as terminal.
+
 ### Claude pool launch settings (development)
 
 Claude connected-service pool launches set `autoContinueAtUsageLimit: false`
@@ -2575,6 +2618,10 @@ member. The daemon projects that pool wait even when its profile is null.
 Codex app-server's accepted terminal failure owns the report; account-change and
 temporary-capacity presentation retain prompt-loop handling without a second
 report, and provider-owned intra-turn retries remain nonterminal.
+When Codex app-server reports a retry for the active turn, the runtime publishes
+its sanitized reconnect message and available details through the standard
+informational transcript event. The provider owns the retry policy and terminal
+turn result.
 
 After a successful Codex continuation, the runtime re-reads a previously
 usage-limited native goal and uses the existing status-only goal setter to

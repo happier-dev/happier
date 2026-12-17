@@ -1,4 +1,5 @@
 import React from 'react';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { createOnShouldStartLoadWithRequest } from 'react-native-webview/lib/WebViewShared.js';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -53,13 +54,6 @@ installMarkdownCommonModuleMocks({
     },
 });
 
-vi.mock('./mermaidWebViewBundle.generated', () => ({
-  MERMAID_WEBVIEW_BUNDLE_JS: [
-    'globalThis.HAPPIER_MERMAID = {};',
-    'globalThis.HAPPIER_MERMAID_REMOVE_NAVIGATION = () => {};',
-  ].join('\n'),
-}));
-
 let lastWebViewHtml: string | null = null;
 let lastWebViewProps: Record<string, unknown> | null = null;
 vi.mock('react-native-webview', () => ({
@@ -71,6 +65,38 @@ vi.mock('react-native-webview', () => ({
 }));
 
 describe('MermaidRenderer', () => {
+  it('renders the diagram when the WebView runs the runtime after parsing the page', async () => {
+    const { MermaidRenderer } = await import('./MermaidRenderer');
+    const screen = await renderScreen(<MermaidRenderer content={'flowchart TD\n  A[开始] --> B[处理中] --> C[结束]'} />);
+    const messages = vi.fn();
+    const dom = new JSDOM(lastWebViewHtml ?? '', {
+      runScripts: 'dangerously',
+      beforeParse(window: Pick<typeof globalThis, 'HTMLElement' | 'SVGElement'>) {
+        Object.defineProperty(window, 'ReactNativeWebView', { value: { postMessage: messages } });
+        // jsdom provides the SVG DOM but does not calculate layout.
+        Object.defineProperty(window.SVGElement.prototype, 'getBBox', {
+          value: () => ({ x: 0, y: 0, width: 100, height: 20 }),
+        });
+        Object.defineProperty(window.HTMLElement.prototype, 'scrollHeight', { get: () => 240 });
+      },
+    });
+    try {
+      expect(messages).not.toHaveBeenCalled();
+      const { injectedJavaScript } = lastWebViewProps ?? {};
+      if (typeof injectedJavaScript !== 'string') throw new Error('Missing document-end script');
+      dom.window.eval(injectedJavaScript);
+
+      await vi.waitFor(() => {
+        expect(dom.window.document.querySelectorAll('#mermaid-container svg .node')).toHaveLength(3);
+        expect(dom.window.document.querySelectorAll('#mermaid-container svg .flowchart-link')).toHaveLength(2);
+        expect(messages.mock.calls).toEqual([[JSON.stringify({ type: 'dimensions', height: 240 })]]);
+      });
+    } finally {
+      dom.window.close();
+      await screen.unmount();
+    }
+  });
+
   it('copies raw Mermaid source to clipboard', async () => {
     const { MermaidRenderer } = await import('./MermaidRenderer');
 

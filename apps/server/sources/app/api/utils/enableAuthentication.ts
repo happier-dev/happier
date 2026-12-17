@@ -2,6 +2,7 @@ import { Fastify } from "../types";
 import { log } from "@/utils/logging/log";
 import { redactHttpRequestUrl } from "@/utils/logging/redactHttpRequestUrl";
 import { auth } from "@/app/auth/auth";
+import { readSignIn } from "@/app/auth/signIn/signIn";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 
 function shouldLogAuthDecoratorDiagnostics(): boolean {
@@ -33,8 +34,12 @@ export function enableAuthentication(app: Fastify) {
                 return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
             }
 
-            const eligibility = await enforceLoginEligibility({ accountId: verified.userId, env: process.env });
+            const signIn = readSignIn(verified);
+            const eligibility = await enforceLoginEligibility({ accountId: verified.userId, env: process.env, signIn });
             if (!eligibility.ok) {
+                if (eligibility.error === "sign-in-ended") {
+                    return reply.code(401).send({ error: 'Invalid token', code: 'invalid-token' });
+                }
                 if (eligibility.statusCode === 401) {
                     return reply.code(401).send({ error: "Invalid token", code: "account-not-found" });
                 }
@@ -52,6 +57,7 @@ export function enableAuthentication(app: Fastify) {
                 log({ module: 'auth-decorator' }, `Auth success - user: ${verified.userId}`);
             }
             request.userId = verified.userId;
+            request.signIn = signIn;
         } catch (error) {
             return reply.code(401).send({ error: 'Authentication failed' });
         }

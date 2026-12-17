@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PUBLIC_SHARE_ENCRYPTED_DATA_KEY_CURRENT_V0_BYTES } from "@happier-dev/protocol";
 
 import { createDbMocks, createDbTransactionMock, installDbModuleMock } from "../../testkit/dbMocks";
+import { createCurrentSignInTables } from "../../testkit/signInFixtures";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 
 const verifyToken = vi.fn(async () => null as any);
@@ -48,7 +49,7 @@ const dbTransaction = createDbTransactionMock(() => ({
 }));
 
 installDbModuleMock(() => ({
-    db: dbTransaction.wrapDb(dbMocks.db),
+    db: dbTransaction.wrapDb({ ...createCurrentSignInTables(), ...dbMocks.db }),
 }));
 
 describe("publicShareRoutes optional auth (no reply-already-sent)", () => {

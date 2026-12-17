@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { type Fastify } from "../../../types";
 import { connectExternalIdentity } from "@/app/auth/providers/identity";
-import { auth } from "@/app/auth/auth";
+import { issueSignInToken } from "@/app/auth/signIn/signIn";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { accountDisabledKey, disableAccount } from "@/app/auth/accountDisable";
 import { Context } from "@/context";
@@ -421,7 +421,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
 
             await db.repeatKey.deleteMany({ where: { key: pendingKey } });
 
-            const token = await auth.createToken(newAccount.id);
+            const token = await issueSignInToken(newAccount.id);
             return reply.send({ success: true, token });
         }
 
@@ -474,7 +474,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             throw error;
         }
 
-        const token = await auth.createToken(account.id);
+        const token = await issueSignInToken(account.id);
         return reply.send({ success: true, token });
     });
 }

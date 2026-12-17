@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -17,16 +19,48 @@ function loadInstallActionSteps() {
 test('dependency cache retains downloads rather than installed native trees and ignores version-only manifests', () => {
   const steps = loadInstallActionSteps();
   const cache = steps.find((step) => step.id === 'dependencies');
-  assert.equal(cache.with.path, '${{ steps.downloads.outputs.path }}');
-  assert.match(cache.with.key, /yarn-downloads-v2/);
-  assert.match(cache.with.key, /yarn.lock/);
+  assert.equal(cache.with.path, '.yarn-cache');
+  assert.doesNotMatch(cache.with.key, /runner\.os/);
+  assert.equal(cache.with.enableCrossOsArchive, true);
+  assert.equal(cache.with.key, '${{ steps.downloads.outputs.key }}');
   assert.doesNotMatch(cache.with.key, /package\.json|runtime.outputs|inputs.args/);
-  const locate = steps.find((step) => step.id === 'downloads');
-  assert.match(locate.run, /yarn cache dir/);
+  const locate = steps.find((step) => step.name === 'Locate Yarn downloads');
+  assert.match(locate.run, /YARN_CACHE_FOLDER/);
   const install = steps.find((step) => /yarn-install-with-retry/.test(step.run ?? ''));
   assert.ok(install);
-  assert.equal(install.if, undefined, 'frozen install runs on both cache hits and misses');
+  assert.equal(install.if, "inputs.restore-only != 'true'");
   assert.doesNotMatch(JSON.stringify(steps), /node_modules|--offline/);
+});
+
+test('Yarn download keys survive checkout line endings and change for a new tracked lockfile', () => {
+  const script = loadInstallActionSteps().find((step) => step.name === 'Locate Yarn downloads').run;
+  const checkout = mkdtempSync(join(tmpdir(), 'yarn-cache-key-'));
+  const output = join(checkout, 'outputs');
+  const lockfile = join(checkout, 'yarn.lock');
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: checkout, stdio: 'pipe' });
+    git('init', '-q');
+    git('config', 'core.autocrlf', 'false');
+    writeFileSync(lockfile, 'first dependency\n');
+    git('add', 'yarn.lock');
+    const readKey = () => {
+      writeFileSync(output, '');
+      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+        cwd: checkout,
+        env: { ...process.env, GITHUB_WORKSPACE: checkout, GITHUB_ENV: output, GITHUB_OUTPUT: output },
+      });
+      return readFileSync(output, 'utf8').match(/^key=(.+)$/m)?.[1];
+    };
+    const first = readKey();
+    assert.match(first, /^yarn-downloads-v3-[a-f0-9]{40,64}$/);
+    writeFileSync(lockfile, 'first dependency\r\n');
+    assert.equal(readKey(), first);
+    writeFileSync(lockfile, 'second dependency\n');
+    git('add', 'yarn.lock');
+    assert.notEqual(readKey(), first);
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
 });
 
 test('the saved download cache drops the tarballs Yarn never reads back', () => {
@@ -40,11 +74,17 @@ test('the saved download cache drops the tarballs Yarn never reads back', () => 
   assert.ok(installIndex < pruneIndex && pruneIndex < saveIndex, 'prune after the install and before the save');
   assert.equal(steps[pruneIndex].if, steps[saveIndex].if, 'prune exactly when the cache is saved');
 
-  const restoreKey = steps.find((step) => step.id === 'dependencies').with.key;
+  const restore = steps.find((step) => step.id === 'dependencies');
+  const save = steps[saveIndex];
+  assert.equal(save.with.path, restore.with.path);
+  assert.equal(save.with.enableCrossOsArchive, true);
+  for (const guard of ["github.event_name == 'push'", "github.ref == 'refs/heads/dev'", "runner.os == 'Linux'", "inputs.restore-only != 'true'"]) {
+    assert.ok(save.if.includes(guard), guard);
+  }
   const release = YAML.parse(readFileSync(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
-  const hotfixRestore = release.jobs.hotfix_analysis.steps
-    .find((step) => step.name === 'Restore Yarn dependency downloads');
-  assert.equal(hotfixRestore.with.key, restoreKey, 'the hotfix comparison reuses the same cache entry');
+  assert.ok(release.jobs.hotfix_analysis.steps.some(
+    (step) => step.uses === installActionUse && step.with['restore-only'] === 'true',
+  ));
 });
 
 test('jobs restoring the installed-modules cache do not also restore the Yarn download cache', () => {

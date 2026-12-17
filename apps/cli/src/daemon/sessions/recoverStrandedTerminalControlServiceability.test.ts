@@ -9,6 +9,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { acquireSessionRunnerLock, sessionRunnerLockPathForSessionId } from '@/daemon/sessionRunnerLock';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import {
+  type BorrowedTerminalAttachmentInfo,
   readTerminalAttachmentState,
   removeTerminalAttachmentInfo,
   writeTerminalAttachmentInfo,
@@ -90,6 +91,38 @@ describe('recoverStrandedTerminalControlServiceability', () => {
   afterEach(() => {
     processRunStateBoundary.stoppedPid = null;
     vi.restoreAllMocks();
+  });
+
+  it.each([undefined, 'attachment-1', 'replacement'])('proves the exact borrowed runner exit with projection %s', async (projection) => {
+    // Both OS probes observe a missing runner. This PID is outside the supported allocatable range.
+    const exitedRunnerPid = 2_147_483_647;
+    const attachmentId = 'attachment-1' as BorrowedTerminalAttachmentInfo['attachmentId'];
+    const identity = { terminalId: 't1', sessionName: 'adopted-t1-123-456', socketPath: '/tmp/test-core.sock' };
+    const terminal = { mode: 'herdr_core', herdrCore: identity } as const;
+    const attachmentInfo: BorrowedTerminalAttachmentInfo = {
+      version: 3, lifecycle: 'borrowed', sessionId: 'session-1', attachmentId, terminal, updatedAt: 1,
+      handle: { kind: 'herdr_core', ...identity, paneId: identity.terminalId, attachmentId,
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+      nativeClientProcess: { pid: 4322, processInstanceFingerprint: 'native-fingerprint' },
+    };
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-core-stranded-stop-'));
+    try {
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials, currentMachineId: 'machine-current', sessionId: 'session-1',
+        expectedAttachment: attachmentInfo,
+        happyHomeDir,
+        loadTerminalHostAdapters: async () => ({}),
+        retireExactTerminalControlServiceability: async () => 'retired',
+        fetchSession: async () => createRawSession(createMetadata({ hostPid: exitedRunnerPid, terminal: {
+          ...terminal,
+          ...(projection ? { controlServiceabilityV1: { v: 1, attachmentId: projection, state: 'servable', observedAt: 100 } } : {}),
+        } })),
+      })).resolves.toEqual(projection === 'replacement'
+        ? { status: 'incomplete', reason: 'attachment_mismatch' }
+        : { status: 'stopped' });
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it.each([

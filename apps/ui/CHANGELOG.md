@@ -1,5 +1,62 @@
 # Changelog
 
+## Release 2026-12-16.1 - 2026-12-16
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Sign out other devices from Account settings on updated servers. Removing a known paired computer also ends its sign-in. Session search keeps focus, transcripts group adjacent thinking and show Claude file deliveries, and larger text works better. Update the CLI for more reliable Claude, Codex, OpenCode and Antigravity sessions and device-code sign-in. New mobile builds use runtime 0.2.16-native. Older builds cannot receive this update over the air." },
+  "appStore": { "whatsNew": "On updated servers, choose Sign out everywhere in Account settings to sign out other devices while staying signed in on this one. Removing a computer also ends its known paired sign-ins. Keep your secret key somewhere safe before signing out your devices.\n\nSession search keeps focus while you type. Transcripts group adjacent thinking, show files sent by Claude and load earlier messages while an agent is offline. Larger text works better in Sessions and transcripts.\n\nUpdate the CLI on your computers for more reliable Claude, Codex and OpenCode sessions. In scripts, start the default agent with happier --prompt instead of a bare prompt. This update requires a new mobile build on runtime 0.2.16-native." },
+  "playStore": { "whatsNew": "On updated servers, sign out other devices from Account settings or remove a computer to end its known paired sign-ins. Session search keeps focus. Transcripts group adjacent thinking, show Claude file deliveries and load older messages while the agent is offline. Larger text works better in Sessions and transcripts. This update requires a new mobile build on runtime 0.2.16-native." }
+}
+-->
+
+Sign out lost devices from Account settings, sign in to Codex and Copilot on a remote computer with a device code, and keep long sessions, transcripts and connected accounts in sync. The updated CLI makes Claude, Codex, OpenCode and Antigravity sessions start, recover and hand off more reliably.
+
+### Accounts and computers
+
+- **Sign out everywhere:** on an updated server, Account settings can end all your other Happier sign-ins and keep this device signed in. If your account has a secret key, save it first, then sign in again on each device you want to keep.
+- **Remove a lost computer:** removing a computer also ends the paired sign-ins the server can identify, including pairings made from that computer. The app tells you when it cannot identify the sign-in; use **Sign out everywhere** then, or for a computer you removed before the server was updated.
+- **Raw logs only with your consent:** a CLI bug report includes raw logs only if you choose to add them. Proxy passwords stay out of agent diagnostics.
+
+### Sessions and transcripts
+
+- **Keep searching while you type:** session search no longer loses keyboard focus, and bulk actions keep your selection. Session titles you set are preserved, and a failed session shows as failed even when a queued message is blocked.
+- **Read more of the transcript:** adjacent thinking messages open together, tool groups stay open across thinking rows, files sent by Claude appear in the transcript, and earlier messages can load while the agent is offline.
+- **Long sessions keep syncing:** a very long turn with many approvals no longer stops later replies and turn updates from being saved.
+- **Larger text works better** in Sessions and transcripts.
+- **Work with Markdown:** whole inline-code links are clickable, and on web and desktop you can double-click inline code to copy it. Formatted text follows the transcript's selection setting.
+- **Skip a confirmation when you mean it:** hold Ctrl (Cmd on macOS) while clicking to stop a session or remove a queued message. Deleting a session still asks.
+
+### Agents
+
+- **Sign in with a device code:** Codex and Copilot offer **Use device code**, so you can sign them in on a remote or headless computer from another device. Copilot sign-ins made through the GitHub CLI are recognized.
+- **Claude:** the CLI keeps Claude's own options intact, waits for evidence that the first turn started, and tells you when it could not confirm delivery. Permission and question screens from Claude Code 2.1.339 are recognized, interrupting and sending keeps its order, and transcripts keep syncing after you switch to the terminal.
+- **Codex:** a notice shows when Codex is reconnecting after a dropped stream, and attached sessions open without waiting. Large Codex downloads install correctly.
+- **OpenCode:** a turn can finish after a provider error it recovered from, the model list waits for the workspace's own models, and resuming respects your choice about importing history.
+- **Antigravity:** works with agy 1.5.25, including native fork and session lists for a folder. Usage is read through Antigravity's own command and applies only to the models it covers.
+- **Devin:** account usage meters are available, and your GitHub CLI setup is kept.
+- **Connected accounts stay usable:** standby accounts in a pool refresh expiring sign-ins earlier, exhausted sessions resume at the first reset that applies, and a manual usage refresh finishes with a clear result. Claude costs use the correct prices for newer models and cached prompts.
+- **Continue with history** is offered when the original conversation is confirmed gone.
+
+### CLI, desktop and web
+
+- **Start an unattended session explicitly:** in scripts, cron jobs and CI, use `happier --prompt "<text>"`, name the agent, or use `happier session create --prompt`. An unknown first word there now stops with an "Unknown command" message instead of starting a session. Typing a prompt at the terminal still works.
+- **Find machines and context:** `happier status` shows the active profile and home directory, `happier machine list --json` lists machines for scripts, and agents can look up machines and recent folders. `happier server add --yes` no longer asks questions, and session creation accepts a launch profile's display name.
+- **Claude MCP servers** are detected from Claude's user and project configuration. Importing them into the right workspace needs both the app and the CLI updated.
+- **Desktop window controls** stay available with the Windows title bar, with a retry when the window setting cannot be read.
+- **In the browser:** history entries use the session name, and voice works with Chrome 160's audio changes.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.29, CLI and Stack 0.2.28, server and server runner 0.2.29.
+- **New mobile build required:** install the new Android or iOS build to move from `0.2.15-native` to `0.2.16-native`. Older builds do not receive this release over the air. Store availability depends on review and processing.
+- **Android downloads:** the Play build targets Arm devices; the direct-download APK targets 64-bit Arm.
+- **Action needed for scripts:** if a script, cron job or CI step runs `happier "<prompt>"`, change it to `happier --prompt "<prompt>"` before updating its CLI.
+- **Web, desktop and computers:** reload the web app or install the updated desktop build, and update the CLI on each computer.
+- **Self-hosted servers:** upgrade with database migrations enabled; `20261214100000_add_account_sign_out` only adds to the database. Rely on sign-out only once every server instance is updated. If you roll back to the previous server image, keep the added tables, and note that the older server does not enforce the new sign-outs.
+
+Thank you to [@daxliniere](https://github.com/daxliniere), [@Chrisa142857](https://github.com/Chrisa142857), [@HeyImBG](https://github.com/HeyImBG), [@wangdong233](https://github.com/wangdong233), [@ravensorb](https://github.com/ravensorb), [@pingshengyanyuren-a11y](https://github.com/pingshengyanyuren-a11y), [@xPeiPeix](https://github.com/xPeiPeix), [@elibosley](https://github.com/elibosley), [@f-liva](https://github.com/f-liva), [@ArthurPierce23](https://github.com/ArthurPierce23), [@ed1pl1](https://github.com/ed1pl1), [@anhnt256](https://github.com/anhnt256), [@tengchuen-creator](https://github.com/tengchuen-creator) and [@Battlelamb](https://github.com/Battlelamb) for the features and fixes they contributed to this release.
+
 ## Release 2026-12-06.1 - 2026-12-06
 
 <!-- happier-release-note-projections:v1

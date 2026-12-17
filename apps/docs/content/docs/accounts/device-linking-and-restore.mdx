@@ -128,6 +128,24 @@ Recommended checks:
 
 The QR code itself is not the final credential. Approval still happens from a signed-in device.
 
+## Sign out a lost device or computer
+
+**One computer.** In the app, open the machine and choose **Remove Machine**. This signs the computer out. If the app can't tell which sign-in the computer uses, it says so and offers **Sign out everywhere**.
+
+**A phone, a browser, or a computer you removed before this feature existed.** Open **Settings → Account** and choose **Sign out everywhere**. Every other phone, browser and computer has to sign in again. The device you use for this stays signed in.
+
+Before you sign out everywhere, save your secret key if your account has one. Devices that are signed out forget it.
+
+Removing a computer also signs out every computer you paired from it with `happier auth approve`, `happier pair-remote` or SSH setup. Pair those again afterwards.
+
+Signing out has limits:
+
+- Anything the computer already downloaded stays readable there.
+- Someone who has your secret key, or the login provider linked to your account, can sign in again.
+- Agent accounts on that computer, such as Claude or Codex, stay signed in. End those at the provider.
+
+If you don't see **Sign out everywhere**, the server needs an update. Until then, removing a machine only takes it off your list. To sign that computer out, run `happier auth logout` on it.
+
 ## Self-hosted servers and localhost
 
 This is the main source of confusion in local development and some self-hosted setups.

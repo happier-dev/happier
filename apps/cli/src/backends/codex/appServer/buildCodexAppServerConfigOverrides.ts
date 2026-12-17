@@ -1,6 +1,7 @@
 import type { McpServerConfig } from '@/agent';
 import { normalizeCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
 import { DEFAULT_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS } from '@/configuration';
+import { managedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint';
 import { readCodexAppServerStartupRpcTimeoutMs } from './client/codexAppServerRpcTimeout';
 
 const CODEX_HAPPIER_READ_ONLY_MCP_TOOLS = [
@@ -110,12 +111,17 @@ export function buildCodexAppServerConfigOverrides(
         const injectedKey = injectedKeys.get(serverName);
         if (!injectedKey) continue;
 
-        overrides.push(`mcp_servers.${injectedKey}.command=${quoteTomlString(config.command)}`);
-        if (Array.isArray(config.args) && config.args.length > 0) {
-            overrides.push(`mcp_servers.${injectedKey}.args=${serializeTomlStringArray(config.args)}`);
-        }
-        if (config.env && Object.keys(config.env).length > 0) {
-            overrides.push(`mcp_servers.${injectedKey}.env=${serializeTomlInlineTable(config.env)}`);
+        const directEndpoint = config[managedMcpDirectEndpoint];
+        if (directEndpoint?.transport === 'http') {
+            overrides.push(`mcp_servers.${injectedKey}.url=${quoteTomlString(directEndpoint.url)}`);
+        } else {
+            overrides.push(`mcp_servers.${injectedKey}.command=${quoteTomlString(config.command)}`);
+            if (Array.isArray(config.args) && config.args.length > 0) {
+                overrides.push(`mcp_servers.${injectedKey}.args=${serializeTomlStringArray(config.args)}`);
+            }
+            if (config.env && Object.keys(config.env).length > 0) {
+                overrides.push(`mcp_servers.${injectedKey}.env=${serializeTomlInlineTable(config.env)}`);
+            }
         }
         overrides.push(`mcp_servers.${injectedKey}.enabled=true`);
         if (serverName === 'happier' || serverName === 'happy') {

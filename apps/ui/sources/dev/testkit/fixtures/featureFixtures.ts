@@ -155,6 +155,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             login: {
                 keyChallenge: { enabled: true },
             },
+            signOutEverywhere: { enabled: true },
             pairing: {
                 desktopQrMobileScan: { enabled: true },
             },

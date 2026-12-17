@@ -7,6 +7,8 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
 
+export const SOURCE_CI_ADMISSION_SURFACE = 'source_ci_admission';
+
 const RESULT_VALUES = new Set(['success', 'accepted', 'pending', 'failed', 'skipped']);
 const TOP_LEVEL_KEYS = new Set(['operationId', 'run', 'channel', 'sourceSha', 'requestedSurfaces', 'surfaces']);
 const REQUESTED_SURFACE_KEYS = new Set(['id', 'requested', 'required', 'evidence']);

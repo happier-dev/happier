@@ -5266,7 +5266,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         observedAt: 3,
       })).rejects.toThrow('terminal_attachment_unavailable_after_runner_exit');
 
-      const borrowedAttachmentId = 'attachment-terminal-borrowed';
+      const borrowedAttachmentId = 'attachment-terminal-borrowed' as NonNullable<
+        import('@/integrations/terminalHost/_types').TerminalHostHandle['attachmentId']
+      >;
       const terminalBorrowed = {
         ...terminalOwned,
         pid: 7514,
@@ -5299,6 +5301,37 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         observedAt: 4,
       })).resolves.toBeUndefined();
       expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledOnce();
+
+      const nativePid = 2_147_483_647;
+      const readRunState = sessionRunnerActivityBoundaryMocks.readProcessRunState.getMockImplementation();
+      sessionRunnerActivityBoundaryMocks.readProcessRunState.mockImplementation(async (pid) =>
+        pid === nativePid ? 'servable' : (await readRunState?.(pid) ?? 'dead'));
+      try {
+        const borrowedTerminal = terminalBorrowed.happySessionMetadataFromLocalWebhook.terminal;
+        const { buildTerminalHostHandleFromAttachmentMetadata } = await import('@/agent/runtime/terminal/attachmentMetadata');
+        const borrowedHandle = buildTerminalHostHandleFromAttachmentMetadata(borrowedTerminal)!;
+        claudeEndpointRecoveryBoundaryMocks.readTerminalAttachmentInfo.mockResolvedValueOnce({
+          version: 3,
+          lifecycle: 'borrowed',
+          attachmentId: borrowedAttachmentId,
+          sessionId: terminalBorrowed.happySessionId,
+          handle: { ...borrowedHandle, attachmentId: borrowedAttachmentId },
+          terminal: borrowedTerminal,
+          nativeClientProcess: { pid: nativePid, processInstanceFingerprint: 'unknown-instance' },
+          updatedAt: 1,
+        });
+        updateSessionMetadataWithRetryMock.mockClear();
+        await expect(onFinalTrackedSessionExitStaged({
+          pid: terminalBorrowed.pid,
+          trackedSession: terminalBorrowed,
+          exit,
+          observedAt: 5,
+        })).rejects.toThrow('borrowed_terminal_attachment_retirement_failed');
+        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+      } finally {
+        sessionRunnerActivityBoundaryMocks.readProcessRunState.mockReset();
+        if (readRunState) sessionRunnerActivityBoundaryMocks.readProcessRunState.mockImplementation(readRunState);
+      }
 
       const replacementHome = await mkdtemp(join(tmpdir(), 'happier-borrowed-replacement-'));
       const attachments = await vi.importActual<typeof import('@/terminal/attachment/terminalAttachmentInfo')>(
@@ -5341,7 +5374,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           pid: terminalBorrowed.pid,
           trackedSession: terminalBorrowed,
           exit,
-          observedAt: 5,
+          observedAt: 6,
         });
         expect(await attachments.readTerminalAttachmentInfo({
           happyHomeDir: replacementHome,

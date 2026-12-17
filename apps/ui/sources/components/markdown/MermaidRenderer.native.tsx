@@ -13,7 +13,17 @@ import { MERMAID_WEBVIEW_BUNDLE_JS } from './mermaidWebViewBundle.generated';
 
 const MAX_MERMAID_WEBVIEW_MESSAGE_BYTES = 1_024;
 const MAX_MERMAID_WEBVIEW_HEIGHT_PX = 100_000;
-const MERMAID_WEBVIEW_INJECTED_JAVASCRIPT = `${MERMAID_WEBVIEW_BUNDLE_JS}\ntrue;`;
+const MERMAID_WEBVIEW_RENDER_EVENT = 'happier-mermaid-render';
+// Document-end injection gives the page time to register its listener. Signal it even if runtime setup throws.
+const MERMAID_WEBVIEW_INJECTED_JAVASCRIPT = `
+    'use strict';
+    try {
+        ${MERMAID_WEBVIEW_BUNDLE_JS}
+    } finally {
+        document.dispatchEvent(new Event('${MERMAID_WEBVIEW_RENDER_EVENT}'));
+    }
+    true;
+`;
 
 type MermaidWebViewMessage =
     | Readonly<{ type: 'dimensions'; height: number }>
@@ -108,7 +118,7 @@ export const MermaidRenderer = React.memo((props: {
         <body>
             <div id="mermaid-container"></div>
             <script>
-                (async function() {
+                document.addEventListener('${MERMAID_WEBVIEW_RENDER_EVENT}', async function() {
                     const content = ${mermaidContentLiteral};
                     const container = document.getElementById('mermaid-container');
 
@@ -145,7 +155,7 @@ export const MermaidRenderer = React.memo((props: {
                             window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'error' }));
                         }
                     }
-                })();
+                }, { once: true });
             </script>
         </body>
         </html>
@@ -169,7 +179,7 @@ export const MermaidRenderer = React.memo((props: {
                     scrollEnabled={false}
                     originWhitelist={['*']}
                     onShouldStartLoadWithRequest={(request) => shouldAllowMermaidWebViewNavigation(request.url)}
-                    injectedJavaScriptBeforeContentLoaded={MERMAID_WEBVIEW_INJECTED_JAVASCRIPT}
+                    injectedJavaScript={MERMAID_WEBVIEW_INJECTED_JAVASCRIPT}
                     injectedJavaScriptForMainFrameOnly
                     javaScriptCanOpenWindowsAutomatically={false}
                     setSupportMultipleWindows={false}

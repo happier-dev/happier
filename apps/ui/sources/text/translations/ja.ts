@@ -10635,6 +10635,12 @@ settingsSession: {
     crashReportsEnabled: "クラッシュレポートが共有されます",
     dangerZone: "危険ゾーン",
     logout: "ログアウト",
+    signOutEverywhere: "すべての場所でサインアウト",
+    signOutEverywhereSubtitle: "ほかのすべてのデバイスとコンピューターをサインアウトします。このデバイスはサインインしたままです。",
+    signOutEverywhereBody: "このコンピューターのHappier CLIを含め、ほかのすべてのスマートフォン、ブラウザー、コンピューターがサインアウトされ、再度サインインが必要になります。このデバイスはサインインしたままです。\n\nアカウントにシークレットキーがある場合は、先に保存してください。サインアウトされたデバイスからはキーが消えます。キーを持っている人は引き続きサインインできます。",
+    signOutEverywhereDone: "ほかのすべての場所でサインアウトしました",
+    signOutEverywhereDoneBody: "サインインしているのはこのデバイスだけです。",
+    signOutEverywhereFailed: "ほかのデバイスがサインアウトされたことを確認できませんでした。接続を確認して、もう一度お試しください。",
     logoutSubtitle: "サインアウトしてローカルデータを消去",
     logoutConfirm:
       "ログアウトしてもよろしいですか？シークレットキーのバックアップを取っていることを確認してください！",
@@ -11513,10 +11519,14 @@ settingsSession: {
       renameFailed: "マシン名の変更に失敗しました",
         actions: {
           removeMachine: "マシンを削除",
-          removeMachineSubtitle:
-            "このマシンの権限を取り消し、アカウントから削除します。",
-          removeMachineConfirmBody:
-            "このマシンからのアクセス（アクセスキーやオートメーション割り当てを含む）を取り消します。後でCLIから再度サインインして再接続できます。",
+          removeMachineSubtitle: "このコンピューターをサインアウトし、アカウントから削除します。",
+          removeMachineConfirmBody: "このコンピューターをアカウントからサインアウトし、アクセスキーとオートメーション割り当てを削除します。すでにダウンロードした内容は残ります。再び使うには、CLIからサインインしてください。",
+          removeMachineSubtitleStaysSignedIn: "このマシンを一覧から削除します。サインインしたままになります。",
+          removeMachineConfirmBodyStaysSignedIn: "このコンピューターを一覧から削除し、アクセスキーとオートメーション割り当てを削除します。サインアウトはされず、ここに再び表示されることがあります。サインアウトするには、先にそのコンピューターで \"happier auth logout\" を実行してください。",
+          removeMachineStillSignedIn: "まだサインインしています",
+          removeMachineReplacedBody: "このコンピューターは、このマシンを置き換えたマシンとしても一覧にあります。サインアウトするには、そのマシンも削除してください。",
+          removeMachineMaybeSignedIn: "このコンピューターはまだサインインしている可能性があります",
+          removeMachineUnknownBody: "一覧からは削除されましたが、どのサインインを使っているか特定できません。確実にするには、すべての場所でサインアウトしてください。ほかのすべてのスマートフォン、ブラウザー、コンピューターで再度サインインが必要になり、このデバイスはサインインしたままです。\n\nアカウントにシークレットキーがある場合は、先に保存してください。",
           removeMachineAlreadyRemoved:
             "このマシンはすでにアカウントから削除されています。",
         },

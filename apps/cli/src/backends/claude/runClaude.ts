@@ -292,7 +292,21 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const startedBy = options.startedBy ?? 'terminal';
     const startingMode = options.startingMode ?? 'local';
     const daemonUnifiedTerminalPin = readDaemonClaudeUnifiedTerminalPin(startedBy, process.env);
-    const initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ metaDefaults: options.claudeRemoteMetaDefaults, requestedTerminalHost: options.terminalRuntime?.requested, pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin });
+    const initialModeInputs = {
+        metaDefaults: options.claudeRemoteMetaDefaults,
+        requestedTerminalHost: options.terminalRuntime?.requested,
+        pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin,
+    };
+    let initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState(initialModeInputs);
+    if (initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled && startedBy === 'terminal'
+        && process.stdin.isTTY && process.stdout.isTTY) {
+        const { resolveInheritedHerdrCoreRuntime } = await import('@/terminal/runtime/inheritedHerdrCoreRuntime');
+        const terminalRuntime = await resolveInheritedHerdrCoreRuntime({ terminalRuntime: options.terminalRuntime ?? null, env: process.env, startedBy });
+        if (terminalRuntime && terminalRuntime !== options.terminalRuntime) {
+            options = { ...options, terminalRuntime };
+            initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ ...initialModeInputs, requestedTerminalHost: terminalRuntime.requested });
+        }
+    }
     if (options.initialPrompt !== undefined && startingMode === 'remote' && !initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled) {
         throw new Error('--prompt needs the Claude unified terminal in remote mode. Enable it in account settings, or start without --prompt.');
     }
@@ -659,7 +673,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
         }
 
-    let currentClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ metaDefaults: options.claudeRemoteMetaDefaults, requestedTerminalHost: options.terminalRuntime?.requested, pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin });
+    let currentClaudeRemoteMetaState = initialClaudeRemoteMetaState;
     const sessionRuntimeModeKind = normalizeClaudeRemoteMode(currentClaudeRemoteMetaState).kind;
     const unifiedTerminalRuntimeActive = sessionRuntimeModeKind === 'unifiedTerminal';
     const adoptEndpointRecovery = unifiedTerminalRuntimeActive

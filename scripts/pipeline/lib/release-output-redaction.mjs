@@ -9,7 +9,16 @@ import { StringDecoder } from 'node:string_decoder';
  * @param {Iterable<string>} secretValues
  */
 export function createReleaseOutputRedactor(secretValues) {
-  const values = [...new Set(secretValues)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const secrets = new Set();
+  for (const value of secretValues) {
+    secrets.add(value);
+    // A logger may prefix each PEM line separately. Hide the payload even when the block no longer matches.
+    if (!value.startsWith('-----BEGIN') || !value.includes('\n')) continue;
+    for (const line of value.split(/\r?\n/u)) {
+      if (!line.startsWith('-----')) secrets.add(line);
+    }
+  }
+  const values = [...secrets].filter(Boolean).sort((a, b) => b.length - a.length);
   if (!values.length) return new PassThrough();
 
   const pattern = new RegExp(values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');

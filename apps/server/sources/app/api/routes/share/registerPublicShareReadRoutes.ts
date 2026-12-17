@@ -5,6 +5,7 @@ import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
 import { PROFILE_SELECT, toShareUserProfile } from "@/app/share/types";
 import { createHash } from "crypto";
 import { auth } from "@/app/auth/auth";
+import { isSignInCurrent, readSignIn } from "@/app/auth/signIn/signIn";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -38,7 +39,8 @@ async function getOptionalAuthenticatedUserId(request: any): Promise<string | nu
     try {
         const token = authHeader.substring(7);
         const verified = await auth.verifyToken(token);
-        return verified?.userId ?? null;
+        // An ended sign-in reads a public link as anyone else would.
+        return verified && await isSignInCurrent(db, readSignIn(verified)) ? verified.userId : null;
     } catch {
         return null;
     }

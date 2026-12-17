@@ -10,12 +10,13 @@
 import chalk from 'chalk';
 
 import { appendArgvPositionals, type ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
+import { readStartedByOption, type SessionLaunchOrigin } from '@/cli/readStartedByArg';
 import { isPermissionMode, type PermissionMode } from '@/api/types';
 import { parsePermissionModeAlias as parsePermissionModeAliasShared } from '@happier-dev/agents';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol';
 
 export interface ProviderSessionArgPartitionResult {
-  readonly startedBy?: 'daemon' | 'terminal';
+  readonly startedBy?: SessionLaunchOrigin;
   readonly refreshSettings: boolean;
   readonly profileQuery?: string;
   readonly connectedServicesAuthRaw?: string;
@@ -106,7 +107,7 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
   const firstIndex = args.findIndex((_, index) => !omittedArgIndices?.has(index));
   const commandIndex = args[firstIndex] === options.providerSubcommand ? firstIndex : -1;
 
-  let startedBy: 'daemon' | 'terminal' | undefined;
+  let startedBy: SessionLaunchOrigin | undefined;
   let refreshSettings = false;
   let profileQuery: string | undefined;
   let connectedServicesAuthRaw: string | undefined;
@@ -203,13 +204,14 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
       i += 1;
       continue;
     }
-    if (arg === '--started-by') {
-      const value = readRequiredValue(args, i, '--started-by (expected: daemon|terminal)');
-      if (value !== 'daemon' && value !== 'terminal') {
-        fail(`Invalid --started-by value: ${value}. Expected: daemon|terminal`);
+    const originOption = readStartedByOption(args, i);
+    if (originOption) {
+      if (!originOption.raw || (originOption.nextIndex !== i && originOption.raw.startsWith('-'))) {
+        fail('Missing value for --started-by (expected: daemon|terminal)');
       }
-      startedBy = value;
-      i += 1;
+      if (!originOption.value) fail(`Invalid --started-by value: ${originOption.raw}. Expected: daemon|terminal`);
+      startedBy = originOption.value;
+      i = originOption.nextIndex;
       continue;
     }
     if (arg === '--permission-mode' || arg === '--auto') {

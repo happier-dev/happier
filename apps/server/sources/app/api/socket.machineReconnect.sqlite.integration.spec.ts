@@ -123,8 +123,18 @@ it('keeps a replacement machine online when its predecessor disconnects late, th
         const authenticate = transport.authenticate;
         const replacementSocket = server.sockets.sockets.get(replacement.id ?? '');
         if (!authenticate || !replacementSocket) throw new Error('Missing authenticated replacement transport');
+        // Fail only the handshake's own Machine lookup: the sign-in check that runs after a socket
+        // connects also reads the Machine, and may still be in flight here.
+        const readMachine = db.machine.findFirst.bind(db.machine);
+        let handshakeLookupFailed = false;
         const unavailableLookup = vi.spyOn(db.machine, 'findFirst')
-            .mockRejectedValueOnce(new Error('private database failure detail'));
+            .mockImplementation(((args: Parameters<typeof readMachine>[0]) => {
+                if (!handshakeLookupFailed && args?.select?.replacedByMachineId) {
+                    handshakeLookupFailed = true;
+                    return Promise.reject(new Error('private database failure detail'));
+                }
+                return readMachine(args);
+            }) as typeof readMachine);
         try {
             // Socket.IO owns a callback boundary: a rejected middleware Promise must settle next().
             const failure = await new Promise<Error | undefined>((resolve, reject) => {

@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { basename } from 'node:path';
 
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
 const os = vi.hoisted(() => ({
+  initialCreationDate: '2026-10-02T12:00:00.0000000Z',
   census: vi.fn(async () => [{ pid: process.pid, ppid: process.ppid, name: 'launcher', cmd: '' },
     { pid: process.pid + 1, ppid: process.pid, name: 'native', cmd: '' }]),
   creationDate: '2026-10-02T12:00:00.0000000Z',
@@ -29,11 +32,40 @@ const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
 afterEach(() => {
   Object.defineProperty(process, 'platform', originalPlatform);
+  os.creationDate = os.initialCreationDate;
+  os.census.mockReset();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe('native terminal client retirement custody', () => {
+  it.each(['discovery', 'grace'] as const)('leaves a replacement launcher untouched during %s', async (when) => {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
+    vi.useFakeTimers();
+    const pid = 123_456_789;
+    const identity = { pid, processInstanceFingerprint: `win32-cim:${os.creationDate}` };
+    const successorSignals: Array<number | string> = [];
+    const replaceLauncher = () => { os.creationDate = '2026-10-02T12:00:01.0000000Z'; };
+    if (when === 'discovery') {
+      os.census.mockImplementationOnce(async () => {
+        replaceLauncher();
+        return [];
+      });
+    }
+    vi.spyOn(process, 'kill').mockImplementation((targetPid, signal) => {
+      if (targetPid !== pid) throw new Error('Unexpected process target');
+      if (signal && os.creationDate !== os.initialCreationDate) successorSignals.push(signal);
+      if (when === 'grace' && signal === 'SIGTERM') replaceLauncher();
+      return true;
+    });
+
+    await Promise.all([
+      expect(retireTerminalClientProcess(identity)).resolves.toBeUndefined(),
+      vi.advanceTimersByTimeAsync(1_500),
+    ]);
+    expect(successorSignals).toEqual([]);
+  });
+
   it('retains the exact client for retry when termination leaves it running', async () => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     vi.useFakeTimers();
@@ -49,7 +81,7 @@ describe('native terminal client retirement custody', () => {
     });
 
     await Promise.all([
-      expect(retireTerminalClientProcess(identity)).rejects.toThrow('terminal_native_client_custody_unknown'),
+      expect(retireTerminalClientProcess(identity)).rejects.toThrow('terminal_native_client_exit_unverified'),
       vi.advanceTimersByTimeAsync(1_500),
     ]);
     expect(alive).toBe(true);
@@ -97,14 +129,23 @@ describe('native terminal client invocation custody', () => {
   it.skipIf(process.platform !== 'linux')('preserves exact Linux executable and argv admission', async () => {
     const fingerprint = readProcessInstanceFingerprintSync(process.pid);
     if (!fingerprint) throw new Error('Test process has no OS-instance identity');
-    const invocation = { command: process.execPath, args: ['native-client', 'exact-native-session'] };
+    const script = 'setInterval(() => {}, 1000)';
+    const invocation = { command: process.execPath, args: ['-e', script, 'exact-native-session'] };
     const launcher = { pid: process.pid, processInstanceFingerprint: fingerprint };
-    const processes = { shellPid: process.ppid, foregroundProcesses: [
-      { pid: process.pid, argv: [process.execPath, 'terminal_launch_spec_runner.cjs'] },
-      { pid: process.pid + 1, argv: [invocation.command, ...invocation.args] },
-    ] };
-    expect(await proveTerminalClientCustody({ launcher, processes, invocation, env: {} })).toBe(true);
-    expect(await proveTerminalClientCustody({ launcher, processes,
-      invocation: { ...invocation, args: ['native-client', 'different-native-session'] }, env: {} })).toBe(false);
+    const native = spawn(invocation.command, invocation.args, { stdio: 'ignore' });
+    const closed = once(native, 'close');
+    try {
+      if (!native.pid) throw new Error('Test provider did not start');
+      const processes = { shellPid: process.ppid, foregroundProcesses: [
+        { pid: process.pid, argv: [process.execPath, 'terminal_launch_spec_runner.cjs'] },
+        { pid: native.pid, argv: [invocation.command, ...invocation.args] },
+      ] };
+      expect(await proveTerminalClientCustody({ launcher, processes, invocation, env: {} })).toBe(true);
+      expect(await proveTerminalClientCustody({ launcher, processes,
+        invocation: { ...invocation, args: ['-e', script, 'different-native-session'] }, env: {} })).toBe(false);
+    } finally {
+      native.kill();
+      await closed;
+    }
   });
 });

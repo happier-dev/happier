@@ -101,14 +101,22 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       );
     }
 
-    const bundle = { ...baseRead.bundle, ...envRead.bundle };
+    const secretValues = new Set();
+    const bundle = Object.fromEntries([baseRead, envRead].flatMap(({ bundle }) =>
+      Object.entries(bundle).map(([name, stored]) => {
+        const value = stored.startsWith('-----BEGIN') && !stored.includes('\n')
+          ? stored.replaceAll('\\n', '\n')
+          : stored;
+        secretValues.add(stored).add(value);
+        return [name, value];
+      })));
 
     // Env-file/process env should override Keychain values for fast iteration.
     const merged = { ...bundle, ...baseEnv };
     return {
       env: merged,
       usedKeychain: Object.keys(bundle).length > 0,
-      secretValues: [...new Set([baseRead, envRead].flatMap(({ bundle }) => Object.values(bundle)))],
+      secretValues: [...secretValues],
     };
   }
 
@@ -118,7 +126,7 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
 // Release build/install/test nodes get an explicit set of toolchain and platform
 // settings. Add variables here only when an actual build input needs them.
 const releaseBuildEnvKeys = new Set([
-  'CI', 'GITHUB_ACTIONS', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
+  'CI', 'GITHUB_ACTIONS', 'YARN_CACHE_FOLDER', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
   'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP',
   'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'NO_COLOR',
   'DEVELOPER_DIR', 'SDKROOT', 'POSTHOG_API_KEY', 'SENTRY_DSN',
