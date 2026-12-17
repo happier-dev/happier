@@ -573,7 +573,8 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         if (request?.authority.purpose === 'home' && request.execution.kind === 'key_entry') {
             const target = resolveHomeAuthenticationTarget(request.authority.target);
             if (target) {
-                return <SecretKeyLoginForm embedded returnTo={params.accountEntryReturnTo} target={{
+                return <SecretKeyLoginForm embedded returnTo={params.accountEntryReturnTo}
+                    verifiedServerFeatures={params.authEntryOptions.verifiedServerFeatures} target={{
                     ...target,
                     ...(params.authEntryOptions.homeTransport?.runtimeOrigin
                         ? { runtimeOrigin: params.authEntryOptions.homeTransport.runtimeOrigin }
@@ -585,7 +586,8 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                 }} onAuthenticated={() => {}} />;
             }
         }
-        return <SecretKeyLoginEmbedded onLostKey={params.onOpenLostAccess} />;
+        return <SecretKeyLoginEmbedded onLostKey={params.onOpenLostAccess}
+            verifiedServerFeatures={params.authEntryOptions.verifiedServerFeatures} />;
     }
 
     if (params.stepId === 'auth_lost_access') {

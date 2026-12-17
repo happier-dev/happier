@@ -13,6 +13,10 @@ import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreated
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import {
+    resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
+    type VerifiedHomeServerFeaturesObservation,
+} from '@/sync/api/capabilities/serverFeaturesClient';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -38,6 +42,7 @@ export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
 export type SecretKeyLoginFormProps = Readonly<{
     embedded?: boolean;
     returnTo?: string;
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     onSuccess?: () => void;
     submitTitle?: string;
     /** Focus the key field on arrival (default); off when it is not the first way on the screen. */
@@ -143,7 +148,12 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
 
             let originalHomeId: string | undefined;
             let rotatedHomeId: string | undefined;
+            const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                ...target,
+                verified: props.verifiedServerFeatures,
+            });
             const authenticated = await authGetTokenAtEndpoint({
+                ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
                 ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
                 // Restore never provisions: an unknown key comes back as account-not-found, and only the
                 // person's explicit "Create a new Account instead" resubmits through the sign-up path.

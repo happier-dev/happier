@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { VerifiedHomeServerFeaturesObservation } from '@/sync/api/capabilities/serverFeaturesClient';
+
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { t } from '@/text';
@@ -9,7 +11,10 @@ import { t } from '@/text';
 const leaveArrivalToRootGate = () => {};
 
 /** The welcome's recovery-key step: the key, Sign in, and "Lost your key?" when the step offers that way. */
-export const SecretKeyLoginEmbedded = React.memo(function SecretKeyLoginEmbedded(props: Readonly<{ onLostKey?: () => void }>) {
+export const SecretKeyLoginEmbedded = React.memo(function SecretKeyLoginEmbedded(props: Readonly<{
+    onLostKey?: () => void;
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
+}>) {
     const styles = stylesheet;
     const rootAuthReturn = React.useContext(WizardAuthReturnRouteContext);
 
@@ -17,6 +22,7 @@ export const SecretKeyLoginEmbedded = React.memo(function SecretKeyLoginEmbedded
         <View style={styles.container}>
             <SecretKeyLoginForm
                 embedded
+                verifiedServerFeatures={props.verifiedServerFeatures}
                 // The auth commit wakes the root gate that owns this attempt's destination.
                 onSuccess={rootAuthReturn ? leaveArrivalToRootGate : undefined}
                 secondaryAction={props.onLostKey

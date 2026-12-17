@@ -11,6 +11,7 @@ import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAut
 import { cancelHomeArrival } from '@/components/hub/homeArrival';
 import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { encodeBase64 } from '@/encryption/base64';
@@ -139,6 +140,7 @@ vi.mock('@/auth/context/AuthContext', async (importOriginal) => {
 vi.mock('@/track', () => ({
     tracking: null,
     trackAccountCreated: vi.fn(),
+    trackAccountRestored: vi.fn(),
 }));
 
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
@@ -181,6 +183,7 @@ function buildFeaturesPayload(params: Readonly<{
     canonicalServerUrl: string;
     serverIdentityId: string;
     keyChallengeV2: boolean;
+    allowRecoveryLogin?: boolean;
 }>) {
     return createRootLayoutFeaturesResponse({
         capabilities: {
@@ -190,7 +193,10 @@ function buildFeaturesPayload(params: Readonly<{
                 keyChallenge: { v2: params.keyChallengeV2 },
                 methods: [{
                     id: 'key_challenge',
-                    actions: [{ id: 'provision', enabled: true, mode: 'keyed' }],
+                    actions: [
+                        { id: 'provision', enabled: true, mode: 'keyed' },
+                        ...(params.allowRecoveryLogin ? [{ id: 'login', enabled: true, mode: 'keyed' } as const] : []),
+                    ],
                 }],
             },
         },
@@ -228,6 +234,7 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         keyChallengeV2?: boolean;
         featuresStatus?: number;
         challengeStatus?: number;
+        allowRecoveryLogin?: boolean;
         authHandler?: (body: Record<string, unknown>) => Response;
     }>>>) {
         network.mockImplementation(async (input, init) => {
@@ -248,6 +255,7 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
                     canonicalServerUrl: canonicalUrl,
                     serverIdentityId: config.serverIdentityId,
                     keyChallengeV2,
+                    allowRecoveryLogin: config.allowRecoveryLogin,
                 }));
             }
             if (url.pathname === '/v1/auth/challenge') {
@@ -266,6 +274,9 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
                 const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
                 if (config.authHandler) return config.authHandler(body);
                 return json({ token: bearerFor(`acct-${config.serverIdentityId}`) });
+            }
+            if (url.pathname === '/v1/account/encryption/currentness' && config.allowRecoveryLogin) {
+                return json(createPlainAccountEncryptionCurrentnessFixture());
             }
             if (url.pathname === '/v1/account/encryption') {
                 return json({ mode: 'plain', updatedAt: 1 });
@@ -359,6 +370,42 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             .filter((path) => path !== '/health');
         expect(clickPaths).not.toContain('/v1/features');
         expect(clickPaths).toEqual(['/v1/auth/challenge', '/v1/auth', '/v1/account/encryption']);
+    });
+
+    it('reuses the verified Welcome feature observation when recovering on the same Home', async () => {
+        const home = 'https://recovery-home.example.test';
+        installHomeServer({
+            [home]: { serverIdentityId: 'srv_recovery_home', allowRecoveryLogin: true },
+        });
+        await upsertAndActivateServer({ serverUrl: home, name: 'Recovery Home' });
+
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        const panel = screen.find(candidate => candidate.props.authEntryOptions != null
+            && typeof candidate.props.onContinueWithHomeAuthentication === 'function');
+        expect(panel).toBeTruthy();
+        await vi.waitFor(() => expect(panel!.props.authEntryOptions.verifiedServerFeatures).toBeDefined());
+        await screen.pressByTestIdAsync('welcome-scan-existing-home');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('restore-manual-secret-input') ?? screen.findByTestId('restore-open-manual')).toBeTruthy();
+        });
+        if (!screen.findByTestId('restore-manual-secret-input')) {
+            await screen.pressByTestIdAsync('restore-open-manual');
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).toBeTruthy());
+        await act(async () => screen.changeTextByTestId(
+            'restore-manual-secret-input', encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
+        ));
+
+        const callsBeforeSubmit = network.mock.calls.length;
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await vi.waitFor(() => expect(authMock.loginWithCredentials).toHaveBeenCalledTimes(1));
+        const requests = network.mock.calls.slice(callsBeforeSubmit).map(([input]) => new URL(String(input)));
+        const authPaths = requests.filter(url => url.origin === home).map(url => url.pathname);
+        const challengeIndex = authPaths.indexOf('/v1/auth/challenge');
+        expect(challengeIndex).toBeGreaterThanOrEqual(0);
+        expect(authPaths.indexOf('/v1/auth')).toBeGreaterThan(challengeIndex);
+        expect(authPaths.indexOf('/v1/account/encryption/currentness')).toBeGreaterThan(authPaths.indexOf('/v1/auth'));
+        expect(authPaths.slice(0, challengeIndex)).not.toContain('/v1/features');
     });
 
     it('reuses Welcome verified /v1/features for a descriptor-backed enrollment transport on the same Home', async () => {
