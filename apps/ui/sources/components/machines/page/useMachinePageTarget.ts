@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationVisibilitySignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -129,6 +130,7 @@ export function useMachinePageTarget(
     options?: Readonly<{ captureLastSeenOnOpen?: boolean }>,
 ): MachinePageTarget {
     const language = usePreferredLanguage();
+    const visibility = useDestinationVisibilitySignal();
     const params = useLocalSearchParams<{ id: string; serverId?: string }>();
     const machineId = typeof params.id === 'string' ? params.id : '';
     const activeServerId = getActiveServerId();
@@ -147,7 +149,6 @@ export function useMachinePageTarget(
     const lastSeenAtOnOpen = lastSeenOnOpen.get(resolveServerProfileScopeIdForIdentifier(serverId))?.get(machineId) ?? machine?.activeAt ?? null;
     const [isServerSwitching, setIsServerSwitching] = React.useState(false);
     const [isHydratingMachine, setIsHydratingMachine] = React.useState(() => Boolean(machineId) && !machine);
-    const hydrationRequestedRef = React.useRef(false);
     const needsExactRead = !machine || machine.offlineDaemonStateOmitted === true;
 
     React.useEffect(() => {
@@ -171,31 +172,30 @@ export function useMachinePageTarget(
     }, [requestedServerId]);
 
     React.useEffect(() => {
-        if (!machineId) return;
-        // Resolve the addressed row only after its Home is focused.
-        if (isServerSwitching || (requestedServerId && !areServerProfileIdentifiersEquivalent(getActiveServerId(), requestedServerId))) {
-            return;
-        }
-        if (!needsExactRead) {
-            hydrationRequestedRef.current = false;
-            return;
-        }
-        if (hydrationRequestedRef.current) return;
-        hydrationRequestedRef.current = true;
+        if (!machineId || !needsExactRead || isServerSwitching) return;
+        let requested = false;
         let cancelled = false;
-        setIsHydratingMachine(true);
-        fireAndForget((async () => {
-            try {
-                await sync.refreshMachines({ serverId, machineId });
-            } finally {
-                if (!cancelled) setIsHydratingMachine(false);
-            }
-        })(), { tag: 'MachinePage.hydrateMachine' });
+        const hydrateWhenVisible = () => {
+            if (requested || !visibility.get()) return;
+            // Resolve the addressed row only after its Home is focused.
+            if (requestedServerId && !areServerProfileIdentifiersEquivalent(getActiveServerId(), requestedServerId)) return;
+            requested = true;
+            setIsHydratingMachine(true);
+            fireAndForget((async () => {
+                try {
+                    await sync.refreshMachines({ serverId, machineId });
+                } finally {
+                    if (!cancelled) setIsHydratingMachine(false);
+                }
+            })(), { tag: 'MachinePage.hydrateMachine' });
+        };
+        const unsubscribe = visibility.subscribe(hydrateWhenVisible);
+        hydrateWhenVisible();
         return () => {
             cancelled = true;
-            hydrationRequestedRef.current = false;
+            unsubscribe();
         };
-    }, [isServerSwitching, machineId, needsExactRead, requestedServerId, serverId]);
+    }, [isServerSwitching, machineId, needsExactRead, requestedServerId, serverId, visibility]);
 
     React.useEffect(() => {
         if (machine && isHydratingMachine) setIsHydratingMachine(false);

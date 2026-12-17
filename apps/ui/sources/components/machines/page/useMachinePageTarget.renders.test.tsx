@@ -1,6 +1,8 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit';
@@ -103,6 +105,47 @@ it('hydrates an omitted offline Machine with a single read-batch request instead
         await waitForHomeGovernance(() => expect(readBatches().length).toBeGreaterThanOrEqual(1));
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
         expect(readBatches()).toHaveLength(1);
+    } finally { await hook.unmount(); await homes.dispose(); store.setState(previous); }
+});
+
+it('defers a hidden Machine page read until the retained destination opens again', async () => {
+    const store = getStorage();
+    const previous = store.getState();
+    const machine = createMachineFixture({ id: 'page-machine', active: true, activeAt: 1_000 });
+    const current = { ...machine, active: false, activeAt: 42_000, daemonStateVersion: 2,
+        daemonState: { status: 'stopped' } };
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://page-retained.test', accountId: 'owner' }],
+        route: request => request.path === '/v1/machines/read-batch'
+            ? createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({ id, accountId: 'owner', machine: current }))
+            : undefined });
+    const serverId = homes.homes.a!.id;
+    const applyRow = (row: Machine) => store.getState().applyMachines([row], true, { sourceServerId: serverId });
+    applyRow(machine);
+    const readBatches = () => homes.requests.filter(request => request.path === '/v1/machines/read-batch');
+    let visible = true;
+    function Destination({ children }: React.PropsWithChildren) {
+        return <DestinationInstanceContext.Provider value={{
+            tabId: 'machine-page-tab', ref: { kind: 'machine', params: { id: machine.id } },
+            pathname: `/machines/${machine.id}`, focused: visible, visible, isFocused: () => visible,
+        }}>{children}</DestinationInstanceContext.Provider>;
+    }
+    const hook = await renderHook(() => useMachinePageTarget('facts'), {
+        wrapper: Destination, flushOptions: { cycles: 40 },
+    });
+    try {
+        expect(hook.getCurrent().machine?.id).toBe(machine.id);
+        expect(readBatches()).toHaveLength(0);
+        visible = false;
+        await hook.rerender();
+        await act(async () => applyRow({ ...current, activeAt: 1_000, daemonState: null, offlineDaemonStateOmitted: true }));
+        await hook.rerender();
+        const hiddenReads = readBatches().length;
+
+        visible = true;
+        await hook.rerender();
+        await waitForHomeGovernance(() => expect(hook.getCurrent().machine?.offlineDaemonStateOmitted).toBeUndefined());
+        expect(hook.getCurrent().lastSeenAtOnOpen).toBe(42_000);
+        expect({ hidden: hiddenReads, onReturn: readBatches().length - hiddenReads }).toEqual({ hidden: 0, onReturn: 1 });
     } finally { await hook.unmount(); await homes.dispose(); store.setState(previous); }
 });
 
