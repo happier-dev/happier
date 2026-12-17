@@ -34,7 +34,7 @@ async function readDescendantPids(enumerate) {
     childrenByParent.set(p.ppid, list);
   }
 
-  return (roots) => {
+  return (roots, includeRoots = true) => {
     const out = [];
     const seen = new Set();
     const visit = (pid) => {
@@ -43,7 +43,10 @@ async function readDescendantPids(enumerate) {
       for (const childPid of childrenByParent.get(pid) ?? []) visit(childPid);
       out.push(pid);
     };
-    for (const root of roots) visit(root);
+    for (const root of roots) {
+      if (includeRoots) visit(root);
+      else for (const child of childrenByParent.get(root) ?? []) visit(child);
+    }
     return out;
   };
 }
@@ -157,10 +160,9 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   // root and its discovered children keep the OS birth witness instead.
   const isAlive = (targetPid) => !(targetPid === pid && rootHasExited())
     && isPidAliveBySignal(targetPid, () => { probeFailed = true; });
-  const stillOwned = (targetPid) => {
+  const stillOwned = (targetPid, expected = expectedFingerprints?.get(targetPid)) => {
     if (targetPid === pid && rootHasExited()) return false;
     if (!expectedFingerprints) return true;
-    const expected = expectedFingerprints.get(targetPid);
     const observed = expected && readFingerprint?.(targetPid);
     if (observed) return observed === expected;
     if (isAlive(targetPid)) probeFailed = true;
@@ -195,13 +197,17 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   }
 
   let descendants = [];
-  const rootPids = new Set([pid, ...roots]);
+  // A new child can reuse the PID of a retained root. Its witness can hold
+  // cleanup open, but cannot change which generation supplies root authority.
+  const rootFingerprints = new Map(roots.map(target => [target, expectedFingerprints?.get(target)]));
+  const stillOwnedRoot = target => stillOwned(target, rootFingerprints.get(target));
   // A census can establish which live generations need observation even when
   // it cannot establish authority to signal them.
   const witnessChildren = (observed) => {
     const changed = new Set();
-    for (const target of observed(roots)) {
-      if (rootPids.has(target) || !isAlive(target)) continue;
+    const observableRoots = roots.filter(target => stillOwnedRoot(target) || !isAlive(target));
+    for (const target of observed(observableRoots, false)) {
+      if (target === pid || !isAlive(target)) continue;
       const fingerprint = readFingerprint?.(target);
       if (!fingerprint) {
         probeFailed = true;
@@ -215,7 +221,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   };
   const confirm = async () => {
     const observed = await resolveDescendantPids(enumerate);
-    const confirmed = observed(roots.filter(stillOwned));
+    const confirmed = observed(roots.filter(stillOwnedRoot));
     // A live generation absent from either observation is not admitted.
     const changed = witnessChildren(observed);
     const admitted = confirmed.filter(target => !changed.has(target) && isAlive(target) && stillOwned(target));
@@ -225,7 +231,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   };
   try {
     const first = roots.length ? await resolveDescendantPids(enumerate) : () => [];
-    descendants = first(roots).filter(target => !rootPids.has(target));
+    descendants = first(roots, false);
     if (expectedFingerprints) {
       // PID-only census rows cannot identify children by themselves. Capture
       // their fingerprints, then confirm the same candidates still descend
@@ -234,8 +240,8 @@ async function killProcessTree(proc, opts, enumerate = psList) {
       descendants = await confirm();
     }
   } catch (error) {
-    // Continue best-effort cleanup for an owned child even when enumeration fails.
-    // A caller acting on a retained fingerprint still needs the root intact for retry.
+    // The verified root can still receive a best-effort signal. A borrowed
+    // tree with a checkpoint keeps its ancestry intact for a later retry.
     discoveryFailed = true;
     discoveryErrorCode = readDiscoveryErrorCode(error);
     descendants = [];
@@ -264,7 +270,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   if (!stillOwned(pid)) rootObservedAlive = false;
   // An incomplete snapshot is retryable while the retained root still owns its children.
   // Killing that root would orphan the unverified children and erase their ancestry.
-  if (expectedFingerprints && (discoveryFailed || probeFailed)) throw incomplete();
+  if (expectedFingerprints && opts?.retainDescendants && (discoveryFailed || probeFailed)) throw incomplete();
   const all = rootObservedAlive || (!expectedFingerprints && !rootHasExited())
     ? [...descendants, pid] : descendants;
 

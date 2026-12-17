@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
-import { createTerminalAttachmentId, readTerminalAttachmentInfo, writeTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { createTerminalAttachmentId, readTerminalAttachmentInfo, withBorrowedTerminalClientCustody, writeTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHostDisposition';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
@@ -15,6 +15,7 @@ const os = vi.hoisted(() => ({
   census: vi.fn(async () => [{ pid: process.pid, ppid: process.ppid, name: 'launcher', cmd: '' },
     { pid: process.pid + 1, ppid: process.pid, name: 'native', cmd: '' }]),
   creationDate: '2026-10-02T12:00:00.0000000Z',
+  processCreationDates: new Map<number, string | null>(),
 }));
 
 // Windows OS census and CIM output are unavailable on the Linux test host;
@@ -22,10 +23,12 @@ const os = vi.hoisted(() => ({
 vi.mock('ps-list', () => ({ default: os.census }));
 vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
-  spawnSync: vi.fn((command: string) => {
+  spawnSync: vi.fn((command: string, args: string[]) => {
     if (command !== 'powershell.exe') throw new Error('Unexpected process-instance OS probe');
-    return { pid: 1, status: 0, signal: null, output: [null, os.creationDate, ''],
-      stdout: os.creationDate, stderr: '' };
+    const pid = Number(/ProcessId=(\d+)/.exec(args.join(' '))?.[1]);
+    const creationDate = os.processCreationDates.has(pid) ? os.processCreationDates.get(pid) : os.creationDate;
+    return { pid: 1, status: creationDate ? 0 : 3, signal: null, output: [null, creationDate ?? '', ''],
+      stdout: creationDate ?? '', stderr: '' };
   }),
 }));
 
@@ -37,13 +40,15 @@ const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 afterEach(() => {
   Object.defineProperty(process, 'platform', originalPlatform);
   os.creationDate = os.initialCreationDate;
+  os.processCreationDates.clear();
   os.census.mockReset();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe('native terminal client retirement custody', () => {
-  it.each(['signal denied', 'ancestry lost', 'root exits in first census', 'new child in confirmation', 'new child after checkpoint'] as const)(
+  it.each(['signal denied', 'ancestry lost', 'root exits in first census', 'new child in confirmation', 'new child after checkpoint',
+    'retained child PID reused'] as const)(
     'retains a surviving native descendant when %s', async failure => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     await withTempDir('borrowed-native-retry-', async happyHomeDir => {
@@ -74,6 +79,15 @@ describe('native terminal client retirement custody', () => {
         if (censuses === 2 && failure === 'ancestry lost') {
           alive.delete(root);
           alive.delete(parent);
+        }
+        if (censuses === 1 && failure === 'retained child PID reused') {
+          os.processCreationDates.set(leaf, '2026-10-02T12:00:01.0000000Z');
+        }
+        if (censuses === 2 && failure === 'retained child PID reused') {
+          alive.delete(root);
+          alive.delete(parent);
+          os.processCreationDates.set(root, null);
+          os.processCreationDates.set(parent, null);
         }
         const rows = [
           { pid: parent, ppid: root, name: 'parent', cmd: '' },
@@ -106,6 +120,11 @@ describe('native terminal client retirement custody', () => {
         join(happyHomeDir, 'terminal', 'sessions', 'native-retry.json'), 'utf8',
       )).version;
       expect(readStoredVersion()).toBe(3);
+      if (failure === 'retained child PID reused') {
+        const processInstanceFingerprint = `win32-cim:${os.creationDate}`;
+        await withBorrowedTerminalClientCustody({ ...target, attachmentId, identity: { pid: root, processInstanceFingerprint } },
+          owner => owner.retainDescendants([{ pid: leaf, processInstanceFingerprint }]).then(() => {}));
+      }
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
       expect([...alive]).toEqual([leaf]);
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });

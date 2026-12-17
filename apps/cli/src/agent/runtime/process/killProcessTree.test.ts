@@ -22,16 +22,21 @@ describe('killProcessTree', () => {
     const pid = 123_456_789;
     const childPid = pid + 1;
     const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const retainDescendants = vi.fn(async () => true);
     let enumerations = 0;
     try {
       await expect(terminateProcessTree({ pid, processInstanceFingerprint: 'root-start' }, {
         graceMs: 1,
         readProcessInstanceFingerprint: (target) => target === pid ? 'root-start' : 'child-start',
+        retainDescendants,
       }, async () => {
         if (++enumerations === 1) return [{ pid: childPid, ppid: pid }];
         throw Object.assign(new Error('process enumeration failed'), { code: 'EIO' });
       })).rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
       expect(signal.mock.calls.filter(([, sent]) => sent !== 0)).toEqual([]);
+      expect(retainDescendants).toHaveBeenCalledWith([
+        { pid: childPid, processInstanceFingerprint: 'child-start', ancestryUnverified: true },
+      ]);
     } finally {
       signal.mockRestore();
     }
@@ -42,13 +47,18 @@ describe('killProcessTree', () => {
     const first = initialChild ? [{ pid: pid + 1, ppid: pid }] : [];
     let enumerations = 0;
     const signal = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const retainDescendants = vi.fn(async () => true);
     try {
       await expect(terminateProcessTree({ pid, processInstanceFingerprint: `start:${pid}` }, {
         graceMs: 1,
         readProcessInstanceFingerprint: target => `start:${target}`,
+        retainDescendants,
       }, async () => ++enumerations === 1 ? first : [...first, { pid: pid + 2, ppid: pid }]))
         .rejects.toMatchObject({ code: 'process_tree_termination_incomplete', discoveryFailed: true });
       expect(signal.mock.calls.filter(([, sent]) => sent !== 0)).toEqual([]);
+      expect(retainDescendants).toHaveBeenCalledWith(expect.arrayContaining([
+        { pid: pid + 2, processInstanceFingerprint: `start:${pid + 2}`, ancestryUnverified: true },
+      ]));
     } finally {
       signal.mockRestore();
     }
@@ -70,6 +80,7 @@ describe('killProcessTree', () => {
         graceMs: 1,
         readProcessInstanceFingerprint: (targetPid) => targetPid === childPid
           ? 'child-start' : originalRootAlive ? 'root-start' : null,
+        retainDescendants: async () => true,
       }, async () => {
         reads += 1;
         if (reads === exitDuringCensus) originalRootAlive = false;
