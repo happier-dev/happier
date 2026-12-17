@@ -9,6 +9,7 @@ import ts from "typescript";
 import { collectWorkspacePackageJsonPaths } from "../../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs";
 import { readPluginHostInputManifests } from "../../../packages/protocol/scripts/pluginHostProtocolReferences.mjs";
 import { requiresTypeScriptAdmission } from "../../workspaces/resolveTypeScriptCliInvocation.mjs";
+import { execPnpm } from "../../workspaces/execPnpmCommand.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 
@@ -18,6 +19,14 @@ function extractStageSection(dockerfile, stageMarker) {
   const after = dockerfile.slice(start);
   const nextFromIndex = after.indexOf("\nFROM ");
   return nextFromIndex >= 0 ? after.slice(0, nextFromIndex) : after;
+}
+
+function webappWorkspaceBuildStep(builder) {
+  const step = [...builder.matchAll(/^RUN (?:.*\\\n)*[^\n]+/gm)]
+    .map(([line]) => line)
+    .find((line) => line.includes("--filter @happier-dev/protocol") && line.includes("run postinstall:real"));
+  assert.ok(step, "the webapp builder must build Protocol before Expo export");
+  return step;
 }
 
 function collectCopiedSources(...stages) {
@@ -101,8 +110,7 @@ test("Dockerfile deps stages copy shared workspace build tooling for derived wor
 test("the webapp builder supplies the plugin sources consumed by Protocol postinstall", async () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
-  const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
-  assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
+  const buildIndex = builder.indexOf(webappWorkspaceBuildStep(builder));
   const copyInputs = collectCopiedSources(builder.slice(0, buildIndex));
 
   const protocolRoot = path.join(repoRoot, "packages/protocol");
@@ -119,8 +127,7 @@ test("the webapp builder supplies the workspace compiler source closure before P
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const deps = extractStageSection(raw, "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build");
   const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
-  const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
-  assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
+  const buildIndex = builder.indexOf(webappWorkspaceBuildStep(builder));
   assertStaticSourceClosure("webapp builder", collectCopiedSources(deps, builder.slice(0, buildIndex)),
     "scripts/workspaces/buildTypeScriptPackageDist.mjs");
 });
@@ -129,12 +136,27 @@ test("the webapp image builds Protocol through the standalone CI compiler path",
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const deps = extractStageSection(raw, "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build");
   const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
-  const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
-  assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
+  const buildIndex = builder.indexOf(webappWorkspaceBuildStep(builder));
   const env = Object.fromEntries([...`${deps}\n${builder.slice(0, buildIndex)}`.matchAll(/^ENV (\w+)=(.*)$/gm)]
     .map(([, key, value]) => [key, value]));
   assert.equal(requiresTypeScriptAdmission({ env, platform: "linux" }), false,
     "the isolated image builder must use the existing CI compiler path without development host admission");
+});
+
+test("the webapp image selects the workspace declaration producers required by transfers", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const filters = [...webappWorkspaceBuildStep(builder).matchAll(/--filter (\S+)/g)]
+    .flatMap(([, target]) => ["--filter", target]);
+  const selection = JSON.parse(execPnpm([...filters, "list", "--depth", "-1", "--json"], {
+    cwd: repoRoot, encoding: "utf8",
+  }));
+  const selectedNames = new Set(selection.map(({ name }) => name));
+  const transfers = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/transfers/package.json"), "utf8"));
+  assert.ok(selectedNames.has(transfers.name), "the webapp build must include transfers");
+  for (const dependency of Object.keys(transfers.dependencies)) {
+    assert.ok(selectedNames.has(dependency), `the workspace build must select ${dependency} for transfers`);
+  }
 });
 
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {

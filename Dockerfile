@@ -160,11 +160,14 @@ COPY apps/cli/scripts ./apps/cli/scripts
 COPY apps/stack/bin ./apps/stack/bin
 COPY apps/stack/scripts ./apps/stack/scripts
 
-RUN pnpm --filter @happier-dev/protocol run postinstall:real \
-    && pnpm --filter @happier-dev/release-runtime run postinstall:real \
-    && pnpm --filter @happier-dev/agents run postinstall:real \
-    && pnpm --filter @happier-dev/connection-supervisor run postinstall:real \
-    && pnpm --filter @happier-dev/transfers run postinstall:real
+# Include the declaration producers and keep the workspace builds serial.
+RUN pnpm --recursive --workspace-concurrency=1 \
+    --filter @happier-dev/protocol... \
+    --filter @happier-dev/release-runtime... \
+    --filter @happier-dev/agents... \
+    --filter @happier-dev/connection-supervisor... \
+    --filter @happier-dev/transfers... \
+    run postinstall:real
 RUN pnpm --filter @happier-dev/app run postinstall:real
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
 RUN rm -rf apps/ui/dist
