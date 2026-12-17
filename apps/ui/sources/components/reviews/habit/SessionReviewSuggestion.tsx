@@ -9,6 +9,7 @@ import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/lau
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
@@ -45,12 +46,13 @@ export const SessionReviewSuggestion = React.memo(
     }>,
   ) {
     const serverId = props.serverId ?? null;
+    const presented = useLayoutPresentationActive();
     const thinking = useSessionSelector(
       props.sessionId,
       serverId,
       (session) => session?.thinking === true,
     );
-    return thinking || !serverId ? null : (
+    return !presented || thinking || !serverId ? null : (
       <IdleSessionChanges sessionId={props.sessionId} serverId={serverId} />
     );
   },
