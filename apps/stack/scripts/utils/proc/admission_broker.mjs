@@ -1833,7 +1833,10 @@ export function createAdmissionBroker({ root,
   // counting live CPU reservations, and carry ownership in the slot address.
   function cpuPressureHead(now, budget, items = waiting) {
     if (cpu.pressure === 0) return;
-    const head = items.find(item => !waitingOnlyForDisk(item) && ordinaryCapacityWaiter(item, budget));
+    // A protected waiter that cannot hold the turn must leave the CPU
+    // exception available to the next eligible waiter as well.
+    const head = items.find(item => !waitingOnlyForDisk(item) && ordinaryCapacityWaiter(item, budget)
+      && (!protectedTurn(item, now) || canHoldHead(item, budget)));
     if (head && (slots.size === 0 || overdue(head, now))) return head;
   }
   function hasCpuPressureExemption() {

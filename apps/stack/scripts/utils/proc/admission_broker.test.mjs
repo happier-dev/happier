@@ -1233,6 +1233,43 @@ test('an idle host starts only its memory-fitting head under outside CPU pressur
   assert.equal((await requestAdmissionSample(root)).waitingCount, 0);
 });
 
+test('a protected compilation can use its CPU-pressure exception behind an unachievable slice floor', linux, async t => {
+  const gib = 1024 * 1024;
+  let availableMemoryKiB = 13 * gib;
+  const { root } = await fixture(t, {
+    cpuCores: 12,
+    readCpuPressure: () => 2,
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 18 * gib,
+      hostAvailableMemoryKiB: 18 * gib, hostTotalMemoryKiB: 26 * gib }),
+  });
+  const entry = 'node windows2-cpu-head.mjs';
+  const cpuKey = JSON.stringify(['cpu-millicores/compilation', '.', entry, []]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [cpuKey]: [8000] }));
+
+  const oldest = await acquire(root, 14 * gib, t, {
+    className: 'focused-validation', arrivedAt: Date.now() - 2 * headReservationDelayMs,
+  });
+  assert.equal((await requestAdmissionSample(root)).activeCount, 0, 'the older floor cannot fit the current jobs slice');
+
+  const compiler = await acquire(root, 7 * gib, t, {
+    className: 'compilation', component: '.', entry, arrivedAt: Date.now() - headReservationDelayMs,
+  });
+  const offered = await requestAdmissionSample(root);
+  assert.equal(offered.activeCount, 1, 'the protected compiler can use the otherwise idle cores');
+  assert.equal(offered.reservedCpuCores, 12, 'the offer retains the learned CPU charge');
+  assert.equal(offered.waitingCount, 1, 'the older request stays queued');
+
+  const admittedCompiler = await compiler.admit();
+  const refill = await acquire(root, gib, t, { noWait: true, cpuCost: 1 });
+  assert.equal((await refill.next()).reason, 'HSTACK_CPU_BUSY');
+
+  availableMemoryKiB = 15 * gib;
+  await admittedCompiler.release();
+  const resumed = await oldest.admit();
+  assert.equal(resumed.admitted.cpuCores, 1);
+  await resumed.release();
+});
+
 test('an aged head can use the sole CPU-pressure exception on a busy host across succession', { ...linux, timeout: 6000 }, async t => {
   const clock = captureRecoveryClock(t);
   let now = Date.now();
