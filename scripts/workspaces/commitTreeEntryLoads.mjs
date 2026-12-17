@@ -1245,6 +1245,13 @@ const settingsEnglishEntry = 'apps/ui/scripts/generateSettingsDiscoveryEnglish.t
 const settingsEnglishOutput = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
 const publicProfileFontsEntry = 'apps/server/scripts/generatePublicProfileFontCoverage.mjs';
 const publicProfileFontsOutput = 'apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts';
+const websiteCatalogueEntry = 'apps/website/scripts/i18n-extract.mjs';
+const websiteSliceEntry = 'apps/website/scripts/i18n-slice-overlays.mjs';
+const websiteWriteChangedFile = 'apps/website/scripts/writeChangedFile.mjs';
+const websiteI18n = 'apps/website/src/i18n';
+const websiteSliceRoot = `${websiteI18n}/generated/slices/`;
+const websiteOverlayRoot = `${websiteI18n}/messages/overlays/`;
+const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
 
 const standaloneProductProjections = [
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
@@ -1261,13 +1268,40 @@ const standaloneProductProjections = [
   { entry: publicProfileFontsEntry, args: [], outputs: [publicProfileFontsOutput],
     inputs: ['apps/server/assets/public-profile', 'apps/ui/sources/assets/fonts/Inter-Regular.ttf',
       'apps/ui/sources/assets/fonts/Inter-Medium.ttf', 'apps/ui/sources/assets/fonts/Inter-SemiBold.ttf'] },
+  { entry: websiteCatalogueEntry, args: [], outputs: [`${websiteI18n}/generated/en.json`, `${websiteI18n}/generated/dnt.json`],
+    inputs: ['apps/website/src/data', `${websiteI18n}/overlay.ts`, websiteWriteChangedFile],
+    capture: ['apps/website/package.json', 'apps/website/src', 'apps/website/tsconfig.json'],
+    workspaceInputs: ['@happier-dev/brand', '@happier-dev/plugin-ui'] },
 ];
 
-function selectStandaloneProductProjections(git, tree, paths) {
+function selectWebsiteSliceContent(git, base, tree, paths) {
+  const locales = new Set(paths.map(path => {
+    if (path.startsWith(websiteOverlayRoot)) return overlayLocale.exec(path.slice(websiteOverlayRoot.length))?.[1];
+    if (path.startsWith(websiteSliceRoot)) return path.slice(websiteSliceRoot.length).split('/')[0];
+  }).filter(Boolean));
+  if (!locales.size || !git(['ls-tree', '--name-only', tree, '--', websiteSliceEntry]).length) return;
+  const outputs = git(['ls-tree', '-r', '--name-only', '-z', base, '--',
+    ...[...locales].map(locale => websiteSliceRoot + locale + '/')]).toString().split('\0')
+    .filter(path => path.endsWith('.json') && !path.endsWith('/_routes.json'));
+  if (!outputs.length) return;
+  return {
+    entry: websiteSliceEntry,
+    args: ['--refresh-content', ...outputs.map(path => path.slice(websiteSliceRoot.length))],
+    outputs,
+    inputs: [websiteWriteChangedFile, ...[...locales].flatMap(locale => [
+      websiteOverlayRoot + locale + '.json', websiteSliceRoot + locale + '/_routes.json',
+    ])],
+  };
+}
+
+function selectStandaloneProductProjections(git, base, tree, paths) {
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));
-  return standaloneProductProjections.filter(({ entry, inputs, outputs }) =>
+  const selected = standaloneProductProjections.filter(({ entry, inputs, outputs }) =>
     sources.some(path => [entry, ...inputs, ...outputs].some(input => path === input || path.startsWith(input + '/')))
       && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0);
+  const sliceContent = selectWebsiteSliceContent(git, base, tree, paths);
+  if (sliceContent) selected.push(sliceContent);
+  return selected;
 }
 
 function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
@@ -1306,7 +1340,7 @@ function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(r
   if (inlinePaths && selected.translations && paths.every(isPluginSource)) {
     selected.translations = runtimeGeneratedSelection(repo, git, base, tree, inlinePaths, true).translations;
   }
-  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, tree, paths), paths);
+  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, base, tree, paths), paths);
 }
 
 export function runtimeGeneratedInputsChanged(options) {
@@ -1317,7 +1351,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
   if (!translations) selected.translations = false;
-  const standalone = selectStandaloneProductProjections(git, tree, paths);
+  const standalone = selectStandaloneProductProjections(git, base, tree, paths);
   const scope = runtimeGenerationScope(selected, standalone, paths);
   if (scope === 'none') return { files: [], inputs: [], verified: () => false };
   if (scopedOnly && scope === 'full') return { requiresFullPreparation: true };

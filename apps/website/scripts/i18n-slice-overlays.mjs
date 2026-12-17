@@ -48,7 +48,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { syncGeneratedDirectorySync } from './writeChangedFile.mjs';
+import { syncGeneratedDirectorySync, writeChangedFileSync } from './writeChangedFile.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -57,6 +57,40 @@ const OVERLAY_DIR = join(ROOT, 'src/i18n/messages/overlays');
 const OUT_DIR = join(ROOT, 'src/i18n/generated/slices');
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
+
+function readOverlay(locale) {
+    return JSON.parse(readFileSync(join(OVERLAY_DIR, `${locale}.json`), 'utf8'));
+}
+
+function indexNamespaces(overlay) {
+    const namespaces = new Map();
+    for (const [id, value] of Object.entries(overlay)) {
+        const name = id.split('.', 1)[0];
+        if (!namespaces.has(name)) namespaces.set(name, {});
+        namespaces.get(name)[id] = value;
+    }
+    return namespaces;
+}
+
+// The published route manifest fixes membership for copy-only updates. The
+// SSR build still derives that manifest and checks route rendering parity.
+function refreshSliceContent(paths) {
+    for (const [locale, files] of Map.groupBy(paths, path => path.split('/')[0])) {
+        if (!/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/u.test(locale)) throw new Error(`Invalid slice locale: ${locale}`);
+        const directory = join(OUT_DIR, locale);
+        const manifest = JSON.parse(readFileSync(join(directory, '_routes.json'), 'utf8'));
+        const overlay = readOverlay(locale);
+        const namespaces = indexNamespaces(overlay);
+        const used = new Set(Object.values(manifest).flat());
+        for (const file of files) {
+            const name = /^[^/]+\/([\w-]+)\.json$/u.exec(file)?.[1];
+            if (!name || !used.has(name)) throw new Error(`${file} is absent from the published route manifest.`);
+            const slice = name.startsWith('_full--') ? overlay : namespaces.get(name);
+            if (!slice) throw new Error(`${locale}/${name} is absent from the overlay. Regenerate the route slices from SSR.`);
+            writeChangedFileSync(join(directory, `${name}.json`), JSON.stringify(slice));
+        }
+    }
+}
 
 function overlayLocales() {
     if (!existsSync(OVERLAY_DIR)) return [];
@@ -162,8 +196,7 @@ async function main() {
     let totalAfter = 0;
 
     for (const locale of locales) {
-        const full = JSON.parse(readFileSync(join(OVERLAY_DIR, `${locale}.json`), 'utf8'));
-        const entries = Object.entries(full);
+        const full = readOverlay(locale);
         const fullBytes = Buffer.byteLength(JSON.stringify(full));
 
         const localeRoutes = routes.filter((r) => r.locale === locale);
@@ -183,13 +216,7 @@ async function main() {
          * get one chunk between them. Disk goes back to roughly the original
          * total while each route still downloads only what it reads.
          */
-        const byNamespace = new Map();
-        for (const [id, value] of entries) {
-            const ns = id.split('.', 1)[0];
-            let bucket = byNamespace.get(ns);
-            if (!bucket) byNamespace.set(ns, (bucket = {}));
-            bucket[id] = value;
-        }
+        const byNamespace = indexNamespaces(full);
 
         const written = new Set();
         const manifest = {};
@@ -268,7 +295,15 @@ async function main() {
     );
 }
 
-main().catch((error) => {
+async function run() {
+    if (process.argv[2] === '--refresh-content') {
+        refreshSliceContent(process.argv.slice(3));
+        return;
+    }
+    await main();
+}
+
+run().catch((error) => {
     console.error(`i18n-slice-overlays failed: ${error.message}`);
     process.exit(1);
 });

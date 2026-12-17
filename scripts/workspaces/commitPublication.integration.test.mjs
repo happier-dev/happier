@@ -1318,6 +1318,62 @@ for (const [family, entry, input, outputs] of standaloneProductFixtures) {
   });
 }
 
+test('Website i18n publication verifies the English catalogue and existing translated slices', async t => {
+  allowFixtureCapture(t);
+  const website = 'apps/website';
+  const copy = `${website}/src/data/plansCopy.ts`;
+  const generated = `${website}/src/i18n/generated`;
+  const english = `${generated}/en.json`;
+  const dnt = `${generated}/dnt.json`;
+  const slice = `${generated}/slices/fr/plansCopy.json`;
+  const manifest = `${generated}/slices/fr/_routes.json`;
+  const overlay = `${website}/src/i18n/messages/overlays/fr.json`;
+  const format = (englishCopy, translatedCopy) => ({
+    [copy]: JSON.stringify(englishCopy),
+    [english]: JSON.stringify({ 'plansCopy.title': englishCopy }) + '\n',
+    [dnt]: '{}\n',
+    [overlay]: JSON.stringify({ 'plansCopy.title': translatedCopy, 'other.title': 'Autre' }),
+    [slice]: JSON.stringify({ 'plansCopy.title': translatedCopy }),
+  });
+  const { repo, git, base, commit } = fixture(t, {
+    ...format('Before', 'Avant'),
+    [manifest]: JSON.stringify({ plans: ['plansCopy'] }),
+    [`${website}/package.json`]: '{"name":"@fixture/website"}',
+    [`${website}/scripts/i18n-extract.mjs`]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const source = JSON.parse(readFileSync(${JSON.stringify(copy)}, 'utf8'));
+      writeFileSync(${JSON.stringify(english)}, JSON.stringify({ 'plansCopy.title': source }) + '\\n');
+      writeFileSync(${JSON.stringify(dnt)}, '{}\\n');
+    `,
+    ...Object.fromEntries(['i18n-slice-overlays.mjs', 'writeChangedFile.mjs'].map(file => {
+      const path = `${website}/scripts/${file}`;
+      return [path, readFileSync(new URL(`../../${path}`, import.meta.url))];
+    })),
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+  });
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  let fresh;
+  for (const [path, value] of Object.entries(format('After', 'Après'))) fresh = commit(path, value);
+  const published = await finalizeFrozenCommit({ repo, candidate: fresh, ref });
+  assert.ok(published.commit, JSON.stringify(published));
+  assert.equal(git('show', `${published.commit}:${slice}`), '{"plansCopy.title":"Après"}');
+  git('update-ref', ref, base);
+
+  const staleSlice = commit(slice, '{"plansCopy.title":"Stale"}');
+  const refused = await finalizeFrozenCommit({ repo, candidate: staleSlice, ref });
+  assert.equal(refused.gate?.verdict, 'refused', JSON.stringify(refused));
+  assert.deepEqual(refused.gate.findings, [`${slice}: prepared copy differs from the owning renderer`]);
+  assert.equal(git('rev-parse', ref), base);
+
+  commit(slice, '{"plansCopy.title":"Après"}');
+  const staleEnglish = commit(english, '{"plansCopy.title":"Stale"}\n');
+  const staleCatalogue = await finalizeFrozenCommit({ repo, candidate: staleEnglish, ref });
+  assert.equal(staleCatalogue.gate?.verdict, 'refused', JSON.stringify(staleCatalogue));
+  assert.deepEqual(staleCatalogue.gate.findings, [`${english}: prepared copy differs from the owning renderer`]);
+});
+
 test('commit publication refuses a bundled manifest with stale section lengths in the candidate tree', async t => {
   allowFixtureCapture(t);
   const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
