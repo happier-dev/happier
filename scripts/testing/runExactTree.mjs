@@ -8,13 +8,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
-import { isDirectVitestCommand, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { withWorkspaceBuildResources } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import {
   CLI_SOURCE_INTEGRATION_VITEST_CONFIG, CLI_UNIT_VITEST_CONFIG,
-  exactTestFilesAreRegular, exactTreePhases, prepareExactTreeInput, readExactTreeCommand,
+  exactTestFilesAreRegular, exactTreePhases, prepareExactTreeRequest, readExactTreeCommand,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
 import { executedCount, reportPairVerdict } from './lib/exactTreeVerdict.mjs';
@@ -194,7 +195,7 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
 
 async function executeAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request, { scoped, onCount }) {
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
-    prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations } = request;
+    prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations, workspaceCustody } = request;
   const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -260,8 +261,14 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           preparationScope, pairedUiAssets, uiAssetPreparation, env, signal });
       }
       try {
-        await runTest({ phase: name, expected: Number(expected), cwd, scratch, tests, command, component, groups,
-          env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount });
+        const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
+          tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount });
+        if (workspaceCustody) {
+          // The phase already holds capacity and the dependency view. Its
+          // private checkout is the namespace the nested CLI will consume.
+          const locks = resolveCommandWorkspaceLocks(workspaceCustody, source, env);
+          await withWorkspaceBuildResources({ locks, env, signal }, runPayload);
+        } else await runPayload(env);
       } catch (error) {
         if (preparationComponent === 'packages/tests') {
           const { environment } = readExactTreeCommand(command);
@@ -391,7 +398,7 @@ async function main(argv, signal) {
     const { admissionArrival } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
     arrivedAt = admissionArrival(process.env);
   }
-  const { repo, ...request } = prepareExactTreeInput(process.cwd(), argv);
+  const { repo, ...request } = await prepareExactTreeRequest(process.cwd(), argv);
   const { prepareExactTreeSubmission, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
   if (replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass)) {
     const { reportExactResult } = await import('./lib/exactTreeSubmit.mjs');

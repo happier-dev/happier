@@ -18,7 +18,7 @@ function usage() {
 Run Happier extended DB tests with an auto-provisioned Docker database.
 
 Usage:
-  node packages/tests/scripts/run-extended-db-docker.mjs --db postgres|mysql [--mode e2e|ui|contract|extended|session-system-record-upgrade] [--contract-file <server-relative-test-file> (repeatable)] [--e2e-file <tests-relative-core-test-file> (repeatable)] [--ui-file <tests-relative-browser-file>] [--ui-grep <test-name-pattern>] [--keep]
+  node packages/tests/scripts/run-extended-db-docker.mjs --db postgres|mysql [--mode e2e|ui|contract|extended|session-system-record-upgrade] [--contract-workspace server|cli] [--contract-file <workspace-relative-test-file> (repeatable)] [--e2e-file <tests-relative-core-test-file> (repeatable)] [--ui-file <tests-relative-browser-file>] [--ui-grep <test-name-pattern>] [--keep]
 
 Examples:
   node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode e2e
@@ -119,7 +119,7 @@ export function parseArgs(argv) {
       out.keep = true;
       continue;
     }
-    if (a === '--db' || a === '--mode' || a === '--name' || a === '--contract-file' || a === '--e2e-file'
+    if (a === '--db' || a === '--mode' || a === '--name' || a === '--contract-file' || a === '--contract-workspace' || a === '--e2e-file'
       || a === '--ui-file' || a === '--ui-grep') {
       const v = args[++i];
       if (!v) throw new Error(`Missing value for ${a}`);
@@ -269,6 +269,7 @@ export async function main(argv = process.argv) {
     const databaseUrl = buildDatabaseUrlForContainer({ db, host, port });
 
     const steps = buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile: parsed['contract-file'],
+      contractWorkspace: parsed['contract-workspace'],
       e2eFile: parsed['e2e-file'], uiFile: parsed['ui-file'], uiGrep: parsed['ui-grep'], containerId });
     for (const step of steps) {
       const invocation = resolveExtendedDbPnpmInvocation(step.args);

@@ -106,7 +106,7 @@ export function buildDatabaseUrlForContainer({ db, host, port }) {
   throw new Error(`Unsupported db: ${String(db)}`);
 }
 
-export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile = undefined, e2eFile = undefined,
+export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile = undefined, contractWorkspace = undefined, e2eFile = undefined,
   uiFile = undefined, uiGrep = undefined, containerId = undefined, env = process.env }) {
   if (db !== 'postgres' && db !== 'mysql') {
     throw new Error(`Unsupported db: ${String(db)}`);
@@ -127,6 +127,10 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
   if (contractFile !== undefined && (mode === 'e2e' || mode === 'ui' || contractFiles.length === 0
     || contractFiles.some(file => typeof file !== 'string' || !file.trim() || file.startsWith('-')))) {
     throw new Error('A contract file filter requires contract or extended mode and a test file path');
+  }
+  if (contractWorkspace !== undefined && ((contractWorkspace !== 'server' && contractWorkspace !== 'cli')
+    || (mode !== 'contract' && mode !== 'extended'))) {
+    throw new Error('A contract workspace selector requires contract or extended mode and server or cli');
   }
   const e2eFiles = e2eFile === undefined ? [] : Array.isArray(e2eFile) ? e2eFile : [e2eFile];
   if (e2eFile !== undefined && (mode !== 'e2e' || e2eFiles.length === 0
@@ -231,7 +235,8 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
   const contractStep = {
     kind: 'contract',
     command: 'pnpm',
-    args: ['--filter', resolveServerAppWorkspaceName(), 'run', 'test:db-contract', ...contractFiles],
+    args: ['--filter', contractWorkspace === 'cli' ? resolveCliAppWorkspaceName() : resolveServerAppWorkspaceName(),
+      'run', contractWorkspace === 'cli' ? 'test:integration' : 'test:db-contract', ...contractFiles],
     env: {
       ...providerEnv(contractDatabaseUrl),
       ...(containerId === undefined ? {} : {

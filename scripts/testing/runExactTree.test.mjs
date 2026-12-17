@@ -15,7 +15,7 @@ import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admis
 import { projectExactAdmission, requestAdmissionSample, runAdmittedTask } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runExactTreeValidation, runGitTypecheckWorker, stageExactTreePhase } from '../workspaces/commitPackageTypecheck.mjs';
-import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
+import { prepareExactTreeInput, prepareExactTreeRequest } from './lib/exactTreeInput.mjs';
 import { runTest } from './runExactTree.mjs';
 
 function fixture(t, { component = 'component', setupSource, changeLayout = true } = {}) {
@@ -563,7 +563,7 @@ function pickPreparation({ requiredTools, preparationScope }) {
 async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [],
   inputCommand = command, workerEnv = {}, changeLayout, scoped = false } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource, changeLayout });
-  const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
+  const request = await prepareExactTreeRequest(repo, ['--base', baseTree, '--component', component,
     '--red-patch', patch, '--patch', greenPatch, ...inputCommand]);
   const remote = scoped ? join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git') : join(repo, 'worker.git');
   git('init', '--bare', '--quiet', remote);
@@ -609,6 +609,59 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
+
+workerTest('exact CLI Docker contract phases give the nested CLI its workspace custody', async t => {
+  const component = 'packages/tests';
+  const file = 'src/deployments/deploymentComposeJourney.composed.integration.spec.ts';
+  const payload = [process.execPath, 'scripts/run-extended-db-docker.mjs', '--db', 'postgres',
+    '--mode', 'contract', '--contract-workspace', 'cli', '--contract-file', file];
+  const commandPolicy = new URL('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs', import.meta.url).href;
+  const workspaceAdmission = new URL('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs', import.meta.url).href;
+  const bin = mkdtempSync(join(tmpdir(), 'happier-exact-db-tools-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  for (const tool of ['docker', 'go']) writeFileSync(join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const login = join(bin, 'worker-login');
+  writeFileSync(login, 'export PATH="$EXACT_FIXTURE_TOOL_BIN:$PATH"\n');
+  const { request, start } = await workerFixture(t, {
+    component,
+    inputCommand: ['--server-source', '--', ...payload],
+    workerEnv: { BASH_ENV: login, EXACT_FIXTURE_TOOL_BIN: bin },
+    setupSource(repo) {
+      prepareServerProviderFixture(repo);
+      mkdirSync(join(repo, 'apps/cli'), { recursive: true });
+      const workspace = join(repo, 'pnpm-workspace.yaml');
+      writeFileSync(workspace, readFileSync(workspace, 'utf8') + "  - 'apps/cli'\n");
+      writeFileSync(join(repo, 'apps/cli/package.json'), JSON.stringify({
+        name: '@happier-dev/cli', scripts: {
+          'test:integration': '../stack/bin/hstack-exec --script=test:integration:local',
+          'test:integration:local': 'node scripts/runVitestShards.mjs --config vitest.integration.config.ts',
+        },
+      }));
+      mkdirSync(join(repo, component, 'scripts'), { recursive: true });
+      // Substitute the Docker and Vitest process boundary. The nested command
+      // still has to authenticate the exact phase's real workspace custody.
+      writeFileSync(join(repo, component, 'scripts/run-extended-db-docker.mjs'), `
+        import { readFileSync } from 'node:fs';
+        import { resolve } from 'node:path';
+        import { resolveRemoteCommandPolicy, resolveCommandWorkspaceLocks } from ${JSON.stringify(commandPolicy)};
+        import { assertInheritedWorkspaceBuildResources } from ${JSON.stringify(workspaceAdmission)};
+        const repoRoot = resolve('../..');
+        const cwd = resolve(repoRoot, 'apps/cli');
+        const child = resolveRemoteCommandPolicy(['--script=test:integration:local', ${JSON.stringify(file)}], { repoRoot, cwd });
+        assertInheritedWorkspaceBuildResources({ locks: resolveCommandWorkspaceLocks(child, repoRoot) });
+        const red = readFileSync('value', 'utf8') === 'red\\n';
+        console.log('CLI contract body ' + (red ? 'RED' : 'GREEN'));
+        process.exitCode = Number(red);
+      `);
+    },
+  });
+  let output = '';
+  const result = await start(request.command, t.signal, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.deepEqual(output.match(/^CLI contract body .+$/gmu), ['CLI contract body RED', 'CLI contract body GREEN'], output);
+  assert.equal(request.resourceClass, 'compilation');
+  assert.equal(request.requiredTools.split(',').includes('docker'), true);
+});
 
 workerTest('exact runner help prints usage without submitting a systemd unit', t => {
   const directory = mkdtempSync(join(tmpdir(), 'happier-exact-help-'));

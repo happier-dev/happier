@@ -139,7 +139,7 @@ const validation = { validation: '1', bootstrap: '1', heavyClass: 'validation' }
 
 const HEAVYWEIGHT_COMPILE_CLASSES = ['compilation', 'compilation-ui', 'compilation-ui-tsrs', 'compilation-cli', 'compilation-server', 'package-dist', 'runtime-build', 'native-custody'];
 export { resolveHeavyweightMemoryFloorKiB, SOURCE_WEB_EXPORT_ADMISSION_CLASS };
-function largestHeavyweightClass(...classes) {
+export function largestHeavyweightClass(...classes) {
   return classes.filter(Boolean).reduce((largest, candidate) => !largest
     || resolveHeavyweightMemoryFloorKiB(candidate) > resolveHeavyweightMemoryFloorKiB(largest) ? candidate : largest, '');
 }
@@ -1391,12 +1391,13 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     && facts.entryRepositoryPath === 'packages/tests/scripts/run-extended-db-docker.mjs') {
     const policy = resolveRemoteCommandPolicy(commandArgs, options);
     const { parseArgs } = await import('../../../../../packages/tests/scripts/run-extended-db-docker.mjs');
-    const { buildExtendedDbCommandPlan } = await import('../../../../../packages/tests/scripts/extended-db-docker.plan.mjs');
+    const { buildDatabaseUrlForContainer, buildExtendedDbCommandPlan } = await import('../../../../../packages/tests/scripts/extended-db-docker.plan.mjs');
     let steps;
     try {
       const parsed = parseArgs(['node', facts.entry, ...facts.entryArguments]);
       if (!parsed.help) steps = buildExtendedDbCommandPlan({ db: parsed.db, mode: parsed.mode,
-        contractFile: parsed['contract-file'], e2eFile: parsed['e2e-file'], databaseUrl: 'classification-only',
+        contractFile: parsed['contract-file'], contractWorkspace: parsed['contract-workspace'],
+        e2eFile: parsed['e2e-file'], databaseUrl: buildDatabaseUrlForContainer({ db: parsed.db, host: 'localhost', port: 1 }),
         env: options.env ?? process.env });
     } catch {
       // The harness owns invalid arguments and help, neither of which starts work.
@@ -1404,9 +1405,9 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     if (!steps) return { ...policy, validation: '0', bootstrap: '0', heavyClass: '' };
     const repoRoot = options.repoRoot ?? COMMAND_REPO_ROOT;
     const requiredTools = new Set(policy.requiredTools.split(/\s+/u).filter(Boolean));
-    // This synchronous coordinator starts Docker before dispatching its children.
-    // Reserve their existing graph's full peak once, with dependency consumption
-    // but no publication leases; nested public commands reuse the actual owner.
+    let nestedWorkspaceCustody = false;
+    // Reserve the coordinator's existing graph once and carry the contract
+    // command's publication lock for the public command it launches.
     for (const step of steps) {
       const child = await resolvePackageCommandPolicy([step.command, ...step.args], {
         // Generated schemas are preparation inputs on this disposable worker,
@@ -1415,6 +1416,10 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
         env: { ...(options.env ?? process.env), ...step.env },
       });
       policy.heavyClass = largestHeavyweightClass(policy.heavyClass, child.heavyClass, child.placementHeavyClass);
+      if (step.kind === 'contract' && child.workspaceLock) {
+        policy.workspaceLock = child.workspaceLock;
+        nestedWorkspaceCustody = true;
+      }
       for (const tool of child.requiredTools.split(/\s+/u).filter(Boolean)) requiredTools.add(tool);
       if (child.placement === 'primary-only') {
         policy.placement = child.placement;
@@ -1423,6 +1428,7 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     }
     return { ...policy, kind: 'source-test', selfPublisher: '0',
       localCompile: HEAVYWEIGHT_COMPILE_CLASSES.includes(policy.heavyClass) ? '1' : '0',
+      ...(nestedWorkspaceCustody ? { nestedWorkspaceCustody: true } : {}),
       requiredTools: [...requiredTools].join(' ') };
   }
   // A static `cd … && <payload>` retains the payload's preparation and
@@ -1504,7 +1510,8 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
   // A recognized test runner supplies the script's actual preparation facts.
   // Other scripts retain their enclosing phase/admission policy, including
   // light generators, composite/opaque scripts and lifecycle hooks.
-  const policy = resolved?.payloadPolicy?.runnerKnown === '1' ? resolved.payloadPolicy : await resolveComposedCommandPolicy(commandArgs, { ...options,
+  const resolvedPayload = resolved?.payloadPolicy;
+  const policy = resolvedPayload?.runnerKnown === '1' || resolvedPayload?.nestedWorkspaceCustody ? resolvedPayload : await resolveComposedCommandPolicy(commandArgs, { ...options,
     ...(manifest ? { packageDir: manifest.packageDir } : {}) });
   const requiredTools = new Set(policy.requiredTools.split(/\s+/u).filter(Boolean));
   let selfPublisher = policy.selfPublisher;

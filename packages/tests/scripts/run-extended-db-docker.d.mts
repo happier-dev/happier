@@ -8,6 +8,7 @@ export interface ExtendedDbArgs {
   db?: ExtendedDbName;
   name?: string;
   'contract-file'?: string | string[];
+  'contract-workspace'?: 'server' | 'cli';
   'e2e-file'?: string | string[];
 }
 

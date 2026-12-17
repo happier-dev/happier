@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
-import { parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
+  resolvePackageCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './testFileNames.mjs';
 
 const CLI_PREPARATION_POLICY = 'apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
@@ -201,4 +202,15 @@ export function prepareExactTreeInput(cwd, argv) {
 
 export function exactTreePhases({ red, green }) {
   return [...(red ? [{ name: 'RED', tree: red, expected: 1 }] : []), { name: 'GREEN', tree: green, expected: 0 }];
+}
+
+export async function prepareExactTreeRequest(cwd, argv) {
+  const input = prepareExactTreeInput(cwd, argv);
+  if (!input.requiredTools?.split(',').includes('docker')) return input;
+  const policy = await resolvePackageCommandPolicy(input.command, { repoRoot: input.repo, cwd: resolve(input.repo, input.component) });
+  if (!policy.nestedWorkspaceCustody) return input;
+  const resourceClass = largestHeavyweightClass(policy.heavyClass, input.resourceClass);
+  const requiredTools = [...new Set([...input.requiredTools.split(','), ...policy.requiredTools.split(/\s+/u).filter(Boolean)])].join(',');
+  const { workspaceLock, bootstrap, validation, selfPublisher, commandClass } = policy;
+  return { ...input, resourceClass, requiredTools, workspaceCustody: { workspaceLock, bootstrap, validation, selfPublisher, commandClass } };
 }
