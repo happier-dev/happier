@@ -90,7 +90,6 @@ import {
   DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING,
   deriveSessionCreationTagV1,
   ProviderConnectionIdSchema,
-  redactBugReportSensitiveText,
   SessionCreationCorrespondenceV1Schema,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1,
@@ -2366,21 +2365,25 @@ describe('runHostSessionRuntime', () => {
     const releaseAdmissionCatalog = createDeferred<void>();
     let holdAdmissionCatalog = false;
     let holdMaintenance = false;
-    let preparationPath: string | null = null;
+    let preparationArtifactId: string | null = null;
     app.addHook('onRequest', async request => {
       if (holdAdmissionCatalog && request.method === 'GET' && request.url === '/v1/account/entity-rows/prompt-library') {
         holdAdmissionCatalog = false;
         admissionCatalogRead.resolve();
         await releaseAdmissionCatalog.promise;
       }
-      if (request.method === 'GET' && request.url === preparationPath) {
-        preparationRead.resolve();
-        await releasePreparation.promise;
-      }
       if (holdMaintenance && request.method === 'GET' && request.url === '/v2/account/settings') {
         holdMaintenance = false;
         maintenanceRead.resolve();
         await releaseMaintenance.promise;
+      }
+    });
+    app.addHook('preHandler', async request => {
+      if (!preparationArtifactId || request.method !== 'POST' || request.url !== '/v1/artifacts/read') return;
+      const batch = ArtifactReadBatchInputV1Schema.safeParse(request.body);
+      if (batch.success && batch.data.artifactIds.includes(preparationArtifactId)) {
+        preparationRead.resolve();
+        await releasePreparation.promise;
       }
     });
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 1 } });
@@ -2610,12 +2613,17 @@ describe('runHostSessionRuntime', () => {
         if (duringPreparation) {
           try {
             if (!params.resolveFreshSessionSystemPrompt) throw new Error('Missing production startup prompt binding');
-            preparationPath = `/v1/artifacts/${startupDocumentId}`;
+            if (!startupDocumentId) throw new Error('Missing fixture startup document');
+            preparationArtifactId = startupDocumentId;
             const preparation = params.resolveFreshSessionSystemPrompt({ baseOverride: 'FIX20D_STARTUP' });
             // Retain a handler immediately: RED must fail as a startup assertion,
             // not as an unhandled promise while the HTTP boundary is held.
             const prepared = preparation.then(text => ({ text }), error => ({ error }));
-            await preparationRead.promise;
+            const beforeRead = await Promise.race([preparationRead.promise.then(() => null), prepared]);
+            if (beforeRead) {
+              if ('error' in beforeRead) throw beforeRead.error;
+              throw new Error('Startup prompt settled without reading the fixture document body');
+            }
             const admittedAccount = getActiveAccountSettingsSnapshot();
             const admittedLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
             const before = refreshAccount.mock.calls.length;
@@ -2651,7 +2659,7 @@ describe('runHostSessionRuntime', () => {
               expect(current).toEqual({ ...admittedAccount, promptLibraryCatalog: current?.promptLibraryCatalog,
                 mcpServerCatalog: current?.mcpServerCatalog });
             }
-            preparationPath = null;
+            preparationArtifactId = null;
             releasePreparation.resolve();
             const result = await prepared;
             if ('error' in result) throw result.error;
@@ -2677,7 +2685,9 @@ describe('runHostSessionRuntime', () => {
       }
       if (duringPreparation) harness.queue.push({ text: 'Start and become READY', localId: null }, { permissionMode: 'default' });
       run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      if (duringPreparation) await startupPrepared.promise;
+      if (duringPreparation) await Promise.race([startupPrepared.promise, run.then(() => {
+        throw new Error('Runtime exited before startup prompt preparation completed');
+      })]);
       await vi.waitFor(() => expect(harness.metrics.onAfterStartCalls).toBeGreaterThan(0));
       if (duringPreparation) await vi.waitFor(() => expect(settledTurns).toBe(1));
       if (loadingAtAdmission) {
@@ -2802,7 +2812,7 @@ describe('runHostSessionRuntime', () => {
       releaseAdmissionCatalog.resolve();
       await admissionHydration;
       try {
-        preparationPath = null; releasePreparation.resolve();
+        preparationArtifactId = null; releasePreparation.resolve();
         holdMaintenance = false; releaseMaintenance.resolve();
         settleTurn.resolve();
         if (run) { await harness.metrics.killHandler?.(); harness.queue.close(); await run; }
@@ -6071,66 +6081,6 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('keeps provider-owned child credentials redacted for the whole runtime lifetime and releases them on factory failure', async () => {
-    const harness = createHarness();
-    harness.session.hasPendingProviderInput.mockReturnValue(false);
-    const credential = 'provider-runtime-redaction-secret-value';
-    harness.config.policyAgentId = 'codex';
-    harness.opts.backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' };
-    harness.opts.modelSelection = {
-      v: 1,
-      updatedAt: 1,
-      ref: {
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'),
-        modelId: 'provider-model',
-      },
-    };
-    process.env.HAPPIER_CODEX_PROVIDER_API_KEY = credential;
-    process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY] =
-      serializeProviderBindingLaunchHandoffForEnv(
-        { v: 1, kind: 'engineConfig', engineConfig: { model_provider: { name: 'gateway' } } },
-        {
-          v: 1,
-          connectionId: ProviderConnectionIdSchema.parse('pc_work'),
-          contributionKey: 'plugin.openrouter/openrouter',
-          connectionRevision: 3,
-          model: providerModelDescriptor,
-          protocol: 'openai-responses',
-          materialization: 'engineConfig',
-          adapterBindingKey: 'openrouter',
-          compatibilityFingerprint: 'compatibility-v1',
-          bindingSecurityFingerprint: 'security-v1',
-          runtimeBindingBasis: externalProviderRuntimeBindingBasis({
-            connectionId: 'pc_work',
-            agentTargetKey: 'agent:happier.agent.codex/codex',
-            contributionKey: 'plugin.openrouter/openrouter',
-            adapterBindingKey: 'openrouter',
-            fingerprintScope: 'factory-failure',
-          }),
-          displaySnapshot: {
-            providerName: 'OpenRouter',
-            connectionName: 'Work',
-            connectionRole: 'named',
-            connectionDisplayNameMode: 'custom',
-          },
-        },
-      );
-    harness.config.createSessionRuntime = () => {
-      expect(redactBugReportSensitiveText(credential)).toBe('[REDACTED]');
-      throw new Error('factory failed');
-    };
-
-    try {
-      await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps))
-        .rejects.toThrow('factory failed');
-      expect(redactBugReportSensitiveText(credential)).toBe(credential);
-    } finally {
-      delete process.env.HAPPIER_CODEX_PROVIDER_API_KEY;
-      delete process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY];
-    }
-  });
-
   it('closes the current session when required continuation verification refuses during runtime creation', async () => {
     const harness = createHarness();
     harness.session.hasPendingProviderInput.mockReturnValue(false);
@@ -6167,78 +6117,6 @@ describe('runHostSessionRuntime', () => {
     expect(reconnectionCancel).toHaveBeenCalledOnce();
     expect(stopMcpServer).toHaveBeenCalledOnce();
     expect(runSessionLoopLifecycleFn).not.toHaveBeenCalled();
-  });
-
-  it('keeps provider-owned child credentials redacted while the session lifecycle is running', async () => {
-    const harness = createHarness();
-    const credential = 'provider-runtime-live-lifetime-secret';
-    const lifecycleEntered = createDeferred<void>();
-    const releaseLifecycle = createDeferred<void>();
-    harness.config.policyAgentId = 'codex';
-    harness.opts.backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' };
-    harness.opts.modelSelection = {
-      v: 1,
-      updatedAt: 1,
-      ref: {
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'),
-        modelId: 'provider-model',
-      },
-    };
-    const previousCredential = process.env.HAPPIER_CODEX_PROVIDER_API_KEY;
-    const previousHandoff = process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY];
-    delete process.env.HAPPIER_CODEX_PROVIDER_API_KEY;
-    delete process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY];
-    harness.opts.environmentVariables = {
-      HAPPIER_CODEX_PROVIDER_API_KEY: credential,
-      [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(
-        { v: 1, kind: 'engineConfig', engineConfig: { model_provider: { name: 'gateway' } } },
-        {
-          v: 1,
-          connectionId: ProviderConnectionIdSchema.parse('pc_work'),
-          contributionKey: 'plugin.openrouter/openrouter',
-          connectionRevision: 3,
-          model: providerModelDescriptor,
-          protocol: 'openai-responses',
-          materialization: 'engineConfig',
-          adapterBindingKey: 'openrouter',
-          compatibilityFingerprint: 'compatibility-v1',
-          bindingSecurityFingerprint: 'security-v1',
-          runtimeBindingBasis: externalProviderRuntimeBindingBasis({
-            connectionId: 'pc_work',
-            agentTargetKey: 'agent:happier.agent.codex/codex',
-            contributionKey: 'plugin.openrouter/openrouter',
-            adapterBindingKey: 'openrouter',
-            fingerprintScope: 'live-lifetime',
-          }),
-          displaySnapshot: {
-            providerName: 'OpenRouter',
-            connectionName: 'Work',
-            connectionRole: 'named',
-            connectionDisplayNameMode: 'custom',
-          },
-        },
-      ),
-    };
-    harness.deps.runSessionLoopLifecycleFn = async () => {
-      lifecycleEntered.resolve();
-      await releaseLifecycle.promise;
-    };
-
-    try {
-      const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      await lifecycleEntered.promise;
-      expect(redactBugReportSensitiveText(credential)).toBe('[REDACTED]');
-      releaseLifecycle.resolve();
-      await running;
-      expect(redactBugReportSensitiveText(credential)).toBe(credential);
-    } finally {
-      releaseLifecycle.resolve();
-      if (previousCredential === undefined) delete process.env.HAPPIER_CODEX_PROVIDER_API_KEY;
-      else process.env.HAPPIER_CODEX_PROVIDER_API_KEY = previousCredential;
-      if (previousHandoff === undefined) delete process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY];
-      else process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY] = previousHandoff;
-    }
   });
 
   it.each(['environment', 'runtime', 'runtime-successor', 'runtime-mismatched-selection'] as const)('uses only the exact Connected Account Provider handoff for a qualified model selection (%s)', async (admission) => {
@@ -7644,8 +7522,8 @@ describe('runHostSessionRuntime', () => {
         fact: 'runtimeCapabilities',
         value: {
           backend: {
-            sessions: {
-              supported: true,
+            session: {
+              media: { acceptsImageInput: { supported: true } },
             },
           },
         },
@@ -7678,8 +7556,8 @@ describe('runHostSessionRuntime', () => {
     expect(resultingMetadata).not.toHaveProperty('agentRuntimeDescriptorV1');
     expect(resultingMetadata.agentRuntimeCapabilitiesV1).toMatchObject({
       backend: {
-        sessions: {
-          supported: true,
+        session: {
+          media: { acceptsImageInput: { supported: true } },
         },
       },
     });

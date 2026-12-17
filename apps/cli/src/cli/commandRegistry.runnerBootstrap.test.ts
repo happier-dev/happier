@@ -6,7 +6,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, redactBugReportSensitiveText } from '@happier-dev/protocol';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -124,7 +124,7 @@ describe('admitted runner command selection', () => {
     }
   });
 
-  it('keeps the daemon-materialized launch secrets out of the transcript while the runner command runs', async () => {
+  it('keeps daemon-materialized launch secrets out of transcripts and logs while the runner command runs', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runner-command-secrets-'));
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]);
     env.patch({ HAPPIER_HOME_DIR: happyHomeDir });
@@ -138,11 +138,15 @@ describe('admitted runner command selection', () => {
     if (!lock.ok) throw new Error('Unable to establish the running Session fixture');
     const runnerExit = new Error('fixture-runner-exit');
     const echoed = { type: 'tool-result', output: `OPENAI_API_KEY=${envCredential}\n${fileCredential}\ncontrol-ok` };
-    const redactedWhileRunning: unknown[] = [];
+    const redactedWhileRunning: Array<{ transcript: unknown; logs: string[] }> = [];
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw runnerExit; });
-    // The runner reports the existing-session refusal from inside the Session command: what its
-    // transcript writer would store for an Agent echo at that moment.
-    const presentation = vi.spyOn(console, 'error').mockImplementation(() => { redactedWhileRunning.push(redactTranscriptSecrets(echoed)); });
+    // The existing-Session refusal is reported while the runner command still owns redaction.
+    const presentation = vi.spyOn(console, 'error').mockImplementation(() => {
+      redactedWhileRunning.push({
+        transcript: redactTranscriptSecrets(echoed),
+        logs: [redactBugReportSensitiveText(envCredential), redactBugReportSensitiveText(fileCredential)],
+      });
+    });
     const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
     try {
       env.patch({ [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: bootstrap.authorization.bootstrapFilePath });
@@ -150,8 +154,13 @@ describe('admitted runner command selection', () => {
         args: ['codex', '--started-by', 'daemon', '--existing-session', sessionId],
         rawArgv: [], terminalRuntime: null,
       })).rejects.toBe(runnerExit);
-      expect(redactedWhileRunning[0]).toEqual({ type: 'tool-result', output: 'OPENAI_API_KEY=[redacted]\n[redacted]\ncontrol-ok' });
+      expect(redactedWhileRunning[0]).toEqual({
+        transcript: { type: 'tool-result', output: 'OPENAI_API_KEY=[redacted]\n[redacted]\ncontrol-ok' },
+        logs: ['[REDACTED]', '[REDACTED]'],
+      });
       expect(redactTranscriptSecrets(echoed)).toBe(echoed);
+      expect(redactBugReportSensitiveText(envCredential)).toBe(envCredential);
+      expect(redactBugReportSensitiveText(fileCredential)).toBe(fileCredential);
     } finally {
       exit.mockRestore();
       presentation.mockRestore();
