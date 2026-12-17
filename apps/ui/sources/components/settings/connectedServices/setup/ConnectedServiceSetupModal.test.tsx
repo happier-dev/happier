@@ -3,9 +3,16 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConnectedServicesCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities';
 import { standardCleanup } from '@/dev/testkit';
+import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// The opened Machine chooser gets its rows through a recycler that needs native layout.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -88,6 +95,7 @@ async function withCountedLoginSheet(
         service: Readonly<{ pluginId: string; localId: string }>; target: Readonly<{ serverIdentityId: string; machineId: string }> }>) =>
         Parameters<typeof presentConnectSheet>[0] & Readonly<{ intent: 'add' | 'link' | 'reconnect' }>,
     run: (sheet: CountedLoginSheet) => Promise<void>,
+    options?: Readonly<{ nativeImportWithSoleMachine?: boolean }>,
 ) {
     const { indexedDB, IDBKeyRange } = await import('fake-indexeddb');
     vi.stubGlobal('indexedDB', indexedDB);
@@ -95,6 +103,7 @@ async function withCountedLoginSheet(
     const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
     const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { renderScreen, flushHookEffects } = await import('@/dev/testkit');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -107,7 +116,14 @@ async function withCountedLoginSheet(
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { ConnectedAccountControlCommandRequestSchema } = await import('@happier-dev/protocol/connect/connectedAccountDaemonRpcV1');
     const scopedService = { pluginId: 'acme.connect-count', localId: 'login' };
-    const authentication = { defaultModeId: 'manual', modes: [
+    const authentication = options?.nativeImportWithSoleMachine ? {
+        defaultModeId: 'native-import', modes: [{
+            id: 'native-import', title: 'Import native login', kind: 'manual' as const,
+            outcomeReconciliation: 'none' as const, credentialOrigin: 'native_import' as const,
+            fields: [{ id: 'source', title: 'Source', secret: false,
+                schema: { type: 'string' as const, enum: ['native'] }, default: 'native' }],
+        }],
+    } : { defaultModeId: 'manual', modes: [
         { id: 'manual', title: 'API token', kind: 'manual' as const, outcomeReconciliation: 'none' as const,
             fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' as const, minLength: 1 } }] },
         { id: 'device', title: 'Device sign-in', kind: 'oauthDeviceCode' as const, outcomeReconciliation: 'none' as const },
@@ -152,10 +168,12 @@ async function withCountedLoginSheet(
         const machine = createMachineFixture({ id: 'connect-count-machine', activeAt: Date.now() });
         const target = { serverIdentityId: account.home.serverIdentityId!, machineId: machine.id };
         storage.setState({ settings: { ...settingsDefaults,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { ...target, machineId: 'remembered-machine' } } }, settingsVersion: 1,
-            isDataReady: true });
-        storage.getState().applyMachines([machine, createMachineFixture({ id: 'remembered-machine', activeAt: Date.now() })],
-            true, { sourceServerId: scope.serverId });
+            ...(options?.nativeImportWithSoleMachine ? {} : { machineAdministrationTargetsLocalV1: {
+                [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { ...target, machineId: 'remembered-machine' },
+            } }) }, settingsVersion: 1, isDataReady: true });
+        const machines = options?.nativeImportWithSoleMachine ? [machine] : [machine,
+            createMachineFixture({ id: 'remembered-machine', activeAt: Date.now() })];
+        await publishMachineInventoryForTest(scope, machines);
         installConnectedAccountDescriptorProjection({ scopeKey: scope.serverId, status: 'ready', conflicts: [], errorReason: null,
             descriptors: [{ id: scopedService.localId, serviceId: 'counted-login', pluginId: scopedService.pluginId, title: 'Counted login',
                 provenance: 'external', sourceKind: 'installed', authentication, capabilities: [],
@@ -233,3 +251,35 @@ it('keeps Connect open on the active token form when the first saved account is 
             await expect(result).resolves.toEqual({ kind: 'dismissed' });
         });
 }, 180_000);
+
+
+it('selects the only import Machine without requesting a draft departure', () => withPopoverWebGlobals(async () => {
+    await withCountedLoginSheet(({ scope, service }) => ({ scope, service, intent: 'add', methodOrder: 'declaredDefault' }),
+        async ({ screen, target, modal, result }) => {
+            const decision = vi.fn(async () => 'keepEditing' as const);
+            const dirty = { current: true };
+            const trigger = 'connected-service-setup-target.chip';
+            const choice = `connected-service-setup-target.picker-option:${target.machineId}`;
+            await vi.waitFor(() => {
+                const control = screen.findHostByTestId(trigger);
+                expect(control).not.toBeNull();
+                expect(control?.props.disabled ?? control?.props.accessibilityState?.disabled).not.toBe(true);
+            });
+            await screen.pressByTestIdAsync(trigger);
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup-target.picker-list')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findHostByTestId(choice)).not.toBeNull());
+            setActiveUnsavedChangesGuard({ tag: 'retained-editor', isDirtyRef: dirty, requestDecision: decision });
+            try {
+                await screen.pressByTestIdAsync(choice);
+                expect(decision).not.toHaveBeenCalled();
+                expect(dirty.current).toBe(true);
+                await vi.waitFor(() => expect(screen.findHostByTestId(choice)).toBeNull());
+                expect(screen.findHostByTestId(trigger)).not.toBeNull();
+            } finally {
+                clearActiveUnsavedChangesGuard();
+                modal.onRequestClose?.();
+            }
+            await expect(result).resolves.toEqual({ kind: 'dismissed' });
+        }, { nativeImportWithSoleMachine: true });
+}), 180_000);

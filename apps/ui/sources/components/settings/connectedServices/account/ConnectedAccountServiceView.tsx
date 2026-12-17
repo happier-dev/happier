@@ -2193,7 +2193,8 @@ const ConnectedAccountServiceController = React.memo(
             label: machineFieldLabel,
             control: (
                 <MachineAdministrationTargetSelector
-                    selection={targetSelection}
+                    // The Machine is a field of this sign-in: choosing it leaves no editor, so it asks about no draft.
+                    selection={{ ...targetSelection, changeIntent: 'draft' }}
                     resolveCandidateAvailability={machineInstallationPending ? undefined : browserMachineAvailability}
                     disabled={machineFieldHost.disabled}
                     presentation="field"
