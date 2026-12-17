@@ -13,7 +13,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
-import { acquireCommitPreparation, PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
+import { PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch, waitForCommitGateDisk } from './commitGateScratch.mjs';
 
@@ -297,15 +297,7 @@ async function publishFrozenCommit(options, beforePublish, withPublicationLock) 
   const admission = { repo, render, scoped, onWait: () => {
     reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
   } };
-  // Keep the seat across reloads when its class still matches.
-  if (publication?.releasePreparation && (scoped || (publication.preparationRender ?? true) !== render)) {
-    publication.releasePreparation();
-    delete publication.releasePreparation;
-  }
-  if (!publication || scoped) return await withCommitPreparation(admission, run);
-  publication.preparationRender = render;
-  publication.releasePreparation ??= await acquireCommitPreparation(admission);
-  return await run();
+  return await withCommitPreparation(admission, run, publication);
 }
 
 async function finalizeAdmittedCommit({

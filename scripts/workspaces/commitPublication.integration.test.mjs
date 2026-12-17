@@ -875,6 +875,28 @@ test('publication times a plugin render that writes no files and skips timing fo
   assert.ok(renders[0].elapsedMs >= 0);
 });
 
+test('a scoped packet keeps its ordinary render seat through a stale tooling reload', async t => {
+  const { repo, git, base, commit } = fixture(t, {
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+  });
+  const candidate = commit('packages/plugins/design/src/view.ts', 'export {};');
+  git('update-ref', ref, base);
+  const publication = {};
+  t.after(() => publication.releasePreparation?.());
+  const seats = () => readdirSync(commitGateLockPath(repo) + '.prepare').filter(name => name.startsWith('active-'));
+  let original;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await finalizeFrozenCommit({ repo, candidate, ref, publication, verifyTooling: () => {
+      original ??= seats()[0];
+      return false;
+    } });
+    assert.equal(result.gate.reason.code, 'stale_publication_tooling');
+    assert.ok(original && !original.endsWith('-0'));
+    assert.deepEqual(seats(), [original], 'a reload must not send the admitted packet to the FIFO tail');
+  }
+});
+
 test('only a single bundled plugin source change can share quick preparation capacity', async t => {
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const source = 'packages/plugins/design/src/view.ts';

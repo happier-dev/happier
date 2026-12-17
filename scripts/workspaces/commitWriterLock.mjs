@@ -108,7 +108,14 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
   };
 }
 
-export async function withCommitPreparation(options, run) {
+export async function withCommitPreparation(options, run, publication) {
+  // A scoped packet can win an ordinary render seat. Keep it across
+  // tooling reloads just like any other holder of the same class.
+  if (publication?.releasePreparation) {
+    if ((publication.preparationRender ?? true) === options.render) return await run();
+    publication.releasePreparation();
+    delete publication.releasePreparation;
+  }
   if (options.scoped) {
     const dir = commitGateLockPath(options.repo) + '.prepare';
     mkdirSync(dir, { recursive: true });
@@ -124,6 +131,11 @@ export async function withCommitPreparation(options, run) {
     }
   }
   const release = await acquireCommitPreparation(options);
+  if (publication) {
+    publication.preparationRender = options.render;
+    publication.releasePreparation = release;
+    return await run();
+  }
   try {
     return await run();
   } finally {
