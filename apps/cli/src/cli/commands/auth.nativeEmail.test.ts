@@ -278,7 +278,9 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it('preserves the exact Plain password supplied through stdin', async () => {
+  it('signs in at the runtime API address with the exact Plain password supplied through stdin', async () => {
+    env.patch({ HAPPIER_PUBLIC_SERVER_URL: 'https://public.account.test' });
+    reloadConfiguration();
     const app = fastify();
     const password = '  exact password with surrounding spaces  ';
     app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
@@ -296,6 +298,7 @@ describe('native email and recovery CLI commands', () => {
       await handleAuthCommand(args);
       const envelope = output.json();
       expect(envelope).toEqual(expect.objectContaining({ ok: true, data: expect.objectContaining({ accountId: 'account-1' }) }));
+      expect(await readStoredCredentials()).toMatchObject({ token: terminalBearer });
       expect(output.logs.join('\n')).not.toContain(password);
     } finally {
       output.restore();

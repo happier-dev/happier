@@ -154,7 +154,7 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
   // Server selection is process-global; a concurrent selection change between
   // prelogin and credential persistence must not land credentials for the
   // wrong Home.
-  const address = captured.startingAddress ?? captured;
+  const address = captured.startingAddress ?? { serverUrl: captured.serverUrl, apiServerUrl: captured.serverApiUrl };
   if (
     configuration.activeServerId !== captured.serverId
     || configuration.serverUrl !== address.serverUrl
