@@ -52,6 +52,8 @@ export type QualifiedConnectedAccountTargetPresentation = Readonly<{
   serviceFallback?: true;
   /** Identity fallback provenance for privacy; absent for names and service/state labels. */
   primaryLabelKind?: ConnectedAccountIdentityLabelKind;
+  /** The number that ends an account's `primaryLabel`, when only a number tells it from another. */
+  nameNumber?: number;
   /** Account identity beside its name, without repeating the service or primary label. */
   identityLabel?: string;
   /** Supplemental, non-secret facts that distinguish targets with the same name. */
@@ -106,6 +108,7 @@ function createPresentation(input: Readonly<{
   primaryLabel: string;
   serviceFallback?: boolean;
   primaryLabelKind?: ConnectedAccountIdentityLabelKind;
+  nameNumber?: number;
   identityLabel?: string | null;
   secondaryParts: ReadonlyArray<string | null>;
   summaryLabel?: string | null;
@@ -122,6 +125,7 @@ function createPresentation(input: Readonly<{
     primaryLabel: input.primaryLabel,
     ...(input.serviceFallback ? { serviceFallback: true as const } : {}),
     ...(input.primaryLabelKind ? { primaryLabelKind: input.primaryLabelKind } : {}),
+    ...(input.nameNumber === undefined ? {} : { nameNumber: input.nameNumber }),
     ...(input.identityLabel ? { identityLabel: input.identityLabel } : {}),
     ...(secondaryLabel ? { secondaryLabel } : {}),
     ...(input.summaryLabel ? { summaryLabel: input.summaryLabel } : {}),
@@ -144,6 +148,8 @@ export type ConnectedAccountNamePresentation = Readonly<{
    * gives the number its own line so truncating the name never cuts it.
    */
   numbered?: Readonly<{ label: string; number: number }>;
+  /** The number that ends `primaryLabel`, an unnamed account's included, for a surface whose title may be cut before it. */
+  nameNumber?: number;
   /** The email as the privacy policy shows it. */
   email: string | null;
 }>;
@@ -222,7 +228,7 @@ export function presentConnectedAccountNames(entries: readonly ConnectedAccountN
     [...keys].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).forEach((key, index) => {
       if (index === 0) return;
       const name = names.get(key)!;
-      names.set(key, { ...name, primaryLabel: t('connectedServicesCollection.accountLabelNumbered', { service, number: index + 1 }) });
+      names.set(key, { ...name, primaryLabel: t('connectedServicesCollection.accountLabelNumbered', { service, number: index + 1 }), nameNumber: index + 1 });
     });
   }
   const keysByName = new Map<string, string[]>();
@@ -251,7 +257,7 @@ export function presentConnectedAccountNames(entries: readonly ConnectedAccountN
     if (indistinguishable.length < 2) continue;
     [...indistinguishable].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).forEach((key, index) => {
       const name = names.get(key)!;
-      names.set(key, { ...name, primaryLabel: [name.primaryLabel, index + 1].join(' '), numbered: { label: name.primaryLabel, number: index + 1 } });
+      names.set(key, { ...name, primaryLabel: [name.primaryLabel, index + 1].join(' '), numbered: { label: name.primaryLabel, number: index + 1 }, nameNumber: index + 1 });
     });
   }
   return names;
@@ -382,6 +388,7 @@ function presentQualifiedConnectedAccountTargetWithIndex(
       primaryLabel: name.primaryLabel,
       serviceFallback: name.serviceFallback,
       primaryLabelKind: name.primaryLabelKind,
+      nameNumber: name.nameNumber,
       identityLabel: name.identityLabel,
       // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
       // the identity hint where a list must tell same-named accounts apart (`identityLabel`). Same names keep what tells

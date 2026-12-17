@@ -211,6 +211,12 @@ export type CollectionAnatomy<Item> = Readonly<{
   /** Bounded card content, shared by grid and Board; controls stay outside the open target. */
   card?: Readonly<{
     headerRight?: (item: Item) => ReactNode;
+    /**
+     * The marks of what the item brings together (an account's agents, a preset's tools), in the card's right slot:
+     * the card draws at most four distinct marks, then "+N" (DESIGN "the right slot says one thing"). `key` names a
+     * mark so a repeat counts once. A card whose `headerRight` speaks (a Sign in) shows that instead.
+     */
+    marks?: (item: Item) => readonly Readonly<{ key: string; node: ReactNode }>[];
     facts?: (item: Item) => ReactNode;
     /**
      * A live description the domain draws (a Board card's status line), in the description's own place: 2 under

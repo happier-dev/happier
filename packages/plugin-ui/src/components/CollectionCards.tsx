@@ -183,6 +183,34 @@ function Slot(props: Readonly<{ value: ReactNode; tone?: 'secondary' | 'muted' }
   return <>{value}</>;
 }
 
+/** At most four distinct marks in a card's right slot, then "+N" (DESIGN "the right slot says one thing"). */
+const COLLECTION_CARD_MAX_MARKS = 4;
+
+/** The marks a card's right slot draws, distinct and in order: the first four, and how many more there are. */
+export function readCollectionCardMarks<Mark extends Readonly<{ key: string }>>(marks: readonly Mark[]): Readonly<{
+  shown: readonly Mark[];
+  more: number;
+}> {
+  const seen = new Set<string>();
+  const distinct = marks.filter((mark) => (seen.has(mark.key) ? false : (seen.add(mark.key), true)));
+  return { shown: distinct.slice(0, COLLECTION_CARD_MAX_MARKS), more: Math.max(0, distinct.length - COLLECTION_CARD_MAX_MARKS) };
+}
+
+function CollectionCardMarks(props: Readonly<{ marks: readonly Readonly<{ key: string; node: ReactNode }>[]; testID: string | undefined }>): ReactElement | null {
+  const theme = useHappierUiTheme();
+  const { shown, more } = readCollectionCardMarks(props.marks);
+  if (shown.length === 0) return null;
+  return (
+    <View pointerEvents="none" style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xsmall, flexShrink: 0 }}>
+      {shown.map((mark) => <View key={mark.key}>{mark.node}</View>)}
+      {more > 0 ? (
+        <HappierText variant="meta" tone="secondary" tabularNumbers
+          {...(props.testID === undefined ? {} : { testID: `${props.testID}:marks-more` })}>{`+${more}`}</HappierText>
+      ) : null}
+    </View>
+  );
+}
+
 /** The ring that marks the card whose detail is open: drawn over the edge, so the card never changes size. */
 function SelectedRing(props: Readonly<{ color: string; testID?: string }>): ReactElement {
   return <View pointerEvents="none" testID={props.testID} style={[ringStyle, { borderColor: props.color }]} />;
@@ -234,8 +262,12 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const headerReason = board || previewCard ? undefined : reason;
   const age = anatomy.card?.facts ? null : anatomy.age?.(item);
   const swapsAge = board && props.reserveActions && anatomy.card?.headerRight === undefined && !present(action);
+  // The right slot says one thing: the item's own state when it speaks, else the marks of what it brings together.
+  const ownHeaderRight = anatomy.card?.headerRight?.(item);
   const headerRight = swapsAge ? <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
-    : anatomy.card?.headerRight ? anatomy.card.headerRight(item) : (
+    : present(ownHeaderRight) ? ownHeaderRight
+    : anatomy.card?.marks ? <CollectionCardMarks marks={anatomy.card.marks(item)} testID={testID} />
+    : anatomy.card?.headerRight ? ownHeaderRight : (
     present(headerReason) || present(action) ? <View pointerEvents="box-none" style={card.lineStyle}>
       <View pointerEvents="none" style={shrinkStyle}><Slot value={headerReason} /></View>
       {present(action) ? <View pointerEvents="auto" style={{ flexShrink: 0 }}>{action}</View> : null}
@@ -629,7 +661,8 @@ function useGridSlots<Item>(model: HappierCollectionModel<Item>, anatomy: Collec
         description: anatomy.description !== undefined || anatomy.card?.description !== undefined,
         facts: anatomy.card?.facts !== undefined || anatomy.where !== undefined || anatomy.age !== undefined,
         body: anatomy.card?.body !== undefined,
-        headerRight: anatomy.card?.headerRight !== undefined || anatomy.reason !== undefined || anatomy.action !== undefined,
+        headerRight: anatomy.card?.headerRight !== undefined || anatomy.card?.marks !== undefined
+          || anatomy.reason !== undefined || anatomy.action !== undefined,
         preview: anatomy.preview !== undefined,
         place: anatomy.where !== undefined || anatomy.byline !== undefined,
         footer: anatomy.card?.footer?.heightAtNormalText ?? 0,
@@ -650,7 +683,8 @@ function readGridSlots<Item>(items: readonly Item[], anatomy: CollectionAnatomy<
     if (!place && (present(anatomy.where?.(item)) || present(anatomy.byline?.(item)))) place = true;
     if (!description && hasDescription(anatomy.description?.(item))) description = true;
     if (!facts && (present(anatomy.card?.facts?.(item)) || present(anatomy.where?.(item)) || present(anatomy.byline?.(item)) || present(anatomy.age?.(item)) || present(anatomy.agent?.(item)) || present(anatomy.signal?.(item)))) facts = true;
-    if (!headerRight && (present(anatomy.card?.headerRight?.(item)) || present(anatomy.reason?.(item)) || present(anatomy.action?.(item)))) headerRight = true;
+    if (!headerRight && (present(anatomy.card?.headerRight?.(item)) || (anatomy.card?.marks?.(item).length ?? 0) > 0
+      || present(anatomy.reason?.(item)) || present(anatomy.action?.(item)))) headerRight = true;
   }
   return { description, facts: facts || anatomy.card?.footer !== undefined, headerRight, body: anatomy.card?.body !== undefined,
     preview: anatomy.preview !== undefined, place, footer: anatomy.card?.footer?.heightAtNormalText ?? 0,

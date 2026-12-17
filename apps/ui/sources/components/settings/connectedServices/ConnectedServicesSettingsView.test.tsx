@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AccountProfileSchema, type AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { createMachineFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createRootLayoutFeaturesResponse, measureMountedCollections, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
 import type { IModal } from '@/modal';
 import {
     connectedServicesModuleState,
@@ -302,7 +302,18 @@ async function renderScreen(element: React.ReactElement) {
             }
         });
     }
+    // Account cards are the Collection's grid, drawn once it has measured its width (the page's first layout).
+    await measureMountedCollections(screen);
     return { ...screen, update: async (next: React.ReactElement) => { await prepareAccountFixture(); await screen.update(next); } };
+}
+
+/** The accounts the page shows, in its order, by their card or row (each account once). */
+function shownAccountIds(screen: Readonly<{ root: import('react-test-renderer').ReactTestInstance }>): string[] {
+    const prefix = 'connected-services-account:happier.agent.codex/openai-codex:';
+    const ids = screen.root.findAll((node) => typeof node.type === 'string' && typeof node.props.testID === 'string'
+        && node.props.testID.startsWith(prefix) && !node.props.testID.slice(prefix.length).includes(':'))
+        .map((node) => String(node.props.testID).slice(prefix.length));
+    return [...new Set(ids)];
 }
 
 describe('ConnectedServicesSettingsView', () => {
@@ -383,6 +394,7 @@ describe('ConnectedServicesSettingsView', () => {
         try {
             screen = await renderScreen(<ConnectedServicesSettingsView />);
             await flushHookEffects({ cycles: 3, turns: 3, advanceTimersMs: 20 });
+            await measureMountedCollections(screen);
             expect(screen.findByTestId('connected-services-account:happier.agent.codex/openai-codex:work')).not.toBeNull();
             const fires = census.readFires();
             const requests = { http: homes.requests.length, machine: machineRpcRequests.length };
@@ -787,20 +799,27 @@ describe('ConnectedServicesSettingsView', () => {
         await purposeBoundary.hydrate(scope);
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const { t } = await import('@/text');
-        const screen = await renderScreen(<ConnectedServicesSettingsView />);
-        // The default menu is on cards (and the account); a list row keeps one trailing thing (crHome A).
-        await screen.pressByTestIdAsync('connected-services-index.view:grid');
-        await vi.waitFor(() => expect(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:star')?.props.accessibilityLabel)
-            .toBe(t('connectedServicesPool.defaultFor', { agent: 'Codex' })));
-        await act(async () => applyConnectedAccountCatalogSnapshot(scope, 'purposes', {
-            status: 'unavailable', reason: 'account-mode-mismatch',
-        }, true));
-        const unavailableControl = screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:star');
-        expect(unavailableControl?.props.accessibilityState).toMatchObject({ disabled: true });
-        expect(unavailableControl?.props.accessibilityLabel).toBe('connectedServicesPool.makeDefaultA11y');
-        expect(unavailableControl?.props.accessibilityHint).toBe('common.unavailable');
-        // The view is a device preference: put List back for the cases after this one.
-        storage.getState().applyLocalSettings({ connectedServicesIndexViewV1: 'list' });
+        // The view is a device preference: put List back for the cases after this one, even when this one fails.
+        try {
+            const screen = await renderScreen(<ConnectedServicesSettingsView />);
+            // The default menu is on cards (and the account); a list row keeps one trailing thing (crHome A).
+            await screen.pressByTestIdAsync('connected-services-index.view:grid');
+            // The grid's cards are drawn once it has measured its width, which it does when it mounts with the accounts.
+            await vi.waitFor(async () => {
+                await measureMountedCollections(screen);
+                expect(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:star')?.props.accessibilityLabel)
+                    .toBe(t('connectedServicesPool.defaultFor', { agent: 'Codex' }));
+            });
+            await act(async () => applyConnectedAccountCatalogSnapshot(scope, 'purposes', {
+                status: 'unavailable', reason: 'account-mode-mismatch',
+            }, true));
+            const unavailableControl = screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:star');
+            expect(unavailableControl?.props.accessibilityState).toMatchObject({ disabled: true });
+            expect(unavailableControl?.props.accessibilityLabel).toBe('connectedServicesPool.makeDefaultA11y');
+            expect(unavailableControl?.props.accessibilityHint).toBe('common.unavailable');
+        } finally {
+            storage.getState().applyLocalSettings({ connectedServicesIndexViewV1: 'list' });
+        }
     });
 
     it('renders default-auth rows from the live qualified external Agent projection', async () => {
@@ -996,8 +1015,7 @@ describe('ConnectedServicesSettingsView', () => {
         }];
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const tree = (await renderScreen(<ConnectedServicesSettingsView />)).tree;
-        const rows = tree.root.findAll((node) => node.props.facts && node.props.accountId);
-        expect(rows.map((row) => row.props.accountId)).toEqual(['work']);
+        expect(shownAccountIds(tree)).toEqual(['work']);
         await tree.pressByTestIdAsync('connected-services-account:happier.agent.codex/openai-codex:work');
         expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith({
             pathname: '/(app)/settings/connected-services/account',
@@ -1065,10 +1083,11 @@ describe('ConnectedServicesSettingsView', () => {
 
         const tree = (await renderScreen(React.createElement(ConnectedServicesSettingsView))).tree;
 
-        const rows = tree.root.findAll((node) => node.props.facts && node.props.accountId);
         // Needs you leads; the remaining accounts use the model's stable identity order.
-        expect(rows.map((row) => row.props.accountId)).toEqual(['reauth', 'connected', 'retryable']);
+        const ids = shownAccountIds(tree);
+        expect(ids).toEqual(['reauth', 'connected', 'retryable']);
         // The fix sits on the account that needs it, not in the service's header.
-        expect(rows.map((row) => row.props.signedOut !== null)).toEqual([true, false, false]);
+        expect(ids.map((id) => tree.findHostByTestId(`connected-services-account:happier.agent.codex/openai-codex:${id}:sign-in-again`) !== null))
+            .toEqual([true, false, false]);
     });
 });

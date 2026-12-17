@@ -6052,6 +6052,45 @@ describe('board', () => {
     view.unmount();
   });
 
+  it('shows at most four distinct marks in a grid card\'s right slot, then "+N" (DESIGN "the right slot says one thing")', () => {
+    const marked: CollectionAnatomy<Entry> = {
+      ...anatomy,
+      card: {
+        marks: (entry) => (entry.id === 'a' ? ['claude', 'codex', 'claude', 'gemini', 'cursor', 'kilo', 'pi'] : ['codex'])
+          .map((key) => ({ key, node: <Text testID={`mark:${entry.id}:${key}`}>{key}</Text> })),
+      },
+    };
+    const view = mount({ presentation: 'grid', grouped: false, anatomy: marked });
+    try {
+      view.measure(1440);
+      const chrome = view.query('row:a:chrome');
+      // Distinct marks in their order, the first four drawn; the repeated Claude counts once.
+      for (const key of ['claude', 'codex', 'gemini', 'cursor']) expect(within(chrome, `mark:a:${key}`)).toBe(true);
+      for (const key of ['kilo', 'pi']) expect(within(chrome, `mark:a:${key}`)).toBe(false);
+      expect(view.query('row:a:marks-more')?.textContent).toBe('+2');
+      expect(within(view.query('row:b:chrome'), 'mark:b:codex')).toBe(true);
+      expect(view.query('row:b:marks-more')).toBeNull();
+    } finally { view.unmount(); }
+  });
+
+  it('gives a grid card\'s right slot to its state when it speaks, the other cards keeping their marks', () => {
+    const speaking: CollectionAnatomy<Entry> = {
+      ...anatomy,
+      card: {
+        // A signed-out account says Sign in where its agents' marks stand (DESIGN "the right slot says one thing").
+        headerRight: (entry) => (entry.id === 'a' ? <Text testID="state:a">Sign in</Text> : null),
+        marks: (entry) => [{ key: 'codex', node: <Text testID={`mark:${entry.id}:codex`}>codex</Text> }],
+      },
+    };
+    const view = mount({ presentation: 'grid', grouped: false, anatomy: speaking });
+    try {
+      view.measure(1440);
+      expect(within(view.query('row:a:chrome'), 'state:a')).toBe(true);
+      expect(within(view.query('row:a:chrome'), 'mark:a:codex')).toBe(false);
+      expect(within(view.query('row:b:chrome'), 'mark:b:codex')).toBe(true);
+    } finally { view.unmount(); }
+  });
+
   it.each(['board', 'grid'] as const)('keeps bounded %s body and header controls outside card-open through resize', async (presentation) => {
     let mounts = 0;
     let effects = 0;

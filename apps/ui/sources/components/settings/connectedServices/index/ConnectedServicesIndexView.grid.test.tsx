@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
-import { renderScreen } from '@/dev/testkit';
+import { measureMountedCollections, renderScreen } from '@/dev/testkit';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
@@ -28,7 +30,10 @@ function entry(
   } as ConnectedServiceRegistryEntry;
 }
 
-function model(projectionStatus?: 'loading', accountIds: readonly string[] = ['work']) {
+const CODEX_AGENT = [{ agentId: 'codex', title: 'Codex', services: [CODEX], defaults: [] }] as const;
+
+function model(projectionStatus?: 'loading', accountIds: readonly string[] = ['work'],
+  agentUses: ReadonlyArray<Readonly<{ agentId: string; title: string; services: readonly (typeof CODEX)[]; defaults: readonly never[] }>> = CODEX_AGENT) {
   return buildConnectedServicesIndexModel({
     transport: 'advertised-v4',
     entries: [entry('ChatGPT', projectionStatus)],
@@ -50,9 +55,7 @@ function model(projectionStatus?: 'loading', accountIds: readonly string[] = ['w
     resolveFallbackEntry: () => null,
     presentDiagnostics: () => ({ primary: null, supportDetails: null }),
     loadingLabel: 'Loading…',
-    agentUses: [
-      { agentId: 'codex', title: 'Codex', services: [CODEX], defaults: [] },
-    ],
+    agentUses: agentUses.map((use) => ({ ...use, services: [...use.services], defaults: [] })),
   });
 }
 
@@ -67,7 +70,7 @@ const NO_FACTS = {
   refresh: null,
 } as const;
 
-function render(projectionStatus?: 'loading', options?: Readonly<{
+async function render(projectionStatus?: 'loading', options?: Readonly<{
   model?: ReturnType<typeof model>;
   presentation: 'list' | 'grid';
   summary?: Readonly<{ needsYouCount: number; asOf: number | null; staleAt?: number | null }>;
@@ -75,6 +78,8 @@ function render(projectionStatus?: 'loading', options?: Readonly<{
   now?: number;
   compact?: boolean;
   renderAddAccount?: (section: 'agents' | 'tools') => React.ReactNode;
+  renderStar?: (testID: string) => React.ReactNode;
+  tracker?: PluginUiScrollActivityTracker;
 }>) {
   const view = (
     <ConnectedServicesIndexView
@@ -99,7 +104,7 @@ function render(projectionStatus?: 'loading', options?: Readonly<{
       settled={null}
       renderAccount={({ render: draw }) => draw((options?.facts ?? NO_FACTS) as typeof NO_FACTS)}
       renderPool={() => <></>}
-      renderStar={() => null}
+      renderStar={(_target, testID) => options?.renderStar?.(testID) ?? null}
       onAddAccount={vi.fn()}
       onSignInAgain={vi.fn()}
       onOpenAccount={vi.fn()}
@@ -107,12 +112,15 @@ function render(projectionStatus?: 'loading', options?: Readonly<{
       {...(options?.renderAddAccount ? { renderAddAccount: options.renderAddAccount } : {})}
     />
   );
-  return renderScreen(
+  // The cards are the Collection's grid, laid out at the width it measures, as the page does on its first layout.
+  const screen = await renderScreen(
     <ConnectedServicesUsageFreshness asOf={options?.summary?.asOf ?? null}
       staleAt={options?.summary?.staleAt ?? null} now={options?.now ?? 0}>
-      {view}
+      <PluginUiScrollActivityProvider tracker={options?.tracker ?? null}>{view}</PluginUiScrollActivityProvider>
     </ConnectedServicesUsageFreshness>,
   );
+  await measureMountedCollections(screen);
+  return screen;
 }
 
 describe('ConnectedServicesIndexView grid', () => {
@@ -203,7 +211,105 @@ describe('ConnectedServicesIndexView grid', () => {
     expect(screen.findHostByTestId(`connected-services-service:${CODEX.pluginId}/${CODEX.localId}:add-account`)).toBeNull();
     expect(screen.getTextContent()).toContain('Sign-ins and keys your agents use.');
     expect(screen.findHostByTestId('connected-services-summary')).toBeNull();
-    expect(screen.getTextContent()).toContain('Codex');
+    // Each card names the agents that use it by their marks (D1: the card's right slot).
+    expect(screen.findHostByTestId(`connected-services-account:${CODEX.pluginId}/${CODEX.localId}:work:agent:codex`)).not.toBeNull();
+    await screen.unmount();
+  });
+
+  it('draws an account card as the one Collection card: its agents\' marks top right (four, then +N), its usage as the one band (D1)', async () => {
+    const agents = ['codex', 'claude', 'gemini', 'opencode', 'cursor', 'kilo'].map((agentId) => ({ agentId, title: agentId, services: [CODEX], defaults: [] }));
+    const refresh = vi.fn();
+    const testID = `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:work`;
+    const screen = await render(undefined, { model: model(undefined, ['work'], agents), presentation: 'grid',
+      renderStar: (starID) => <Text testID={starID}>star</Text>,
+      facts: { ...NO_FACTS, planLabel: 'Pro', refresh,
+        usage: { kind: 'meters', meters: [{ meterId: 'five-hour', label: '5h', remainingPct: 60, resetsAt: null, status: 'ok' }] } } });
+    const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+    // Drawn by the Collection card owner (no foot band, divider or agent strip), not a Home widget frame.
+    expect(screen.findAllByType(WidgetFrame).filter((frame) => frame.props.testID === testID)).toHaveLength(0);
+    const chrome = screen.findHostByTestId(`${testID}:chrome`);
+    expect(chrome).not.toBeNull();
+    const inCard = (id: string) => chrome!.findAll((node) => node.props?.testID === id).length > 0;
+    for (const agentId of ['codex', 'claude', 'gemini', 'opencode']) expect(inCard(`${testID}:agent:${agentId}`)).toBe(true);
+    for (const agentId of ['cursor', 'kilo']) expect(inCard(`${testID}:agent:${agentId}`)).toBe(false);
+    expect(screen.findHostByTestId(`${testID}:marks-more`)).not.toBeNull();
+    expect(screen.getTextContent()).toContain('+2');
+    // The usage meter is the card's one band; the resets it can use live on the account.
+    expect(inCard(`${testID}:meters`)).toBe(true);
+    expect(screen.findHostByTestId(`${testID}:resets`)).toBeNull();
+    expect(screen.getTextContent()).toContain('Pro');
+    // ★ and ↻ stay on the card, each its own press.
+    expect(inCard(`${testID}:star`)).toBe(true);
+    await screen.pressByTestIdAsync(`${testID}:refresh`);
+    expect(refresh).toHaveBeenCalledOnce();
+    await screen.unmount();
+  });
+
+  it.each([false, true])('names every agent that uses the account in its card\'s accessible name, past the four marks drawn (phone: %s)', async (compact) => {
+    const names = ['Codex', 'Claude', 'Gemini', 'OpenCode', 'Cursor', 'Kilo'];
+    const agents = names.map((title) => ({ agentId: title.toLowerCase(), title, services: [CODEX], defaults: [] }));
+    const screen = await render(undefined, { model: model(undefined, ['work'], agents), presentation: 'grid', compact });
+    const open = screen.findAll((node) => typeof node.props?.onPress === 'function'
+      && String(node.props.accessibilityLabel ?? '').startsWith('codex@company.com'));
+    expect(open.length).toBeGreaterThan(0);
+    expect(open.at(-1)!.props.accessibilityLabel).toContain('Used by Codex, Claude, Gemini, OpenCode, Cursor');
+    expect(open.at(-1)!.props.accessibilityLabel).toContain('Kilo');
+    await screen.unmount();
+  });
+
+  it('tells two unnamed API keys of one service apart on the phone card, where a cut title hides its number', async () => {
+    const kinds = model(undefined, ['first', 'second']);
+    const keys = { ...kinds, sheets: kinds.sheets.map((sheet) => ({ ...sheet, accounts: sheet.accounts.map((account) => account.kind === 'qualified'
+      ? { ...account, profile: { ...account.profile, accessMode: 'apiKey', providerIdentity: {} } } : account) })) };
+    const textOf = (node: { children: readonly unknown[] }): string => node.children
+      .map((child) => typeof child === 'string' ? child : textOf(child as { children: readonly unknown[] })).join('|');
+    const cards = async (compact: boolean) => {
+      const screen = await render(undefined, { model: keys as typeof kinds, presentation: 'grid', compact });
+      const texts = ['first', 'second'].map((id) =>
+        textOf(screen.findHostByTestId(`connected-services-account:${CODEX.pluginId}/${CODEX.localId}:${id}:chrome`)!));
+      await screen.unmount();
+      return texts;
+    };
+    const [first, second] = await cards(true);
+    expect(first).toContain('API key');
+    expect(first).not.toContain('API key ·');
+    expect(second).toContain('API key · 2');
+    // A wide card keeps its own line.
+    expect((await cards(false)).join()).not.toContain('API key · 2');
+  });
+
+  it('keeps every account card mounted below the fold, so "Refresh all" reads each account again', async () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `account-${index}`);
+    // The page's scroller with one line of the page in view.
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, subscribe: () => () => {},
+      getWindow: () => ({ top: 0, bottom: 1 }), measureSpan: async () => ({ top: 0, height: 4000 }),
+      invalidateLayout() {}, getLayoutRevision: () => 0,
+    };
+    const screen = await render(undefined, { model: model(undefined, ids), presentation: 'grid', tracker });
+    for (const id of ids) expect(screen.findHostByTestId(`connected-services-account:${CODEX.pluginId}/${CODEX.localId}:${id}`), id).not.toBeNull();
+    await screen.unmount();
+  });
+
+  it('gives a signed-out account card\'s right slot to its Sign in, the reason in the band, said once (D1)', async () => {
+    const kinds = model(undefined, ['expired']);
+    const signedOut = { ...kinds, sheets: kinds.sheets.map((sheet) => ({ ...sheet, canAdd: true, accounts: sheet.accounts.map((account) =>
+      account.kind === 'qualified' ? { ...account, status: 'needs_reauth' } : account) })) };
+    const testID = `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:expired`;
+    const screen = await render(undefined, { model: signedOut as typeof kinds, presentation: 'grid' });
+    const chrome = screen.findHostByTestId(`${testID}:chrome`);
+    expect(chrome).not.toBeNull();
+    expect(chrome!.findAll((node) => node.props?.testID === `${testID}:sign-in-again`).length).toBeGreaterThan(0);
+    expect(chrome!.findAll((node) => node.props?.testID === `${testID}:agent:codex`)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('draws a phone\'s two-per-row account card as the Collection card too, its agents\' marks top right (D1)', async () => {
+    const testID = `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:work`;
+    const screen = await render(undefined, { presentation: 'grid', compact: true });
+    const chrome = screen.findHostByTestId(`${testID}:chrome`);
+    expect(chrome).not.toBeNull();
+    expect(chrome!.findAll((node) => node.props?.testID === `${testID}:agent:codex`).length).toBeGreaterThan(0);
     await screen.unmount();
   });
 

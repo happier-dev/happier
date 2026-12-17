@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { measureMountedCollections, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { installConnectedServicesCommonModuleMocks } from '../connectedServicesTestHelpers';
 import { ConnectedAccountIndexRowView, type ConnectedAccountIndexFacts, type ConnectedAccountIndexEntry } from './ConnectedAccountIndexRow';
-import { ConnectedAccountCardView } from './ConnectedAccountCard';
+import { ConnectedAccountCards } from './ConnectedAccountCard';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 
 installConnectedServicesCommonModuleMocks();
@@ -14,32 +14,59 @@ const facts: ConnectedAccountIndexFacts = {
     fetchedAt: null, staleSince: null, refreshing: false, refresh: null,
 };
 
+/** One account on the shared Collection card, its live facts mounted around it as the index mounts them. */
+function Card(props: ConnectedAccountIndexEntry & Readonly<{ facts: ConnectedAccountIndexFacts }>) {
+    const { facts: cardFacts, ...entry } = props;
+    return <ConnectedAccountCards testID="cards" accessibilityLabel="Accounts" compact={false} band now={0}
+        items={[{ ...entry, legacyServiceMarkId: null, agentIds: [], agentNames: [], renderFacts: (render) => render(cardFacts) }]} />;
+}
+
 describe('Connected account sign-in recovery', () => {
-    it('keeps usage retry, refresh and the default menu independent of account open in the shared card', async () => {
+    // The card's band is passive on every platform (a native press cannot reach inside it): it says what failed, and
+    // the ↻ at the end of the facts line is the one retry.
+    const pressTargetsInBand = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+        const band = screen.findHostByTestId('account:chrome.body');
+        expect(band).not.toBeNull();
+        return band!.findAll((node) => typeof node.props.onPress === 'function').length;
+    };
+
+    it.each([
+        ['a failed first read', { usage: { kind: 'error', retry: vi.fn(), error: 'Sign in again' }, refresh: null }],
+        ['a failed refresh over its last usage', { usage: { kind: 'meters', meters: [], error: 'Refresh failed' }, refresh: vi.fn() }],
+    ] as const)('keeps the band passive after %s, ↻ retrying it, ★ and open each their own press', async (_case, failure) => {
         const open = vi.fn();
-        const retry = vi.fn();
-        const refresh = vi.fn();
         const defaults = vi.fn();
-        const screen = await renderScreen(<ConnectedAccountCardView
-            testID="account" title="Work" identityLabel="work@example.test" roles={[{ key: 'pool:work', icon: 'stack', label: 'Work pool', active: true }]}
+        const screen = await renderScreen(<Card
+            testID="account" title="Work" identityLabel="work@example.test" roles={[{ key: 'pool:work', label: 'Work pool' }]}
             signedOut={null} legacyServiceId={null} accountId="work"
             star={<IconButton testID="account:defaults" iconName="star" accessibilityLabel="Defaults" onPress={defaults} />}
-            onOpen={open} facts={{ ...facts, planLabel: 'Pro', usage: { kind: 'error', retry, error: 'Sign in again' }, refresh }}
-            now={0} legacyServiceMarkId={null} agentIds={[]}
+            onOpen={open} facts={{ ...facts, planLabel: 'Pro', fetchedAt: 1, ...failure }}
         />);
+        await measureMountedCollections(screen);
         expect(screen.getTextContent()).toContain('Work pool');
         expect(screen.getTextContent()).toContain('Pro');
+        expect(screen.getTextContent()).toContain(failure.usage.error);
+        expect(pressTargetsInBand(screen)).toBe(0);
+        const retried = failure.refresh ?? (failure.usage.kind === 'error' ? failure.usage.retry : null);
         await screen.pressByTestIdAsync('account:defaults');
         await screen.pressByTestIdAsync('account:refresh');
-        await screen.pressByTestIdAsync('account:usage-retry');
         expect(defaults).toHaveBeenCalledOnce();
-        expect(refresh).toHaveBeenCalledOnce();
-        expect(retry).toHaveBeenCalledOnce();
+        expect(retried).toHaveBeenCalledOnce();
         expect(open).not.toHaveBeenCalled();
         const openTarget = screen.findAll(node => node.props.accessibilityLabel === 'Work' && typeof node.props.onPress === 'function').at(-1);
         expect(openTarget).toBeDefined();
         await pressTestInstanceAsync(openTarget);
         expect(open).toHaveBeenCalledOnce();
+    });
+
+    it('says two pools on the facts line, then how many more, so the line never cuts a name', async () => {
+        const screen = await renderScreen(<Card
+            testID="account" title="Work" identityLabel={null} signedOut={null} legacyServiceId={null} accountId="work" star={null} onOpen={vi.fn()}
+            roles={['Work', 'Night', 'Spare'].map((label) => ({ key: `pool:${label}`, label }))} facts={facts}
+        />);
+        await measureMountedCollections(screen);
+        expect(screen.getTextContent()).toContain('Work · Night · +1');
+        expect(screen.getTextContent()).not.toContain('Spare');
     });
 
     for (const view of ['row', 'card'] as const) {
@@ -53,7 +80,8 @@ describe('Connected account sign-in recovery', () => {
             };
             const screen = await renderScreen(view === 'row'
                 ? <ConnectedAccountIndexRowView {...entry} facts={facts} now={0} compact />
-                : <ConnectedAccountCardView {...entry} facts={facts} now={0} legacyServiceMarkId={null} agentIds={[]} />);
+                : <Card {...entry} facts={facts} />);
+            await measureMountedCollections(screen);
             expect(screen.getTextContent().split('Signed out')).toHaveLength(2);
             expect(screen.root.findAll((node) => typeof node.type === 'string' && node.props.name === 'warning')).toHaveLength(1);
             await screen.pressByTestIdAsync('account:sign-in-again');

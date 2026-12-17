@@ -22,7 +22,7 @@ import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { Item } from '@/components/ui/lists/Item';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -45,13 +45,10 @@ import { useConnectedAccountIndexUsage } from './ConnectedServicesSummaryLine';
 import { formatConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 export { projectIndexMeters, type ConnectedAccountIndexMeter } from './projectIndexMeters';
 
-/** One role an account plays: a pool it belongs to (and whether that pool uses it now). */
+/** One role an account plays: a pool it belongs to, its label saying when that pool uses it now ("Work pool · in use"). */
 export type ConnectedAccountIndexRole = Readonly<{
     key: string;
-    icon: IconName;
     label: string;
-    /** The role is live now ("Work pool · in use"). */
-    active: boolean;
 }>;
 
 /** What the account shows beside its identity: its limits, a quiet state, or nothing. */
@@ -81,6 +78,8 @@ export type ConnectedAccountIndexFacts = Readonly<{
 export type ConnectedAccountIndexEntry = Readonly<{
     testID: string;
     title: string;
+    /** The number that ends the account's name, when only a number tells it from another (a phone's card says it apart). */
+    nameNumber?: number | null;
     identityLabel: string | null;
     roles: readonly ConnectedAccountIndexRole[];
     /** The account needs a new sign-in: the fix sits on the row, the cause under its name. */
@@ -117,6 +116,8 @@ export const ConnectedAccountIndexUsageBlock = React.memo(function ConnectedAcco
     usage: ConnectedAccountIndexUsage;
     size?: UsageMeterSize;
     align?: 'start' | 'end';
+    /** Facts only, no Retry: a card's band, which a press cannot reach; the card's ↻ retries. */
+    passive?: boolean;
 }>) {
     const { usage } = props;
     if (usage.kind === 'meters' && usage.meters.length > 0) {
@@ -150,13 +151,13 @@ export const ConnectedAccountIndexUsageBlock = React.memo(function ConnectedAcco
         return (
             <View style={styles.usageLine}>
                 <Text style={styles.quiet} numberOfLines={1}>{usage.error}</Text>
-                <RoundButton
+                {props.passive ? null : <RoundButton
                     testID={`${props.testID}:usage-retry`}
                     size="small"
                     display="secondary"
                     title={t('common.retry')}
                     onPress={usage.retry}
-                />
+                />}
             </View>
         );
     }
@@ -175,6 +176,8 @@ export const ConnectedAccountIndexStatusLines = React.memo(function ConnectedAcc
     testID: string;
     facts: ConnectedAccountIndexFacts;
     now: number;
+    /** Facts only, no Retry: a card's band, which a press cannot reach; the card's ↻ retries. */
+    passive?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { facts } = props;
@@ -191,7 +194,7 @@ export const ConnectedAccountIndexStatusLines = React.memo(function ConnectedAcc
             ) : null}
             {facts.usage.kind === 'meters' && facts.usage.error ? (
                 <SurfaceFreshnessLine testID={`${props.testID}:refresh-error`} reason={facts.usage.error} tone="warning"
-                    {...(facts.refresh ? { action: { label: t('common.retry'), onPress: facts.refresh } } : {})} />
+                    {...(facts.refresh && !props.passive ? { action: { label: t('common.retry'), onPress: facts.refresh } } : {})} />
             ) : null}
             {ownTime ? <SurfaceAsOfLabel at={facts.fetchedAt!} testID={`${props.testID}:as-of`} /> : null}
             <AccountSubscriptionLine testID={`${props.testID}:subscription`} subscription={facts.subscription} now={props.now} />
@@ -206,25 +209,6 @@ function formatStaleAge(since: number, now: number): string {
     const hours = Math.max(1, Math.floor((now - since) / (60 * 60 * 1000)));
     return t('connectedServicesCollection.hoursAgo', { count: hours });
 }
-
-/** Pool chips: "Work pool · in use", "Codex pool". */
-export const ConnectedAccountIndexRoles = React.memo(function ConnectedAccountIndexRoles(props: Readonly<{
-    testID: string;
-    roles: readonly ConnectedAccountIndexRole[];
-}>) {
-    const { theme } = useUnistyles();
-    if (props.roles.length === 0) return null;
-    return (
-        <View style={styles.roles}>
-            {props.roles.map((role) => (
-                <View key={role.key} testID={`${props.testID}:role:${role.key}`} style={styles.role}>
-                    <Icon name={role.icon} size={11} color={role.active ? theme.colors.text.primary : theme.colors.text.secondary} />
-                    <Text style={[styles.roleLabel, role.active ? styles.roleLabelActive : null]} numberOfLines={1}>{role.label}</Text>
-                </View>
-            ))}
-        </View>
-    );
-});
 
 /** The row's quiet actions: ★ (default for an agent) and ↻ (read the usage again). */
 export const ConnectedAccountIndexActions = React.memo(function ConnectedAccountIndexActions(props: Readonly<{
@@ -255,12 +239,16 @@ export const ConnectedAccountIndexActions = React.memo(function ConnectedAccount
     );
 });
 
-/** The usage an account can read again: none while it needs a sign-in or reports no limits (rows and cards alike). */
+/**
+ * The usage an account can read again: none while it needs a sign-in or reports no limits. A failed first read is
+ * read again through its own retry, so a card's ↻ is its one retry while its band stays passive.
+ */
 export function resolveConnectedAccountUsageRefresh(
     facts: ConnectedAccountIndexFacts,
     signedOut: ConnectedAccountIndexEntry['signedOut'],
 ): (() => void) | null {
-    return signedOut || facts.usage.kind === 'noLimits' ? null : facts.refresh;
+    if (signedOut || facts.usage.kind === 'noLimits') return null;
+    return facts.refresh ?? (facts.usage.kind === 'error' ? facts.usage.retry : null);
 }
 
 export type ConnectedAccountIndexRowViewProps = ConnectedAccountIndexEntry & Readonly<{
@@ -281,15 +269,22 @@ export const ConnectedAccountSignInRecovery = React.memo(function ConnectedAccou
     compact?: boolean;
     prominence?: 'primary' | 'secondary';
 }>) {
-    const { theme } = useUnistyles();
     return (
         <View pointerEvents="box-none" style={[styles.fix, props.compact ? styles.fixCompact : null]}>
-            <View style={styles.statusLine}>
-                <Icon name="warning" size={14} color={theme.colors.state.warning.foreground} />
-                <Text style={[styles.statusText, styles.warning]}>{props.signedOut.reason}</Text>
-            </View>
+            <ConnectedAccountSignInReason reason={props.signedOut.reason} />
             <ConnectedAccountSignInAction testID={props.testID} signedOut={props.signedOut}
                 onOpen={props.onOpen} prominence={props.prominence} />
+        </View>
+    );
+});
+
+/** Why a signed-out account needs you: the warning glyph and its cause, said once. */
+export const ConnectedAccountSignInReason = React.memo(function ConnectedAccountSignInReason(props: Readonly<{ reason: string }>) {
+    const { theme } = useUnistyles();
+    return (
+        <View style={styles.statusLine}>
+            <Icon name="warning" size={14} color={theme.colors.state.warning.foreground} />
+            <Text style={[styles.statusText, styles.warning]}>{props.reason}</Text>
         </View>
     );
 });
@@ -537,27 +532,6 @@ const styles = StyleSheet.create((theme) => ({
     warning: {
         // The glyph keeps the warning hue; its words take the deeper warning text role.
         color: theme.colors.state.warning.textForeground,
-    },
-    roles: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: theme.space.s4,
-    },
-    role: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s4,
-        height: 20,
-        paddingHorizontal: theme.space.s6,
-        borderRadius: 6,
-        backgroundColor: theme.colors.surface.inset,
-    },
-    roleLabel: {
-        ...Typography.variant('micro', 'medium'),
-        color: theme.colors.text.secondary,
-    },
-    roleLabelActive: {
-        color: theme.colors.text.primary,
     },
     use: {
         width: 364,

@@ -134,6 +134,20 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     expect(identities[0]).not.toBe(identities[1]);
   });
 
+  it('gives the number that ends an unnamed account\'s name on its own, leaving its second line as it was', () => {
+    const unnamed = (accountId: string) => ({ ref: { service, accountId } });
+    const accounts = [unnamed('first'), unnamed('second')];
+    const presented = accounts.map((entry) => presentQualifiedConnectedAccountTarget({
+      target: { kind: 'account', account: entry.ref }, accounts, groups: [], labelsByKey: {}, serviceTitle: 'Anthropic API key',
+    }));
+    expect(presented.map((entry) => entry.primaryLabel)).toEqual([
+      t('connectedServicesCollection.accountLabel', { service: 'Anthropic API key' }),
+      t('connectedServicesCollection.accountLabelNumbered', { service: 'Anthropic API key', number: 2 }),
+    ]);
+    expect(presented.map((entry) => entry.nameNumber)).toEqual([undefined, 2]);
+    expect(presented.map((entry) => entry.secondaryLabel)).toEqual([undefined, undefined]);
+  });
+
   it('names the recorded vendor-native Team route without claiming direct disclosure', async () => {
     const { presentConnectedAccountPurposeTeamResource } = await import('./qualifiedConnectedAccountTargetPresentation');
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared', teamId: 'team', displayName: null, resourceRevision: 1,

@@ -14,6 +14,8 @@ import type {
 export type ConnectedServicesIndexAccountPresentation = Readonly<{
     /** The account's name (the label someone gave it, else its identity). */
     title: string;
+    /** The number that ends `title`, when only a number tells this account from another. */
+    nameNumber: number | null;
     /** Human identity or a short disambiguator beside the name. */
     identityLabel: string | null;
     /** Raw provider account id, for the detail header. */
@@ -87,6 +89,7 @@ export function presentConnectedServicesIndexAccount(
     const leadsWithEmail = !isKey && shown.email !== null && identityLabel === shown.email;
     return {
         title,
+        nameNumber: presentation.nameNumber ?? null,
         identityLabel,
         accountIdLabel: account.kind === 'qualified' ? shown.accountId : null,
         listTitle: leadsWithEmail ? identityLabel : title,

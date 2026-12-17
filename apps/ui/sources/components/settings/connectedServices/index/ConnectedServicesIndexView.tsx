@@ -32,7 +32,7 @@ import type {
     ConnectedServicesIndexSheet,
 } from '../model/buildConnectedServicesIndexModel';
 import { CONNECTED_SERVICES_SEARCH_THRESHOLD, connectedServicesAccountMatchesSearch, presentConnectedServicesIndexAccount, presentConnectedServicesIndexPool } from '../model/presentConnectedServicesIndexAccount';
-import { ConnectedAccountCardView, ConnectedAccountNeedsYouCardView } from './ConnectedAccountCard';
+import { ConnectedAccountCards, ConnectedAccountNeedsYouCardView, type ConnectedAccountCardItem } from './ConnectedAccountCard';
 import { isConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
 import {
     ConnectedAccountIndexRowView,
@@ -176,9 +176,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             const poolLabel = pool ? presentConnectedServicesIndexPool(sheet, pool, labelsByKey) : membership.groupId;
             return {
                 key: `pool:${membership.groupId}`,
-                icon: 'stack',
                 label: membership.inUse ? t('connectedServicesSettings.poolInUse', { pool: poolLabel }) : poolLabel,
-                active: membership.inUse,
             };
         });
         const needsSignIn = isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status));
@@ -190,6 +188,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             testID,
             // Every subscription reads by its email; a name someone gave it joins the plan (owner 10-31).
             title: presentation.listTitle,
+            nameNumber: presentation.nameNumber,
             identityLabel: presentation.listName,
             accessMode: presentation.accessMode,
             roles: indexRoles,
@@ -252,6 +251,17 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             onOpen: () => props.onOpenPool(sheet, pool.ref.groupId),
         };
     };
+
+    // A card names the agents that use this account (its marks), its live facts mounted once around it.
+    const cardItemFor = (sheet: ConnectedServicesIndexSheet, account: ConnectedServicesIndexAccount): ConnectedAccountCardItem => ({
+        ...entryFor(sheet, account),
+        // Cards sit beside their siblings: a sign-in to repair stays bordered (the grid has no Needs you group).
+        fixProminence: 'secondary',
+        legacyServiceMarkId: sheet.legacyServiceId,
+        agentIds: sheet.usedByByAccountId?.[account.accountId]?.usedByAgentIds ?? sheet.usedByAgentIds,
+        agentNames: sheet.usedByByAccountId?.[account.accountId]?.usedBy ?? sheet.usedBy,
+        renderFacts: (render) => props.renderAccount({ sheet, account, render }),
+    });
 
     const addAccountAction = (sheet: ConnectedServicesIndexSheet) => sheet.canAdd ? (
         <SectionActionButton
@@ -377,31 +387,14 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
         return (
             <ItemGroup testID={input.testID} title={input.title} surface="none">
                 {input.rows.length > 0 ? (
-                    <CardGrid columns={2} compact>
-                        {input.rows.map(({ sheet, account }) => {
-                            const entry = entryFor(sheet, account);
-                            const usedBy = sheet.usedByByAccountId?.[account.accountId]?.usedBy ?? sheet.usedBy;
-                            return (
-                                <View key={`${sheet.serviceKey}:${account.accountId}`} style={styles.cardCell}>
-                                    {props.renderAccount({
-                                        sheet,
-                                        account,
-                                        render: (facts, now = props.now) => (
-                                            <ConnectedAccountCardView
-                                                {...entry}
-                                                fixProminence="secondary"
-                                                facts={facts}
-                                                legacyServiceMarkId={sheet.legacyServiceId}
-                                                agentIds={sheet.usedByAgentIds}
-                                                now={now}
-                                                compact={{ usedBy }}
-                                            />
-                                        ),
-                                    })}
-                                </View>
-                            );
-                        })}
-                    </CardGrid>
+                    <ConnectedAccountCards
+                        testID={`${input.testID}:cards`}
+                        accessibilityLabel={input.title}
+                        items={input.rows.map(({ sheet, account }) => cardItemFor(sheet, account))}
+                        compact
+                        band={false}
+                        now={props.now}
+                    />
                 ) : null}
                 {support}
                 {settled ? <View style={styles.gridSettle}>{settled}</View> : null}
@@ -428,30 +421,15 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                     action={addAccountAction(sheet)}
                     surface="none"
                 >
-                <CardGrid columns={2}>
-                    {sheet.accounts.map((account) => {
-                        const entry = entryFor(sheet, account);
-                        return (
-                            <View key={account.accountId} style={styles.cardCell}>
-                                {props.renderAccount({
-                                    sheet,
-                                    account,
-                                    render: (facts, now = props.now) => (
-                                        <ConnectedAccountCardView
-                                            {...entry}
-                                            // The grid has no Needs you group: a sign-in to repair stays bordered beside its siblings.
-                                            fixProminence="secondary"
-                                            facts={facts}
-                                            legacyServiceMarkId={sheet.legacyServiceId}
-                                            agentIds={sheet.usedByAgentIds}
-                                            now={now}
-                                        />
-                                    ),
-                                })}
-                            </View>
-                        );
-                    })}
-                </CardGrid>
+                <ConnectedAccountCards
+                    testID={`connected-services-service:${sheet.serviceKey}:cards`}
+                    accessibilityLabel={sheet.label}
+                    items={sheet.accounts.map((account) => cardItemFor(sheet, account))}
+                    compact={false}
+                    // Tools and code hosts never report usage: their cards keep a band only to say why one needs a sign-in.
+                    band={sheet.section === 'agents' || sheet.accounts.some(isSignedOut)}
+                    now={props.now}
+                />
                 {sheet.supportDetails ? (
                     <Item testID={`connected-services-index:${sheet.serviceKey}:support-details`}
                         title={t('common.details')} subtitle={t('settingsPlugins.diagnosticsTitle')}
