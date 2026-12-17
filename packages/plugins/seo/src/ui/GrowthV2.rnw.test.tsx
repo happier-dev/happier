@@ -365,6 +365,29 @@ describe('Referrals', () => {
     expect(onOpen).toHaveBeenCalledWith('post-launch');
   });
 
+  it('keeps Analytics totals and an attributed row when Social is unavailable', async () => {
+    mounted = await mountSeo(() => (
+      <SeoReferrals
+        columns={columns}
+        socialAvailable={false}
+        analyticsMissing={false}
+        onOpenPost={() => undefined}
+        onAddAnalytics={() => undefined}
+        posts={[{
+          targetKey: 'post-launch',
+          title: 'Launch',
+          when: null,
+          visits: measured(642, 'analytics'),
+          signups: measured(31, 'analytics'),
+        }]}
+      />
+    ));
+    expect(mounted.byTestId('seo-referrals-ai-total')?.textContent).toBe('714');
+    expect(mounted.byTestId('seo-referrals-social-total')?.textContent).toBe('1,064');
+    expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('642 visits');
+    expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
+  });
+
   it('degrades in place without Analytics or Social: Not measured, never 0, and no post links', async () => {
     const missing = unknown('analytics', 'notInstalled');
     const degraded = columns.map((column) =>

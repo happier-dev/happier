@@ -1094,13 +1094,16 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }
   });
 
-  it('shows measured Hosted Analytics referrals when Search Console cannot be read', async () => {
+  it.each([
+    { scenario: 'when Search Console cannot be read', searchUnavailable: true },
+    { scenario: 'without a Social plugin boundary', searchUnavailable: false },
+  ])('shows measured Hosted Analytics referrals $scenario', async ({ searchUnavailable }) => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
-      if (localId === SEO_ACTION_IDS.gscReport)
+      if (searchUnavailable && localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
       if (call.action === 'deployments.environments.analytics.query')
         return json({
@@ -1118,7 +1121,14 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17');
       expect(mounted!.byTestId('seo-referrals-social')?.textContent).toContain('5');
     });
-    expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
+    if (searchUnavailable) {
+      expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
+    } else {
+      expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
+      const actions = executeAction.mock.calls.map(([call]) => call.action);
+      expect(actions.filter(action => action === 'deployments.environments.analytics.query')).toHaveLength(1);
+      expect(actions).not.toContainEqual(expect.objectContaining({ pluginId: 'happier.social' }));
+    }
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
       action: 'deployments.environments.analytics.query',
       input: { operation: 'referralChannels', input: {
