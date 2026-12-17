@@ -76,6 +76,39 @@ describe('frozen widget Board content', () => {
     expect(scopeReads).toBe(1);
   });
 
+  it.each([
+    { receiptHome: 'saved-home-profile', expected: { ok: true, result: { serverId: 'srv_home_a',
+      result: { outcome: 'created', itemId: 'snapshot-1' }, destination: { tabId: 'parity-view' } } } },
+    { receiptHome: 'another-home-profile', expected: { ok: false, errorCode: 'invalid_action_output' } },
+  ])('settles a Snapshot addressed to a portable Home from a $receiptHome acknowledgement', async ({ receiptHome, expected }) => {
+    const portableHome = 'srv_home_a';
+    const profileId = 'saved-home-profile';
+    const authored = { ...input, surface: { ...input.surface, serverId: portableHome },
+      placement: { tabId: 'parity-view', tabTitle: 'Parity view' } };
+    const published: SessionBoardItemUpsertInputV1[] = [];
+    const executor = createActionExecutor({
+      widgetAccountScope: () => ({ serverId: portableHome, accountId: input.surface.accountId,
+        isSameServerId: id => id === profileId || id === portableHome }),
+      // The sealed Board host acknowledges the actual routing profile. Keep the
+      // receipt independent of the authored Home so a misbound result fails.
+      sessionBoardAction: async ({ input: boardInput }) => {
+        const upsert = SessionBoardItemUpsertInputV1Schema.parse(boardInput);
+        published.push(upsert);
+        return { v: 1, serverId: receiptHome, sessionId: 'session-a', itemDestination: 'board',
+          result: { operation: 'upsert_item', itemId: upsert.itemId, outcome: 'created',
+            itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ', layoutRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' },
+          destination: { tabId: 'parity-view', width: 'full' } };
+      },
+    });
+
+    const result = await executor.execute('widgets.snapshot.post', authored, {
+      surface: 'ui', authority: 'present_user', bypassApprovals: true, serverId: profileId, serverIdentityId: portableHome,
+    });
+
+    expect(published).toEqual([buildWidgetSnapshotBoardUpsertV1(authored)]);
+    expect(result).toMatchObject(expected);
+  });
+
   it('publishes exactly the admitted preview and rejects hidden live or executable state', () => {
     const upsert = buildWidgetSnapshotBoardUpsertV1(input);
     expect(upsert.item.source).toEqual({ kind: 'declarative', document: preview.document });
