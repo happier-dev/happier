@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errors';
@@ -1053,6 +1054,49 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(stored.catalog.machineGrants).toEqual(selectedMachineId
             ? catalog.machineGrants.filter(grant => grant.machineId !== selectedMachineId) : []);
         expect(confirm).toHaveBeenCalledTimes(selectedMachineId ? 0 : 1);
+    });
+
+    it('explains why a Restricted Machine cannot check the saved connection', async () => {
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',
+            requiresApiKey: false, catalog: 'manual',
+        });
+        const saved = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_a', source: { kind: 'custom', template }, role: 'named',
+            displayName: 'Acme', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+            endpointOverridesByMachineId: {
+                'machine-b': [{ endpointTemplateId: template.endpointTemplates[0]!.id, baseUrl: 'http://127.0.0.1:8080/v1' }],
+            },
+        });
+        const stored = installDetailCatalog({ saved });
+        const refusal = refuseActionOnSessionWithoutRequesterSignInV1();
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async ({ machineId }) => (
+            machineId === 'machine-b' ? {
+                status: 'error',
+                error: createProviderErrorV1('agent_error', {
+                    connectionId: saved.id, machineId, failureCause: refusal.failureCause,
+                }),
+            } : createProviderConnectionsDescribeFixture({
+                connections: [DaemonProviderConnectionViewV1Schema.parse(state.connection)],
+            })
+        ));
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await openAdvanced(screen);
+        const machineRow = (title: string) => screen.findAllByType(Item).find(item => item.props.title === title);
+        await waitForHomeGovernance(() => expect(machineRow('Linux box')?.props.onPress).toBeTypeOf('function'));
+        await pressAndFlush(machineRow('Linux box'));
+
+        const errorCard = () => screen.findAllByType(ItemGroup)
+            .find(group => group.props.title === 'settingsProviders.detail.machinesTitle')
+            ?.findAll(node => node.props.testID === 'provider-error:agent_error' && node.props.diagnosticCode)[0];
+        await waitForHomeGovernance(() => expect(errorCard()?.props.diagnosticCode).toBe(refusal.errorCode));
+        expect(errorCard()?.props.reason).toBe('settingsProviders.errors.restrictedMachineSavedConnectionDescription');
+
+        await pressAndFlush(machineRow('Mac'));
+        await waitForHomeGovernance(() => expect(machineRow('Mac')?.props.subtitle)
+            .toBe('settingsProviders.detail.currentMachine'));
+        expect(errorCard()).toBeUndefined();
+        expect(stored.writes).toBe(0);
     });
 
     it('can restore the Machine grant for a saved Machine endpoint after all grants are off', async () => {

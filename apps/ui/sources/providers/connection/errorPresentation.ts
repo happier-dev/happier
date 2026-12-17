@@ -7,6 +7,7 @@ import {
     type ProviderRecoveryActionV1,
 } from '@happier-dev/protocol/providers/errors';
 
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { ConnectedServiceCredentialKindRecovery } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { TranslationKeyNoParams } from '@/text';
 import { canDispatchProviderRecoveryAction, type ProviderRecoveryAvailability } from './recovery';
@@ -335,6 +336,11 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         // A typed transport cause that names the fix replaces the generic sentence (an unknown host: the Base URL).
         ...(error.failureCause?.errorCode === 'ENOTFOUND' ? { descriptionKey: 'settingsProviders.errors.hostNotFoundDescription' as const } : {}),
         ...(error.failureCause?.errorCode === 'machine_manage_required' ? { descriptionKey: 'toolView.actionOutcome.cause.machineManageRequired' as const } : {}),
+        ...(error.failureCause?.phase === 'execution_authorization'
+            && 'nativeErrorReason' in error.failureCause
+            && error.failureCause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 ? {
+            descriptionKey: 'settingsProviders.errors.restrictedMachineSavedConnectionDescription' as const,
+        } : {}),
         action: error.action,
         severity: needsManagedSetup ? 'neutral' : severityFor(error),
         scope: error.action === 'review_account_grant' ? 'account'

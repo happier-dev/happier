@@ -7560,7 +7560,7 @@ const enSettingsProviders = {
     runCredentialRequiredDescription: 'This Run cannot inherit the Session’s direct credential. Select a Team credential for the Run.',
     pluginRuntimeUnavailableTitle: "Machine plugin runtime unavailable",
     pluginRuntimeUnavailableDescription: "Check the Happier daemon log on the selected machine, then try again.",
-    saveFailedTitle: "The server couldn’t save this provider", saveFailedDescription: "Your changes are kept. Try saving again.", hostNotFoundDescription: "The address's host name can't be found. Check the Base URL.", secretMissingDescription:
+    saveFailedTitle: "The server couldn’t save this provider", saveFailedDescription: "Your changes are kept. Try saving again.", restrictedMachineSavedConnectionDescription: "A Restricted Machine can’t use your Account sign-in to check this saved connection, so choose a Machine with Full access.", hostNotFoundDescription: "The address's host name can't be found. Check the Base URL.", secretMissingDescription:
       'Choose a Saved Secret before enabling this provider.',
     notEnabledOnMachineTitle: 'Not enabled on this machine',
     notEnabledOnMachineDescription:
