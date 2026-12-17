@@ -337,6 +337,8 @@ function dropdownField(screen: Awaited<ReturnType<typeof renderScreen>>, testID:
 
 const OPEN_SETTINGS_GROUPS: ReadonlyMap<string, boolean> = new Map([
     ['agent', true], ['conversation', true], ['result', true], ['where', true],
+    // A step's own "Where it runs" group is recorded per step.
+    ['block:analyze:where', true],
 ]);
 
 it.each(['session', 'detached_run'] as const)('shows the read-only execution target %s as a value and keeps the writable chooser (M7)', async executionTarget => {
