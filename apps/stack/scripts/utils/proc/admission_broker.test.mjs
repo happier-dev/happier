@@ -1961,6 +1961,67 @@ test('focused setup keeps the measured scope peak for concurrent esbuild growth 
   for (const holder of holders) await holder.release();
 });
 
+test('exact Vitest releases unused focused demand only when the last group enters a real test', linux, async t => {
+  const { runTest } = await import('../../../../../scripts/testing/runExactTree.mjs');
+  captureRecoveryClock(t);
+  const gib = 1024 * 1024;
+  const peak = 5.25 * gib;
+  const identity = { className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
+  const key = JSON.stringify([identity.className, identity.component, identity.entry, identity.projects]);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 16 * gib, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: 16 * gib, hostTotalMemoryKiB: 100 * gib }),
+    readSlotWorkingSetKiB: pid => pid === process.pid ? 2 * gib : null,
+  });
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [peak] }));
+  const vitest = fileURLToPath(new URL('../../../../../node_modules/vitest/vitest.mjs', import.meta.url));
+  const tests = ['unit.test.ts', 'last.integration.test.ts'];
+  await writeFile(join(root, 'vitest.config.mjs'), 'export default { test: { globals: true } };');
+  await writeFile(join(root, 'vitest.source.integration.config.ts'), 'export default { test: { globals: true } };');
+  await writeFile(join(root, tests[0]), "test('unit', () => expect(true).toBe(true));");
+  await writeFile(join(root, tests[1]), `
+    beforeEach(() => { if (process.env.FAIL_SETUP) throw new Error('fixture unavailable'); });
+    test('integration', async () => {
+      const { promisify } = await import('node:util');
+      const { execFile } = await import('node:child_process');
+      const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
+        "import { requestAdmissionSample } from '${new URL('./admission_client.mjs', import.meta.url).href}';" +
+        "console.log((await requestAdmissionSample(process.cwd())).reservedMemoryKiB);"]);
+      expect(Number(stdout)).toBe(${2 * gib});
+    });
+  `);
+  const result = await runAdmittedTask({ root, repoDir: root, env: { ...process.env }, floorKiB: 2 * gib,
+    settleStalledPayload: true, ...identity }, async env => {
+    const run = fail => runTest({ phase: 'GREEN', expected: 0, cwd: root, component: identity.component,
+      command: [process.execPath, vitest, 'run', ...tests], tests, env: { ...env, FAIL_SETUP: fail } });
+    // The unit group ran a body, but the integration group failed in setup.
+    await assert.rejects(run('1'), { code: 'exact-tree-test-setup-failed' });
+    // A status read alone still reports the rounded, pre-payload grant.
+    await sampleHolderWorkingSet(root, t, 2 * gib);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, peak);
+    // At 16 GiB free with a 10 GiB margin, holding the unused 3.25 GiB
+    // keeps this 4 GiB caller parked off-worker. No local waiter or clock
+    // tick can announce the recovery on behalf of the body-start edge.
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const probe = () => acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1, capacityWatchId });
+    const refusal = await (await probe()).next();
+    assert.equal(refusal.capacityReason, 'memory');
+    assert.equal(refusal.capacityWatchArmed, true);
+    assert.equal((await requestAdmissionSample(root)).waitingCount, 0);
+    await run('');
+    // A sample on this socket follows any pending edge and ends the watch.
+    watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+    assert.equal((await watch.next()).capacityReason, 'memory');
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 2 * gib);
+    const resumed = await acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1 });
+    await (await resumed.admit()).release();
+    return 0;
+  });
+  assert.equal(result, 0);
+});
+
 test('a live focused setup keeps its measured demand when the broker adopts its slot', linux, async t => {
   const gib = 1024 * 1024;
   const peak = 5.25 * gib;

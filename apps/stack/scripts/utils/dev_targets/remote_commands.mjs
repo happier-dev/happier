@@ -3396,6 +3396,29 @@ export function buildSshForwardArgs(target, { forwards, sshArgs = [], observeRea
 // gone and its custody lifeline never closes (linux1, 2026-11-17).
 const PAYLOAD_SSH_SERVER_ALIVE = LONG_LIVED_SSH_SERVER_ALIVE;
 
+// The native placement owner emits NUL-separated configuration fields. No
+// projected availability participates in the endpoint list.
+export function parseExecutionWorkerConnections(output, { resourceFloors, endpoints } = {}) {
+  const fields = output.split('\0');
+  const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
+  const connections = new Map();
+  for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
+    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
+    const hostMemoryFloorKiB = endpoints && floor === '' ? undefined : Number(floor);
+    const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
+    if (!name || !alias || !config || !cliHomeDir) continue;
+    if (hostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(hostMemoryFloorKiB) || hostMemoryFloorKiB < 0)) continue;
+    if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
+      && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
+    if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
+    connections.set(name, { alias, config, cliHomeDir,
+      ...(hostMemoryFloorKiB !== undefined ? { hostMemoryFloorKiB } : {}),
+      ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
+      ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
+  }
+  return connections;
+}
+
 export function buildSshWorkerArgs(
   target,
   { remoteCommand, sshArgs = [], tty = target.platform !== 'windows' },

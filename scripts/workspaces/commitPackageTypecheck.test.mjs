@@ -101,11 +101,14 @@ esac
     else process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS = originalAttempts;
   });
   const tree = git('rev-parse', 'HEAD^{tree}');
-  const exactSubmission = (failure = '') => prepareExactTreeSubmission({
+  const input = {
     repo: linked, toolingTree: tree,
     request: { component: '.', resourceClass: 'focused-validation', command: ['node', '--test'], tests: [], green: tree },
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1', HAPPIER_GATE_TEST_PRIMARY: repo,
-      HAPPIER_EXACT_TREE_PILOT: '1', HAPPIER_GATE_TEST_ENDPOINT_FAILURE: failure },
+  };
+  const submissionEnv = { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1',
+    HAPPIER_GATE_TEST_PRIMARY: repo, HAPPIER_EXACT_TREE_PILOT: '1' };
+  const exactSubmission = failure => prepareExactTreeSubmission({
+    ...input, env: { ...submissionEnv, HAPPIER_GATE_TEST_ENDPOINT_FAILURE: failure },
   });
   await t.test('a primary without scoped inventory refuses before an offer or transfer', async () => {
     assert.deepEqual(await exactSubmission('unknown-option'), { code: 'worker-unavailable' });
@@ -121,9 +124,16 @@ esac
     });
     assert.equal(existsSync(sshAttempts), false);
   });
-  await t.test('scoped inventory uses the primary launcher and the linked tooling parser', async () => {
-    const submission = await exactSubmission();
-    assert.deepEqual(submission.selection, { repo, workers: [{
+  await t.test('scoped inventory reaches the primary launcher from linked tooling without an installation', async () => {
+    // The test process has workspace packages and a source loader. A sparse
+    // submitter has neither, including while decoding the worker endpoints.
+    await extractWorkerTools(fileURLToPath(new URL('../../', import.meta.url)), linked);
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      const { prepareExactTreeSubmission } = await import('./scripts/workspaces/commitPackageTypecheck.mjs');
+      const submission = await prepareExactTreeSubmission(JSON.parse(process.argv[1]));
+      console.log(JSON.stringify(submission.selection));
+    `, JSON.stringify(input)], { cwd: linked, encoding: 'utf8', env: { ...submissionEnv, NODE_OPTIONS: '' } });
+    assert.deepEqual(JSON.parse(output), { repo, workers: [{
       name: 'nl1', connection: {
         alias: 'fixture-scoped', config: '/dev/null', cliHomeDir: '/tmp', remotePath: ['/usr/bin'],
         hostMemoryFloorKiB: 0, executorRepoDir: '/deployed/runner',

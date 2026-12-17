@@ -438,10 +438,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     canSettleStall = true;
     for (const socket of slotConnections) signalPayloadStart(socket);
   } : undefined;
-  let progressPosition = 0, lastProgressFrame;
+  const progress = { kind: 'slot-progress', progressPosition: 0 };
   const reportProgress = settleStalledPayload ? () => {
-    lastProgressFrame = `{"kind":"slot-progress","progressPosition":${++progressPosition}}\n`;
-    for (const socket of slotConnections) socket.write(lastProgressFrame);
+    progress.progressPosition++;
+    const frame = JSON.stringify(progress) + '\n';
+    for (const socket of slotConnections) socket.write(frame);
   } : undefined;
   const interrupt = name => {
     // A `timeout` around a queued command lands here; its output must not read as a run.
@@ -469,6 +470,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
     const env = { ...inheritedEnv };
     delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
+    delete env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
     if (coherence || requireInherited) {
       assertInheritedWorkspaceBuildResources({ locks: requireInherited ? locks : coherenceLocks, env });
     }
@@ -679,6 +681,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 lines.on('line', line => {
                   let decision;
                   try { decision = JSON.parse(line); } catch { return; }
+                  if (decision?.kind === 'slot-progress' && decision.testBodyStarted === true && reportProgress
+                    && !progress.testBodyStarted && payload && !payloadSettled) {
+                    progress.testBodyStarted = true;
+                    reportProgress();
+                    return;
+                  }
                   if (decision?.kind === 'slot-release' && releaseAddress && payload && !payloadSettled) {
                     releaseAddress = undefined;
                     void closeSlot(socket);
@@ -690,7 +698,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                     || (decision.learnedMaxMs !== null && !Number.isSafeInteger(decision.learnedMaxMs))) return;
                   // Progress may resume before an earlier verdict reaches this socket.
                   if (process.stdout.writableNeedDrain || process.stderr.writableNeedDrain
-                    || (decision.progressPosition !== undefined && decision.progressPosition !== progressPosition)) return;
+                    || (decision.progressPosition !== undefined && decision.progressPosition !== progress.progressPosition)) return;
                   const operation = resourceClass === 'gate-entry-loads' ? 'entry-loads' : 'Vitest';
                   const error = new StalledAdmission(
                     `no ${operation} progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
@@ -705,7 +713,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
                 ...(managedCompilerBudget ? { compilerBudget: true } : {}),
                 judgment: request.judgment, repoDir: request.repoDir }) + '\n');
-              if (lastProgressFrame) socket.write(lastProgressFrame);
+              if (progress.progressPosition) socket.write(JSON.stringify(progress) + '\n');
             });
             await new Promise((ready, reject) => {
               slotServer.once('error', reject);
@@ -748,6 +756,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
             delete acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
             if (releaseAddress) acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS = releaseAddress;
+            if (reportProgress && FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) {
+              acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS = slotServer.address();
+            } else delete acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
             if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;

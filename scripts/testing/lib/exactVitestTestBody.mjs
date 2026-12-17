@@ -33,6 +33,16 @@ function exactTestBody(task, fn) {
   return async context => {
     const existingErrors = task.result.errors?.length ?? 0;
     execution.entered = true;
+    // This function is injected into the pinned runner. Skipped tests and
+    // failed fixtures never get here. A missing listener keeps the full charge.
+    const address = process.env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
+    if (address) {
+      delete process.env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
+      const socket = process.getBuiltinModule('node:net').createConnection(address);
+      socket.unref();
+      socket.on('error', () => socket.destroy());
+      socket.resume().end('{"kind":"slot-progress","testBodyStarted":true}\n');
+    }
     try {
       return await fn(context);
     } catch (error) {

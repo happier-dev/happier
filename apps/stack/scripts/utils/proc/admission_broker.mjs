@@ -151,7 +151,7 @@ function slotMemoryChargeKiB(slot) {
   // working-set estimate as admission, before rounding the grant. A scope
   // that reaches its measured peak can release memory on the next dip.
   const resourceClass = slot.resourceClass ?? slot.className;
-  if (FOCUSED_TEST_CLASSES.has(resourceClass)) {
+  if (slot.setupPeakKiB !== null && FOCUSED_TEST_CLASSES.has(resourceClass)) {
     const demandKiB = Math.min(floorKiB, Math.max(slot.setupPeakKiB ?? 0,
       HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB));
     if ((peakWorkingSetKiB ?? workingSetKiB) < demandKiB) return demandKiB;
@@ -2254,6 +2254,15 @@ export function createAdmissionBroker({ root,
           slot.progressPosition = metadata.progressPosition;
         }
         if (slot.canSettleStall && !slot.judgmentFinished) recordStallProgress(slot);
+        if (metadata.testBodyStarted === true && slot.setupPeakKiB !== null) {
+          // Replayed progress follows identity on adoption. Only the exact
+          // runner knows when setup ended below the estimated high-water mark.
+          enqueue(async () => {
+            if (slot.setupPeakKiB === null || !FOCUSED_TEST_CLASSES.has(slot.resourceClass ?? slot.className)) return;
+            slot.setupPeakKiB = null;
+            if (waiting.length || capacityWatches.size) await releaseDecision();
+          });
+        }
         return;
       }
       if (metadata.kind === 'slot-identity') {

@@ -17,29 +17,6 @@ import {
   EXECUTION_PROVENANCE_SCHEMA_VERSION,
 } from './execution_provenance.mjs';
 
-// The native placement owner emits NUL-separated configuration fields. No
-// projected availability participates in the endpoint list.
-export function parseExecutionWorkerConnections(output, { resourceFloors, endpoints } = {}) {
-  const fields = output.split('\0');
-  const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
-  const connections = new Map();
-  for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
-    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
-    const hostMemoryFloorKiB = endpoints && floor === '' ? undefined : Number(floor);
-    const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
-    if (!name || !alias || !config || !cliHomeDir) continue;
-    if (hostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(hostMemoryFloorKiB) || hostMemoryFloorKiB < 0)) continue;
-    if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
-      && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
-    if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
-    connections.set(name, { alias, config, cliHomeDir,
-      ...(hostMemoryFloorKiB !== undefined ? { hostMemoryFloorKiB } : {}),
-      ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
-      ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
-  }
-  return connections;
-}
-
 function shellQuote(value) {
   return `'${String(value ?? '').replaceAll("'", `'"'"'`)}'`;
 }

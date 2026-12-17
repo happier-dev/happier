@@ -1538,7 +1538,10 @@ Resident pages count once. Focused tests can leave setup together. During
 setup the broker reserves the working-set peak used to size each job,
 before rounding, with the class's cold estimate as a minimum and the
 actual grant as a maximum. Once a scope reaches that demand, the broker
-charges its current working set.
+charges its current working set. Exact Node Vitest workers can also return
+unused setup memory when the first test body in the last command group
+starts. Earlier groups, skipped tests, ordinary output and failed setup
+do not release it. Without this progress signal the measured rule still applies.
 Keep room for the largest rise from a running job's charge
 back to its observed working-set peak. Peaks from
 different times do not add up. The scope's lifetime `memory.peak` includes

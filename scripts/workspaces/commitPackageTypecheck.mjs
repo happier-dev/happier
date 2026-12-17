@@ -2140,7 +2140,7 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
     }
     throw error;
   }
-  const { parseExecutionWorkerConnections } = await import('../../apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs');
+  const { parseExecutionWorkerConnections } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   return { connections: parseExecutionWorkerConnections(output, { resourceFloors, endpoints: includeExecutorRepo }), resourceClass };
 }
 

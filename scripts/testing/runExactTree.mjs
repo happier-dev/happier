@@ -52,12 +52,15 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal }) {
   const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
   try {
-    for (const { integration, files, args } of groups) {
+    for (const group of groups) {
+      const { integration, files, args } = group;
       const output = join(directory, integration ? 'integration.json' : 'run.json');
       const reporters = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter=')) ? [] : ['--reporter=default'];
       const argv = [...args, ...reporters, '--reporter=' + reporter];
       const exit = await run(argv[0], argv.slice(1), {
-        cwd, env: { ...env, HAPPIER_EXACT_VITEST_REPORT: output }, signal,
+        cwd, env: { ...env, HAPPIER_EXACT_VITEST_REPORT: output,
+          // An integration group can still have its own heavy global setup.
+          HAPPIER_ADMISSION_PROGRESS_ADDRESS: group === groups.at(-1) ? env.HAPPIER_ADMISSION_PROGRESS_ADDRESS : undefined }, signal,
       }).catch(cause => {
         throw Object.assign(testVerdictError(phase, 'not-run', cause.message), { cause });
       });
