@@ -166,22 +166,21 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
     const settings = settingsParse(rawSettings);
     safeSetPreferredLanguageFromSettings(settings.preferredLanguage);
     const localSettings = loadLocalSettings();
-    if (!isTauriDesktop()) {
-        subscribeToBrowserLocalSettingsChanges(() => {
-            const saved = loadLocalSettings();
-            set((state) => {
-                const previous = state.localSettings;
-                const changedKeys = LOCAL_NOTIFICATION_SETTING_KEYS.filter((key) => previous[key] !== saved[key]);
-                if (changedKeys.length === 0) return state;
+    subscribeToBrowserLocalSettingsChanges(() => {
+        if (isTauriDesktop()) return;
+        const saved = loadLocalSettings();
+        set((state) => {
+            const previous = state.localSettings;
+            const changedKeys = LOCAL_NOTIFICATION_SETTING_KEYS.filter((key) => previous[key] !== saved[key]);
+            if (changedKeys.length === 0) return state;
 
-                const localSettings = { ...previous };
-                for (const key of changedKeys) {
-                    Object.assign(localSettings, { [key]: saved[key] });
-                }
-                return { ...state, localSettings };
-            });
+            const localSettings = { ...previous };
+            for (const key of changedKeys) {
+                Object.assign(localSettings, { [key]: saved[key] });
+            }
+            return { ...state, localSettings };
         });
-    }
+    });
 
     return {
         settings,
