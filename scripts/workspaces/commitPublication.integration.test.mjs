@@ -568,11 +568,12 @@ test('website Action catalog follows source publication without a publication wo
       if (process.env.ROLLING_FIXTURE_LOG) appendFileSync(process.env.ROLLING_FIXTURE_LOG, 'render\\n');
       const { ROLLING_FIXTURE_REPO: repo, ROLLING_FIXTURE_PARENT: parent, ROLLING_FIXTURE_NEXT: next,
         ROLLING_FIXTURE_FAIL: fail } = process.env;
-      if (fail) throw new Error('fixture catalog generator failed');
       if (next) {
         const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-        if (git('rev-parse', 'HEAD') === parent) git('update-ref', 'HEAD', next, parent);
+        if (git('rev-parse', 'HEAD') !== parent) process.exit(0);
+        git('update-ref', 'HEAD', next, parent);
       }
+      if (fail) throw new Error('fixture catalog generator failed');
     `,
   });
   git('branch', '-m', 'v0.3');
@@ -687,8 +688,14 @@ test('website Action catalog follows source publication without a publication wo
   const recovered = git('rev-parse', 'HEAD');
   const failedAgain = nextInput('new failure after recovery');
   git('update-ref', 'HEAD', failedAgain, recovered);
-  assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
+  const corrected = nextInput('fixed during the failed render');
+  const status = await rollingGenerated(repo, { post, env: { ...failureEnv, ROLLING_FIXTURE_REPO: repo,
+    ROLLING_FIXTURE_PARENT: failedAgain, ROLLING_FIXTURE_NEXT: corrected } });
+  assert.equal(status, 0, 'a correction published while the failed writer held the lock must not need another kick');
   assert.equal(posts.length, 2, 'a new failure after recovery should post again');
+  assert.equal(git('rev-parse', 'HEAD^'), corrected);
+  assert.equal(git('show', `HEAD:${catalog}`), 'export default "fixed during the failed render";');
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], git('rev-parse', 'HEAD'));
 });
 
 test('publication refuses a stale website catalog when its checker also warns about an unmapped family', async t => {

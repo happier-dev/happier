@@ -3949,6 +3949,8 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
               ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
           }
           landed = result.commit;
+          // A partial publication of our own outputs is not a new source revision.
+          if (result.head === revision) attempted = landed;
           if (parent !== revision) publishedApi = landed;
           else checked = landed;
           generatedImportFindings.push(...(result.importFindings ?? []));
@@ -4009,8 +4011,10 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
     }
   };
   for (;;) {
+    attempted = undefined;
     const status = await withRollingLane(state, 'rolling-generated', run);
-    if (status !== 0 || attempted === head()) return status;
+    // A correction can land while its kick still sees the failed writer's lock.
+    if (!attempted || attempted === head()) return status;
   }
 }
 
