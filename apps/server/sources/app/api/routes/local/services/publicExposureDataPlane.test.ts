@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol";
-import { LocalServicePublicPreviewCreateFailureV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import { LocalServicePublicPreviewCreateFailureV1Schema, LocalServicePublicPreviewExchangeResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { DaemonLocalServicePublicPreviewStatusResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { db } from '@/storage/db';
@@ -416,7 +416,7 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
                 await send(`GET ${path} HTTP/1.1`, 'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n'
                     + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n');
             }
-            const ownRoutes = new Set(['/v1/local-services/public/:exposureId/*', '/v1/local-services/public/:exposureId/exchange']);
+            const ownRoutes = new Set(['/v1/local-services/public/:exposureId/*']);
             expect(reached.filter((route) => !ownRoutes.has(route))).toEqual([]);
             expect(upgrades.filter((url) => !url.startsWith(`/v1/local-services/public/${exposureId}/`))).toEqual([]);
             expect(recorder.writes).toEqual([]);
@@ -437,6 +437,21 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
             expect(page).toMatch(/^HTTP\/1\.1 200/u);
             expect(page.endsWith('\r\n\r\nok')).toBe(true);
             expect(recorder.writes.join('')).toMatch(/^GET \/index\.html HTTP\/1\.1\r\n/u);
+
+            // The Home's explicitly addressed exchange still accepts the same viewer token.
+            const homeExchange = await app.inject({ method: 'POST', url: `/v1/local-services/public-access/${exposureId}/exchange`,
+                payload: { publicToken: link.searchParams.get('publicToken') } });
+            expect(homeExchange.statusCode).toBe(200);
+            expect(LocalServicePublicPreviewExchangeResponseV1Schema.parse(homeExchange.json()).exposureId).toBe(exposureId);
+
+            // The dev server owns /exchange on its share's origin, including the POST body.
+            const applicationBody = '{"item":"preview"}';
+            const posted = await send('POST /exchange HTTP/1.1', `Cookie: ${setCookie.split(';')[0]}\r\n`
+                + `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(applicationBody)}\r\nConnection: close\r\n`
+                + `\r\n${applicationBody}`);
+            expect(posted).toMatch(/^HTTP\/1\.1 200/u);
+            expect(recorder.writes.join('')).toMatch(/POST \/exchange HTTP\/1\.1\r\n/u);
+            expect(recorder.writes.join('')).toContain(applicationBody);
 
             // Stopping the share ends its tunnel, and the socket's private directory goes with it.
             const revoked = await app.inject({ method: 'DELETE', url: `/v1/local-services/public/${exposureId}`,

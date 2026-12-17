@@ -66,7 +66,8 @@ export type LocalServiceRouteRuntimes = Readonly<{
     public: LocalServicePublicRuntime;
 }>;
 
-const PUBLIC_EXCHANGE_ROUTE_PATH = "/v1/local-services/public/:exposureId/exchange";
+// The share data plane owns every application path below the public exposure prefix.
+const PUBLIC_EXCHANGE_ROUTE_PATH = "/v1/local-services/public-access/:exposureId/exchange";
 
 type ExchangeRouteRequest = Readonly<{
     params?: Record<string, unknown>;

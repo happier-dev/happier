@@ -716,7 +716,7 @@ describe("local service API route composition", () => {
         expect(publicToken).toBeTypeOf("string");
 
         const exchangeReply = createReplyStub();
-        await getRouteHandler(app, "POST", "/v1/local-services/public/:exposureId/exchange")({
+        await getRouteHandler(app, "POST", "/v1/local-services/public-access/:exposureId/exchange")({
             params: { exposureId },
             body: { publicToken },
         }, exchangeReply);
