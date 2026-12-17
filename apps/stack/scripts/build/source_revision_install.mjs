@@ -356,6 +356,14 @@ export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir
 /** A finite consumer registers before admission and releases after consumption.
  * The install lock serializes registration with retirement; dead preparers do
  * not retain installations after a crash. Base and bundle records pin mounts. */
+export async function pinExistingRevisionInstall(dir, identity, { pins, pinPath, signal }) {
+  return withBaseLock(dir, signal, async () => {
+    if (!await isRevisionInstallComplete(dir, identity)) return false;
+    await pinRevisionInstall(dir, pins, pinPath);
+    return true;
+  });
+}
+
 async function pinRevisionInstall(dir, pins, pinPath) {
   if (!pins && !pinPath) return;
   const refs = `${dir}.refs`;
@@ -662,11 +670,7 @@ export async function resolveRevisionDependencyRoot({ repoDir, descriptor, trees
       return root;
     }
     if (root) {
-      const pinned = await withBaseLock(root, signal, async () => {
-        if (!await isRevisionInstallComplete(root, identity)) return false;
-        await pinRevisionInstall(root, pins, pinPath);
-        return true;
-      });
+      const pinned = await pinExistingRevisionInstall(root, identity, { pins, pinPath, signal });
       if (pinned) {
         console.error(formatRevisionInstallPreparation(identity, { outcome: 'reused', runtime }));
         return root;

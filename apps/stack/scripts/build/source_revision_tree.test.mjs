@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import childProcess, { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,7 +17,7 @@ import { installNativeAdmissionFixture, buildNativeAdmissionFixtureEnv } from '.
 import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
-import { inspectDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
 import { resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
@@ -477,9 +477,15 @@ test('upgrading a same-cut base for daemon UI leaves the running support inputs 
   const nativeInput = 'apps/cli/native/version.txt';
   const before = await lstat(join(plain.treeDir, nativeInput));
   assert.equal(before.mode & 0o222, 0);
+  // An older base can still be mounted without the dependency refresh marker.
+  const modules = join(plain.baseDir, 'node_modules');
+  await chmod(modules, 0o755);
+  await rm(resolveDependencyRefreshMarkerPath(plain.baseDir));
+  await chmod(modules, 0o555);
   const upgrade = await prepareStackSourceRevisionTree({ repoDir, treesRoot, descriptorPath,
     treeDir: fixture.path('stacks/daemon/tree'), preparePluginUi: true });
   assert.equal(upgrade.baseBuilt, true);
+  assert.equal((await inspectDependencyRefresh({ installDir: upgrade.treeDir })).required, false);
   assert.equal(upgrade.supportFingerprint, plain.supportFingerprint);
   assert.equal((await lstat(join(plain.treeDir, nativeInput))).mode, before.mode,
     'retiring the base must not chmod the other reload’s hardlinked native support inputs');
@@ -1056,12 +1062,13 @@ await (await import('node:fs/promises')).rm(join(server, 'node_modules/.cache/ts
   await writeFile(join(repoDir, buildInfo), 'installed');
   const treesRoot = fixture.path('trees');
   let reloads = 0;
-  const reload = async (overlay = []) => {
+  const reload = async (overlay = [], preparePluginPublication = true) => {
     const stack = `s${reloads += 1}`;
     const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: 'HEAD', overlay,
       outputDir: fixture.path(`descriptors-${stack}`) });
     return await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path(`stacks/${stack}/tree`),
-      descriptorPath: revision.descriptorPath, env: { ...process.env, HSTACK_TEST_GENERATOR_LOG: fixture.path('generated.log') } });
+      descriptorPath: revision.descriptorPath, preparePluginPublication,
+      env: { ...process.env, HSTACK_TEST_GENERATOR_LOG: fixture.path('generated.log') } });
   };
   // An installed dependency: the base must mount the pinned snapshot, even after
   // the client generator borrowed the checkout's installed tools (2026-11-16
@@ -1072,7 +1079,12 @@ await (await import('node:fs/promises')).rm(join(server, 'node_modules/.cache/ts
   // pnpm task-state files are transient runner state, not installed packages.
   await mkdir(join(repoDir, 'node_modules/.pnpm-task-run-state-v1'), { recursive: true });
   await writeFile(join(repoDir, 'node_modules/.pnpm-task-run-state-v1/task.jsonl'), '{}');
+  const server = await reload([], false);
   const first = await reload();
+  assert.equal(first.baseDir, server.baseDir);
+  assert.equal((await readFile(fixture.path('generated.log'), 'utf8')).trim().split('\n').length, 1,
+    'adding daemon publication to the same revision must reuse the prepared server clients');
+  assert.deepEqual(await readGeneratedClientFields(server.treeDir), { default: ['id'], sqlite: ['id'], mysql: ['id'] });
   const installInfo = join(treesRoot, 'installs', first.installIdentity, buildInfo);
   assert.equal(await readFile(installInfo, 'utf8'), 'installed');
   assert.equal(await lstat(join(treesRoot, 'installs', first.installIdentity, 'node_modules/.pnpm-task-run-state-v1')).catch(error => error.code), 'ENOENT');

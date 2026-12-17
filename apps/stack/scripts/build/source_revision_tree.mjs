@@ -20,8 +20,8 @@ import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGue
 import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
-import { publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
-import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
+import { inspectDependencyInputs, publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
+import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
 import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../utils/dev_targets/command_resources.mjs';
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
@@ -161,103 +161,118 @@ export async function writeSourceRevisionArchive({ repoDir, revision, outputPath
   return outputPath;
 }
 
-async function buildRevisionBase({ repoDir, baseDir, descriptor, components, preparePluginUi, env = process.env, signal, requestBaseArchive }) {
-  const installPins = [];
-  try {
-  const staging = `${baseDir}.tmp-${randomUUID()}`;
-  let install;
-  let workspaceDirs;
-  let workspaceLinks;
-  let unbuiltOutputs = new Set();
-  try {
-    await mkdir(staging, { recursive: true });
-    // Tracked bytes never come from a working tree: other lanes edit the shared
-    // checkout (and its mirrors) while a base builds. A mirror can carry a `.git`
-    // entry without the revision's objects; only one that resolves the commit uses it.
-    const hasRevision = await runGit('git', ['-C', repoDir, 'cat-file', '-e', `${descriptor.revision}^{commit}`]).then(() => true, () => false);
-    let archivePath;
-    try {
-      if (!hasRevision) {
-        if (typeof requestBaseArchive !== 'function') {
-          throw new Error(`[source-tree] this host has no Git objects for ${descriptor.revision} and no revision archive source; prepare it through the controller's reload`);
-        }
-        archivePath = `${baseDir}.archive-${randomUUID()}.tar.gz`;
-        await requestBaseArchive({ revision: descriptor.revision, path: archivePath, signal });
-      }
-      await extractRevision({ repoDir, revision: descriptor.revision, outputDir: staging, archivePath });
-    } finally {
-      if (archivePath) await rm(archivePath, { force: true });
+async function stageRevisionBase({ repoDir, baseDir, staging, descriptor, marker, installPins, env, signal, requestBaseArchive }) {
+  // A later role can reuse the sealed revision's generated clients and mounts.
+  // Pin the installation across marker replacement just as for a cold build.
+  if (marker?.revision === descriptor.revision && marker.installIdentity && marker.components?.includes('server')) {
+    const { installIdentity } = await inspectDependencyInputs({ installDir: baseDir });
+    const dir = revisionInstallDir(dirname(baseDir), installIdentity);
+    if (installIdentity === marker.installIdentity && await pinExistingRevisionInstall(dir, installIdentity, { pins: installPins, signal })) {
+      // Links resolve at the final path. Only publish the new marker after
+      // the missing products are ready, without writing through old inodes.
+      await cloneTree(baseDir, staging, { base: baseDir, clone: baseDir, skip: [BASE_MARKER], signal });
+      return { installIdentity, components: marker.components };
     }
-    // Descriptors inventory the selected manifests on the Git controller.
-    // A full-tree descriptor has no component inventories;
-    // inventory its extracted tree rather than consulting the moving checkout.
-    const inputs = await Promise.all(BASE_COMPONENTS.map(component => descriptor.inputsByComponent?.[component]
-      ?? readSourceComponentBuildInputs({ repoDir: staging, component })));
-    // Only the declared generated inputs the runtime consumes come from the checkout
-    // (never stray ignored files); a Stack's new (untracked) overlay file is its own,
-    // never the shared base's.
-    // Authored untracked files (the controller's --exclude-standard list) are other
-    // lanes' uncommitted work, even under a package's shipped `files` dirs; only
-    // ignored generated outputs survive there (the revision capture's rule).
-    const shipped = await readDeclaredShippedPaths(staging, [...new Set(inputs.flatMap(input => input.workspaceDirs))]);
-    const untracked = new Set(descriptor.untracked ?? []);
-    await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging, readPaths: async () => [
-      ...inputs.flatMap(input => input.files), ...readSourceUiVendoredPublicInputs(repoDir),
-    ]
-      .filter(path => !Object.hasOwn(descriptor.tree, path) && !Object.hasOwn(descriptor.overlay, path)
-        && !untracked.has(path) && isRevisionKeptUntrackedPath(path, shipped)) });
-    const workspaces = await readWorkspacePackages(staging);
-    workspaceDirs = [...workspaces.values()].map(workspace => relative(staging, workspace.root)).filter(Boolean);
-    // The base mounts a pinned installation of its own revision's dependency
-    // inputs, so neither a later refresh nor uncommitted dependency edits in the
-    // shared checkout change (or refuse) a running tree.
-    // Keep the existing install pinned even during an upgrade, while the
-    // replacement has no published base marker.
-    install = await prepareRevisionInstall({ pins: installPins, repoDir, baseDir: staging, treesRoot: dirname(baseDir), workspaceDirs, env, signal });
-    workspaceLinks = await readRevisionInstallWorkspaceLinks(install.dir);
-    // Executable links can point at ignored outputs shipped by their workspace.
-    // Capture those outputs under the same pinned-source rules as other inputs.
-    const workspaceOutputs = [...new Set(Object.values(workspaceLinks))].map(path => path.replaceAll('\\', '/'))
-      .filter(path => !existsSync(join(staging, path)) && !Object.hasOwn(descriptor.tree, path)
-        && !Object.hasOwn(descriptor.overlay, path) && !untracked.has(path));
-    if (workspaceOutputs.length) {
-      const shippedOutputs = await readDeclaredShippedPaths(staging, workspaceDirs);
-      await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging,
-        readPaths: async () => workspaceOutputs.filter(path => isRevisionKeptUntrackedPath(path, shippedOutputs)) });
-      // An output no checkout built (a tool no runtime component runs) stays unbuilt.
-      unbuiltOutputs = new Set(workspaceOutputs.filter(path => !existsSync(join(staging, path))));
-    }
-    // Those generated inputs follow the revision's sources and its own tools
-    // (its Prisma), never the checkout's.
-    await deriveRevisionGeneratedInputs({ captureDir: staging, sourceDir: install.dir, env, signal });
-    // Unlink the old base without chmodding files still shared with live clones.
-    removeOwnedDirectorySync(baseDir);
-    await rename(staging, baseDir);
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true });
-    throw error;
   }
-  // Mount at the published path: dependency links are absolute (junctions on
-  // Windows). Every workspace of the revision resolves inside the tree, so no
-  // import reaches the moving checkout's packages.
-  await mountRevisionWorkspaceDependencies({ sourceDir: install.dir, captureDir: baseDir, workspaceDirs, workspaceLinks, unbuiltOutputs });
-  // The base (and every clone) is exactly that installation: publish its identity,
-  // replacing any captured or mounted marker, so no dependency refresh ever runs a
-  // package manager inside a tree (a half-failed one left trees with unpatched Jiti).
-  await publishDependencyRefreshMarker({ installDir: baseDir, identity: install.identity });
-  // A plain server needs no daemon manifests. A later guest, web export or
-  // daemon upgrades the base under the same lock before cloning it.
-  if (components.includes('daemon')) await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
-  if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted: true });
-  const donor = await newestPublishedRevisionDir(dirname(baseDir));
-  if (donor) await shareRevisionPayload({ source: donor, outputDir: baseDir, signal });
-  // Clones share inodes with the base; a write-in-place would leak into every Stack.
-  await setBundleReadOnly(baseDir, true);
-  // The marker publishes the base; until it exists the next builder starts over.
-  await chmod(baseDir, 0o755);
-  await writeFile(join(baseDir, BASE_MARKER), JSON.stringify({ revision: descriptor.revision, installIdentity: install.identity,
-    components, pluginUiPrepared: preparePluginUi, builtAt: new Date().toISOString() }));
-  await chmod(baseDir, 0o555);
+  await mkdir(staging, { recursive: true });
+  // Tracked bytes never come from a working tree: other lanes edit the shared
+  // checkout (and its mirrors) while a base builds. A mirror can carry a `.git`
+  // entry without the revision's objects; only one that resolves the commit uses it.
+  const hasRevision = await runGit('git', ['-C', repoDir, 'cat-file', '-e', `${descriptor.revision}^{commit}`]).then(() => true, () => false);
+  let archivePath;
+  try {
+    if (!hasRevision) {
+      if (typeof requestBaseArchive !== 'function') {
+        throw new Error(`[source-tree] this host has no Git objects for ${descriptor.revision} and no revision archive source; prepare it through the controller's reload`);
+      }
+      archivePath = `${baseDir}.archive-${randomUUID()}.tar.gz`;
+      await requestBaseArchive({ revision: descriptor.revision, path: archivePath, signal });
+    }
+    await extractRevision({ repoDir, revision: descriptor.revision, outputDir: staging, archivePath });
+  } finally {
+    if (archivePath) await rm(archivePath, { force: true });
+  }
+  // Descriptors inventory the selected manifests on the Git controller.
+  // A full-tree descriptor has no component inventories;
+  // inventory its extracted tree rather than consulting the moving checkout.
+  const inputs = await Promise.all(BASE_COMPONENTS.map(component => descriptor.inputsByComponent?.[component]
+    ?? readSourceComponentBuildInputs({ repoDir: staging, component })));
+  // Only the declared generated inputs the runtime consumes come from the checkout
+  // (never stray ignored files); a Stack's new (untracked) overlay file is its own,
+  // never the shared base's.
+  // Authored untracked files (the controller's --exclude-standard list) are other
+  // lanes' uncommitted work, even under a package's shipped `files` dirs; only
+  // ignored generated outputs survive there (the revision capture's rule).
+  const shipped = await readDeclaredShippedPaths(staging, [...new Set(inputs.flatMap(input => input.workspaceDirs))]);
+  const untracked = new Set(descriptor.untracked ?? []);
+  await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging, readPaths: async () => [
+    ...inputs.flatMap(input => input.files), ...readSourceUiVendoredPublicInputs(repoDir),
+  ]
+    .filter(path => !Object.hasOwn(descriptor.tree, path) && !Object.hasOwn(descriptor.overlay, path)
+      && !untracked.has(path) && isRevisionKeptUntrackedPath(path, shipped)) });
+  const workspaces = await readWorkspacePackages(staging);
+  const workspaceDirs = [...workspaces.values()].map(workspace => relative(staging, workspace.root)).filter(Boolean);
+  // The base mounts a pinned installation of its own revision's dependency
+  // inputs, so neither a later refresh nor uncommitted dependency edits in the
+  // shared checkout change (or refuse) a running tree.
+  // Keep the existing install pinned even during an upgrade, while the
+  // replacement has no published base marker.
+  const install = await prepareRevisionInstall({ pins: installPins, repoDir, baseDir: staging, treesRoot: dirname(baseDir), workspaceDirs, env, signal });
+  const workspaceLinks = await readRevisionInstallWorkspaceLinks(install.dir);
+  // Executable links can point at ignored outputs shipped by their workspace.
+  // Capture those outputs under the same pinned-source rules as other inputs.
+  const workspaceOutputs = [...new Set(Object.values(workspaceLinks))].map(path => path.replaceAll('\\', '/'))
+    .filter(path => !existsSync(join(staging, path)) && !Object.hasOwn(descriptor.tree, path)
+      && !Object.hasOwn(descriptor.overlay, path) && !untracked.has(path));
+  let unbuiltOutputs = new Set();
+  if (workspaceOutputs.length) {
+    const shippedOutputs = await readDeclaredShippedPaths(staging, workspaceDirs);
+    await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging,
+      readPaths: async () => workspaceOutputs.filter(path => isRevisionKeptUntrackedPath(path, shippedOutputs)) });
+    // An output no checkout built (a tool no runtime component runs) stays unbuilt.
+    unbuiltOutputs = new Set(workspaceOutputs.filter(path => !existsSync(join(staging, path))));
+  }
+  // Those generated inputs follow the revision's sources and its own tools
+  // (its Prisma), never the checkout's.
+  await deriveRevisionGeneratedInputs({ captureDir: staging, sourceDir: install.dir, env, signal });
+  return { installIdentity: install.identity, mount: {
+    sourceDir: install.dir, captureDir: baseDir, workspaceDirs, workspaceLinks, unbuiltOutputs,
+  } };
+}
+
+async function buildRevisionBase({ repoDir, baseDir, descriptor, components, preparePluginUi, marker, env = process.env, signal, requestBaseArchive }) {
+  const installPins = [];
+  const staging = `${baseDir}.tmp-${randomUUID()}`;
+  try {
+    let staged;
+    try {
+      staged = await stageRevisionBase({ repoDir, baseDir, staging, descriptor, marker, installPins, env, signal, requestBaseArchive });
+      removeOwnedDirectorySync(baseDir);
+      await rename(staging, baseDir);
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true });
+      throw error;
+    }
+    const { installIdentity, mount } = staged;
+    // Workspace links are absolute (junctions on Windows). Even an existing
+    // mount can predate the refresh marker that prevents a checkout install.
+    if (mount) await mountRevisionWorkspaceDependencies(mount);
+    await publishDependencyRefreshMarker({ installDir: baseDir, identity: installIdentity });
+    // A plain server needs no daemon manifests. A later guest, web export or
+    // daemon upgrades the base under the same lock before cloning it.
+    if (components.includes('daemon') && !staged.components?.includes('daemon')) {
+      await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
+    }
+    if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted: true });
+    const donor = mount && await newestPublishedRevisionDir(dirname(baseDir));
+    if (donor) await shareRevisionPayload({ source: donor, outputDir: baseDir, signal });
+    // Clones share inodes with the base; a write-in-place would leak into every Stack.
+    await setBundleReadOnly(baseDir, true);
+    // The marker publishes the base; until it exists the next builder starts over.
+    await chmod(baseDir, 0o755);
+    await writeFile(join(baseDir, BASE_MARKER), JSON.stringify({ revision: descriptor.revision, installIdentity,
+      components, pluginUiPrepared: preparePluginUi, builtAt: new Date().toISOString() }));
+    await chmod(baseDir, 0o555);
   } finally {
     await releaseRevisionInstallPins(installPins);
   }
@@ -472,7 +487,7 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
     }
     if (built) {
       await assertSourceBundleWriteBudget(baseDir, buildEnv);
-      await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, components, preparePluginUi,
+      await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, components, preparePluginUi, marker,
         env: buildEnv, signal: buildSignal, requestBaseArchive });
     }
     // Another preparation can upgrade this base in place. Complete the clone
