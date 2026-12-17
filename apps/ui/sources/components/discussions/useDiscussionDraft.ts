@@ -35,13 +35,14 @@ import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussio
 import {
     prepareDiscussionContentForPassage,
     prepareDiscussionContentForRecipients,
+    projectDiscussionEntryParts,
     buildDiscussionContent,
     resolveDiscussionCreationTitle,
 } from './discussionComposerDocument';
 
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { reconcileStructuredInputMentionsWithText, type ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DiscussionComposerValue } from './DiscussionComposer';
 import { readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
 
@@ -78,6 +79,8 @@ export type DiscussionDraft = DiscussionComposerValue & Readonly<{
     pendingMutationAttempt: SessionDiscussionDraftMutationAttempt | null;
     captureSubmittedCurrentness(attempt?: SessionDiscussionDraftMutationAttemptInput,
         submitted?: Readonly<{ content: DiscussionMessageContentV1; title?: string;
+            /** What the composer sent, before addressing added its mentions; absent when nothing was added. */
+            composed?: DiscussionMessageContentV1;
             retainedCurrentness?: DiscussionDraftSubmission['currentness'] }>): DiscussionDraftSubmission;
     clearAfterObservedSuccess(submission: DiscussionDraftSubmission, createdDiscussionId?: string): Promise<boolean>;
     /**
@@ -498,9 +501,15 @@ export function useDiscussionDraft(params: Readonly<{
                 if (retained !== undefined) mutationIds[field] = retained;
             }
         }
-        // Workflow preparation submits text from this draft too. Preserve selections it did not post.
-        if (submitted && !readDiscussionMessagePartsV1(submitted.content).some(part => part.t === 'triage_entry')) {
-            delete mutationIds['composer.attachments'];
+        if (submitted) {
+            // Only what this message posted leaves the draft: Workflow preparation posts the text without the
+            // selections, and a sticker goes out at once beside the text still being written.
+            const drafted = projectDiscussionEntryParts(readDiscussionDraftFields(scope, address).attachments, scope.accountId);
+            const posted = readDiscussionMessagePartsV1(submitted.content);
+            if (!drafted?.every(entry => posted.some(part => sameStrictJsonValue(part, entry)))) delete mutationIds['composer.attachments'];
+            if (readDiscussionMessagePartsV1(submitted.composed ?? submitted.content).every(part => part.t === 'expression')) {
+                for (const field of COMPOSER_TEXT_FIELD_IDS) delete mutationIds[field];
+            }
         }
         const currentness = { ...captured, mutationIds };
         if (attempt) {
@@ -525,16 +534,6 @@ export function useDiscussionDraft(params: Readonly<{
         const current = captureSessionDraftCurrentness({ scope, address, fieldIds: COMPOSER_FIELD_IDS });
         const composerIsCurrent = COMPOSER_TEXT_FIELD_IDS.every(field => submission.currentness.mutationIds[field] !== undefined
             && submission.currentness.mutationIds[field] === current.mutationIds[field]);
-        // The same editor may already contain the next question. Move that value to
-        // its confirmed address before the surface starts reading the thread draft.
-        if (address.kind === 'newDiscussion' && createdDiscussionId && (!composerIsCurrent
-            || submission.currentness.mutationIds['composer.attachments'] !== current.mutationIds['composer.attachments'])) {
-            const next = readDiscussionDraftFields(scope, address);
-            if (seedDiscussionDraft({ scope, address: { kind: 'discussion', discussionId: createdDiscussionId },
-                text: next.text, mentions: next.mentions, attachments: next.attachments })) {
-                clearSessionDraftCurrentnessLocal({ scope, address, currentness: current, fieldIds: COMPOSER_FIELD_IDS });
-            }
-        }
         // The repository checks each field against the submitted document. Passage,
         // Reply and invitees clear independently of edits to the next question;
         // newer values remain, just as Session attachments do after acceptance.
@@ -553,6 +552,17 @@ export function useDiscussionDraft(params: Readonly<{
             currentness: submission.currentness,
             fieldIds,
         });
+        // What the sent fields leave behind is the next question, typed in the same editor. Move it to
+        // its confirmed address before the surface starts reading the thread draft.
+        if (address.kind === 'newDiscussion' && createdDiscussionId) {
+            const next = readDiscussionDraftFields(scope, address);
+            if ((next.text.trim() || next.attachments?.length) && seedDiscussionDraft({ scope,
+                address: { kind: 'discussion', discussionId: createdDiscussionId },
+                text: next.text, mentions: next.mentions, attachments: next.attachments })) {
+                clearSessionDraftCurrentnessLocal({ scope, address, fieldIds: COMPOSER_FIELD_IDS,
+                    currentness: captureSessionDraftCurrentness({ scope, address, fieldIds: COMPOSER_FIELD_IDS }) });
+            }
+        }
         writeSessionDraftLocalSupplement({ scope, address, patch: { discussionMutationAttempt: null } });
         await flushSessionDraftLocally({ scope });
         // The canonical draft synchronizer retains the pending clear on failure.

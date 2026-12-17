@@ -335,7 +335,7 @@ export function useNewDiscussionCreate(
           ...(anchor ? { anchor } : {}),
           ...participants,
         },
-        { content, title },
+        { content, composed: textContent, title },
       );
       capture.current = draftSubmission;
       const created = repository.create({

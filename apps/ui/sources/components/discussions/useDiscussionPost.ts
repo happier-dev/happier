@@ -78,7 +78,7 @@ export function useDiscussionPost(input: Readonly<{
         if (mutation) dismissRefusal();
         const id = randomUUID();
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId: id,
-            ...(replyTarget ? { replyTarget } : {}) }, { content, retainedCurrentness: deferredCurrentness });
+            ...(replyTarget ? { replyTarget } : {}) }, { content, composed: textContent, retainedCurrentness: deferredCurrentness });
         setLocalId(id);
         const posted = repository.post({ discussionId, localId: id, content, ...readDiscussionMentionedParticipantIdsV1(content),
             ...(replyTarget ? { replyTarget } : {}), draftSubmission,

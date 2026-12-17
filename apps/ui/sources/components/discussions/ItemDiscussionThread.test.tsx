@@ -283,6 +283,8 @@ describe('ItemDiscussionThread', () => {
     expect(onSend).toHaveBeenCalledOnce();
     expect(discussionApi.create).toHaveBeenCalledOnce();
     expect(discussionApi.create.mock.calls[0]![0]).toMatchObject({ anchor: { kind: 'task', entry: ISSUE } });
+    await screen.pressByTestIdAsync(`${ID}.first.dismiss`);
+    expect(composerInput(screen).props.value).toBe('Private words');
   });
 
   it('keeps the last choice for each item, on this device', async () => {
@@ -369,14 +371,19 @@ describe('ItemDiscussionThread', () => {
     );
   });
 
-  it('creates the thread anchored to the item on the first Send, then opens it', async () => {
+  it.each([
+    ['nothing', ''],
+    ['the next comment typed while it was sending', 'Never mind, I have it'],
+  ])('creates the thread anchored to the item on the first Send, then opens it with %s in its composer', async (_case, next) => {
     discussionApi.list.mockImplementation(() => listed([]));
+    let confirm!: () => void;
+    const confirmed = new Promise<void>((resolve) => { confirm = resolve; });
     discussionApi.create.mockImplementation(
       async (input: {
         creationLocalId: string;
         messageLocalId: string;
         content: unknown;
-      }) => ({
+      }) => confirmed.then(() => ({
         kind: 'succeeded' as const,
         value: {
           v: 1,
@@ -398,7 +405,7 @@ describe('ItemDiscussionThread', () => {
             createdAt: 1,
           },
         },
-      }),
+      })),
     );
     const onPosted = vi.fn();
     const { screen } = await mount({ onPosted });
@@ -407,12 +414,16 @@ describe('ItemDiscussionThread', () => {
     });
     await screen.pressByTestIdAsync('new-session-composer-send');
     await flushHookEffects(4);
+    if (next) await act(async () => { changeTextTestInstance(composerInput(screen), next); });
+    await act(async () => { confirm(); });
+    await flushHookEffects(4);
     expect(discussionApi.create).toHaveBeenCalledOnce();
     expect(discussionApi.create.mock.calls[0]![0]).toMatchObject({
       anchor: { kind: 'task', entry: TASK },
     });
     expect(onPosted).toHaveBeenCalledOnce();
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
+    expect(composerInput(screen).props.value).toBe(next);
   });
 
   it('opens the thread another device created first instead of leaving the refusal in place', async () => {

@@ -5,6 +5,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
+import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 import { renderHook } from '@/dev/testkit';
 import {
     configureSessionDraftRepository,
@@ -21,7 +22,7 @@ import { DiscussionDraftDocumentV2Schema, type SessionDraftRecordV2 } from '@hap
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 
 import { seedDiscussionDraft, useDiscussionDraft } from './useDiscussionDraft';
-import { buildDiscussionContent } from './discussionComposerDocument';
+import { buildDiscussionContent, projectDiscussionEntryParts } from './discussionComposerDocument';
 
 function mention(kind: string, ref: string, label: string, start: number) {
     const tokenText = formatInlineReferenceTokenV1({ ref, label });
@@ -33,6 +34,7 @@ const bob = formatInlineReferenceTokenV1({ label: 'Bob', ref: 'account:account-b
 const model = formatInlineReferenceTokenV1({ label: 'Model', ref: 'discussion-participant:saved-model-slot' });
 const ana = formatInlineReferenceTokenV1({ label: 'Ana', ref: 'account:ana' });
 
+const packAsset = { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '1.0.0', label: 'wave' } as const;
 const scope = { serverId: 'discussion-draft-home', accountId: 'discussion-draft-account' } as const;
 const newAddress = { kind: 'newDiscussion' } as const;
 const existingAddress = {
@@ -97,6 +99,31 @@ describe('useDiscussionDraft', () => {
             text: { value: `Next ${ana}` }, mentions: { value: [mention('happier.account', 'account:ana', 'Ana', 5)] },
         });
         expect(hook.getCurrent().text).toBe('');
+        await hook.unmount();
+    });
+    it.each([
+        ['an unposted selection, never the sent text', 'task', false, '', 1],
+        ['newer text, never the posted selection', 'task', true, 'Next question', 0],
+        ['nothing after a custom emoji was sent in the text', 'emoji', true, '', 0],
+    ] as const)('carries only what was not sent into the confirmed discussion: %s', async (_case, selection, postsEntry, nextText, carried) => {
+        const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('selected-task', scope.accountId) };
+        const attached = selection === 'emoji' ? buildExpressionAttachment(packAsset, 'Emoji') : { v: 1 as const, instanceId: 'task-instance', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: 'selected-task',
+            value: { v: 1, entryRef: entry, sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78' } },
+            presentation: { label: 'Selected task', typeLabel: 'Triage' } };
+        const hook = await renderHook(() => useDiscussionDraft({ scope, address: newAddress }));
+        act(() => { hook.getCurrent().setComposer({ text: 'First question', mentions: [], attachments: [attached] }); });
+        const entryParts = projectDiscussionEntryParts([attached], scope.accountId);
+        if (!entryParts) throw new Error('The selected task must project to a message part');
+        let submitted: DiscussionDraftSubmission;
+        act(() => { submitted = hook.getCurrent().captureSubmittedCurrentness({ kind: 'create', creationLocalId: 'create', messageLocalId: 'first' },
+            { content: buildDiscussionContent('First question', [], undefined, undefined, postsEntry ? entryParts : []), title: 'First question' }); });
+        if (nextText) act(() => { hook.getCurrent().setText(nextText); });
+        await act(async () => { await hook.getCurrent().clearAfterObservedSuccess(submitted!, existingAddress.discussionId); });
+        const thread = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        expect(thread.getCurrent().text).toBe(nextText);
+        expect(thread.getCurrent().attachments ?? []).toHaveLength(carried);
+        expect(hook.getCurrent()).toMatchObject({ text: '', attachments: undefined });
+        await thread.unmount();
         await hook.unmount();
     });
     it('preserves reply and passage context authored after a retained question opened for review', async () => {

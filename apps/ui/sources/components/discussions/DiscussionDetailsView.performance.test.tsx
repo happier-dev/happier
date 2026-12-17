@@ -92,6 +92,7 @@ const { useWorkflowEditorAccountMemory } = await import('@/components/workflows/
 const { writeDiscussionSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { DiscussionComposer } = await import('./DiscussionComposer');
+const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
 const { DiscussionRouteScreen } = await import('./DiscussionRouteScreen');
 const { DiscussionPhoneSurfaceHost } = await import('./DiscussionRightSidebar');
 const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
@@ -983,14 +984,23 @@ it.each([false, true])('opens the confirmed thread once and reports a device per
     try {
         await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [{ t: 'text', text: 'A first question' }] }));
         await vi.waitFor(() => expect(fixture.stored()).not.toBeNull());
+        await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+        // The confirmed thread starts with an empty composer: the sent message is never the next one's text.
+        expect(screen.root.findByType(DiscussionComposer).props.draftAddress).toEqual({ kind: 'discussion', discussionId: onCreated.mock.calls[0]![0].id });
+        expect(screen.root.findByType(DiscussionComposer).props.value.text).toBe('');
         if (failClear) {
             await vi.waitFor(() => expect(refused).toBe(true));
             await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
             expect(onCreated).toHaveBeenCalledOnce();
             expect(screen.findByTestId('session-discussion-details')).not.toBeNull();
         } else {
-            await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
             await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, address)).toBeNull());
+            await screen.unmount();
+            const reopened = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+                target={{ kind: 'discussion', address: { serverId }, discussionId: onCreated.mock.calls[0]![0].id }} active /></AppPaneProvider>);
+            await vi.waitFor(() => expect(reopened.root.findByType(DiscussionComposer).props.disabled).toBe(false));
+            expect(reopened.root.findByType(DiscussionComposer).props.value.text).toBe('');
+            await reopened.unmount();
         }
     } finally {
         put.mockRestore();
@@ -1401,6 +1411,35 @@ it('presents a refused Session invitation during Send without an unknown deliver
     expect(screen.getTextContent()).toContain('Root');
     expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(postsBefore);
     expect(fixture.messages).toHaveLength(1);
+    await screen.unmount();
+});
+
+it.each([
+    ['the sent text, though its emoji was removed while the recipients loaded', 'message', ''],
+    ['nothing when a sticker is sent beside the text being written', 'sticker', 'Still writing this'],
+] as const)('clears %s', async (_case, sent, kept) => {
+    const { serverId, fixture, repository, roster } = await prepareLongDiscussion();
+    fixture.messages.splice(1);
+    const address = { kind: 'discussion' as const, discussionId: 'committed-thread' };
+    const expression = buildExpressionAttachment({ kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '1.0.0', label: 'wave' }, 'Emoji');
+    const scope = { serverId, accountId: 'alice' };
+    writeDiscussionSessionDraft({ scope, address, patch: { text: 'Still writing this', mentions: [],
+        recipients: [{ kind: 'account', accountId: 'alice' }], ...(sent === 'message' ? { attachments: [expression] } : {}) } });
+    const release = createDeferred<void>();
+    const path = '/v1/discussions/committed-thread/participants';
+    homes.answer(serverId, `GET ${path}`, { select: async () => { await release.promise; return { body: roster }; } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
+    const entry = { t: 'expression' as const, attachment: expression };
+    await act(async () => screen.root.findByType(DiscussionComposer).props.onSend(sent === 'message'
+        ? { v: 1, parts: [{ t: 'text', text: 'Still writing this' }, entry] } : { v: 1, parts: [entry] }));
+    await vi.waitFor(() => expect(homes.requestsFor(path).length).toBeGreaterThan(0));
+    if (sent === 'message') await act(async () => { writeDiscussionSessionDraft({ scope, address, patch: { attachments: [] } }); });
+    await act(async () => { release.resolve(); });
+    await vi.waitFor(() => expect(fixture.messages).toHaveLength(2));
+    await vi.waitFor(() => expect(Object.values(repository.getSnapshot().mutations).filter(mutation => mutation.kind === 'post')).toEqual([]));
+    expect(screen.root.findByType(DiscussionComposer).props.value.text).toBe(kept);
     await screen.unmount();
 });
 
