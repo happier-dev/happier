@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { scrolledCjkScreenText, scrolledCjkVisibleRows } from './__fixtures__/scrolledCjkComposer.js';
+
 import {
   isClaudeScreenReadyForInput,
   isSafeWindowForModeCycle,
@@ -15,6 +17,13 @@ import {
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
 
 describe('parseClaudeScreenState — scrolled composer draft', () => {
+
+  it('preserves the visible rows and footer mode of a scrolled CJK draft', () => {
+    const state = parseClaudeScreenState(scrolledCjkScreenText);
+    expect(state.composerContent).toBe(scrolledCjkVisibleRows.join('\n'));
+    expect(state.userDraftPresent).toBe(true);
+    expect(state.modeMarker).toBe('bypassPermissions');
+  });
   const clipped = [
     '❯ An earlier submitted prompt',
     'Earlier assistant output.',

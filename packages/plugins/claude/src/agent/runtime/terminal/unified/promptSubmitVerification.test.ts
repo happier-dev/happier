@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 
+import { scrolledCjkPromptText, scrolledCjkScreenText } from './__fixtures__/scrolledCjkComposer.js';
+
 import { createClaudePromptSubmitVerificationPolicy } from './promptSubmitVerification.js';
+
+describe('scrolled composer submission', () => {
+  it('recognizes a scrolled CJK prompt across soft wraps and refuses an edited draft', () => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const staged = { promptText: scrolledCjkPromptText, screenText: scrolledCjkScreenText };
+    const edited = { ...staged, screenText: staged.screenText.replace('滚动的时候还', '滚动的时候也') };
+
+    expect(policy.verifyBeforeSubmitStaging(staged)).toBe(true);
+    expect(policy.verifyAfterSubmit(staged)).toBe(true);
+    expect(() => policy.verifyBeforeSubmitStaging(edited)).toThrow();
+    expect(policy.verifyAfterSubmit(edited)).toBe(false);
+  });
+});
 
 describe('Claude unified terminal prompt submit verification', () => {
   it('distinguishes an empty composer, owned image paste, and a foreign draft', () => {
