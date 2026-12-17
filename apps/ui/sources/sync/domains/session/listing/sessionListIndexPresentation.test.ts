@@ -151,6 +151,16 @@ describe('resolveSessionListQueryPresentation', () => {
         })).toEqual({ kind: 'ready', complete: true });
     });
 
+    it('keeps a Session transport failure visible beside a settled unsupported Run Home', () => {
+        expect(resolve({
+            selectedServerIds: ['home-a'],
+            statesByServerId: { 'home-a': queryState({ phase: 'error', failureReason: 'network' }) },
+            coverageComplete: false,
+            retainedRowCount: 0,
+            workflowRunUnavailableHomes: [{ serverId: 'home-b', reason: 'unsupported' }],
+        })).toEqual({ kind: 'error', retainedRows: false });
+    });
+
     it('keeps a failed Run read and failed next page visible with retained work', () => {
         const input = {
             selectedServerIds: ['home-a'],

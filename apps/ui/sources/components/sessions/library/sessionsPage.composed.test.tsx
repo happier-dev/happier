@@ -618,6 +618,90 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
     },
 );
 
+it.each([
+    { workflowsOnSecondary: true, showsUnsupported: false },
+    { workflowsOnSecondary: false, showsUnsupported: true },
+])('uses the secondary Home’s advertised capability for the phone Active notice ($workflowsOnSecondary)', async ({
+    workflowsOnSecondary, showsUnsupported,
+}) => {
+    const homes = await serveSessionActionHome({
+        homes: [
+            { key: 'alpha', serverUrl: 'https://empty-active-alpha.test', accountId: 'empty-active-alpha' },
+            { key: 'beta', serverUrl: 'https://empty-active-beta.test', accountId: 'empty-active-beta', currentAccount: true },
+        ],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    features: { sessions: { enabled: true, filteredListing: { enabled: true } },
+                        workflows: { enabled: request.home === 'beta' || workflowsOnSecondary } },
+                }));
+            }
+            if (request.path === '/v2/sessions/query') {
+                expect(request.accountId).toBe('empty-active-' + request.home);
+                return Response.json(createSessionListSourceFixture({
+                    sessions: request.home === 'beta' ? [record('finished', false)] : [],
+                    hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            if (request.home === 'beta') {
+                const runPage = serveEmptyRunWindow(request, 'empty-active-beta');
+                if (runPage) return runPage;
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const previousHomeView = loadEffectiveHomeViewState();
+    const groupId = 'both-empty-active';
+    try {
+        const { alpha, beta } = homes.homes;
+        if (!alpha || !beta) throw new Error('Both empty Active fixture Homes must be available');
+        await updateEffectiveHomeViewState(current => ({
+            ...current, activeTargetKind: 'group', activeTargetId: groupId,
+            groups: [{ id: groupId, name: 'Both homes', serverIds: [alpha.profileId, beta.profileId], presentation: 'grouped' }],
+        }), { scope: 'tab' });
+        startConcurrentSessionCacheSync();
+        const { clearSessionListViewFilterRetentionForTests } = await import('../shell/search/useSessionListViewFilters');
+        clearSessionListViewFilterRetentionForTests();
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-empty-active" ref={view} pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            const readSessionHomes = () => [...new Set(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
+                .map(request => request.home))].sort();
+            await waitForHomeGovernance(() => {
+                expect(readSessionHomes()).toEqual(['alpha', 'beta']);
+                expect(homes.httpRequests.some(request => request.home === 'beta' && request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH)).toBe(true);
+                const content = screen.getTextContent();
+                expect({
+                    unsupported: content.includes(t('sessionsList.queryHomesNeedUpdateDescription')),
+                    emptyActive: screen.findHostByTestId('sessions-library:active-empty') !== null,
+                }).toEqual({ unsupported: showsUnsupported, emptyActive: !showsUnsupported });
+            });
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        stopConcurrentSessionCacheSync();
+        await updateEffectiveHomeViewState(current => previousHomeView ?? {
+            ...current, activeTargetKind: null, activeTargetId: null,
+            groups: current.groups.filter(group => group.id !== groupId),
+        }, { scope: 'tab' });
+        dimensions.mockRestore();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
 it('uses the normal empty scene and offers one continuation for a phone Active page with older Sessions', async () => {
     const accountId = 'phone-active';
     const olderSession = 'older-active';

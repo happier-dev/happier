@@ -6,10 +6,9 @@ import { SESSION_LIST_KINDS_V1, canSessionListFilterIncludeRunsV1, normalizeSess
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useWorkflowFolderAssignments } from '@/components/workflows/library/useWorkflowSections';
-import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { resolveWorkflowRunUnavailableHomes } from '@/sync/domains/session/listing/sessionListWorkFilter';
+import { resolveWorkflowRunHomeCoverage } from '@/sync/domains/session/listing/sessionListWorkFilter';
 
 import {
     type SessionListRowChanges,
@@ -647,7 +646,6 @@ export function useVisibleSessionListViewState(
             .some(filter => Boolean(filter?.agents && filter.agents.include.length + filter.agents.exclude.length > 0)),
     });
     const activeAccountScope = useActiveServerAccountScope();
-    const workflowsAvailability = useWorkflowsAvailability();
     const previousWorkFilterRef = React.useRef<SessionListFilterV1 | null>(null);
     const workFilter = React.useMemo(() => {
         const next = normalizeSessionListFilterV1({
@@ -713,28 +711,28 @@ export function useVisibleSessionListViewState(
             && options.spaceMembership?.membership.mode !== 'manual_only'
             && (!options.spaceMembership || canSessionListFilterIncludeRunsV1({ ...options.spaceMembership.filter, show: SESSION_LIST_KINDS_V1 }))
         : includesWorkflowRuns;
-    const workflowRunsEnabled = surfaceDataActive
-        && options.corpusStorage !== 'archived'
-        && discoversWorkflowRuns
-        && workflowsAvailability.available
-        && runServerId !== null
-        && areProfileIdentifiersEquivalent(runServerId, selection.activeServerId, renderResolveScopeId)
-        && workFilter.homeServerIds.some((serverId) => areProfileIdentifiersEquivalent(serverId, runServerId, renderResolveScopeId));
+    const observesRunSupport = surfaceDataActive && options.corpusStorage !== 'archived' && discoversWorkflowRuns;
+    const runSupportByServerId = useSessionListFeatureHomeSupportByServerId(
+        'workflows', workFilter.homeServerIds, observesRunSupport,
+    );
+    const runSelectionId = runServerId === null ? undefined : workFilter.homeServerIds.find(serverId =>
+        areProfileIdentifiersEquivalent(serverId, runServerId, renderResolveScopeId));
+    const workflowRunsEnabled = observesRunSupport && runSelectionId !== undefined
+        && runSupportByServerId[runSelectionId] === true
+        && areProfileIdentifiersEquivalent(runServerId, selection.activeServerId, renderResolveScopeId);
     const workflowRunUnderSessionId = workFilter.underSessionId ?? options.spaceMembership?.filter.underSessionId;
     const workflowWindow = useWorkflowRunWindow(workflowRunUnderSessionId ? `under:${workflowRunUnderSessionId}` : 'all', { enabled: workflowRunsEnabled });
     const workflowRunWindow = workflowRunsEnabled && includesWorkflowRuns ? workflowWindow : undefined;
-    const resolveRunUnavailableHomes = (runFactsUnavailable: boolean) => {
-        if (!surfaceDataActive || options.corpusStorage === 'archived' || !includesWorkflowRuns) return undefined;
+    const resolveRunCoverage = (runFactsUnavailable: boolean) => {
+        if (!observesRunSupport || !includesWorkflowRuns) return undefined;
         const mountedHomes = selection.allowedServerIds.length > 0 ? selection.allowedServerIds
             : selection.activeServerId ? [selection.activeServerId] : [];
-        return resolveWorkflowRunUnavailableHomes({
+        return resolveWorkflowRunHomeCoverage({
             selectedHomeServerIds: workFilter.homeServerIds,
             mountedHomeServerIds: mountedHomes,
             servedHomeServerId: workflowRunsEnabled ? runServerId : null,
-            filter: options.spaceMembership?.filter ?? workFilter,
+            supportByServerId: runSupportByServerId,
             runFactsUnavailable: runFactsUnavailable || workflowWindow.rows.some(row => row.summary === null),
-            runUnderSessionId: workflowRunsEnabled ? workflowRunUnderSessionId : undefined,
-            viewerAccountId: runServerId ? viewerAccountIdByServerId.get(runServerId) : undefined,
         });
     };
     const previousWorkflowRunsRef = React.useRef<VisibleSessionListProjectionInputs['workflowRuns']>(EMPTY_WORKFLOW_RUNS);
@@ -975,11 +973,11 @@ export function useVisibleSessionListViewState(
 
     // Source availability is known before membership. Fact unavailability joins
     // the same owner after projection, rather than creating a cyclic input.
-    const sourceUnavailableRunHomes = resolveRunUnavailableHomes(false);
+    const runSourceCoverage = resolveRunCoverage(false);
     const groupCoverage = (!workFilter.show.includes('sessions') || query.coverageComplete)
         && (!includesWorkflowRuns || options.corpusStorage === 'archived'
             || (workflowRunWindow?.status === 'loaded' && !workflowRunWindow.hasMore
-                && !workflowRunWindow.loadingMore && (sourceUnavailableRunHomes?.length ?? 0) === 0))
+                && !workflowRunWindow.loadingMore && runSourceCoverage?.coversSelection === true))
         ? 'complete' as const : 'partial' as const;
 
     const recordingHiddenSessionKeys = useSessionListRecordingPrivacy(organizationListViewState, surfaceDataActive);
@@ -1246,10 +1244,9 @@ export function useVisibleSessionListViewState(
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds: discoveredKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const availableKinds = options.discoverAvailableKinds ? options.workKindOptions ?? discoveredKinds : undefined;
-    const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),
-        [options.corpusStorage, runServerId, selection.activeServerId, selection.allowedServerIds,
-            surfaceDataActive, viewerAccountIdByServerId, workFilter, workflowWindow.rows, includesWorkflowRuns,
-            workflowRunsEnabled, runFactsUnavailable]);
+    const workflowRunUnavailableHomes = React.useMemo(() => resolveRunCoverage(runFactsUnavailable)?.unavailableHomes,
+        [includesWorkflowRuns, observesRunSupport, runServerId, runSupportByServerId, selection.activeServerId,
+            selection.allowedServerIds, workFilter.homeServerIds, workflowWindow.rows, workflowRunsEnabled, runFactsUnavailable]);
     React.useEffect(() => {
         previousVisibleSessionListIndexRef.current = visibleSessionListIndex;
     }, [visibleSessionListIndex]);

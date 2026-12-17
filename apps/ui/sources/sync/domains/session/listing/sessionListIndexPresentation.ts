@@ -126,15 +126,17 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
     const sessions = input.sessionsEnabled === false
         ? { kind: 'ready' as const, complete: true }
         : resolveSessionQueryPresentation(input);
+    if (sessions.kind === 'error' || sessions.kind === 'initial_loading' || sessions.kind === 'refreshing') {
+        return sessions.kind === 'initial_loading' && input.retainedRowCount > 0
+            ? { kind: 'refreshing', retainedRows: true }
+            : sessions;
+    }
     if (input.workflowRunUnavailableHomes && input.workflowRunUnavailableHomes.length > 0) {
         const unavailableHomes = sessions.kind === 'partial' ? [...sessions.unavailableHomes] : [];
         for (const home of input.workflowRunUnavailableHomes) {
             if (!unavailableHomes.some((entry) => areServerProfileIdentifiersEquivalent(entry.serverId, home.serverId))) unavailableHomes.push(home);
         }
         return { kind: 'partial', unavailableHomes };
-    }
-    if (sessions.kind === 'initial_loading' && input.retainedRowCount > 0) {
-        return { kind: 'refreshing', retainedRows: true };
     }
     if (window && sessions.kind === 'ready' && (window.hasMore || window.loadingMore)) {
         return { ...sessions, complete: false, hasMore: window.hasMore };

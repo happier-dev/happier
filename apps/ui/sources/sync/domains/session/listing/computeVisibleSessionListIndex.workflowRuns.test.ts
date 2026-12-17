@@ -9,7 +9,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyParts, sessionProjectGroupingIdentityKey } from './sessionListProjectGroupingKeys';
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { buildSessionListRowFilterFacts, buildWorkflowRunFilterFacts, matchSessionListRowLocalFilter, resolveWorkflowRunUnavailableHomes } from './sessionListWorkFilter';
+import { buildSessionListRowFilterFacts, buildWorkflowRunFilterFacts, matchSessionListRowLocalFilter, resolveWorkflowRunHomeCoverage } from './sessionListWorkFilter';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildSessionSectionGroupKey } from '../organization/sections';
 import { applySessionFolderTreeToSessionListIndex } from '../folders/sessionListFolders';
@@ -360,17 +360,18 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         });
         expect(visible?.filter(item => item.type === 'workflow_run').map(item => item.runId)).toEqual(['own']);
     });
-    it('keeps unavailable Run filter facts distinct from a complete empty Run result', () => {
-        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['runs'], underSessionId: 'manager' });
-        const input = { selectedHomeServerIds: ['home'], mountedHomeServerIds: ['home'], servedHomeServerId: 'home',
-            filter, viewerAccountId: 'account-1', runs: [summary('manual', 'user')] };
-        expect(resolveWorkflowRunUnavailableHomes(input)).toEqual([{ serverId: 'home', reason: 'unsupported' }]);
-        expect(resolveWorkflowRunUnavailableHomes({ ...input, runs: [] })).toEqual([]);
-        expect(resolveWorkflowRunUnavailableHomes({ ...input, runs: [null] })).toEqual([{ serverId: 'home', reason: 'unsupported' }]);
-        expect(resolveWorkflowRunUnavailableHomes({ ...input, filter: { ...filter, underSessionId: undefined } })).toEqual([]);
-        // A known nonmatching kind does not require unavailable subtree evidence.
-        expect(resolveWorkflowRunUnavailableHomes({ ...input, filter: { ...filter, show: ['sessions'] } })).toEqual([]);
-        expect(resolveWorkflowRunUnavailableHomes({ ...input, runUnderSessionId: 'manager' })).toEqual([]);
+    it('keeps unserved Run coverage distinct from Home capability and a complete empty window', () => {
+        const input = {
+            selectedHomeServerIds: ['home'], mountedHomeServerIds: ['home'], servedHomeServerId: null,
+        };
+        expect(resolveWorkflowRunHomeCoverage(input)).toEqual({ coversSelection: false, unavailableHomes: [] });
+        expect(resolveWorkflowRunHomeCoverage({ ...input, supportByServerId: { home: false } })).toEqual({
+            coversSelection: false, unavailableHomes: [{ serverId: 'home', reason: 'unsupported' }],
+        });
+        expect(resolveWorkflowRunHomeCoverage({ ...input, servedHomeServerId: 'home', runFactsUnavailable: true }))
+            .toEqual({ coversSelection: false, unavailableHomes: [] });
+        expect(resolveWorkflowRunHomeCoverage({ ...input, servedHomeServerId: 'home' }))
+            .toEqual({ coversSelection: true, unavailableHomes: [] });
     });
     it('uses an Under-filtered Run page as server-proved membership in the list projection', () => {
         const run = summary('descendant-origin', 'user');

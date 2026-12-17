@@ -197,33 +197,32 @@ export function compileSessionListSpaceFilter(
     };
 }
 
-/** A mounted Home and a loaded window cannot certify unavailable Run filter facts. */
-export function resolveWorkflowRunUnavailableHomes(input: Readonly<{
+/** An absent Run window leaves coverage unknown. Only an advertised refusal makes a Home unsupported. */
+export function resolveWorkflowRunHomeCoverage(input: Readonly<{
     selectedHomeServerIds: readonly string[];
     mountedHomeServerIds: readonly string[];
     servedHomeServerId: string | null;
-    filter?: SessionListFilterV1;
-    runs?: readonly (WorkflowRunSummaryV1 | null)[];
-    /** The real list supplies the same held-row projection used for membership/count. */
+    supportByServerId?: Readonly<Record<string, boolean | null>>;
     runFactsUnavailable?: boolean;
-    viewerAccountId?: string;
-    /** This page came from workflow.run.list with the exact Under filter. */
-    runUnderSessionId?: string;
-}>): readonly Readonly<{ serverId: string; reason: 'not_selected' | 'unsupported' }>[] {
-    return input.selectedHomeServerIds.flatMap((serverId) => {
-        if (input.servedHomeServerId
-            && areServerProfileIdentifiersEquivalent(serverId, input.servedHomeServerId)) {
-            const filter = input.filter;
-            const unavailable = input.runFactsUnavailable ?? (filter && input.runs?.some(run => (run
-                ? matchWorkflowRunSessionListFilter(run, serverId, filter, input.viewerAccountId,
-                    input.runUnderSessionId === filter.underSessionId && filter.underSessionId !== undefined ? true : undefined)
-                : matchSessionListFilterV1(filter, { serverId, kind: 'run' })) === 'unavailable'));
-            if (!unavailable) return [];
+}>): Readonly<{
+    coversSelection: boolean;
+    unavailableHomes: readonly Readonly<{ serverId: string; reason: 'not_selected' | 'unsupported' }>[];
+}> {
+    let coversSelection = true;
+    const unavailableHomes: Array<Readonly<{ serverId: string; reason: 'not_selected' | 'unsupported' }>> = [];
+    for (const serverId of input.selectedHomeServerIds) {
+        if (input.servedHomeServerId && areServerProfileIdentifiersEquivalent(serverId, input.servedHomeServerId)) {
+            if (input.runFactsUnavailable) coversSelection = false;
+            continue;
         }
-        const reason = input.mountedHomeServerIds.some((home) => areServerProfileIdentifiersEquivalent(home, serverId))
-            ? 'unsupported' as const : 'not_selected' as const;
-        return [{ serverId, reason }];
-    });
+        coversSelection = false;
+        if (!input.mountedHomeServerIds.some(home => areServerProfileIdentifiersEquivalent(home, serverId))) {
+            unavailableHomes.push({ serverId, reason: 'not_selected' });
+        } else if (input.supportByServerId?.[serverId] === false) {
+            unavailableHomes.push({ serverId, reason: 'unsupported' });
+        }
+    }
+    return { coversSelection, unavailableHomes };
 }
 
 /** Run-native evidence shared by strict rules/preview; no list attention admission is a fact. */

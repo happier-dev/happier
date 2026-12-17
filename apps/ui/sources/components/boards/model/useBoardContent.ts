@@ -24,7 +24,7 @@ import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
-import { compileSessionListRowLocalFilter, compileWorkflowRunSessionListFilter, resolveWorkflowRunUnavailableHomes } from '@/sync/domains/session/listing/sessionListWorkFilter';
+import { compileSessionListRowLocalFilter, compileWorkflowRunSessionListFilter, resolveWorkflowRunHomeCoverage } from '@/sync/domains/session/listing/sessionListWorkFilter';
 import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows, useMachineListByServerId } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -473,18 +473,11 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         // predicate without certifying the strict query's membership for layout pruning.
         // No readers before discovery, or for an unmounted selected Home, is not an empty answer.
         let settled = !includesSessions || homes.mountedServerIds.length > 0 && filter.homeServerIds.every(homes.isHomeMounted);
-        if (includesRuns && resolveWorkflowRunUnavailableHomes({
+        if (includesRuns && !resolveWorkflowRunHomeCoverage({
             selectedHomeServerIds: filter.homeServerIds,
             mountedHomeServerIds: homes.mountedServerIds,
             servedHomeServerId: readsRuns ? homes.activeServerId : null,
-            filter,
-            runs: window.rows.map(row => row.summary),
-            runUnderSessionId: readsRuns ? filter.underSessionId : undefined,
-            viewerAccountId: runViewerAccountId,
-            // This check owns Home reachability. Candidate predicate unknowns are counted below,
-            // not reinterpreted as an unanswered Home (or evaluated a second time).
-            runFactsUnavailable: false,
-        }).length > 0) { complete = false; settled = false; }
+        }).coversSelection) { complete = false; settled = false; }
         for (const home of queryHomes) {
             const addresses = states.membershipByServerId[home.serverId];
             const state = states.statesByServerId[home.serverId];
