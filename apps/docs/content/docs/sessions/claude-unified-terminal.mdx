@@ -110,11 +110,20 @@ With it selected and the unified runtime enabled, a Claude session started from 
 - `happier attach <session-id>` runs `hc attach` on that terminal. Inside a herdr-core terminal it names the session's terminal instead of opening it a second time in your tab. Prompts from the app are pasted and submitted through herdr-core. While Claude is showing a permission prompt, Happier holds the prompt and retries afterwards. herdr-core waits for a draft someone is typing in that terminal; if the draft is still there when Happier's write budget for the prompt runs out, the prompt fails and is not delivered late.
 - Happier removes the managed terminal when you stop the session or when Claude exits. If Herdr Core replaces a lost Claude process with a shell, Happier ends the old attachment and leaves the shell available.
 
+If you run `happier claude` yourself inside an `hc` terminal (for example from a Herdr button), Happier uses that terminal instead of opening another one, whichever **Terminal host** is selected:
+
+- Claude Code appears in your current Herdr pane. Happier gives Claude its own PTY, so local typing, app prompts, and app controls all reach the same Claude process. Herdr shows the status that Claude Code reports.
+- When the session stops or Claude exits, Happier releases its own PTY. A shell that launched `happier claude` stays open.
+- Inside a shell, `Ctrl+Z` returns to the shell and `fg` restores Claude's display. When Herdr Core launches `happier claude` directly, `Ctrl+Z` goes to Claude. App input is scoped to Claude's own PTY.
+- `happier attach <session-id>` names that terminal.
+- This needs the unified runtime. Without it, `happier claude` runs the classic local session in your terminal as before. Other agents also start in your terminal as before.
+- Happier uses the terminal when herdr-core reports it running and `happier claude` is a foreground job in that terminal. A nested tmux pane that inherited herdr-core's variables uses the normal terminal host. If herdr-core cannot be reached, Happier prints a warning and uses the normal terminal host.
+- Running in the same pane requires an available PTY backend. The packaged POSIX CLI can use Python 3 when its native PTY backend is unavailable. You can start from a shell outside Herdr Core to use your usual terminal host.
+
 What it does not do:
 
 - Happier never starts herdr-core. If it is not running, the session is refused with a setup message. Start it with `hc server start` and try again.
 - Only the Claude unified terminal is hosted. While Herdr Core is selected, a Claude session without the unified runtime, and an agent that would open its own terminal client (such as Codex app-server), are refused with a message. Agents that run without a terminal start as usual, outside herdr-core.
-- Running `happier claude` yourself inside an `hc` terminal does not adopt that terminal as the session's host.
 - The daemon finds herdr-core through its default socket, or `HC_SOCKET` / `HC_SESSION` in the daemon's environment. A `socket` set only in herdr-core's `config.toml` is not read; export `HC_SOCKET` for the daemon instead.
 - macOS has not been validated, and native Windows is unsupported.
 

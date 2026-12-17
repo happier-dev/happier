@@ -1,7 +1,13 @@
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { createUnreadTerminalArtifactsCleanup, writeTerminalLaunchSpec, type TerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
+import {
+  createNativeSpawnReceiptReader,
+  createUnreadTerminalArtifactsCleanup,
+  removeNativeSpawnResult,
+  writeTerminalLaunchSpec,
+  type TerminalSpawn,
+} from '@/terminal/runtime/terminalLaunchSpec';
 
 import type { CommandInvocation } from '@happier-dev/cli-common/process';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
@@ -112,6 +118,7 @@ type ClaudeUnifiedTerminalSpawnDeps = Readonly<{
 
 type ClaudeUnifiedTerminalSpawnInput<Mode extends EnhancedMode = EnhancedMode> = Readonly<{
   path: string;
+  reportNativeSpawn?: boolean;
   happySessionId?: string | null | undefined;
   first: Readonly<{ message: string; mode: Mode }>;
   claudeArgs?: readonly string[] | undefined;
@@ -126,6 +133,12 @@ type ClaudeUnifiedTerminalSpawnInput<Mode extends EnhancedMode = EnhancedMode> =
    * `--settings` overlay (the user's original statusline command is exec-chained by the wrapper).
    */
   statuslineForwarder?: Readonly<{ port: number; secret: string }> | undefined;
+  /**
+   * Variables naming the terminal Claude runs in, as its host declares them. They reach Claude from
+   * the launch environment (this terminal's when Claude runs as this process's child, the host's
+   * when the host runs the launch) and are never written to the launch spec.
+   */
+  terminalEnvKeys?: readonly string[] | undefined;
   deps?: Partial<ClaudeUnifiedTerminalSpawnDeps> | undefined;
 }>;
 
@@ -367,21 +380,29 @@ type SplitTerminalLaunchEnv = Readonly<{
 const terminalLaunchSpecSecretEnvKeyPattern =
   /(?:^ANTHROPIC_|^CLAUDE_CODE_|(?:^|_)(?:TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY|AUTHORIZATION|BEARER|CREDENTIAL)(?:_|$))/i;
 
-function splitTerminalLaunchSpecEnv(env: Readonly<Record<string, string>>): SplitTerminalLaunchEnv {
+function splitTerminalLaunchSpecEnv(
+  env: Readonly<Record<string, string>>,
+  terminalEnvKeys: readonly string[],
+): SplitTerminalLaunchEnv {
   const persistedEnv: Record<string, string> = Object.create(null);
   const passthroughEnv: Record<string, string> = Object.create(null);
-  const passthroughKeys: string[] = [];
+  const passthroughKeys = new Set(terminalEnvKeys);
+  for (const key of terminalEnvKeys) {
+    const value = process.env[key];
+    if (typeof value === 'string') passthroughEnv[key] = value;
+  }
 
   for (const [key, value] of Object.entries(env)) {
+    if (passthroughKeys.has(key)) continue;
     if (terminalLaunchSpecSecretEnvKeyPattern.test(key)) {
       passthroughEnv[key] = value;
-      passthroughKeys.push(key);
+      passthroughKeys.add(key);
       continue;
     }
     persistedEnv[key] = value;
   }
 
-  return { persistedEnv, passthroughEnv, passthroughKeys };
+  return { persistedEnv, passthroughEnv, passthroughKeys: [...passthroughKeys] };
 }
 
 function defaultDeps(inputDeps: Partial<ClaudeUnifiedTerminalSpawnDeps> | undefined): ClaudeUnifiedTerminalSpawnDeps {
@@ -467,7 +488,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       });
     }
 
-    const splitEnv = splitTerminalLaunchSpecEnv(env);
+    const splitEnv = splitTerminalLaunchSpecEnv(env, input.terminalEnvKeys ?? []);
     const happySessionId = happierSessionId ?? '';
     const specPath = await writeTerminalLaunchSpec({
       command: childInvocation.command,
@@ -479,7 +500,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
       ...(materializedMcpConfig.cleanupPaths.length > 0
         ? { cleanupPaths: materializedMcpConfig.cleanupPaths }
         : {}),
-      ...(happySessionId.length > 0
+      ...(happySessionId.length > 0 || input.reportNativeSpawn
         ? {
             diagnostics: {
               sessionId: happySessionId,
@@ -488,7 +509,7 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
             },
           }
         : {}),
-    });
+    }, input.reportNativeSpawn ? { reportNativeSpawn: true } : undefined);
 
     return {
       spawnArgv: [nodeExecutable, deps.terminalLaunchSpecRunnerPath, specPath],
@@ -502,9 +523,17 @@ export async function buildClaudeUnifiedTerminalSpawn<Mode extends EnhancedMode 
         ...splitEnv.passthroughEnv,
       },
       launchSpecPath: specPath,
+      ...(input.reportNativeSpawn ? { awaitNativeSpawnReceipt: createNativeSpawnReceiptReader(specPath) } : {}),
       cleanupUnreadArtifacts: createUnreadTerminalArtifactsCleanup({
         launchSpecPath: specPath,
-        cleanup: materializedMcpConfig.cleanup,
+        cleanup: async () => {
+          const results = await Promise.allSettled([
+            materializedMcpConfig.cleanup(),
+            ...(input.reportNativeSpawn ? [removeNativeSpawnResult(specPath)] : []),
+          ]);
+          const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+          if (failures.length > 0) throw new AggregateError(failures, 'Claude terminal launch cleanup failed');
+        },
       }),
     };
   } catch (error) {

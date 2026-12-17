@@ -168,7 +168,7 @@ import {
 } from './sessions/terminalControlServiceabilityProjection';
 import { publishReportedTerminalControlServiceability } from './sessions/publishReportedTerminalControlServiceability';
 import { retireExactTerminalControlServiceability } from './sessions/retireTerminalControlServiceability';
-import { recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
+import { proveStrandedBorrowedRunnerExit, recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
 import { waitForVisibleConsoleSessionWebhook } from './sessions/visibleConsoleSpawnWaiter';
 import { createStopSession, type StopSessionOptions } from './sessions/stopSession';
 import {
@@ -478,6 +478,7 @@ import {
   readTerminalAttachmentState,
   terminalAttachmentMatchesTerminal,
   writeTerminalAttachmentInfo,
+  type ExactTerminalAttachmentInfo,
 } from '@/terminal/attachment/terminalAttachmentInfo';
 import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHostDisposition';
 import { bindSpawnedTmuxTerminalAttachment } from './sessions/bindSpawnedTmuxTerminalAttachment';
@@ -2507,9 +2508,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const retireTerminalControlServiceabilityForCurrentAccount = async (
           input: Omit<Parameters<typeof retireExactTerminalControlServiceability>[0], 'credentials'>,
         ) => await retireExactTerminalControlServiceability({ credentials, ...input });
+        const retireTerminalControlServiceabilityForAttachment = async (
+          { sessionId, attachmentInfo }: Readonly<{ sessionId: string; attachmentInfo: ExactTerminalAttachmentInfo }>,
+        ) => await retireTerminalControlServiceabilityForCurrentAccount({
+          sessionId,
+          attachmentId: attachmentInfo.attachmentId,
+          terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
+        });
         const stopSessionCore = createStopSession({
           pidToTrackedSession,
           loadTerminalHostAdapters,
+          proveStrandedBorrowedRunnerExit: async ({ sessionId, attachmentInfo }) => (
+            await proveStrandedBorrowedRunnerExit({ credentials, currentMachineId: machineId, sessionId, attachmentInfo })
+            && (await probeSessionRunnerServiceability(sessionId)).state === 'runner_absent'
+          ),
           recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachmentId }) => await recoverStrandedTerminalControlServiceability({
             credentials,
             currentMachineId: machineId,
@@ -2523,13 +2535,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             physicallyRetiredTerminalAttachmentIdBySessionId.set(input.sessionId, input.attachmentInfo.attachmentId);
             await notifyTerminalAttachmentRetiredThroughCatalog(input);
           },
-          retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) => {
-            return await retireTerminalControlServiceabilityForCurrentAccount({
-              sessionId,
-              attachmentId: attachmentInfo.attachmentId,
-              terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
-            });
-          },
+          retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForAttachment,
           areTrackedRunnersExited: async ({ trackedPids }) => await waitForTrackedSessionRunnersExit({
             pidToTrackedSession,
             trackedPids,
@@ -2882,13 +2888,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     candidate,
                     terminalHostAdapters,
                     probeSessionServiceability: async (sessionId) => await probeSessionRunnerServiceability(sessionId),
-                    retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) => {
-                      return await retireTerminalControlServiceabilityForCurrentAccount({
-                        sessionId,
-                        attachmentId: attachmentInfo.attachmentId,
-                        terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
-                      });
-                    },
+                    retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForAttachment,
                   }),
                 };
               }));
@@ -3600,13 +3600,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     sessionId: normalizedExistingSessionId,
                     defaultOptions: normalizedOptions,
                     loadTerminalHostAdapters,
-                    retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) => (
-                      await retireTerminalControlServiceabilityForCurrentAccount({
-                        sessionId,
-                        attachmentId: attachmentInfo.attachmentId,
-                        terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
-                      })
-                    ),
+                    retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForAttachment,
                     proveExactSessionRunnerAbsent: async () => (
                       await probeSessionRunnerServiceability(normalizedExistingSessionId)
                     ).state === 'runner_absent',
@@ -5905,26 +5899,26 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 ? attachmentInfo.attachmentId
                 : undefined;
             if (borrowedAttachmentId) {
-              const terminalMode = attachmentInfo?.version === 3 && attachmentInfo.attachmentId === borrowedAttachmentId
-                ? attachmentInfo.terminal.mode
-                : terminal?.mode;
-              if (terminalMode && terminalMode !== 'plain') {
-                await retireTerminalControlServiceabilityForCurrentAccount({
-                  sessionId,
-                  attachmentId: borrowedAttachmentId,
-                  terminalMode,
-                });
-              }
               if (attachmentInfo?.version === 3 && attachmentInfo.attachmentId === borrowedAttachmentId) {
                 const disposition = await executeTerminalHostDisposition({
                   happyHomeDir: configuration.happyHomeDir,
                   sessionId,
                   expectedAttachmentId: borrowedAttachmentId,
-                  intent: { kind: 'release_borrowed_host', reason: 'provider_exit' },
+                  expectedAttachmentInfo: attachmentInfo,
+                  intent: { kind: 'release_borrowed_host', reason: 'wrapper_exit' },
+                  beforeDescriptorRetirement: async (target) => {
+                    await retireTerminalControlServiceabilityForAttachment(target);
+                  },
                 });
                 if (disposition.status !== 'retired') {
                   throw new Error('borrowed_terminal_attachment_retirement_failed');
                 }
+              } else if (terminal?.mode && terminal.mode !== 'plain') {
+                await retireTerminalControlServiceabilityForCurrentAccount({
+                  sessionId,
+                  attachmentId: borrowedAttachmentId,
+                  terminalMode: terminal.mode,
+                });
               }
               return;
             }
@@ -6091,13 +6085,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs,
               }),
               onExactTerminalAttachmentRetired: notifyTerminalAttachmentRetiredThroughCatalog,
-              retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) => {
-                return await retireTerminalControlServiceabilityForCurrentAccount({
-                  sessionId,
-                  attachmentId: attachmentInfo.attachmentId,
-                  terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
-                });
-              },
+              retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForAttachment,
             });
             const disconnectedStopResult = await stopDisconnectedHost(normalizedSessionId, options);
             if (isTerminalHostPhysicallyRetiredStopResult(disconnectedStopResult)) {
@@ -9388,11 +9376,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             && tracked.reportMarkerCustody?.retiring !== true,
           loadTerminalHostAdapters,
           probeSessionServiceability: probeSessionRunnerServiceability,
-          retireExactTerminalControlServiceability: async ({ sessionId, attachmentInfo }) =>
-            await retireTerminalControlServiceabilityForCurrentAccount({
-              sessionId, attachmentId: attachmentInfo.attachmentId,
-              terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
-            }),
+          retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForAttachment,
         });
       },
       controlPort,

@@ -1807,8 +1807,10 @@ and its `schema/README.md`, observed on `0.1.22`):
   the environment) as `not_started`. The adapter keeps the handoff when a launch error
   could have occurred after dispatch. Liveness, adoption, input and `happier attach`
   (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
-  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  the managed runner's command, or, for a terminal-started session's own terminal (below),
+  the root program it was adopted with. Herdr Core can restart a lost kept terminal as a shell
   with the same address and labels. Happier retires the attachment and leaves that shell available.
+  `dispose` and `releaseEndedHost` act only on terminals Happier launched.
   Herdr Core keeps a
   finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
   Herdr panes do not, so the shared confirmed-dead retirement in
@@ -1831,9 +1833,32 @@ host; a provider with no terminal presentation starts headless, as with every ot
 daemon also admits the running core before spawning the runner, resolving the socket from the
 runner's environment (a session or profile environment can name another core), so a missing or
 unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
-runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
-Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
-`happier attach` runs `hc attach <terminalId>` against the recorded socket.
+runner.
+
+`runClaude` calls `terminal/runtime/inheritedHerdrCoreRuntime.ts` for sessions started from a
+terminal with the unified runtime enabled and both input and output attached to a TTY. CLI
+dispatch resolves classic Herdr panes, and the Core resolver preserves an existing terminal
+mode. Other agent commands use their existing startup paths. The launch-origin parser checks
+the provider's option arity before treating `--started-by` as a runner flag.
+Herdr Core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
+report the terminal live, its root program to be an OS ancestor of the process, and the runner to
+hold that controlling terminal's foreground (`terminal/runtime/processAncestry.ts`, shared with native
+client custody). An inherited shell and the runner have distinct job-control process groups. A process running in an
+`hc` terminal cannot outlive the core that owns it, so a core that cannot be reached or admitted
+means stale inherited variables: the command warns on the console and keeps the normal host. A
+terminal that is gone, finished or not an ancestor is not adopted. The adopted identity's session
+name is `adopted-<address>-<root pid>-<process group>` (`adoptedHerdrCoreSessionName`). The root PID
+identifies where the session is displayed, and the process group controls the foreground viewer's
+suspend and resume. Claude runs in Happier's private PTY. The existing PTY host adapter owns app
+prompt delivery, controls, screen capture, and liveness. `launchForegroundPtyProcess` relays the
+private PTY's input and output in the current terminal. Claude keeps the `HC_*` variables used for
+its own status reports. The child startup receipt identifies the native client for the borrowed
+attachment, and Stop retires that process before removing the attachment. The shell can be reused
+after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
+`happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
+managed session. From inside that Core or for a borrowed attachment, it names the terminal to
+switch to in Herdr.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe

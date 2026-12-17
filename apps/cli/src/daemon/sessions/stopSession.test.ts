@@ -570,12 +570,16 @@ describe('createStopSession', () => {
     ]);
   });
 
-  it('stops a borrowed provider without closing the user-owned terminal host', async () => {
+  it.each([true, false])('retires a borrowed attachment only when exact client custody can be settled (%s)', async (clientCustodySettled) => {
     const { createStopSession } = await import('./stopSession');
     const attachmentId = 'attachment-borrowed-1' as NonNullable<import('@/integrations/terminalHost/_types').TerminalHostHandle['attachmentId']>;
     const attachmentInfo = {
       version: 3,
       lifecycle: 'borrowed',
+      ...(!clientCustodySettled ? {
+        // The signal boundary below reports a live PID, while the OS cannot identify this process.
+        nativeClientProcess: { pid: 2_147_483_647, processInstanceFingerprint: 'unknown-instance' },
+      } : {}),
       attachmentId,
       sessionId: 'sess-borrowed',
       handle: {
@@ -622,8 +626,16 @@ describe('createStopSession', () => {
       onExactTerminalAttachmentRetired,
     });
 
-    await expect(stop('sess-borrowed')).resolves.toEqual({ status: 'stopped' });
+    const stopped = await stop('sess-borrowed');
     expect(killSpy).toHaveBeenCalledWith(555, 'SIGTERM');
+    if (!clientCustodySettled) {
+      expect(stopped).toMatchObject({ status: 'incomplete' });
+      expect(retireExactTerminalControlServiceability).not.toHaveBeenCalled();
+      expect(removeAttachmentInfo).not.toHaveBeenCalled();
+      expect(onExactTerminalAttachmentRetired).not.toHaveBeenCalled();
+      return;
+    }
+    expect(stopped).toEqual({ status: 'stopped' });
     expect(retireExactTerminalControlServiceability).toHaveBeenCalledWith(expect.objectContaining({
       attachmentInfo,
     }));
