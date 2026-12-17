@@ -109,9 +109,8 @@ export async function executeDesktopNode(node, {
     const cli = resolveDesktopSetupCliSource({
       candidateChannel: environment, candidateCliVersion: out('cli:validate')?.version ?? admitted.desktopCliVersion ?? '',
     });
-    const cwd = await candidate();
-    await run(cwd, 'run', ['release-validate', '--suite', 'desktop-setup', '--platform', 'linux',
-      '--source', cli.kind, '--ref', cli.ref, '--desktop-artifact', join(input, deb)], { cwd, env });
+    await run(controlRoot, 'release-validation/validate-release', ['--suite', 'desktop-setup', '--platform', 'linux',
+      '--source', cli.kind, '--ref', cli.ref, '--desktop-artifact', join(input, deb)], { cwd: controlRoot, env });
     return result;
   }
 
