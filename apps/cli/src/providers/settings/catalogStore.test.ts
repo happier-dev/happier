@@ -12,7 +12,7 @@ import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSe
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from './catalogStore';
 import { refreshActiveProviderConnectionsCatalog, refreshDemandedActiveProviderConnectionsCatalog } from './hydrate';
-import { createCliProviderActionExecuteV1 } from '@/session/actions/cliActionDeps/createCliProviderActionDeps';
+import { createCliProviderActionExecuteV1, prepareCliProviderActionInput } from '@/session/actions/cliActionDeps/createCliProviderActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { CustomProviderTemplateV1Schema } from '@happier-dev/protocol/providers/connections/customTemplateV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -144,7 +144,9 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
   const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base,
     readDefinitions: async () => [{ contributionKey: 'happier.provider.deepseek/deepseek',
       definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
-  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  // The shipped CLI qualifies a resource ID here, before approval and before the writer.
+  const prepareProviderActionInput = prepareCliProviderActionInput({ credentials, serverId: 'home', serverHttpBaseUrl: base, operationContext });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), prepareProviderActionInput, providerActionExecute });
   const execute = (actionId: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(actionId, input, {
     surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId },
   });
