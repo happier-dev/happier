@@ -1683,9 +1683,11 @@ the same signed Account content-key binding as other shared resources. An E2EE
 item remains unavailable to a keyless Plain recipient. A member who becomes
 eligible later, for example by joining a granted Team, gets an envelope the next
 time an owner or editor who holds the row key reads it through the sharing
-client (`get` or `sharedWithMe`). That read runs the existing census and
-`commit-keys`, sealing only what the census owes, so outsiders and removed
-members get nothing new. View-only readers cannot commit keys and skip this step.
+client (`get` or `sharedWithMe`). An addressed `get` reads the row's census.
+`sharedWithMe` includes only the censuses with work owed for that page in a
+separate best-effort snapshot. The client uses `commit-keys` to seal only what
+the census owes, so outsiders and removed members get nothing new. View-only
+readers cannot commit keys and skip this step.
 
 Grantees receive the complete logical item, including its declared server-readable
 projection. Those declared fields were already plaintext and indexable to the

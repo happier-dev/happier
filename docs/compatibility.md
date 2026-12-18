@@ -12601,6 +12601,13 @@ readers reject the additional field, so indexed callers use matching Host,
 Protocol and Home sources. Omission uses the existing shared-list contract.
 The response envelope and stored index format keep their existing versions.
 
+The unreleased 0.3 shared Collection list can include `recipientKeyCensuses` for
+an editable encrypted page with recipient work owed. The matching Collection
+sharing client consumes the optional projection. Earlier 0.3 strict readers
+require matching Home and Protocol sources when this field is present. The
+released 0.2 clients have no Collection sharing list. The request, stored
+rows and envelopes keep their existing shapes.
+
 The reserved row-recency query selector, `@updated-at`, uses the existing
 server row write time and physical row ID. It requires matching 0.3 Home,
 Protocol and answering host sources. Declared indexes and the unindexed share

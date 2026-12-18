@@ -155,13 +155,14 @@ export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAc
  * the resource carries. Unavailable recipients (Plain, setup required, inconsistent) are never owed.
  */
 export function isResourceRecipientEnvelopeOwedV1(
-  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'encryptedDataKey' | 'signedXWingRecipient'>
-    & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>; encryptedProvenanceDataKey?: string | null }>,
+  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'signedXWingRecipient'>
+    & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>;
+      encryptedDataKey: Uint8Array | string | null; encryptedProvenanceDataKey?: string | null }>,
   channels: Readonly<{ provenance?: boolean }> = {},
 ): boolean {
   if (!recipient.contentPublicKeyFingerprint
     || (recipient.contentKey.status !== 'available' && !recipient.signedXWingRecipient)) return false;
-  return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey
+  return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey?.length
     || (channels.provenance === true && !recipient.encryptedProvenanceDataKey);
 }
 

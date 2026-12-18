@@ -1,21 +1,19 @@
 import { injectJson } from "@/testkit/injectJson";
 import type { InjectOptions } from 'fastify';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from 'privacy-kit';
 import {
     ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
     PluginManifestV2Schema,
     sealPluginCollectionPrivatePayloadV1,
-    signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import * as accountMlDsa65 from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
@@ -25,8 +23,11 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { pluginDataRoutes } from './pluginDataRoutes';
 
 const manifest = PluginManifestV2Schema.parse({
@@ -48,20 +49,10 @@ const manifest = PluginManifestV2Schema.parse({
 });
 
 async function createAccount(mode: 'plain' | 'e2ee') {
-    const signing = tweetnacl.sign.keyPair();
-    const content = tweetnacl.box.keyPair();
-    const account = await db.account.create({ data: {
-        encryptionMode: mode,
-        ...(mode === 'plain' ? { publicKey: null } : {
-            publicKey: Buffer.from(signing.publicKey).toString('hex'),
-            contentPublicKey: new Uint8Array(content.publicKey),
-            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey,
-            })),
-        }),
-    } });
-    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
-    return { id: account.id, content, headers: {
+    const rotated = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+    const id = rotated?.accountId ?? (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+    const token = await createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' });
+    return { id, rotated, headers: {
         authorization: `Bearer ${token}`,
         'x-happier-account-stored-content-protocol': String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION),
     } };
@@ -72,7 +63,8 @@ describe('Collection sharing Team guests through authenticated routes', () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-collection-team-guests-', initAuth: true,
-            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
     }, 120_000);
 
     afterAll(async () => { await harness?.close(); });
@@ -155,15 +147,29 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         } finally { await app.close(); }
     });
 
-    it('promotes and opens Collection data for two rotated Accounts through the sharing client', async () => {
+    it('repairs owed Team keys on an editor page without separate recipient census requests', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 58 });
         const peer = await createRotatedE2eeAccount({ seed: 59 });
+        const later = await createRotatedE2eeAccount({ seed: 60 });
+        const members = [owner.accountId, peer.accountId];
+        for (let index = 0; index < 18; index++) {
+            const member = await createRotatedE2eeAccount({ seed: 100 + index });
+            members.push(member.accountId);
+        }
         await makeShareEligibleForTest(owner.accountId, [peer.accountId]);
+        const stableTeam = await db.team.create({ data: { name: 'Collection page Team' } });
+        const changingTeam = await db.team.create({ data: { name: 'Collection Team with later member' } });
+        await db.teamMembership.createMany({ data: [stableTeam.id, changingTeam.id].flatMap(teamId =>
+            members.map(accountId => ({ teamId, accountId, role: accountId === owner.accountId ? 'owner' as const : 'member' as const }))) });
         await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.accountId, input: { manifest } });
         const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
             contribution: manifest.contributes!.accountCollections![0]! });
         const writerContext = { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
-        const row = { id: randomUUID(), title: 'Visible title', privateNote: 'Collection private body' };
+        const pageRows = Array.from({ length: 21 }, (_, index) => ({
+            id: `page-${index}`, title: index === 20 ? 'View only' : `Editor note ${index}`, privateNote: `Collection private body ${index}`,
+        }));
+        const row = pageRows[0]!;
+        const viewRow = pageRows[20]!;
         const policy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
         const material = { type: 'contentRoot' as const, contentRoot: owner.rotatedRoot };
         const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -180,21 +186,41 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             };
             const ownerRequest = await makeRequest(owner.accountId);
             const created = await ownerRequest('/v1/plugins/data/mutate', { pluginId: contract.pluginId, collectionId: contract.collectionId,
-                writerContext, operations: [{ kind: 'put', rowId: row.id, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
+                writerContext, operations: pageRows.map(item => ({ kind: 'put', rowId: item.id, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
                     content: { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({ writePolicy: policy, material,
-                        payload: { privateNote: row.privateNote }, randomBytes }) }, projection: { title: row.title } }] });
-            expect(created.statusCode, created.body).toBe(200);
+                        payload: { privateNote: item.privateNote }, randomBytes }) }, projection: { title: item.title } })) });
+            expect(created.statusCode).toBe(200);
             const isValid = (input: unknown): input is typeof row => input !== null && typeof input === 'object'
                 && 'id' in input && typeof input.id === 'string' && 'title' in input && typeof input.title === 'string'
                 && 'privateNote' in input && typeof input.privateNote === 'string';
+            const observed: { url: string; status: number; bytes: number; owedRows: number; sqlCount: number; envelopeReads: number; txCount: number }[] = [];
+            let failNextRepair = false;
             const client = async (account: typeof owner) => {
                 const request = await makeRequest(account.accountId);
                 return createPluginCollectionSharingClientV1<typeof row>({ accountId: account.accountId, contract,
                     isValidLogicalValue: isValid, parseStoredLogicalValue: input => isValid(input) ? input : null,
                     requireCurrent: () => {}, readHomeId: () => homeId,
                     request: async (url, body) => {
-                        const result = await request(url, body);
-                        return { status: result.statusCode, body: result.json() };
+                        if (account !== peer) {
+                            const result = await request(url, body);
+                            return { status: result.statusCode, body: result.json() };
+                        }
+                        if (url === paths.commitKeys && failNextRepair) {
+                            failNextRepair = false;
+                            observed.push({ url, status: 503, bytes: 0, owedRows: 0, sqlCount: 0, envelopeReads: 0, txCount: 0 });
+                            return { status: 503, body: {} };
+                        }
+                        const { result, summary } = await captureSqlTelemetry(() => request(url, body));
+                        const envelopeReads = (summary?.sqlFingerprints ?? [])
+                            .filter(statement => statement.verb === 'SELECT' && statement.table === 'PluginCollectionKeyEnvelope')
+                            .reduce((count, statement) => count + statement.count, 0);
+                        const payload: unknown = result.json();
+                        const owedRows = url === paths.sharedWithMe && payload !== null && typeof payload === 'object'
+                            && 'recipientKeyCensuses' in payload && Array.isArray(payload.recipientKeyCensuses)
+                            ? payload.recipientKeyCensuses.length : 0;
+                        observed.push({ url, status: result.statusCode, bytes: Buffer.byteLength(result.body), owedRows,
+                            sqlCount: summary?.sqlCount ?? 0, envelopeReads, txCount: summary?.txCount ?? 0 });
+                        return { status: result.statusCode, body: payload };
                     },
                     crypto: { accountMaterial: { type: 'contentRoot', contentRoot: account.rotatedRoot },
                         readWritePolicy: async () => policy, randomBytes, openKey: async encryptedDataKey => {
@@ -205,14 +231,74 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 });
             };
             const ownerClient = await client(owner);
-            expect(await ownerClient.setGrant(row.id, {
-                principal: { kind: 'account', accountId: peer.accountId }, accessLevel: 'view', expectedRevision: 1,
-            })).toEqual({ changed: true });
-            expect(await ownerClient.get({ ownerAccountId: owner.accountId, rowId: row.id })).toMatchObject({ value: row });
+            for (const [index, item] of pageRows.entries()) {
+                expect(await ownerClient.setGrant(item.id, {
+                    principal: item === viewRow ? { kind: 'account', accountId: peer.accountId }
+                        : { kind: 'team', teamId: index === 0 ? changingTeam.id : stableTeam.id },
+                    accessLevel: item === viewRow ? 'view' : 'edit', expectedRevision: 1,
+                })).toMatchObject({ changed: true });
+            }
             const peerClient = await client(peer);
-            expect(await peerClient.get({ ownerAccountId: owner.accountId, rowId: row.id })).toMatchObject({ value: row });
+            const target = { ownerAccountId: owner.accountId, rowId: row.id };
+            const viewTarget = { ownerAccountId: owner.accountId, rowId: viewRow.id };
+            await expect(ownerClient.get(target)).resolves.toMatchObject({ value: row });
+            await expect(peerClient.get(viewTarget)).resolves.toMatchObject({ access: 'view', value: viewRow });
+            observed.length = 0;
+            await expect(peerClient.sharedWithMe({ query: { index: 'by-title', order: 'asc', prefix: [viewRow.title] } }))
+                .resolves.toMatchObject({ rows: [{ value: viewRow, access: 'view' }] });
+            expect(observed.map(call => call.url)).toEqual([paths.sharedWithMe]);
+            expect(observed.map(call => call.owedRows)).toEqual([0]);
+            observed.length = 0;
+            await expect(peerClient.sharedIdentities({ sharedWithTeamId: stableTeam.id }))
+                .resolves.toMatchObject({ rows: [], identities: expect.arrayContaining([expect.objectContaining({ ownerAccountId: owner.accountId })]) });
+            expect(observed.map(call => call.url)).toEqual([paths.sharedWithMe]);
+            expect(observed.map(call => call.owedRows)).toEqual([0]);
+
+            const readPage = async (phase: string, commits: number, status: number) => {
+                observed.length = 0;
+                const verification = vi.spyOn(accountMlDsa65, 'verifyAccountMlDsa65');
+                const { page, verificationCount, distinctVerificationKeys } = await (async () => {
+                    try {
+                        const page = await peerClient.sharedWithMe();
+                        const keys = new Set(verification.mock.calls.map(([, , key]) => Buffer.from(key).toString('hex')));
+                        return { page, verificationCount: verification.mock.calls.length, distinctVerificationKeys: keys.size };
+                    } finally {
+                        verification.mockRestore();
+                    }
+                })();
+                expect(page.rows.map(item => item.value).sort((a, b) => a.id.localeCompare(b.id)))
+                    .toEqual([...pageRows].sort((a, b) => a.id.localeCompare(b.id)));
+                expect(observed.filter(call => call.url === paths.commitKeys).map(call => call.status)).toEqual(commits ? [status] : []);
+                expect(observed.filter(call => call.url !== paths.commitKeys).every(call => call.status === 200)).toBe(true);
+                const requests = {
+                    list: observed.filter(call => call.url === paths.sharedWithMe).length,
+                    census: observed.filter(call => call.url === paths.census).length,
+                    commits: observed.filter(call => call.url === paths.commitKeys).length,
+                    owedRows: observed.reduce((count, call) => count + call.owedRows, 0),
+                };
+                const reads = observed.filter(call => call.url !== paths.commitKeys);
+                const sql = reads.reduce((total, call) => ({
+                    bytes: total.bytes + call.bytes, sqlCount: total.sqlCount + call.sqlCount,
+                    txCount: total.txCount + call.txCount, envelopeReads: total.envelopeReads + call.envelopeReads,
+                }), { bytes: 0, sqlCount: 0, txCount: 0, envelopeReads: 0 });
+                expect(sql.sqlCount).toBeGreaterThan(0);
+                console.info(JSON.stringify({ phase, rows: page.rows.length, teamRecipients: members.length,
+                    verificationCount, distinctVerificationKeys, ...requests, ...sql }));
+                expect.soft(requests).toEqual({ list: 1, census: 0, commits, owedRows: commits });
+            };
+
+            await readPage('unchanged', 0, 200);
+            const laterClient = await client(later);
+            await db.teamMembership.create({ data: { teamId: changingTeam.id, accountId: later.accountId, role: 'member' } });
+            await expect(laterClient.get(target)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            failNextRepair = true;
+            await readPage('failed repair still returns page', 1, 503);
+            await expect(laterClient.get(target)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            await readPage('one newly owed envelope', 1, 200);
+            await expect(laterClient.get(target)).resolves.toMatchObject({ value: row });
+            await readPage('unchanged after delivery', 0, 200);
         } finally { await app.close(); }
-    });
+    }, 120_000);
 
     for (const mode of ['plain', 'e2ee'] as const) {
         it.each([
@@ -238,18 +324,24 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const principal = audience === 'team' ? { kind: 'team', teamId: team.id }
                 : { kind: 'group', teamId: team.id, groupId: group.id };
             const privatePayload = { privateNote: 'Owner private note' };
-            const material = { type: 'legacy' as const, secret: randomBytes(32) };
             const dataKey = randomBytes(32);
-            const content = mode === 'plain' ? { t: 'plain' as const, v: privatePayload }
-                : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: privatePayload, randomBytes }) };
+            const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+            const content = owner.rotated ? { t: 'encrypted' as const,
+                c: sealPluginCollectionPrivatePayloadV1({ writePolicy, material: { type: 'contentRoot', contentRoot: owner.rotated.rotatedRoot },
+                    payload: privatePayload, randomBytes }) } : { t: 'plain' as const, v: privatePayload };
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
-                c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: dataKey },
+                c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey,
                     payload: privatePayload, randomBytes }) };
-            const wrap = (account: typeof owner) => ({ recipientAccountId: account.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey,
-                    recipientPublicKey: account.content.publicKey, randomBytes })),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(account.content.publicKey) });
-            const ownerWrap = wrap(owner), recipientWrap = wrap(recipient);
+            const currentRecipients = mode === 'e2ee'
+                ? await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id, recipient.id])) : null;
+            const kem = currentRecipients ? await loadXWingDraft11() : null;
+            const wrap = (id: string) => {
+                const current = currentRecipients?.get(id);
+                if (!current || !kem) throw new Error('Expected the fixture Account’s current recipient');
+                return prepareVerifiedOtherResourceRecipientEnvelopeV1({ purpose: 'collection', recipient: current.recipient, dataKey, kem, randomBytes });
+            };
+            const promotion = currentRecipients ? { expectedRevision: 1, content: resourceContent,
+                ownerKeyEnvelope: wrap(owner.id), recipientKeyEnvelopes: [wrap(recipient.id)] } : null;
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             pluginDataRoutes(app);
             await app.ready();
@@ -264,19 +356,18 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     }] });
                 expect(created.statusCode, JSON.stringify(created.json())).toBe(200);
                 const granted = await post(owner, paths.setGrant, { ...address, principal, accessLevel: 'edit', expectedRevision: 1,
-                    ...(mode === 'e2ee' ? { promotion: { expectedRevision: 1, content: resourceContent,
-                        ownerKeyEnvelope: ownerWrap, recipientKeyEnvelopes: [recipientWrap] } } : {}),
+                    ...(promotion ? { promotion } : {}),
                 });
                 expect(granted.statusCode, JSON.stringify(granted.json())).toBe(200);
                 const revision = mode === 'e2ee' ? 2 : 1;
                 const stored = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId: owner.id, rowId: address.rowId } });
-                if (mode === 'e2ee') {
+                if (promotion) {
                     // A well-framed wrap with a genuine recipient binding must still require a grant.
                     expect.soft(await db.pluginCollectionKeyEnvelope.count({ where: {
                         rowDbId: stored.id, recipientAccountId: recipient.id,
                     } })).toBe(allowed ? 1 : 0);
                     const committed = await post(owner, paths.commitKeys, { ...address,
-                        expectedDataEncryptionKey: ownerWrap.encryptedDataKey, recipientKeyEnvelopes: [recipientWrap] });
+                        expectedDataEncryptionKey: promotion.ownerKeyEnvelope.encryptedDataKey, recipientKeyEnvelopes: promotion.recipientKeyEnvelopes });
                     expect(committed.statusCode).toBe(200);
                     expect.soft(committed.json()).toEqual({ appliedRecipientAccountIds: allowed ? [recipient.id] : [],
                         skippedRecipientAccountIds: allowed ? [] : [recipient.id] });

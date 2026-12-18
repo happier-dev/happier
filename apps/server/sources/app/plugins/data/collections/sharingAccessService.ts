@@ -1,4 +1,4 @@
-import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import * as privacyKit from 'privacy-kit';
 import { PluginCollectionProjectionV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -7,16 +7,15 @@ import type { PluginCollectionSharingSetGrantRequestV1, PluginCollectionSharingR
     PluginCollectionSharingCommitKeysRequestV1, PluginCollectionSharingAddressV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { inTx, inReadSnapshot, type Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { mayManageResourceGrants, projectResourceGrantRows, validateResourceGrantPrincipalInTx, readResourceGrantPrincipalAudienceInTx,
-    resolveResourceGrantAudienceFromFacts, resolveResourceGrantAccessFromFacts,
-    projectResourceCensusAccount, projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope,
+    projectCurrentResourceRecipientEnvelope,
     validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes, applyResourceRecipientKeyEnvelopesInTx } from '@/app/teams/resourceGrantAccess';
-import { collectionGrantStorageAdapter, collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
+import { collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
+import { captureCollectionRecipientCensusesInTx, projectCollectionRecipientCensus, readCollectionRecipientAudiencesInTx } from './sharingRecipientCensus';
 import { CollectionSharingError, collectionIdentityWhere, resolveCollectionSharingContextInTx, type CollectionSharingContext, type CollectionActorInput } from './sharingResourceService';
 import { mutatePluginCollectionInTx } from './mutation';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -68,49 +67,23 @@ export function readCollectionRecipientCensus(actorAccountId: string, input: Plu
 }
 
 export async function readCollectionRecipientCensusInTx(tx: Tx, input: CollectionActorInput & Readonly<{ principal?: PrincipalRefV1 }>): Promise<PluginCollectionSharingCensusResponseV1> {
-        const actorAccountId = input.actorAccountId;
-        const context = await resolveCollectionSharingContextInTx(tx, { ...input, actorAccountId });
-        const { row, access } = context;
-        let additional: string[] = [];
-        if (input.principal) {
-            requireManage(context);
-            const previous = await readPrincipalGrant(tx, row.id, input.principal);
-            const error = await validateResourceGrantPrincipalInTx(tx, { actorAccountId, ownerAccountId: input.ownerAccountId,
-                principal: input.principal, hasExistingGrant: previous !== null });
-            if (error) throw new CollectionSharingError(`collection_${error}`);
-            additional = await readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId: input.ownerAccountId, principal: input.principal });
-        }
-        const audience = [...new Set([...await resolveCollectionAudienceInTx(tx, row.id), ...additional])]
-            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-        const readAccounts = (ids: readonly string[]) => tx.account.findMany({
-            where: { id: { in: [...ids] } },
-            select: RECIPIENT_READINESS_SELECT,
-            orderBy: { id: 'asc' },
-        });
-        const audienceChunks = portableQueryChunks({ values: audience, bindingsPerValue: 1, fixedBindings: 2 });
-        const accounts: Awaited<ReturnType<typeof readAccounts>> = [];
-        for (const ids of audienceChunks) {
-            accounts.push(...await readAccounts(ids));
-        }
-        if (audienceChunks.length > 1) {
-            accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-        }
-        const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id } });
-        const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, audience);
-        const projectedAccounts = accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id)));
-        const owner = envelopes.find(envelope => envelope.recipientAccountId === input.ownerAccountId);
-        const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();
-        const caller = projectedAccounts.find(({ account }) => account.id === actorAccountId);
-        const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
-        const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient) : null;
-        if (access.encryptionMode === 'e2ee' && !owner && access.level === 'owner') {
-            return { ...address(input), access: access.level, encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null,
-                recipients: projectedAccounts.map(recipient => projectResourceRecipientCensusRow({ ...recipient, access, ownerDataEncryptionKey: ownerKey })) };
-        }
-        const result = projectResourceRecipientCensus({ access, ownerDataEncryptionKey: ownerKey,
-            callerDataEncryptionKey: callerKey, accounts: projectedAccounts, envelopes });
-        if (!result.ok) throw new CollectionSharingError('collection_content_unavailable');
-        return { ...address(input), ...result.value };
+    const { actorAccountId } = input;
+    const context = await resolveCollectionSharingContextInTx(tx, input);
+    const { row, access } = context;
+    let additional: string[] = [];
+    if (input.principal) {
+        requireManage(context);
+        const previous = await readPrincipalGrant(tx, row.id, input.principal);
+        const error = await validateResourceGrantPrincipalInTx(tx, { actorAccountId, ownerAccountId: input.ownerAccountId,
+            principal: input.principal, hasExistingGrant: previous !== null });
+        if (error) throw new CollectionSharingError(`collection_${error}`);
+        additional = await readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId: input.ownerAccountId, principal: input.principal });
+    }
+    const accountIds = [...await resolveCollectionAudienceInTx(tx, row.id), ...additional];
+    const captured = await captureCollectionRecipientCensusesInTx(tx, actorAccountId, new Map([[row.id, { access, accountIds }]]));
+    const result = projectCollectionRecipientCensus(captured.get(row.id)!);
+    if (!result.ok) throw new CollectionSharingError(result.error);
+    return { ...address(input), ...result.value };
 }
 
 /** Account conversion consumes the common resource census without HTTP address extensions. */
@@ -123,104 +96,24 @@ export async function readCollectionResourceRecipientCensusInTx(tx: Tx, input: C
 
 export type CollectionResourceRecipientCensus = Awaited<ReturnType<typeof readCollectionResourceRecipientCensusInTx>>;
 
-/** Batched owner census across many shared rows in one chunked read per table (zero N+1 during account transitions). */
+/** Account conversion requires the complete census for every selected row in its transaction. */
 export async function readCollectionResourceRecipientCensusesBatchInTx(
     tx: Tx,
     input: Readonly<{ ownerAccountId: string; rowDbIds: readonly string[] }>,
 ): Promise<ReadonlyMap<string, CollectionResourceRecipientCensus>> {
-    const uniqueRowDbIds = [...new Set(input.rowDbIds)];
-    if (uniqueRowDbIds.length === 0) return new Map();
-
-    const factsByRowId = await collectionGrantStorageAdapter.readAccessFactsBatchInTx(tx, uniqueRowDbIds);
-    const audienceByRowId = new Map<string, readonly string[]>();
-    const accessByRowId = new Map<string, NonNullable<ReturnType<typeof resolveResourceGrantAccessFromFacts>>>();
-    const allAccountIds = new Set<string>();
-
-    for (const rowDbId of uniqueRowDbIds) {
-        const facts = factsByRowId.get(rowDbId);
-        if (!facts) throw new CollectionSharingError('collection_unavailable');
-        const access = resolveResourceGrantAccessFromFacts(facts, input.ownerAccountId);
-        if (!access || !access.encryptionMode) throw new CollectionSharingError('collection_unavailable');
-        accessByRowId.set(rowDbId, access);
-        const audience = [...new Set(resolveResourceGrantAudienceFromFacts(facts))]
-            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-        audienceByRowId.set(rowDbId, audience);
-        for (const accountId of audience) allAccountIds.add(accountId);
-    }
-
-    const envelopesByRowId = new Map<string, Array<{
-        rowDbId: string;
-        recipientAccountId: string;
-        encryptedDataKey: Uint8Array<ArrayBuffer>;
-        recipientContentPublicKeyFingerprint: string;
-    }>>();
-    for (const ids of portableQueryChunks({ values: uniqueRowDbIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.pluginCollectionKeyEnvelope.findMany({
-            where: { rowDbId: { in: [...ids] } },
-        });
-        for (const envelope of rows) {
-            const list = envelopesByRowId.get(envelope.rowDbId);
-            if (list) list.push(envelope);
-            else envelopesByRowId.set(envelope.rowDbId, [envelope]);
-        }
-    }
-
-    const sortedAccountIds = [...allAccountIds].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-    const readAccounts = (ids: readonly string[]) => tx.account.findMany({
-        where: { id: { in: [...ids] } },
-        select: RECIPIENT_READINESS_SELECT,
-    });
-    const accountById = new Map<string, Awaited<ReturnType<typeof readAccounts>>[number]>();
-    for (const ids of portableQueryChunks({ values: sortedAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-        for (const account of await readAccounts(ids)) accountById.set(account.id, account);
-    }
-
-    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, sortedAccountIds);
-
+    const { ownerAccountId, rowDbIds } = input;
+    const admitted = await readCollectionRecipientAudiencesInTx(tx, ownerAccountId, rowDbIds);
+    const audiences = new Map([...admitted].map(([rowDbId, result]) => {
+        if (!result.ok) throw new CollectionSharingError(result.error);
+        if (result.value.access.ownerAccountId !== ownerAccountId) throw new CollectionSharingError('collection_unavailable');
+        return [rowDbId, result.value] as const;
+    }));
+    const captured = await captureCollectionRecipientCensusesInTx(tx, ownerAccountId, audiences);
     const results = new Map<string, CollectionResourceRecipientCensus>();
-    for (const rowDbId of uniqueRowDbIds) {
-        const access = accessByRowId.get(rowDbId)!;
-        const audience = audienceByRowId.get(rowDbId)!;
-        const envelopes = envelopesByRowId.get(rowDbId) ?? [];
-        const accounts = audience.flatMap((id) => {
-            const account = accountById.get(id);
-            return account ? [account] : [];
-        });
-        const projectedAccounts = accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id)));
-        const owner = envelopes.find((envelope) => envelope.recipientAccountId === input.ownerAccountId);
-        const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();
-        const caller = projectedAccounts.find(({ account }) => account.id === input.ownerAccountId);
-        const callerEnvelope = owner;
-        const callerKey = caller && callerEnvelope
-            ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient)
-            : null;
-        if (access.encryptionMode === 'e2ee' && !owner && access.level === 'owner') {
-            results.set(rowDbId, {
-                ownerAccountId: input.ownerAccountId,
-                access: access.level,
-                encryptionMode: 'e2ee',
-                dataEncryptionKey: null,
-                callerDataEncryptionKey: null,
-                recipients: projectedAccounts.map(recipient => projectResourceRecipientCensusRow({ ...recipient, access, ownerDataEncryptionKey: ownerKey })),
-            });
-            continue;
-        }
-        const projected = projectResourceRecipientCensus({
-            access,
-            ownerDataEncryptionKey: ownerKey,
-            callerDataEncryptionKey: callerKey,
-            accounts: projectedAccounts,
-            envelopes,
-        });
-        if (!projected.ok) throw new CollectionSharingError('collection_content_unavailable');
-        results.set(rowDbId, {
-            ownerAccountId: input.ownerAccountId,
-            access: access.level,
-            encryptionMode: projected.value.encryptionMode,
-            dataEncryptionKey: projected.value.dataEncryptionKey,
-            callerDataEncryptionKey: projected.value.callerDataEncryptionKey,
-            recipients: projected.value.recipients,
-        });
+    for (const [rowDbId, facts] of captured) {
+        const result = projectCollectionRecipientCensus(facts);
+        if (!result.ok) throw new CollectionSharingError(result.error);
+        results.set(rowDbId, result.value);
     }
     return results;
 }

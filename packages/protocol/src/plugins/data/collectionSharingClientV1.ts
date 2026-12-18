@@ -7,13 +7,14 @@ import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
 import { PluginCollectionRowIdV1Schema, type NormalizedPluginAccountCollectionContractV1 } from './collectionsV1.js';
 import {
   PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths,
   PluginCollectionSharingCensusResponseV1Schema, PluginCollectionSharingCommitKeysResponseV1Schema, PluginCollectionSharingErrorV1Schema,
   PluginCollectionSharingGrantsResponseV1Schema, PluginCollectionSharingListResponseV1Schema,
   PluginCollectionSharingMutationResponseV1Schema, PluginCollectionSharingResourceV1Schema,
-  type PluginCollectionSharingAddressV1, type PluginCollectionSharingResourceV1,
+  type PluginCollectionSharingAddressV1, type PluginCollectionSharingCensusResponseV1, type PluginCollectionSharingResourceV1,
   type PluginCollectionSharingSetGrantRequestV1, type PluginCollectionSharingListRequestV1,
 } from './collectionSharingV1.js';
 
@@ -88,15 +89,27 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     }
     return response.body;
   };
-  const list = async (input: ListOptions, projection?: PluginCollectionSharingListRequestV1['projection']) =>
-    parse(PluginCollectionSharingListResponseV1Schema, await request(paths.sharedWithMe, {
+  const list = async (input: ListOptions, projection?: PluginCollectionSharingListRequestV1['projection']) => {
+    const body = await request(paths.sharedWithMe, {
       ...identity, readerContext: contractRef,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
       ...(input.limit === undefined ? {} : { limit: input.limit }),
       ...(input.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: input.sharedWithTeamId }),
       ...(input.query === undefined ? {} : { query: input.query }),
       ...(projection === undefined ? {} : { projection }),
-    }));
+    });
+    if (body === null || typeof body !== 'object' || !('recipientKeyCensuses' in body)) {
+      return parse(PluginCollectionSharingListResponseV1Schema, body);
+    }
+    // Repair is optional. A malformed census must not fail the authorized page or its other repairs.
+    const { recipientKeyCensuses, ...page } = body;
+    const result = parse(PluginCollectionSharingListResponseV1Schema, page);
+    if (!Array.isArray(recipientKeyCensuses) || recipientKeyCensuses.length > PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) return result;
+    return { ...result, recipientKeyCensuses: recipientKeyCensuses.flatMap(census => {
+      const parsed = PluginCollectionSharingCensusResponseV1Schema.safeParse(census);
+      return parsed.success ? [parsed.data] : [];
+    }) };
+  };
   const open = async (resource: PluginCollectionSharingResourceV1, checkCurrent = true) => {
     validateIdentity(resource);
     if (resource.row.rowId !== resource.rowId) throw error('collection_content_unavailable', 'failed');
@@ -148,14 +161,17 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
    * recipient the live census still owes, such as a member who joined the Team after the share.
    * View-only readers cannot commit keys, so they skip it. A failed repair never fails the read.
    */
-  const prepareRecipients = async (opened: Awaited<ReturnType<typeof open>>) => {
+  const prepareRecipients = async (
+    opened: Awaited<ReturnType<typeof open>>,
+    readCensus: (target: PluginCollectionSharingAddressV1) => Promise<PluginCollectionSharingCensusResponseV1>,
+  ) => {
     const { resource, dataKey } = opened;
     if (!dataKey || resource.encryptionMode !== 'e2ee' || resource.access === 'view') return;
     const target = address(resource.ownerAccountId, resource.rowId);
     try {
       await runResourceRecipientKeyPreparationV1({ purpose: 'collection', dataKey, openedDataEncryptionKey: resource.encryptedDataKey,
         randomBytes: options.crypto.randomBytes,
-        readCensus: async () => parse(PluginCollectionSharingCensusResponseV1Schema, await request(paths.census, target)),
+        readCensus: () => readCensus(target),
         validateIdentity: census => validateIdentity(census, target),
         prepare: prepareRecipientKeys,
         dataKeyChangedError: () => error('collection_revision_conflict'),
@@ -189,7 +205,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   return {
     get: async (input: Readonly<{ ownerAccountId: string; rowId: string }>) => {
       const opened = await read(input);
-      await prepareRecipients(opened);
+      await prepareRecipients(opened, async target => parse(PluginCollectionSharingCensusResponseV1Schema, await request(paths.census, target)));
       return opened.logical;
     },
     put: async (input: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>) => {
@@ -204,9 +220,12 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     },
     sharedWithMe: async (input: ListOptions = {}) => {
       const result = await list(input);
+      const recipientCensuses = new Map((result.recipientKeyCensuses ?? []).map(census =>
+        [JSON.stringify([census.ownerAccountId, census.rowId]), census] as const));
       const rows = await Promise.all(result.resources.map(async resource => {
         const opened = await open(resource);
-        await prepareRecipients(opened);
+        const census = recipientCensuses.get(JSON.stringify([resource.ownerAccountId, resource.rowId]));
+        if (census) await prepareRecipients(opened, async () => census);
         return {
           ...opened.logical,
           ...(resource.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: resource.sharedWithTeamScope }),

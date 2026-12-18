@@ -14,6 +14,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { mergeResourceGrantArmPages, resolveResourceGrantAccessFromFacts, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import { collectionAccessFactsSelect, collectionGrantFacts } from './sharingStorage';
+import { readOwedCollectionRecipientCensusesInTx, type CollectionRecipientRepairTarget } from './sharingRecipientCensus';
 import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { materializeDirectCollectionRow, prepareCurrentContractsForAccountsInTx, readSharedCollectionIndexPageInTx, resolveCurrentContract } from './uiQuery';
@@ -172,8 +173,8 @@ export async function countTeamSharedCollectionsInTx(tx: Tx, input: Readonly<{ a
 }
 
 /** Cursor pages candidates at the shared grant owner; no ungranted body reaches a caller. */
-export function listSharedCollectionResources(actorAccountId: string, request: PluginCollectionSharingListRequestV1): Promise<PluginCollectionSharingListResponseV1> {
-    return inReadSnapshot(async tx => {
+export async function listSharedCollectionResources(actorAccountId: string, request: PluginCollectionSharingListRequestV1): Promise<PluginCollectionSharingListResponseV1> {
+    const { response, repairTargets } = await inReadSnapshot(async tx => {
         if (request.cursor && !/^[A-Za-z0-9_-]+$/.test(request.cursor)) throw new CollectionSharingError('collection_cursor_invalid');
         if (request.query && (request.cursor !== undefined || request.limit !== undefined)) {
             throw new CollectionSharingError('collection_query_invalid');
@@ -221,6 +222,7 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
         }, tx);
         const resources: PluginCollectionSharingResourceV1[] = [];
         const identities: PluginCollectionSharingIdentityV1[] = [];
+        const repairTargets: CollectionRecipientRepairTarget[] = [];
         for (const { row, access } of admittedRows) {
             const address = { ownerAccountId: row.accountId, pluginId: row.pluginId, collectionId: row.collectionId, rowId: row.rowId };
             const readRequest = { ...address, readerContext: request.readerContext };
@@ -242,10 +244,19 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
                 const resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
                     request: readRequest }, { row, access }, current, caller && { account: caller, currentRecipient });
                 resources.push({ ...resource, ...scopeField });
+                if (resource.access !== 'view' && resource.encryptionMode === 'e2ee' && resource.encryptedDataKey) {
+                    repairTargets.push({ rowDbId: row.id, address });
+                }
             }
         }
         const nextCursor = indexPage ? indexPage.nextCursor : rows.length > limit ? page.at(-1)!.id : null;
-        return { resources, ...(!includeBody ? { identities } : {}), nextCursor,
+        const response = { resources, ...(!includeBody ? { identities } : {}), nextCursor,
             ...(changeCursor === undefined ? {} : { changeCursor }) };
+        return { response, repairTargets };
     });
+    if (repairTargets.length === 0) return response;
+    // Settle the authorized page first so a repair read failure cannot roll back the list.
+    const recipientKeyCensuses = await inReadSnapshot(tx =>
+        readOwedCollectionRecipientCensusesInTx(tx, actorAccountId, repairTargets)).catch(() => []);
+    return recipientKeyCensuses.length > 0 ? { ...response, recipientKeyCensuses } : response;
 }
