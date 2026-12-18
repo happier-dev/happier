@@ -283,7 +283,7 @@ function createExactPendingQueue(onIdle) {
             else dropCapacityHead(call);
             attempt.granted = true;
             attempt.capacityEvents = undefined;
-            publish({ state: 'granted', facts });
+            publish({ state: 'granted', facts, ioPreferredOver: attempt.ioPreferredOver });
             releaseSelection(worker, attempt);
             for (const candidate of call.workers.keys()) wake(candidate);
           },
@@ -379,6 +379,7 @@ function createExactPendingQueue(onIdle) {
       if (!next) return;
       const selected = preferLowerIoPressure(worker, next);
       const attempt = { id: randomUUID(), accepted: Promise.withResolvers(), stop: new AbortController() };
+      if (selected !== worker) attempt.ioPreferredOver = worker.endpoint.name;
       selected.selecting = attempt;
       next.attempt = attempt;
       void runAttempt(selected, next, attempt);
@@ -676,7 +677,7 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
         if (event.state === 'granted' && !attempt.grant) {
           const { slotId, admittedAt } = event.facts;
           attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt };
-          onGrant?.({ ...attempt.grant });
+          onGrant?.({ ...attempt.grant, ioPreferredOver: event.ioPreferredOver });
           continue;
         }
         if (event.state !== 'transfer' || !attempt.grant || attempt.transferRequested) {

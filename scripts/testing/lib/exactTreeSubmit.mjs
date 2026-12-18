@@ -38,8 +38,11 @@ export async function runExactSubmission(submission, { signal, counts }) {
     result = await runScheduledExactPhase({ repo: selection.repo, signal,
       request: { id, phase, arrivedAt, queueFirst: request.queueFirst, workers: selection.workers, admission: phaseRequests[phase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
-      onGrant: ({ worker, slotId, admittedAt }) => {
-        console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt}`);
+      onGrant: ({ worker, slotId, admittedAt, ioPreferredOver }) => {
+        // The configured pool is not a claim that every broker could grant.
+        const pool = selection.workers.map(candidate => candidate.name).join(',');
+        const preference = ioPreferredOver ? ` ioPreferredOver=${ioPreferredOver}` : '';
+        console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}`);
       },
       onOutput: counts && observePhaseCount(phase, count => { counts[phase] = count; }),
       onCleanupError: error => console.error(`[exact-tree] request=${id} phase=${phase} failed to release staging: ${error.message}`),

@@ -1079,11 +1079,14 @@ ${diagnostics.join('\n')}`);
       }, { signal: t.signal });
       const { socket, messages } = await client.beforeExit(payload, 'payload connection');
       t.after(() => { messages.close(); socket.destroy(); });
-      return { ...client, socket };
+      return { ...client, socket, eligible };
     };
-    const finish = async client => {
+    const finish = async (client, preferredOver) => {
       client.socket.end();
       assert.deepEqual(await client.closed, [0, null], client.output.join(''));
+      const grant = client.output.join('').split('\n').find(line => line.includes('grantedObservedAt='));
+      assert.deepEqual(grant?.match(/workerPool=(\S+)/u)?.[1].split(',').sort(), client.eligible.split(' ').sort());
+      assert.equal(grant?.match(/ioPreferredOver=(\S+)/u)?.[1], preferredOver);
     };
     const assertPlacement = async (id, name) => {
       const trace = await readWire();
@@ -1104,7 +1107,7 @@ ${diagnostics.join('\n')}`);
     await writeFile(idleIoSample, 'some avg10=2.24 avg60=1.89 avg300=0.27 total=340000\nfull avg10=1.25 avg60=0.98 avg300=0.21 total=220000\n');
     // Refresh the low-stall carrier through its next real grant and settlement.
     await finish(await start(-18, 'nl1'));
-    await finish(await start(-17, 'nl3 nl1'));
+    await finish(await start(-17, 'nl3 nl1'), 'nl3');
     await assertPlacement(-17, 'nl1');
 
     await writeFile(ioClock, '10001');
