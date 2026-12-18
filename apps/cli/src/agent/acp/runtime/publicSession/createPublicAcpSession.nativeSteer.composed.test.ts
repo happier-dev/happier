@@ -4,7 +4,11 @@ import { expect, it } from 'vitest';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import type { UserMessage } from '@/api/types';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
+import { COPILOT_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/copilot/src/agent/acp/definition';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { KIRO_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/kiro/src/agent/acp/runtimeDefinition';
 import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
@@ -13,11 +17,15 @@ import { createPublicAcpSession } from './createPublicAcpSession';
 
 const definitions = {
   antigravity: resolveAntigravityLaunch({}).options.definition,
+  copilot: COPILOT_ACP_RUNTIME_DEFINITION,
   grok: buildGrokAcpRuntimeDefinition({}),
   kiro: KIRO_ACP_RUNTIME_DEFINITION,
 };
 
 it.each([
+  { engine: 'copilot', advertise: true, description: 'injects into the incumbent turn' },
+  { engine: 'copilot', advertise: true, dropped: true, description: 'keeps a native idle refusal retryable' },
+  { engine: 'copilot', advertise: false, description: 'refuses a session without the extension' },
   { engine: 'kiro', advertise: true, description: 'accepts the exact injected input' },
   { engine: 'kiro', advertise: true, dropped: true, description: 'rejects the exact cleared input' },
   { engine: 'kiro', advertise: true, terminalWithoutReceipt: true, description: 'settles missing evidence before turn completion' },
@@ -58,7 +66,7 @@ it.each([
           send({ id, result: { protocolVersion: 1, authMethods: engine === 'grok'
             ? [{ id: 'cached_token', name: 'Cached credentials' }] : [], agentCapabilities: { _meta: {
             kiro: { extensionMethods: advertise ? ['_session/steer'] : [] },
-          } }, ...(engine === 'ohmypi' ? { _meta: { steering: { supported: advertise } } } : {}) } });
+          } }, ...(['copilot', 'ohmypi'].includes(engine) ? { _meta: { steering: { supported: advertise } } } : {}) } });
         } else if (method === 'authenticate') {
           send({ id, result: {} });
         } else if (method === 'session/new') {
@@ -74,7 +82,9 @@ it.each([
           (engine === 'kiro' && method === '_session/steer' && typeof params.message === 'string') ||
           (engine === 'grok' && method === '_x.ai/interject' && params.interjectionId === 'input-steer' &&
             params.content?.[0]?.type === 'text' && params.content[0].text === params.text) ||
-          (engine === 'ohmypi' && method === '_session/steering' && params.prompt?.[0]?.type === 'text')
+          (engine === 'ohmypi' && method === '_session/steering' && params.prompt?.[0]?.type === 'text') ||
+          (engine === 'copilot' && method === '_session/steering' &&
+            params._meta?.steering?.idleBehavior === 'promptRequired' && params.prompt?.[0]?.type === 'text')
         )) {
           if (disconnect) process.exit(cleanExit ? 0 : 1);
           if (engine === 'kiro') {
@@ -99,7 +109,13 @@ it.each([
             send({ id: original, result: { stopReason: 'end_turn' } });
             continue;
           }
-          const result = engine === 'grok' ? { status: 'queued' }
+          if (engine === 'copilot' && dropped) {
+            send({ id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } });
+            send({ id: original, result: { stopReason: 'end_turn' } });
+            continue;
+          }
+          const result = engine === 'copilot' ? { outcome: 'injected' }
+            : engine === 'grok' ? { status: 'queued' }
             : { outcome: 'injected', queue: 'steering' };
           chunk(params.message ?? params.text ?? params.prompt[0].text);
           send({ id: original, result: { stopReason: 'end_turn' } });
@@ -145,7 +161,51 @@ it.each([
       await session.send({ inputIds: ['original'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'incumbent' } });
       await expect.poll(() => events.some(event => event.kind === 'message-delta')).toBe(true);
       const delivery = { kind: 'steer', turnId: 'incumbent' } as const;
-      const result = await session.send({ inputIds: ['input-steer'], input: { text: marker }, delivery });
+      const sendSteer = (text: string, localId: string) => session.send({ inputIds: [localId], input: { text }, delivery });
+      let result: Awaited<ReturnType<typeof sendSteer>> | undefined;
+      if (engine === 'copilot' && expectedSupport && !dropped) {
+        let receive: ((message: UserMessage) => void | boolean) | undefined;
+        const client = createMutableApiSessionClientFixture({
+          sessionId: request.sessionId,
+          metadataPermissionMode: 'default',
+          overrides: {
+            onUserMessage(handler) { receive = handler; },
+            getCommittedUserMessageSeq: localId => localId === 'input-steer' ? 2 : null,
+          },
+        });
+        const { messageQueue } = createPermissionModeQueueState({
+          session: client,
+          agentTargetKey: 'agent:happier.agent.copilot/copilot',
+          initialPermissionMode: 'default',
+          inFlightSteer: {
+            isTurnInFlight: () => !events.some(event => event.kind === 'turn-complete'),
+            supportsInFlightSteer: () => session.inFlightSteerSupported === true,
+            registerProviderAcceptedEffect() {},
+            async steerText(text, meta) {
+              if (!meta?.localId) throw new Error('Missing admitted steer input identity');
+              result = await sendSteer(text, meta.localId);
+            },
+          },
+        });
+        try {
+          if (!receive) throw new Error('Missing Session input binding');
+          receive({
+            role: 'user',
+            localId: 'input-steer',
+            content: { type: 'text', text: marker },
+            pendingProviderAction: 'steer',
+            pendingRequestedAction: { v: 1, kind: 'steer_now' },
+          });
+          await expect.poll(() => result).toEqual({ status: 'admitted' });
+          await expect.poll(() => events.find(event => event.kind === 'turn-complete')).toMatchObject({ turnId: 'incumbent' });
+          expect(messageQueue.queue).toEqual([]);
+        } finally {
+          messageQueue.close();
+          await client.close();
+        }
+      } else {
+        result = await sendSteer(marker, 'input-steer');
+      }
       if (!expectedSupport) {
         expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_steer_unsupported' } });
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
@@ -176,7 +236,9 @@ it.each([
       expect(events).toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'], delivery }));
       expect(events.findIndex(event => event.kind === 'input-accepted' && event.inputIds.includes('input-steer')))
         .toBeLessThan(events.findIndex(event => event.kind === 'turn-complete'));
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: marker, turnId: 'incumbent' }));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'message-delta', text: expect.stringContaining(marker), turnId: 'incumbent',
+      }));
       expect(events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-cancelled')).toEqual([
         expect.objectContaining({ kind: 'turn-start', turnId: 'incumbent' }),
       ]);

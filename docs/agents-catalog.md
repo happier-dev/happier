@@ -2929,7 +2929,9 @@ context-window limits, and ACP reasoning and token-count notifications project t
 reasoning-delta and usage-observation events. Standard ACP steer preserves the admitted structured
 content blocks; it does not by itself prove that an Agent accepts concurrent steer. A manifest may
 advertise steer only when that Agent has a real capability contract rather than merely because the
-shared composer can encode a prompt.
+shared composer can encode a prompt. GitHub Copilot's leaf declares steer for the
+existing ACP runtime. A running Session offers it when the Copilot CLI advertises
+steering at initialize. See the managed ACP steering contract in [Runtime core](runtime-core.md).
 
 In 0.3 development, standard `session_info_update` titles seed the existing
 `display.title` summary owner only when no title is present. The host skips

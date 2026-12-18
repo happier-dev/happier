@@ -15,6 +15,23 @@ import { COPILOT_ACP_MANAGED_HOOK_FILES } from './managedHookFiles.js';
 export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
   models: COPILOT_ACP_MODEL_CONTROLS,
+  delivery: {
+    steer: {
+      method: '_session/steering',
+      isSupported(_capabilities, metadata) {
+        return isRecord(metadata) && isRecord(metadata.steering) && metadata.steering.supported === true;
+      },
+      buildParams({ providerSessionId, content }) {
+        return {
+          sessionId: providerSessionId,
+          prompt: [...content],
+          _meta: { steering: { idleBehavior: 'promptRequired' } },
+        };
+      },
+      isAccepted: response => isRecord(response) && response.outcome === 'injected',
+      isRejected: response => isRecord(response) && response.outcome === 'promptRequired',
+    },
+  },
   managedHookFiles: COPILOT_ACP_MANAGED_HOOK_FILES,
   sessionUpdates: {
     requireRegisteredMessageLaunch: true,

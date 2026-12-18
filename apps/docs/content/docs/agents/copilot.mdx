@@ -89,6 +89,13 @@ This requires a Copilot CLI version with the [documented BYOK environment contro
 - Native-default Copilot login is machine-local. A selected Connected Account supplies its credential to the chosen machine at launch.
 - If you prefer token-based auth, Happier can detect that and show it as an environment-backed method.
 
+## Steer an active turn (0.3 development)
+
+When the installed Copilot CLI reports support for in-flight steering, use
+[Session steering](/sessions/steering) to send a follow-up into the active turn.
+If the turn has ended before Copilot accepts the follow-up, Happier keeps the
+message pending so you can send it on a later turn.
+
 ## View Copilot permissions
 
 In 0.3 development, open **Permissions** in a running Session to see the mode

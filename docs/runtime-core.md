@@ -1478,6 +1478,13 @@ an active turn. The ACP composer refuses undeclared or unavailable steering
 before it writes to the vendor. Happier's existing input queue delivers ordinary
 follow-ups at the next turn boundary.
 
+GitHub Copilot CLI advertises native steering in initialize
+`_meta.steering.supported`. The Copilot plugin sends `_session/steering` on
+the existing ACP connection with `idleBehavior: 'promptRequired'`. The
+`injected` reply confirms acceptance into the incumbent prompt. The
+`promptRequired` reply leaves the input with Happier and surfaces as a
+retryable refusal. [Copilot ACP steering release](https://github.com/github/copilot-cli/releases/tag/v1.0.125).
+
 The OpenCode V2 server adapter declares no active-turn steering because its
 prompt endpoint admits input to the Session inbox, which can run after the
 incumbent execution ends. Sessions use the existing queue and conditional-Steer

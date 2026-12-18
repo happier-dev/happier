@@ -110,7 +110,7 @@ export const COPILOT_PLUGIN = definePlugin({
             nativeRoots: { user: [['.copilot', 'skills'], ['.agents', 'skills']], project: [['.github', 'skills'], ['.agents', 'skills'], ['.claude', 'skills']] } },
           sessions: {
             open: ['create', 'resume'],
-            delivery: ['newTurn', 'followUp'],
+            delivery: ['newTurn', 'followUp', 'steer'],
             cancel: true,
             executionRunContext: { versions: [1] },
           },
