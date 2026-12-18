@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_COLLECTION_ROW_METRICS,
   HappierCollectionRowContent,
+  resolveHappierCollectionRowIdentityMetrics,
   resolveHappierCollectionRowLineMetrics,
   resolveHappierCollectionRowTitleMetrics,
   type HappierCollectionRowContentProps,
@@ -83,6 +84,14 @@ export function useTouchCompactRow(compact: boolean): boolean {
       windowWidth: isAtLeastTabletWidth ? VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin : 0,
     })
   );
+}
+
+/**
+ * The leading glyph of a one-line work row (a Session's agent, a Run, a Discussion or Review kind mark): the shared
+ * compact identity's mark, touch-sized on a phone, so every kind in one list draws its mark at one size.
+ */
+export function useCompactRowMarkPx(): number {
+  return resolveHappierCollectionRowIdentityMetrics('compact', useTouchCompactRow(true)).markSize;
 }
 
 const styles = StyleSheet.create((theme) => ({

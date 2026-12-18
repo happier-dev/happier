@@ -13,6 +13,7 @@ import {
     type SessionListIndexItem,
 } from '@/sync/domains/sessionList/sessionListIndex';
 import type { projectOlderSessionRows } from '@/sync/domains/session/listing/nestSessionListReports';
+import { resolveSessionListHeaderCollapseKey } from './resolveSessionListHeaderViewState';
 import { resolveSessionListRowViewModelAdjacency } from './sessionListRowViewModels';
 import { SESSION_LIST_SUPPORTING_SECTIONS_NODE, type MixedWorkVirtualizedRows, type SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
 
@@ -152,9 +153,11 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
             const adjacency = item.type === 'workflow_run' ? resolveSessionListRowViewModelAdjacency(listItems, index) : null;
             const isGroupTail = adjacency ? adjacency.isLast || adjacency.isSingle : undefined;
             const followed = !isSidebar && item.type !== 'header' && nextItem !== undefined && nextItem.type !== 'header' ? true : undefined;
+            const collapsed = item.type === 'header' && collapsedGroups?.[resolveSessionListHeaderCollapseKey(item)] === true
+                ? true : undefined;
             const cached = previous.get(id);
             if (cached && areSessionListIndexItemsEqual(cached.item, item) && cached.node.isGroupTail === isGroupTail
-                && cached.node.followed === followed) {
+                && cached.node.followed === followed && cached.node.collapsed === collapsed) {
                 next.set(id, cached);
                 nodes.push(cached.node);
             } else {
@@ -166,6 +169,7 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
                         ...(item.type === 'header' ? { headerKind: item.headerKind, headerItem: item } : {}),
                         isGroupTail,
                         ...(followed ? { followed } : {}),
+                        ...(collapsed ? { collapsed } : {}),
                     },
                 };
                 next.set(id, entry);

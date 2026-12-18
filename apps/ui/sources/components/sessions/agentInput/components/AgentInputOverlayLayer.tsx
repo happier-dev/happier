@@ -10,12 +10,11 @@ import type { EffectivePermissionModeDescription } from '@/sync/domains/permissi
 import { AgentInputContentPopover, type AgentInputContentPopoverConfig } from './AgentInputContentPopover';
 import { AgentInputActionMenuPopoverContent } from './AgentInputActionMenuPopoverContent';
 import { AgentInputChipPickerPopover } from './AgentInputChipPickerPopover';
-import { shouldShowAgentInputChipPickerRail } from './AgentInputChipPickerLayout';
 import { AgentInputSelectionListPopover } from './AgentInputSelectionListPopover';
 import { PermissionModePicker, type PermissionModePickerOption } from './PermissionModePicker';
 import type { PermissionModePickerStyles } from './permissionModePickerStyles';
 import type { AgentInputExtraActionChip, AgentInputPopoverAnchor } from '../agentInputContracts';
-import type { AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
+import { agentInputChipPickerHasDetailPane, type AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { DROPDOWN_MENU_MAX_WIDTH_PX } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AgentInputActionMenuSubmenuContext } from '../selection/agentInputActionMenuSubmenu';
@@ -131,7 +130,6 @@ function resolveSharedContentPopoverOptions(
 
 export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer(props: Readonly<{
     overlayAnchorRef: React.RefObject<View | null>;
-    screenWidth: number;
 
     showPermissionPopover: boolean;
     permissionPopoverAnchor: AgentInputPopoverAnchor;
@@ -430,9 +428,9 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     applyLabel={props.agentPickerApplyLabel}
                     detailPaneHeaderAccessory={props.agentPickerDetailPaneHeaderAccessory}
                     detailContentOwnsScroll
-                    // Keep the popover narrower when the detail rail is hidden so stacked layouts
-                    // don't waste horizontal space.
-                    maxWidthCap={shouldShowAgentInputChipPickerRail(props.agentPickerOptions, props.screenWidth) ? props.maxWidthCap : 570}
+                    // A picker without a detail pane never has a rail, so it stays narrower; one with a detail pane
+                    // takes the composer's cap, and the panel stacks itself when its host gives it less room.
+                    maxWidthCap={agentInputChipPickerHasDetailPane(props.agentPickerOptions) ? props.maxWidthCap : 570}
                     // The lab's engine popover height (MP3); like every chip picker it hangs from its
                     // chip on the roomier side (owner 2026-10-12).
                     maxHeightCap={640}

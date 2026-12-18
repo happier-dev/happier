@@ -1575,7 +1575,7 @@ function projectWorkflowRunRows(
         return nested === visible ? visible : pruneOrphanHeaders(nested);
     }
     const filter = membership.filter;
-    const runs = params.corpusStorage === 'archived' || storageFilter === 'direct' || !canSessionListFilterIncludeRunsV1(filter)
+    const runs = !sessionListViewAdmitsRuns(params, filter)
         ? [] : (params.workflowRuns ?? [])
             .filter((run) => membership.runs.get(encodeSessionPairKey(run.serverId, run.summary.id))?.match === 'match');
     const resolveRunProject = membership.projectKeyResolver;
@@ -1756,30 +1756,13 @@ function projectWorkflowRunRows(
         const summary = summaryByKey.get(key);
         return resolveWorkflowRunParentSessionId(summary);
     });
-    const pruned = pruneOrphanHeaders(nested, headerOptions);
-    if (runs.length === 0 || headerOptions?.keepSessionsHeader === false) return pruned;
+    return pruneOrphanHeaders(nested, headerOptions);
+}
 
-    // The primary band spans its Project and Folder groups. Base its title on the
-    // rows actually placed there, so a separate Session-only Home keeps its label.
-    let hasSessions = false;
-    let hasRuns = false;
-    const mixedHeadings = new Set<number>();
-    for (let index = pruned.length - 1; index >= 0; index -= 1) {
-        const item = pruned[index]!;
-        if (item.type === 'session') {
-            if (item.reportsDepth === undefined || item.reportsDepth === 0) hasSessions = true;
-        } else if (item.type === 'workflow_run') {
-            hasRuns = true;
-        } else if (item.headerKind === 'server' || isPrimarySessionListSectionHeader(item)) {
-            if (item.headerKind === 'sessions' && hasRuns) {
-                if (hasSessions) mixedHeadings.add(index);
-                else pruned[index] = { ...item, title: t('sessionsList.filtersShowRuns') };
-            }
-            hasSessions = false;
-            hasRuns = false;
-        }
-    }
-    return mixedHeadings.size === 0 ? pruned : pruned.filter((_item, index) => !mixedHeadings.has(index));
+/** Whether this view can place a Run at all: its kinds, corpus and storage, never the rows that happen to load. */
+function sessionListViewAdmitsRuns(params: ComputeVisibleSessionListIndexParams, filter: SessionListFilterV1): boolean {
+    return params.corpusStorage !== 'archived' && (params.storageFilter ?? 'all') !== 'direct'
+        && canSessionListFilterIncludeRunsV1(filter);
 }
 
 function matchesSessionListStorageFilter(entry: SessionMembership | undefined, storageFilter?: SessionListStorageFilter): boolean {
@@ -1859,7 +1842,9 @@ function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: 
     const includesSessions = membership.filter.show.includes('sessions');
     const headerOptions = {
         keepEmptyFolders: (params.workKindOptions ?? SESSION_LIST_KINDS_V1).every(kind => membership.filter.show.includes(kind)),
-        keepSessionsHeader: includesSessions,
+        // One structure for every Home of a view (lab `clgroups`): the "Sessions" label names a band only
+        // in a view that cannot also place Runs there, so it never depends on which rows a Home has loaded.
+        keepSessionsHeader: includesSessions && !sessionListViewAdmitsRuns(params, membership.filter),
     };
     const withRuns = projectWorkflowRunRows(visible, params, membership, headerOptions);
     const projected = (params.sessionListLayoutChoice ?? 'projects') === 'projects'

@@ -1,3 +1,4 @@
+import type { CollectionSpaceIconV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type { PluginUiIconTokenV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { findPluginUiIconTokenForIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
@@ -24,3 +25,18 @@ export const COLLECTION_SPACE_GLYPHS: readonly PluginUiIconTokenV1[] = [
     ),
   ]),
 ];
+
+/**
+ * A new space's glyph: the suggested one, unless a space of the same list already wears it (the default space
+ * usually does), then the first space glyph nobody wears, so two tabs never look alike (U8 NS2). Needs you's hand
+ * stays with its condition.
+ */
+export function unwornCollectionSpaceIcon(
+  preferred: CollectionSpaceIconV1,
+  spaces: readonly Readonly<{ icon: CollectionSpaceIconV1 }>[],
+): CollectionSpaceIconV1 {
+  const worn = new Set(spaces.flatMap((space) => (space.icon.kind === 'icon' ? [space.icon.name] : [])));
+  if (preferred.kind !== 'icon' || preferred.name === 'attention' || !worn.has(preferred.name)) return preferred;
+  const free = COLLECTION_SPACE_GLYPHS.find((name) => name !== 'attention' && !worn.has(name));
+  return free ? { kind: 'icon', name: free } : preferred;
+}

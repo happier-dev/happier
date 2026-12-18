@@ -4486,7 +4486,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const overlayLayer = (
         <AgentInputOverlayLayer
             overlayAnchorRef={overlayAnchorRef}
-            screenWidth={screenWidth}
             showPermissionPopover={showPermissionPopover && Boolean(props.onPermissionModeChange)}
             permissionPopoverAnchor={permissionPopoverAnchor}
             permissionChipAnchorRef={permissionChipAnchorRef}

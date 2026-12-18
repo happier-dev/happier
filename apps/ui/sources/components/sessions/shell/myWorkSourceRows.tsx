@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import { HAPPIER_META_COLUMN_STYLE } from '@happier-dev/plugin-ui/presentation';
@@ -18,8 +19,9 @@ import { reviewSubjectLabel } from '@/components/reviews/list/reviewSubjectLabel
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { useCompactRowMarkPx } from '@/components/ui/lists/collection/CollectionRowContent';
 import { Typography } from '@/constants/Typography';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -76,9 +78,13 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
     const href = artifactViewRoute(item.reviewId, { serverId: scope.serverId });
+    // The Discussion and Session rows beside it draw theirs at this size; a page Item would grow a bare glyph to its own.
+    const markPx = useCompactRowMarkPx();
     return <WorkspaceDestinationRow href={href} entityTitle={title} entityItem={{ kind: 'artifact', scope, artifactId: item.reviewId }}>
         <Item {...SESSION_LIST_GROUP_ROW_PROPS} testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}
-            icon={showKindMark ? <Icon name="check-square" size={ICON_SIZE.sm} testID={`my-work-review:${item.reviewId}:kind-mark`} /> : undefined}
+            icon={showKindMark ? <View testID={`my-work-review:${item.reviewId}:kind-mark`}>
+                <Icon name="check-square" size={markPx} />
+            </View> : undefined}
             subtitle={reviewRowFact(item) ? <ReviewRowFactText item={item} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
             detail={age} detailStyle={styles.age} detailTestID={`my-work-review:${item.reviewId}:age`}
             onPress={() => router.push(href as never)}

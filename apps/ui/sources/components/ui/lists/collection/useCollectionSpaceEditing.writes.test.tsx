@@ -117,6 +117,17 @@ describe('space form writes', () => {
     confirm.mockReset();
   });
 
+  it('saves a new space with a glyph no other space of its list wears', async () => {
+    // Both existing spaces wear the default lines, as the Sessions list's My work and a saved space can.
+    const screen = await renderForm({});
+    await screen.pressByTestIdAsync('space-submit');
+    const command = execute.mock.calls.at(-1)?.[1];
+    expect(command).toHaveProperty('input.mutation.op', 'create');
+    const icon = (command as { input: { mutation: { space: { icon: unknown } } } }).input.mutation.space.icon;
+    expect(icon).toMatchObject({ kind: 'icon' });
+    expect([base.icon, release.icon]).not.toContainEqual(icon);
+  });
+
   it('keeps the saved Home filter when editing the Space details from a local fallback', async () => {
     const saved = { ...release, filter: { ...release.filter, homeServerIds: ['removed-space-home'] } };
     const screen = await renderForm({ selectedSpace: saved, preserveFilterOnEdit: true });

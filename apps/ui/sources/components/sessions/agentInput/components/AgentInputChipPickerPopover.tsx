@@ -54,7 +54,7 @@ function OpenAgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps
             accessibilityLabel={props.title || t('agentInput.chipPicker.agentsTitle')}
             onRequestClose={props.onRequestClose}
         >
-            {({ maxHeight }) => (
+            {({ maxHeight, maxWidth }) => (
                 <AgentInputChipPickerSurface
                     testID="agent-input-chip-picker-popover"
                     // Agent-input popovers shouldn't render their own header chrome; the model section
@@ -72,6 +72,7 @@ function OpenAgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps
                     detailPaneHeaderAccessory={props.detailPaneHeaderAccessory}
                     detailContentOwnsScroll={props.detailContentOwnsScroll}
                     maxHeight={maxHeight}
+                    hostWidth={maxWidth}
                 />
             )}
         </AgentInputSelectionPopover>

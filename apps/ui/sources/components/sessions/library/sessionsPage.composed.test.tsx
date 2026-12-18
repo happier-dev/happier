@@ -26,9 +26,10 @@ import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome'
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { t } from '@/text';
 
-// The test renderer has no native viewport. Paint the sidebar's real rows through the recycler boundary.
+// The test renderer has no native viewport. Paint the sidebar's real rows through the recycler boundary,
+// which keeps a mounted cell until its item or extraData changes.
 vi.mock('@legendapp/list/react-native', async () =>
-    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
 
 
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
@@ -1138,11 +1139,13 @@ it.each([
                     .flatMap(node => node.children.filter(child => typeof child !== 'object' && /^\d+$/.test(String(child))))
                     .map(String);
                 const subtreeCounts = () => ['project-section', 'release-folder'].map(folderCount);
+                const folderDisclosure = () => screen.findHostByTestId('session-folder-header-release-folder:open')?.props['aria-expanded'];
                 await waitForHomeGovernance(() => {
                     expect(screen.findHostByTestId(runRowId), screen.getTextContent()).not.toBeNull();
                     expect(homes.httpRequests.some(request => request.path === '/v2/session-organization'
                         && request.url.searchParams.get('entityKind') === 'workflow')).toBe(true);
                 });
+                expect(folderDisclosure(), 'the open Folder header reads open').toBe(true);
                 await invoke(t('common.collapse'));
                 await waitForHomeGovernance(() => {
                     expect(screen.findHostByTestId(runRowId)).toBeNull();
@@ -1150,11 +1153,14 @@ it.each([
                     expect(folderCommands(t('common.expand'))).toHaveLength(1);
                 });
                 expect.soft(subtreeCounts(), 'the mixed Folder and its parent omit Session-only counts while closed').toEqual([[], []]);
+                // The mounted header's own disclosure turns with its group, not only the rows beneath it.
+                expect(folderDisclosure(), 'the closed Folder header reads closed').toBe(false);
                 await invoke(t('common.expand'));
                 await waitForHomeGovernance(() => {
                     expect(screen.findHostByTestId(runRowId)).not.toBeNull();
                     expect(screen.getTextContent().split(/\s+/)).toContain('filed-session');
                 });
+                expect(folderDisclosure(), 'the reopened Folder header reads open').toBe(true);
                 expect(subtreeCounts(), 'the mixed Folder and its parent omit Session-only counts while open').toEqual([[], []]);
                 return;
             }

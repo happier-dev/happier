@@ -11,6 +11,8 @@ export type SessionListVirtualizedNode = Readonly<{
     olderSessions?: Readonly<{ groupKey: string; count: number; expanded: boolean }>;
     headerKind?: Extract<SessionListIndexItem, { type: 'header' }>['headerKind'];
     headerItem?: Extract<SessionListIndexItem, { type: 'header' }>;
+    /** A header's own fold: a mounted header redraws its disclosure when only its group folds. */
+    collapsed?: true;
     rowViewModel?: SessionListRowViewModel | null;
     isGroupTail?: boolean;
     /** A row another row of its section follows (not a header): it draws the one list-row rule under it. */

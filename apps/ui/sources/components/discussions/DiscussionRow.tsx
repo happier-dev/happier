@@ -18,8 +18,9 @@ import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Item } from '@/components/ui/lists/Item';
-import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { collectionListStyles, useCollectionRowSelectedOnPlaneFill } from '@/components/ui/lists/collection/CollectionList';
+import { useCompactRowMarkPx } from '@/components/ui/lists/collection/CollectionRowContent';
 import { HAPPIER_COLLECTION_ROW_METRICS, resolveHappierCollectionListRowPadding } from '@happier-dev/plugin-ui/presentation';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -293,6 +294,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
         labels: rowLabels,
     });
     const column = props.geometry === 'column';
+    const columnMarkPx = useCompactRowMarkPx();
     // The column shows up to two faces in one leading slot, so a row with nobody else in it reserves nothing extra
     // and every title keeps one edge (owner 2026-11-05). In a pane the row leads with one mark, its latest author, in
     // the pane's icon column, so the title shares the text edge of every other row there; the second line says who wrote.
@@ -336,7 +338,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
                 size={COLUMN_MARK_PX}
                 slot
                 entries={glyph ? [{ key: 'glyph', avatar: false, testID: `session-discussion-row-glyph-${discussion.id}`,
-                    content: <Icon name={glyph} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }]
+                    content: <Icon name={glyph} size={columnMarkPx} color={theme.colors.text.secondary} /> }]
                     : authors.map((accountId) => {
                     const avatar = faceAvatar(accountId);
                     return {

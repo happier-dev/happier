@@ -40,6 +40,8 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     accessibilityLabel?: string;
     children: (args: Readonly<{
         maxHeight: number;
+        /** The width the popover may take: its cap within the host that bounds it (a narrow Side Chat, a phone). */
+        maxWidth: number;
         presentation: 'popover' | 'sheet';
         /**
          * The popover's own dismissal, for content that dismisses (a list's Escape) rather than chooses: for a
@@ -135,9 +137,10 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             containerStyle={{ paddingHorizontal: 0 }}
             keyboardBottomInset={popoverLayout.keyboardBottomInset}
         >
-            {({ maxHeight, presentation, pushesSubmenus }) => {
+            {({ maxHeight, maxWidth, presentation, pushesSubmenus }) => {
                 const content = props.children({
                     maxHeight,
+                    maxWidth,
                     presentation: presentation === 'sheet' ? 'sheet' : 'popover',
                     ...(pushesSubmenus ? { pushesSubmenus: true } : {}),
                     ...(submenu ? { dismiss: requestPopoverClose } : {}),

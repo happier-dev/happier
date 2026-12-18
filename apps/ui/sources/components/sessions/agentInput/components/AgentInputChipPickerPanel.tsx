@@ -14,7 +14,7 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 
 import { AgentInputChipPickerDetailPane } from "./AgentInputChipPickerDetailPane";
-import { AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH } from "./AgentInputChipPickerLayout";
+import { AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH, resolveAgentInputChipPickerLayout } from "./AgentInputChipPickerLayout";
 import { useWindowWidthAtLeast } from "@/utils/platform/useViewportClass";
 import { AgentInputChipPickerOptionSelector } from "./AgentInputChipPickerOptionSelector";
 import {
@@ -38,7 +38,7 @@ type AgentInputChipPickerFocusState = Readonly<{
 export function AgentInputChipPickerPanel(
   props: AgentInputChipPickerPanelProps,
 ) {
-  const wideEnoughForRail = useWindowWidthAtLeast(AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH);
+  const windowFitsRail = useWindowWidthAtLeast(AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH);
   const { theme } = useUnistyles();
   // The rail is part of the panel's material: solid it is the canvas step, over glass only a faint secondary tint
   // (owner 2026-11-11 desktop #23: an opaque near-black rail beside the glass model column).
@@ -54,9 +54,6 @@ export function AgentInputChipPickerPanel(
     () => agentInputChipPickerHasDetailPane(props.options),
     [props.options],
   );
-  // Deliberately NOT gated on `props.options.length > 1`. In-session there is exactly
-  // one agent option, but this same detail pane is where the MODEL is chosen, so
-  // collapsing it at a single option would make in-session model selection unreachable.
   const showDetailedSelector = detailed;
   const selectedOptionId = props.selectedOptionId ?? null;
   const fallbackFocusedOptionId = selectedOptionId ?? props.options[0]?.id ?? null;
@@ -113,12 +110,11 @@ export function AgentInputChipPickerPanel(
     }
   }, [props.onRequestClose, props.options]);
 
-  // A narrow window (a phone) stacks the Agent strip above the same detail as the wide rail layout:
+  // A narrow host (a phone, Side Chat) stacks the Agent strip above the same detail as the wide rail layout:
   // switching Agents happens in place, with no drill-in (owner R5, 2026-11-09).
-  const detailedLayout =
-    detailed && wideEnoughForRail
-      ? "split"
-      : "stacked";
+  const detailedLayout = resolveAgentInputChipPickerLayout({
+    detailed, hostWidth: props.hostWidth, windowFitsRail,
+  });
   const detailPaneStyle =
     detailedLayout === "split" ? styles.detailPaneSplit : null;
   const detailContainerStyle =

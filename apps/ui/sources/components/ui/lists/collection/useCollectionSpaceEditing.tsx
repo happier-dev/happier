@@ -30,6 +30,7 @@ import {
   CollectionSpaceForm,
   type CollectionSpaceFormValue,
 } from './CollectionSpaceForm';
+import { unwornCollectionSpaceIcon } from './collectionSpaceGlyphs';
 
 const FORM_POPOVER_WIDTH_PX = 340;
 
@@ -215,6 +216,11 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
     [invoke],
   );
 
+  // A new space never repeats a glyph its list already wears, from Save as space or Settings' New alike.
+  const suggestedIcon = React.useMemo(
+    () => unwornCollectionSpaceIcon(input.suggestion.icon, input.spaces),
+    [input.spaces, input.suggestion.icon],
+  );
   const presentation = COLLECTION_SPACE_KIND_PRESENTATION[entityKind];
   const membershipKeys: CollectionSpaceKindMembershipKeys | undefined =
     'membershipKeys' in presentation ? presentation.membershipKeys : undefined;
@@ -234,10 +240,10 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
                   selectedSpace.includeNeedsYouEverywhere,
                 ...(membershipKind ? { membershipMode: spaceMembership?.mode ?? 'filter_or_manual' } : {}),
               }
-            : { ...input.suggestion, includeNeedsYouEverywhere: false,
+            : { ...input.suggestion, icon: suggestedIcon, includeNeedsYouEverywhere: false,
                 ...(membershipKind ? { membershipMode: 'filter_or_manual' as const } : {}) }
         }
-        suggestedIcons={[input.suggestion.icon]}
+        suggestedIcons={[suggestedIcon]}
         summary={input.summary}
         {...(membershipKeys ? { membershipDescriptions: {
           smart: t(membershipKeys.smart), manual: t(membershipKeys.manual) } } : {})}

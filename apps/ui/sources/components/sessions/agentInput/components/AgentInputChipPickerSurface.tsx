@@ -26,6 +26,8 @@ export type AgentInputChipPickerSurfaceProps = Readonly<{
      */
     detailContentOwnsScroll?: boolean;
     maxHeight?: number | null;
+    /** The width its host gives the picker; see the panel's `hostWidth`. */
+    hostWidth?: number;
     testID?: string;
 }>;
 
@@ -44,6 +46,7 @@ export function AgentInputChipPickerSurface(props: AgentInputChipPickerSurfacePr
                 railMaxWidth={props.railMaxWidth}
                 detailPaneHeaderAccessory={props.detailPaneHeaderAccessory}
                 maxHeight={props.maxHeight}
+                hostWidth={props.hostWidth}
                 detailContentOwnsScroll={props.detailContentOwnsScroll}
             />
         </PopoverScope>

@@ -30,7 +30,7 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 vi.mock('@legendapp/list/react-native', async importOriginal => {
     const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
     return createCapturingLegendListMock({
-        original: await importOriginal<Record<string, unknown>>(), renderItems: true,
+        original: await importOriginal<Record<string, unknown>>(), renderItems: true, memoizeItems: true,
     }).module;
 });
 
@@ -239,9 +239,34 @@ it('draws the kind glyphs and the Review age for mixed rows without replacing a 
             expect(screen.findByTestId('session-discussion-row-glyph-mixed-solo')).not.toBeNull();
             expect(screen.findByTestId('session-discussion-row-recent-author-mixed-group-bob')).not.toBeNull();
         });
+        // One mark size for every kind in the list, from the shared row identity.
+        const glyphSize = (testID: string) => screen.findByTestId(testID)
+            ?.findAll(node => typeof node.props.name === 'string' && typeof node.props.size === 'number')[0]?.props.size;
+        expect(glyphSize('my-work-review:release-review:kind-mark')).toBeTypeOf('number');
+        expect(glyphSize('my-work-review:release-review:kind-mark')).toBe(glyphSize('session-discussion-row-glyph-mixed-solo'));
         await screen.pressByTestIdAsync('session-list-kinds:reviews');
         expect(screen.findByTestId('my-work-review:release-review')).not.toBeNull();
         expect(screen.findByTestId('my-work-review:release-review:kind-mark')).toBeNull();
+    } finally { await screen.unmount(); restore(); }
+});
+
+it('turns a date group’s disclosure with its fold, closed and open', async () => {
+    const { restore } = await prepareMyWork({ fresh: true });
+    const screen = await renderScreenWithHappierUi(<MyWork />);
+    // The fixture's Discussions and Review share one date group.
+    const dateDisclosures = () => screen.findAllByTestId('session-list-header:date:open')
+        .filter(node => typeof node.type === 'string').map(node => node.props['aria-expanded']);
+    try {
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('my-work-review:release-review')).not.toBeNull();
+            expect(dateDisclosures()).toEqual([true]);
+        });
+        await screen.pressByTestIdAsync('session-list-header:date:open');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('my-work-review:release-review')).toBeNull());
+        expect(dateDisclosures(), 'the folded date group reads closed').toEqual([false]);
+        await screen.pressByTestIdAsync('session-list-header:date:open');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('my-work-review:release-review')).not.toBeNull());
+        expect(dateDisclosures(), 'the reopened date group reads open').toEqual([true]);
     } finally { await screen.unmount(); restore(); }
 });
 

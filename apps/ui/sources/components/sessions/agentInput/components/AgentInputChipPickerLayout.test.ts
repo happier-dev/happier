@@ -2,38 +2,25 @@ import { describe, expect, it } from 'vitest';
 
 import {
     AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH,
-    shouldShowAgentInputChipPickerRail,
+    resolveAgentInputChipPickerLayout,
 } from './AgentInputChipPickerLayout';
 
-function detailedOption(id: string) {
-    return {
-        id,
-        label: id,
-        detailDescription: 'Configured ACP backend',
-    } as any;
-}
-
-describe('shouldShowAgentInputChipPickerRail', () => {
-    it('keeps the rail visible for a single detailed option on wide layouts', () => {
-        // The detail pane also hosts model selection, so a single agent option must
-        // still open the two-pane layout.
-        expect(shouldShowAgentInputChipPickerRail(
-            [detailedOption('acpBackend:ui-acp-stub-backend')],
-            1024,
-        )).toBe(true);
+describe('resolveAgentInputChipPickerLayout', () => {
+    it('splits a detailed picker whose host has room for the rail, even with a single Agent', () => {
+        // The detail pane also hosts model selection, so a single Agent option still opens the two-pane layout.
+        expect(resolveAgentInputChipPickerLayout({
+            detailed: true, hostWidth: AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH, windowFitsRail: true,
+        })).toBe('split');
     });
 
-    it('keeps the rail visible for several detailed options on wide layouts', () => {
-        expect(shouldShowAgentInputChipPickerRail(
-            [detailedOption('one'), detailedOption('two')],
-            1024,
-        )).toBe(true);
+    it('stacks in a host narrower than the rail layout, however wide the window', () => {
+        expect(resolveAgentInputChipPickerLayout({
+            detailed: true, hostWidth: AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH - 1, windowFitsRail: true,
+        })).toBe('stacked');
     });
 
-    it('stacks detailed options below the stacked width', () => {
-        expect(shouldShowAgentInputChipPickerRail(
-            [detailedOption('one'), detailedOption('two')],
-            AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH - 1,
-        )).toBe(false);
+    it('lends the window to a host that gives no width', () => {
+        expect(resolveAgentInputChipPickerLayout({ detailed: true, hostWidth: undefined, windowFitsRail: true })).toBe('split');
+        expect(resolveAgentInputChipPickerLayout({ detailed: true, hostWidth: undefined, windowFitsRail: false })).toBe('stacked');
     });
 });

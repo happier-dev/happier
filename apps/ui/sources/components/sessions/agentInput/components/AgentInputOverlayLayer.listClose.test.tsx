@@ -63,10 +63,6 @@ vi.mock('./AgentInputChipPickerPopover', () => ({
     },
 }));
 
-vi.mock('./AgentInputChipPickerLayout', () => ({
-    shouldShowAgentInputChipPickerRail: () => true,
-}));
-
 vi.mock('./AgentInputContentPopover', () => ({
     AgentInputContentPopover: () => null,
 }));

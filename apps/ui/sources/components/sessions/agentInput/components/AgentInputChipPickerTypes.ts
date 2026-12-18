@@ -110,6 +110,8 @@ export type AgentInputChipPickerPanelProps = Readonly<{
     railMaxWidth?: number | `${number}%`;
     detailPaneHeaderAccessory?: React.ReactNode;
     maxHeight?: number | null;
+    /** The width its host gives the picker (a popover's room). It decides rail or strip; absent, the window does. */
+    hostWidth?: number;
     detailContentOwnsScroll?: boolean;
 }>;
 

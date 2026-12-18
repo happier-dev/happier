@@ -671,7 +671,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(headerKinds(['sessions'])).toEqual(['sessions', 'project']);
     });
 
-    it('keeps the Sessions heading in a separate Home while its neighbor contains a filed Run', () => {
+    it('builds every Home the same way when only one of them holds a filed Run', () => {
         const definitionId = '10000000-0000-4000-8000-000000000001';
         const folder = section('Delivery');
         const homeRows = (serverId: string): SessionListIndexItem[] => [
@@ -694,8 +694,25 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(rows).toContainEqual(expect.objectContaining({ type: 'workflow_run', folderId: folder.folderId }));
         expect(rows).toContainEqual(expect.objectContaining({ type: 'session', serverId: 'home' }));
         expect(rows).toContainEqual(expect.objectContaining({ type: 'session', serverId: 'other-home' }));
-        expect(rows.filter(item => item.type === 'header' && item.headerKind === 'sessions'))
-            .toEqual([expect.objectContaining({ serverId: 'other-home' })]);
+        // Each Home goes from its own header straight to its groups, whichever kinds it has loaded.
+        const structure = (serverId: string) => rows.filter(item => item.type === 'header' && item.serverId === serverId)
+            .map(item => item.type === 'header' ? item.headerKind : null);
+        expect(structure('home')).toContain('server');
+        expect(structure('other-home')).toContain('server');
+        expect([...structure('home'), ...structure('other-home')]).not.toContain('sessions');
+    });
+
+    it('keeps one structure when a Session-only Home gains its first Run', () => {
+        const sessionsHeader: SessionListIndexItem = { type: 'header', headerKind: 'sessions', title: 'Sessions', groupKey: 'sessions' };
+        const headerKinds = (workflowRuns: NonNullable<Parameters<typeof computeVisibleSessionListIndex>[0]['workflowRuns']>) =>
+            computeVisibleSessionListIndex({
+                source: [sessionsHeader, ...source],
+                resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+                presentation: { enabled: false, presentation: 'grouped' },
+                workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home'] }),
+                workflowRuns,
+            })!.filter((item) => item.type === 'header').map((item) => item.type === 'header' ? item.headerKind : null);
+        expect(headerKinds([])).toEqual(headerKinds([{ serverId: 'home', summary: summary('manual', 'user') }]));
     });
 
     it('Sessions-only removes Runs and their step Sessions rather than leaving the steps at top level', () => {
