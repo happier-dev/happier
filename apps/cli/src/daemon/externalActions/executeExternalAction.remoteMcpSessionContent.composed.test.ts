@@ -431,25 +431,31 @@ it('keeps a held call waiting on its own Ask and settles it', async () => {
     const reached = openApp(appAnswers);
     await requireApproval('files.save');
     const save = await hold(accountId, call, 'files.save', { fileName: 'held.txt', source: { kind: 'text', text: 'held' } });
-    expect(await save.stillWaiting()).toBe(true);
+    // Its input stays with the admitting daemon invocation; the token caller
+    // gets its own pending Ask (d1418ca5400, signedRootActionApproval).
+    const pending = await save.result;
+    expect(pending).toContain('approval_request_created');
+    expect(pending).toContain(save.ask);
     expect(reached).toEqual([]);
     expect(await own('approval.request.decide', { artifactId: save.ask, decision: 'approve' })).toMatchObject({ ok: true });
-    expect(await save.result).toContain('saved');
-    expect(reached).toEqual(['files.save']);
+    await vi.waitFor(() => expect(reached).toEqual(['files.save']), { timeout: 20_000, interval: 25 });
+    await vi.waitFor(async () => expect(JSON.stringify(await own('approval.request.get', { artifactId: save.ask })))
+      .toContain('"status":"executed"'), { timeout: 20_000, interval: 50 });
 
     // Importing asks by default.
     const imported = { source: { kind: 'paste', text: JSON.stringify({ mcpServers: { held: { command: 'echo' } } }) }, dryRun: false };
+    const askStatus = async (ask: string) => JSON.stringify(await own('approval.request.get', { artifactId: ask }));
     const rejected = await hold(accountId, call, 'mcp.servers.import', imported);
-    expect(await rejected.stillWaiting()).toBe(true);
+    expect(await rejected.result).toContain(rejected.ask);
     await own('approval.request.decide', { artifactId: rejected.ask, decision: 'reject' });
-    expect(await rejected.result).toContain('approval_rejected');
+    await vi.waitFor(async () => expect(await askStatus(rejected.ask)).toContain('"status":"rejected"'), { timeout: 20_000, interval: 50 });
 
     // It writes encrypted Settings, which this call may not open even once approved.
     const approved = await hold(accountId, call, 'mcp.servers.import', imported);
-    expect(await approved.stillWaiting()).toBe(true);
+    expect(await approved.result).toContain(approved.ask);
     await own('approval.request.decide', { artifactId: approved.ask, decision: 'approve' });
-    expect(await approved.result).toContain('e2ee_machine_required');
-    expect(JSON.stringify(await own('approval.request.get', { artifactId: approved.ask }))).toContain('"status":"failed"');
+    await vi.waitFor(async () => expect(await askStatus(approved.ask)).toContain('"status":"failed"'), { timeout: 20_000, interval: 50 });
+    expect(await askStatus(approved.ask)).toContain('e2ee_machine_required');
   });
 });
 
