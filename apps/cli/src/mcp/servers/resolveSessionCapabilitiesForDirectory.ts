@@ -3,7 +3,7 @@ import { projectManagedMcpSelectionV1, type ManagedMcpSelectionProjectionV1 } fr
 import { parseMcpPluginItemIdV1, type McpServersSettingsV1, type McpPluginItemV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { assignMcpWireNames, type McpServerIdentity } from '../runtime/assignMcpWireNames';
 import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
+import { isReachRuleAgentApplicableV1, type ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { resolveSessionProjectKey, type SessionProjectKeyResolution, type SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
@@ -55,10 +55,10 @@ export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabili
 }
 
 function needsProjectAssociation(params: DirectoryCapabilityParams): boolean {
-  const matchesAgent = (agentId: string | undefined) => agentId === undefined || agentId === params.agentId;
+  const agentId = params.agentId ?? null;
   if (
     (params.agentAcceptsUserMcp ?? params.agentId == null)
-    && params.settings.bindings.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId))
+    && params.settings.bindings.some(rule => rule.target.t === 'project' && isReachRuleAgentApplicableV1(rule, agentId))
   ) {
     const mcp = SessionMcpSelectionV1Schema.parse(params.selection?.mcp ?? {});
     if (mcp.managedServersEnabled) {
@@ -70,19 +70,19 @@ function needsProjectAssociation(params: DirectoryCapabilityParams): boolean {
       for (const item of params.mcpPluginItems ?? []) {
         if (!excludedServerIds?.has(item.itemId)) receivableIds.add(item.itemId);
       }
-      if (params.settings.bindings.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.serverId))) {
+      if (params.settings.bindings.some(rule => rule.target.t === 'project' && isReachRuleAgentApplicableV1(rule, agentId) && receivableIds.has(rule.serverId))) {
         return true;
       }
     }
   }
-  if (params.skills?.rules.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId))) {
+  if (params.skills?.rules.some(rule => rule.target.t === 'project' && isReachRuleAgentApplicableV1(rule, agentId))) {
     const skills = SessionSkillSelectionV1Schema.parse(params.selection?.skills ?? {});
     const excludedSkillIds = skills.forceExcludeSkillIds.length > 0 ? new Set(skills.forceExcludeSkillIds) : null;
     const receivableIds = new Set<string>();
     for (const item of params.skills.items) {
       if (!excludedSkillIds?.has(item.skillId)) receivableIds.add(item.skillId);
     }
-    return params.skills.rules.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.skillId));
+    return params.skills.rules.some(rule => rule.target.t === 'project' && isReachRuleAgentApplicableV1(rule, agentId) && receivableIds.has(rule.skillId));
   }
   return false;
 }

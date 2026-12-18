@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { McpDetectedProviderV1Schema } from './daemonRpcV1.js';
 import type { ResolveSessionCapabilitiesV1Result, ResolvedMcpServerV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
-import { isReachPortableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
+import { isReachPortableV1, isReachRuleAgentApplicableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
 import type { CapabilitySelectionReasonV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import type { ReachPlaceV1 } from '../../reach/reachPlaceV1.js';
 import type { McpServersSettingsV1, McpServerCatalogEntryV1 } from './settingsV1.js';
@@ -44,7 +44,7 @@ export function projectManagedMcpSelectionV1(result: ResolveSessionCapabilitiesV
   const selectedServersByName: Record<string, ResolvedMcpServerV1> = {};
   const rulesByServerId = new Map<string, McpServersSettingsV1['bindings'][number][]>();
   for (const rule of input.settings.bindings) {
-    if (rule.agentId !== undefined && rule.agentId !== input.context.agentId) continue;
+    if (!isReachRuleAgentApplicableV1(rule, input.context.agentId)) continue;
     const serverId = rule.serverId;
     const existing = rulesByServerId.get(serverId);
     if (existing) existing.push(rule);

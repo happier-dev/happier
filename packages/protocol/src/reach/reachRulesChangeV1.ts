@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { normalizeBundledAgentRoutingIdV1 } from '../plugins/contributionIdentity.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { ActionExecutorContext } from '../actions/actionExecutor.js';
 import { isAgentOrUnresolvedSurface } from '../actions/actionApprovalSurface.js';
@@ -20,7 +21,7 @@ export type ReachRulesWriteContextV1 = Readonly<{ nowMs: number; newId: () => st
 export const MIGRATED_STACK_RULE_ID_PREFIX_V1 = 'migrated-stack:';
 export function isMigratedReachRuleIdV1(id: string): boolean { return id.startsWith(MIGRATED_STACK_RULE_ID_PREFIX_V1); }
 export function reachRuleKeyV1(rule: Readonly<{ target: ReachRuleV1['target']; agentId?: string }>): string {
-  return JSON.stringify([reachPlaceKeyV1(rule.target), rule.agentId ?? null]);
+  return JSON.stringify([reachPlaceKeyV1(rule.target), rule.agentId === undefined ? null : normalizeBundledAgentRoutingIdV1(rule.agentId)]);
 }
 
 /** Returned rule metadata is a read projection; authored replacement carries only intent. */
@@ -28,15 +29,21 @@ export function reachRulesToDraftsV1(rules: ReachRulesV1): ReachRuleDraftV1[] {
   return rules.map(rule => ({ target: rule.target, enabled: rule.enabled, ...(rule.agentId !== undefined ? { agentId: rule.agentId } : {}) }));
 }
 
+type NormalizedReachRuleV1<T extends ReachRuleV1> = Omit<T, 'agentId'> & Pick<ReachRuleV1, 'agentId'>;
+
 /** Old stored duplicates retain the same winner as the precedence owner. */
-export function normalizeReachRulesV1<T extends ReachRuleV1>(rules: readonly T[]): T[] {
+export function normalizeReachRulesV1<T extends ReachRuleV1>(rules: readonly T[]): NormalizedReachRuleV1<T>[] {
   const winners = new Map<string, T>();
   for (const rule of rules) {
     const key = reachRuleKeyV1(rule);
     const previous = winners.get(key);
     if (!previous || compareReachRulesV1(rule, previous) > 0) winners.set(key, rule);
   }
-  return [...winners.values()];
+  return [...winners.values()].map(rule => {
+    if (rule.agentId === undefined) return rule;
+    const canonical = normalizeBundledAgentRoutingIdV1(rule.agentId);
+    return canonical === rule.agentId ? rule : { ...rule, agentId: canonical };
+  });
 }
 
 export function applyReachRulesChangeV1(rules: ReachRulesV1, change: ReachRulesChangeV1, ctx: ReachRulesWriteContextV1): ReachRuleV1[] {
@@ -46,7 +53,9 @@ export function applyReachRulesChangeV1(rules: ReachRulesV1, change: ReachRulesC
     ...(change.write.state === 'inherit' ? [] : [{ target: change.write.place, ...(change.write.agentId !== undefined ? { agentId: change.write.agentId } : {}), enabled: change.write.state === 'on' }]),
   ];
   const seen = new Set<string>();
-  return drafts.map(draft => {
+  return drafts.map(input => {
+    const draft = input.agentId === undefined ? input
+      : { ...input, agentId: normalizeBundledAgentRoutingIdV1(input.agentId) };
     const key = reachRuleKeyV1(draft);
     if (seen.has(key)) throw new Error('Duplicate reach rule');
     seen.add(key);

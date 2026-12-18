@@ -233,14 +233,19 @@ describe('Session capabilities composed Account and Machine seam', () => {
         const defaultBindings = catalog.bindings;
         // Directory-only spawn and real stored Session metadata use the same
         // Account checkout resolver through the registered Machine handler.
-        catalog.bindings = [{ ...defaultBindings[0]!, target: { t: 'project', projectKey: 'account-project' }, enabled: true }];
+        // Retained Reach rules can address the same Agent by its contribution key.
+        catalog.bindings = [{ ...defaultBindings[0]!, target: { t: 'project', projectKey: 'account-project' },
+          agentId: 'happier.agent.codex/codex', enabled: true }];
         catalogRevision++;
         await runWithServerHttpBaseUrl(base, () => refreshActiveMcpServerCatalog({ credentials }));
         const projectPreview = await executor.execute('sessions.spawn.capabilities.preview', { machineId, agentId: 'codex', directory: home }, context);
         const projectSession = await executor.execute('session.capabilities.get', { sessionId }, context);
-        for (const output of [projectPreview, projectSession]) expect(output, JSON.stringify(failures)).toMatchObject({ ok: true, result: {
+        const expectedProjectCapabilities = { ok: true, result: {
           ok: true, mcp: { items: [{ id: 'mcp-linear', selected: true, reason: 'rule_on' }] },
-        } });
+        } };
+        expect({ projectPreview, projectSession }, JSON.stringify(failures)).toMatchObject({
+          projectPreview: expectedProjectCapabilities, projectSession: expectedProjectCapabilities,
+        });
         if (projectPreview.ok) SpawnCapabilitiesPreviewSuccessV1Schema.parse(projectPreview.result);
         if (projectSession.ok) SessionCapabilitiesGetOutputV1Schema.parse(projectSession.result);
         try {

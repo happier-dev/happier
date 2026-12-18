@@ -1,3 +1,4 @@
+import { areSameAgentRoutingIdentityV1 } from '../plugins/contributionIdentity.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import type { ReachPlaceV1 } from './reachPlaceV1.js';
 import type { ReachRuleV1 } from './reachRuleV1.js';
@@ -6,6 +7,10 @@ export type ReachContextV1 = Readonly<{ machineId: string; machinePlatform: 'win
   directory: string | null; projectKey: string | null; agentId: string | null }>;
 export type ReachDecisionV1 = Readonly<{ enabled: boolean;
   decidedBy: Readonly<{ ruleId: string; target: ReachPlaceV1['t']; agentQualified: boolean }> | null }>;
+
+export function isReachRuleAgentApplicableV1(rule: Pick<ReachRuleV1, 'agentId'>, agentId: string | null): boolean {
+  return rule.agentId === undefined || agentId !== null && areSameAgentRoutingIdentityV1(rule.agentId, agentId);
+}
 
 export function isReachPlaceApplicableV1(target: ReachPlaceV1, context: ReachContextV1): boolean {
   if (target.t === 'allMachines') return true;
@@ -30,7 +35,7 @@ export function compareReachRulesV1(left: ReachRuleV1, right: ReachRuleV1, platf
 export function resolveReachV1(rules: readonly ReachRuleV1[], context: ReachContextV1): ReachDecisionV1 {
   let winner: ReachRuleV1 | null = null;
   for (const rule of rules) {
-    if (rule.agentId !== undefined && rule.agentId !== context.agentId || !isReachPlaceApplicableV1(rule.target, context)) continue;
+    if (!isReachRuleAgentApplicableV1(rule, context.agentId) || !isReachPlaceApplicableV1(rule.target, context)) continue;
     if (!winner || compareReachRulesV1(rule, winner, context.machinePlatform) > 0) winner = rule;
   }
   return { enabled: winner?.enabled ?? false, decidedBy: winner ? { ruleId: winner.id, target: winner.target.t, agentQualified: winner.agentId !== undefined } : null };

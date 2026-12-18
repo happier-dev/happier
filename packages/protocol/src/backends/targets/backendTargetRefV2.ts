@@ -13,7 +13,7 @@ import {
   PluginContributionIdentityV1Schema,
   buildQualifiedPluginContributionKey,
   parseQualifiedPluginContributionKey,
-  resolveAgentIdFromPersistedContributionIdentityV1,
+  resolveBundledAgentRoutingIdForContributionIdentityV1 as resolveBundledAgentRoutingIdV1,
   resolvePersistedContributionIdentityV1FromAgentId,
   type PluginContributionIdentityV1,
 } from '../../plugins/contributionIdentity.js';
@@ -36,15 +36,7 @@ function resolveBundledAgentIdentityV1(backendId: string): PluginContributionIde
   return { pluginId: identity.pluginId, localId: identity.localId };
 }
 
-/** The bundled routing id a canonical Agent key names, for callers that route by it. */
-export function resolveBundledAgentRoutingIdV1(identity: PluginContributionIdentityV1): string | null {
-  const persistedAgentId = resolveAgentIdFromPersistedContributionIdentityV1(identity);
-  if (persistedAgentId) return persistedAgentId;
-  for (const [agentId, candidate] of Object.entries(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1)) {
-    if (candidate.pluginId === identity.pluginId && candidate.localId === identity.localId) return agentId;
-  }
-  return null;
-}
+export { resolveBundledAgentRoutingIdV1 };
 
 export const BackendTargetSourceKindV2Schema = lazyZodSchema(() => z.enum(['built_in', 'configured']));
 export type BackendTargetSourceKindV2 = z.infer<typeof BackendTargetSourceKindV2Schema>;
