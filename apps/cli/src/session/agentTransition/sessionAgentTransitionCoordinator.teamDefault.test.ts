@@ -47,6 +47,7 @@ type SessionAgentTransitionDeps =
 const {
   buildTransitionRequest,
   createTransitionDepsHarness,
+  overrideOrdinaryTransitionTransport,
   CLAUDE_SOURCE_METADATA,
   TEST_LOCAL_ID,
   TEST_SESSION_ID,
@@ -239,15 +240,14 @@ describe('runSessionAgentTransition — the target binding comes from the one sp
     })] }));
     const { harness, captured } = createHarness({ readTeamCatalog: async () => buildTeamCatalog(teamMember ? [CURRENT_TEAM_RESOURCE] : []) });
     if (scenario === 'cancelled-during-source-read') {
-      const readTransport = harness.deps.resolveSessionTransportContext;
-      harness.deps.resolveSessionTransportContext = async args => {
+      overrideOrdinaryTransitionTransport(harness, async (readTransport, args) => {
         if (!args.signal) return readTransport(args);
         entered.resolve();
         const signal = args.signal;
         return new Promise<never>((_, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
-      };
+      });
     }
     const expectSourceRestored = scenario === 'cancelled-before-write' || scenario === 'cancelled-on-conflict-refresh';
     if (scenario === 'cancelled-before-write') {
@@ -259,12 +259,11 @@ describe('runSessionAgentTransition — the target binding comes from the one sp
     if (scenario === 'cancelled-on-conflict-refresh') {
       const homeCutover = vi.mocked(harness.deps.applySessionAgentTransitionCutover);
       homeCutover.mockResolvedValueOnce({ ok: false, effect: 'none', error: 'version-mismatch' });
-      const readTransport = harness.deps.resolveSessionTransportContext;
-      harness.deps.resolveSessionTransportContext = async args => {
+      overrideOrdinaryTransitionTransport(harness, async (readTransport, args) => {
         const row = await readTransport(args);
         if (homeCutover.mock.calls.length === 1) cancel.abort();
         return row;
-      };
+      });
     }
     const validateTeamBindings = vi.fn<SessionAgentTransitionDeps['validateSessionAgentTransitionTeamBindings']>().mockResolvedValue(
       scenario === 'team-denied' ? { ok: false, reason: 'access_removed' } : { ok: true },

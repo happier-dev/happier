@@ -11,6 +11,7 @@ import { runSessionAgentTransition } from './sessionAgentTransitionCoordinator';
 import {
   buildTransitionRequest,
   createTransitionDepsHarness,
+  overrideOrdinaryTransitionTransport,
   TEST_CREDENTIALS,
   TEST_LOCAL_ID,
 } from './sessionAgentTransitionTestkit';
@@ -161,15 +162,14 @@ describe('runSessionAgentTransition — confirmed stop gates every target effect
 
   it('refuses to stop an unfenced source that became active before stop', async () => {
     const harness = createTransitionDepsHarness(undefined, { sourceActive: false });
-    const resolveTransport = harness.deps.resolveSessionTransportContext;
     const waitForIdle = harness.deps.waitForSessionIdle;
     let sourceActive = false;
-    harness.deps.resolveSessionTransportContext = async (request) => {
+    overrideOrdinaryTransitionTransport(harness, async (resolveTransport, request) => {
       const transport = await resolveTransport(request);
       return transport.ok
         ? { ...transport, rawSession: { ...transport.rawSession, active: sourceActive } }
         : transport;
-    };
+    });
     harness.deps.waitForSessionIdle = async (input) => {
       const idle = await waitForIdle(input);
       sourceActive = true;

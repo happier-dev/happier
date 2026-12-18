@@ -2,11 +2,12 @@ import { vi } from 'vitest';
 
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import type { SessionAgentTransitionRequestV1 } from '@happier-dev/protocol';
+import type { AccountEncryptionCurrentnessResponse, SessionAgentTransitionRequestV1 } from '@happier-dev/protocol';
 
 import { readCatalogEntriesSnapshot } from '@/agent/catalog/registry';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { StoredCredentials } from '@/persistence';
+import type { ResolveSessionTransportContextResult } from '@/session/services/resolveSessionTransportContext';
 
 import type { SessionAgentTransitionDeps } from './sessionAgentTransitionCoordinator';
 
@@ -146,6 +147,29 @@ export type TransitionDepsHarness = Readonly<{
   /** Replaces the metadata every decrypt returns from the next call onward. */
   setMetadata: (metadata: Record<string, unknown>) => void;
 }>;
+
+type TransitionTransportResolver = SessionAgentTransitionDeps['resolveSessionTransportContext'];
+type OrdinaryTransportRequest = Parameters<TransitionTransportResolver>[0];
+type OrdinaryTransportResult = ReturnType<TransitionTransportResolver>;
+type TranscriptTransportRequest = Omit<OrdinaryTransportRequest, 'usage'> & { readonly usage: 'transcript-read' };
+
+export function overrideOrdinaryTransitionTransport(
+  harness: TransitionDepsHarness,
+  override: (
+    resolve: (request: OrdinaryTransportRequest) => OrdinaryTransportResult,
+    request: OrdinaryTransportRequest,
+  ) => OrdinaryTransportResult,
+): void {
+  const resolve = harness.deps.resolveSessionTransportContext;
+  function resolveWithOverride(
+    request: TranscriptTransportRequest,
+  ): Promise<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>>;
+  function resolveWithOverride(request: OrdinaryTransportRequest): OrdinaryTransportResult;
+  function resolveWithOverride(request: OrdinaryTransportRequest | TranscriptTransportRequest) {
+    return request.usage === 'transcript-read' ? resolve(request) : override(resolve, request);
+  }
+  harness.deps.resolveSessionTransportContext = resolveWithOverride;
+}
 
 export function createTransitionDepsHarness(
   overrides?: Partial<SessionAgentTransitionDeps>,
