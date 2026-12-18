@@ -1423,6 +1423,14 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: '無法儲存此權杖',
     homeTokensFailed: '無法讀取已儲存的權杖',
     onPlatformBodyHome: '先選擇權杖，再選擇一個已存在的專案。',
+    grantWithdraw: '撤銷存取權',
+    grantWithdrawBody: ({ platform }) => `在所有裝置上關閉此 ${platform} 存取權，包括你遺失的裝置。在你重新連接 ${platform} 之前，部署將停止。`,
+    grantWithdrawFailed: '無法撤銷存取權',
+    grantWithdrawUnconfirmed: '存取權可能仍然有效。',
+    grantWithdrawn: '存取權已撤銷',
+    grantWithdrawnBody: ({ platform }) => `在你重新連接 ${platform} 之前，部署將停止。`,
+    grantClosePendingTitle: '平台存取權尚未撤銷',
+    grantClosePendingBody: '移除已完成，但其平台存取權仍然有效。請重試以將其關閉。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "zh-Hant">;
 

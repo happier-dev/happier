@@ -146,6 +146,17 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   homeTokenSaveFailed: string;
   homeTokensFailed: string;
   onPlatformBodyHome: string;
+  /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
+  grantWithdraw: string;
+  grantWithdrawBody: (params: { platform: string }) => string;
+  grantWithdrawFailed: string;
+  /** The Broker did not acknowledge the close: the grant may still be open. The row's Retry is safe to press. */
+  grantWithdrawUnconfirmed: string;
+  grantWithdrawn: string;
+  grantWithdrawnBody: (params: { platform: string }) => string;
+  /** A removal whose Broker grant close the Home could not get acknowledged; the result offers Retry. */
+  grantClosePendingTitle: string;
+  grantClosePendingBody: string;
 }>;
 
 export const deploymentPlatformLinkTranslations = {
@@ -290,5 +301,13 @@ export const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Couldn’t save this token',
     homeTokensFailed: 'Couldn’t read your saved tokens',
     onPlatformBodyHome: 'Pick the token, then a project that already exists.',
+    grantWithdraw: 'Withdraw access',
+    grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
+    grantWithdrawFailed: 'Couldn’t withdraw access',
+    grantWithdrawUnconfirmed: 'Access may still be on.',
+    grantWithdrawn: 'Access withdrawn',
+    grantWithdrawnBody: ({ platform }) => `Deploys stop until you connect ${platform} again.`,
+    grantClosePendingTitle: 'Platform access isn’t withdrawn yet',
+    grantClosePendingBody: 'The removal finished, but its platform access is still open. Retry to turn it off.',
   },
 } satisfies Pick<Record<SupportedLanguage, DeploymentPlatformLinkCopy>, 'en'>;

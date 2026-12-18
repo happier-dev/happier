@@ -1000,6 +1000,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,
             onHistory: () => onNavigate({ tab: 'history', section: null }) },
           onApproval: review.request,
+          closeBrokerGrants: disposition.closeBrokerGrants,
           onDone: (outcome) => {
             if (outcome.kind !== 'deleted') return;
             if (outcome.nativeCleanupWarnings?.length) {

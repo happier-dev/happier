@@ -12,6 +12,8 @@ import { t } from '@/text';
 /** The same recorded identity disclosure serves a saved link and the exact provider captured by link recovery. */
 export function DeploymentPlatformCredentialDisclosure(props: PrincipalProps & Readonly<{
   provider: DeploymentTargetProviderIdentityV1;
+  /** The saved Link's credential control, after its recorded identity. */
+  children?: React.ReactNode;
 }>) {
   const prefix = props.testIDPrefix ?? 'project-deployments.environment.permissions.platform';
   return <ItemGroup testID={prefix}
@@ -23,6 +25,7 @@ export function DeploymentPlatformCredentialDisclosure(props: PrincipalProps & R
       title={t('projects.deployments.platformLink.providerProject')} detail={props.provider.providerResourceId} />
     <Item testID={`${prefix}.providerScope`} mode="info"
       title={t('projects.deployments.platformLink.providerScope')} detail={props.provider.providerEnvironment} />
+    {props.children}
   </ItemGroup>;
 }
 

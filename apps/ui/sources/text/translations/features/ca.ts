@@ -1425,6 +1425,14 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'No s’ha pogut desar aquest token',
     homeTokensFailed: 'No s’han pogut llegir els teus tokens desats',
     onPlatformBodyHome: 'Tria el token i després un projecte que ja existeixi.',
+    grantWithdraw: 'Retira l’accés',
+    grantWithdrawBody: ({ platform }) => `Desactiva aquest accés a ${platform} a tots els dispositius, inclòs un que hagis perdut. Els desplegaments s’aturen fins que tornis a connectar ${platform}.`,
+    grantWithdrawFailed: 'No s’ha pogut retirar l’accés',
+    grantWithdrawUnconfirmed: 'Pot ser que l’accés encara estigui actiu.',
+    grantWithdrawn: 'Accés retirat',
+    grantWithdrawnBody: ({ platform }) => `Els desplegaments s’aturen fins que tornis a connectar ${platform}.`,
+    grantClosePendingTitle: 'L’accés a la plataforma encara no s’ha retirat',
+    grantClosePendingBody: 'L’eliminació ha acabat, però el seu accés a la plataforma continua obert. Torna-ho a provar per desactivar-lo.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ca">;
 

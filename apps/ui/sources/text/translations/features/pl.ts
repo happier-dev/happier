@@ -1415,6 +1415,14 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Nie udało się zapisać tego tokenu',
     homeTokensFailed: 'Nie udało się odczytać zapisanych tokenów',
     onPlatformBodyHome: 'Wybierz token, a potem istniejący projekt.',
+    grantWithdraw: 'Wycofaj dostęp',
+    grantWithdrawBody: ({ platform }) => `Wyłącza ten dostęp do ${platform} na wszystkich urządzeniach, także na zgubionym. Wdrożenia zatrzymają się, dopóki ponownie nie połączysz ${platform}.`,
+    grantWithdrawFailed: 'Nie udało się wycofać dostępu',
+    grantWithdrawUnconfirmed: 'Dostęp może być nadal aktywny.',
+    grantWithdrawn: 'Dostęp wycofany',
+    grantWithdrawnBody: ({ platform }) => `Wdrożenia zatrzymają się, dopóki ponownie nie połączysz ${platform}.`,
+    grantClosePendingTitle: 'Dostęp do platformy nie został jeszcze wycofany',
+    grantClosePendingBody: 'Usuwanie zakończyło się, ale dostęp do platformy jest nadal otwarty. Spróbuj ponownie, aby go wyłączyć.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "pl">;
 

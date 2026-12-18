@@ -15,7 +15,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentReadControllerV1, type DeploymentReadDemandV1 } from '@happier-dev/deployments';
-import { DeploymentEnvironmentDeleteInputV1Schema, DeploymentTargetUnlinkInputV1Schema, DeploymentTeardownActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentEnvironmentDeleteInputV1Schema, DeploymentTargetUnlinkInputV1Schema, DeploymentTeardownActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { HappyError } from '@/utils/errors/errors';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -367,6 +367,47 @@ describe('Environment deletion client over the Action owner', () => {
             presentUserConfirmation: { actionId: 'deployments.targets.unlink' },
         })).toMatchObject({ kind: 'refused', code: 'deployment_teardown_required' }); });
         expect(hook.getCurrent().outcome).toMatchObject({ kind: 'refused', code: 'deployment_teardown_required' });
+    });
+
+    it('offers Retry in the unlink result for the access withdrawal the Home left pending, until the close is acknowledged', async () => {
+        const f = await setup();
+        const link = f.detail.targetLinks[0]!.targetLink;
+        const close = { operation: 'grant.close' as const, homeId: f.detail.environment.serverId, accountId: 'owner',
+            resourceId: 'broker:grant:7773026f-302b-4e8a-b70e-9da54c244ce4', projectSourceId: f.detail.environment.projectSourceId,
+            environmentId: f.detail.environment.id, targetLinkId: link.id };
+        homes.answer(f.serverId, `POST /v1/deployments/environments/${f.detail.environment.id}/targets/${link.id}/unlink`, {
+            body: { ok: true, environmentId: f.detail.environment.id, revision: f.detail.environment.revision + 1,
+                targetLinkId: link.id, targetLinkRevision: link.revision + 1, detached: false, pendingBrokerGrantCloses: [close] },
+        });
+        const closes: unknown[] = [];
+        homes.answer(f.serverId, `POST ${DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1}`, { select: body => {
+            closes.push(body);
+            return closes.length === 1
+                ? { status: 503, body: { ok: false, error: 'broker_unavailable', errorCode: 'broker_unavailable' } }
+                : { body: { ok: true, resourceRevision: 2 } };
+        } });
+        const hook = await renderHook(() => useDeploymentEnvironmentDeletion({ environmentId: f.detail.environment.id,
+            lifetime: f.lifetime, snapshot: { status: 'ready', value: f.detail, failure: null }, actions: f.actions,
+            controller: null, demand: shown }));
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');
+        // The person presses Retry twice at most; a third prompt would ask again after the acknowledged close.
+        vi.mocked(Modal.confirm).mockReset().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
+        const done = vi.fn();
+        const screen = await renderScreen(React.createElement(ModalProvider));
+        await act(async () => { showDeploymentDispositionSheet({ subject: { kind: 'target', targetLinkId: link.id },
+            name: 'Platform app', machine: 'Platform target', running: false, canRemove: true,
+            run: () => hook.getCurrent().unlink(link.id, { kind: 'afterTeardown' },
+                { presentUserConfirmation: { actionId: 'deployments.targets.unlink' } }),
+            closeBrokerGrants: hook.getCurrent().closeBrokerGrants,
+            onApproval: () => { throw new Error('Removal was already confirmed'); }, onDone: done }); });
+        await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+        expect(hook.getCurrent().outcome).toEqual({ kind: 'unlinked', targetLinkId: link.id, detached: false,
+            pendingBrokerGrantCloses: [close] });
+        // The first Retry is refused, so the result asks again; the second is acknowledged and the prompt ends.
+        await waitForHomeGovernance(() => expect(closes).toEqual([close, close]));
+        expect(done).toHaveBeenCalledWith(hook.getCurrent().outcome);
+        await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
     });
 
     it.each(['not-yet-listed', 'list-disconnected', 'join-disconnected', 'observer-cancelled'] as const)(

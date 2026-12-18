@@ -45,6 +45,8 @@ import { isDeploymentTelemetrySetRefusalV1, type DeploymentEnvironmentTelemetryS
 import { DeploymentMoveToRepositoryResultV1Schema, type DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1';
 import { DeploymentPrepareResultV1Schema, type DeploymentPrepareInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
+import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import type { DeploymentBrokerGrantClosesOutcome } from '@/sync/api/deployments/deploymentActions';
 
 export type PreparedCreate = Omit<DeploymentEnvironmentCreateInputV1, 'serverId' | 'projectSourceId'>;
 /** A repository Environment the Home places with no Machine (`controllerMachineId: null`). */
@@ -183,6 +185,8 @@ export interface DeploymentActions {
     ): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1>>;
     unlink(input: Omit<DeploymentTargetUnlinkInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.unlink'>>;
     deleteEnvironment(input: Omit<DeploymentEnvironmentDeleteInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.delete'>>;
+    /** Withdraw Broker grants by reference: the explicit withdrawal and a disposition's unacknowledged closes. */
+    closeBrokerGrants(closes: readonly DeploymentBrokerGrantCloseV1[], operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBrokerGrantClosesOutcome>;
     readObservation(
         input: Omit<z.infer<typeof DeploymentActionInputSchemasV1['deployments.observation.get']>, 'serverId'>,
         operation?: UiActionOperation,
@@ -586,6 +590,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.environments.delete'].parse(await invoke(
                 'deployments.environments.delete', { ...input, serverId: lifetime.scope.serverId }, operation));
+        },
+        async closeBrokerGrants(closes: readonly DeploymentBrokerGrantCloseV1[], operation?: Pick<UiActionOperation, 'signal'>) {
+            assertCurrent();
+            // The Home credential request owner loads with the Broker surfaces that use it.
+            const { closeDeploymentBrokerGrants } = await import('@/sync/api/deployments/deploymentActions');
+            return closeDeploymentBrokerGrants(lifetime.scope, closes, operation?.signal);
         },
         /** Explicit provider metadata demand; ordinary Environment reads never issue this request. */
         async readObservation(input: Omit<z.infer<typeof DeploymentActionInputSchemasV1['deployments.observation.get']>, 'serverId'>, operation?: UiActionOperation) {

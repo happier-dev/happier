@@ -1419,6 +1419,14 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Dieser Token konnte nicht gespeichert werden',
     homeTokensFailed: 'Deine gespeicherten Tokens konnten nicht gelesen werden',
     onPlatformBodyHome: 'Wähle den Token, dann ein bereits vorhandenes Projekt.',
+    grantWithdraw: 'Zugriff entziehen',
+    grantWithdrawBody: ({ platform }) => `Schaltet diesen ${platform}-Zugriff auf allen Geräten ab, auch auf einem verlorenen. Deployments stoppen, bis du ${platform} wieder verbindest.`,
+    grantWithdrawFailed: 'Zugriff konnte nicht entzogen werden',
+    grantWithdrawUnconfirmed: 'Der Zugriff ist möglicherweise noch aktiv.',
+    grantWithdrawn: 'Zugriff entzogen',
+    grantWithdrawnBody: ({ platform }) => `Deployments stoppen, bis du ${platform} wieder verbindest.`,
+    grantClosePendingTitle: 'Plattformzugriff ist noch nicht entzogen',
+    grantClosePendingBody: 'Das Entfernen ist abgeschlossen, aber der Plattformzugriff ist noch offen. Versuche es erneut, um ihn abzuschalten.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "de">;
 

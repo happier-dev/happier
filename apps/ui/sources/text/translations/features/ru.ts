@@ -1424,6 +1424,14 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Не удалось сохранить этот токен',
     homeTokensFailed: 'Не удалось прочитать сохранённые токены',
     onPlatformBodyHome: 'Выберите токен, затем уже существующий проект.',
+    grantWithdraw: 'Отозвать доступ',
+    grantWithdrawBody: ({ platform }) => `Отключает этот доступ к ${platform} на всех устройствах, включая потерянное. Развёртывания остановятся, пока вы снова не подключите ${platform}.`,
+    grantWithdrawFailed: 'Не удалось отозвать доступ',
+    grantWithdrawUnconfirmed: 'Доступ может быть всё ещё включён.',
+    grantWithdrawn: 'Доступ отозван',
+    grantWithdrawnBody: ({ platform }) => `Развёртывания остановятся, пока вы снова не подключите ${platform}.`,
+    grantClosePendingTitle: 'Доступ к платформе ещё не отозван',
+    grantClosePendingBody: 'Удаление завершено, но доступ к платформе всё ещё открыт. Повторите попытку, чтобы отключить его.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ru">;
 

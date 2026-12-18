@@ -12,16 +12,22 @@ import { deploymentManagedRetention, type DeploymentRetentionChoiceValue } from 
 import type { DeploymentTeardownVolumesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import type { DeploymentRuntimeReinstallV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
 /** Only the target-membership Actions: a page passes the subset it holds. */
-type Actions = Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>;
+type Actions = Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'closeBrokerGrants'>>;
+/** Broker grant closes the Home could not get acknowledged; the requester's result offers their Retry. */
+type PendingGrantCloses = Readonly<{ pendingBrokerGrantCloses?: readonly DeploymentBrokerGrantCloseV1[] }>;
+const pendingGrantCloses = (result: PendingGrantCloses): PendingGrantCloses =>
+    result.pendingBrokerGrantCloses?.length ? { pendingBrokerGrantCloses: result.pendingBrokerGrantCloses } : {};
 export type DeploymentEnvironmentDeleteChoice = Readonly<{ kind: 'detachKeepRunning' }>
     | Readonly<{ kind: 'afterTeardown'; deploymentIds: readonly string[] }>;
 export type DeploymentTargetUnlinkChoice = Readonly<{ kind: 'detachKeepRunning' }>
     | Readonly<{ kind: 'afterTeardown'; deploymentId?: string }>;
 export type DeploymentEnvironmentDeletionOutcome = DeploymentActionOutcome
-    | Readonly<{ kind: 'deleted'; detached: boolean; nativeCleanupWarnings?: readonly DeploymentNativeCleanupWarningV1[] }>
-    | Readonly<{ kind: 'unlinked'; targetLinkId: string; detached: boolean }>
+    | (Readonly<{ kind: 'deleted'; detached: boolean; nativeCleanupWarnings?: readonly DeploymentNativeCleanupWarningV1[] }> & PendingGrantCloses)
+    | (Readonly<{ kind: 'unlinked'; targetLinkId: string; detached: boolean }> & PendingGrantCloses)
     | Readonly<{ kind: 'linked'; targetLinkId: string }>
     | Readonly<{ kind: 'reinstalled'; targetLinkId: string; replacedTargetLinkId: string }>;
 /** The Machine a runtime link names, with the installation the target link records, and the retention choice made for it. */
@@ -105,7 +111,8 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 expectedRevision: value.environment.revision, requestKey: operation?.actionRequestId ?? randomUUID(),
                 ...(choice.kind === 'detachKeepRunning' ? { detachKeepRunning: true }
                     : { teardownDeploymentIds: [...choice.deploymentIds] }) }, invoked);
-            return result.ok ? { kind: 'deleted', detached: result.detached } : readDeploymentActionResult(result, 'refused');
+            return result.ok ? { kind: 'deleted', detached: result.detached, ...pendingGrantCloses(result) }
+                : readDeploymentActionResult(result, 'refused');
         }, operation);
     }
     function unlink(targetLinkId: string, choice: DeploymentTargetUnlinkChoice, operation?: UiActionOperation) {
@@ -116,8 +123,8 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: operation?.actionRequestId ?? randomUUID(),
                 ...(choice.kind === 'detachKeepRunning' ? { detachKeepRunning: true }
                     : choice.deploymentId ? { teardownDeploymentId: choice.deploymentId } : {}) }, invoked);
-            return result.ok ? { kind: 'unlinked', targetLinkId: result.targetLinkId, detached: result.detached }
-                : readDeploymentActionResult(result, 'refused');
+            return result.ok ? { kind: 'unlinked', targetLinkId: result.targetLinkId, detached: result.detached,
+                ...pendingGrantCloses(result) } : readDeploymentActionResult(result, 'refused');
         }, operation);
     }
     /** Link or replace Happier's own server arm; the Action owner authors its content. */
@@ -176,9 +183,12 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
             if (torn.ok && 'environmentRemoved' in torn && torn.environmentRemoved === true) {
                 return { kind: 'deleted', detached: false,
                     ...('nativeCleanupWarnings' in torn && torn.nativeCleanupWarnings?.length
-                        ? { nativeCleanupWarnings: torn.nativeCleanupWarnings } : {}) };
+                        ? { nativeCleanupWarnings: torn.nativeCleanupWarnings } : {}),
+                    ...('pendingBrokerGrantCloses' in torn ? pendingGrantCloses(torn) : {}) };
             }
-            if (torn.ok && 'detached' in torn) return { kind: 'started' };
+            // A provider unlink settles at once, as `teardown` below reads the same result.
+            if (torn.ok && 'detached' in torn) return { kind: 'unlinked', targetLinkId: torn.targetLinkId, detached: torn.detached,
+                ...pendingGrantCloses(torn) };
             return readDeploymentActionResult(torn, 'refused');
         }, operation);
     }
@@ -191,7 +201,7 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
             }
             const result = await actions.teardown(input, invoked);
             return result.ok && 'detached' in result
-                ? { kind: 'unlinked', targetLinkId: result.targetLinkId, detached: result.detached }
+                ? { kind: 'unlinked', targetLinkId: result.targetLinkId, detached: result.detached, ...pendingGrantCloses(result) }
                 : readDeploymentActionResult(result, 'refused');
         }, operation);
     }
@@ -199,6 +209,7 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
         canLink: options.snapshot.status === 'ready' && detail?.environment.capabilities.manageTargets === true
             && options.actions !== null,
         deleteEnvironment, unlink, teardown, stopAndRemove, link, reinstall,
+        closeBrokerGrants: options.actions?.closeBrokerGrants ?? null,
         cancel: () => { if (flight.current?.scope === scope) flight.current.controller.abort(); },
         clearOutcome: () => { if (current.current.scope === scope && !flight.current) setState(null); },
         review: {

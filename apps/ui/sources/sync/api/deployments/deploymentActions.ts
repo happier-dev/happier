@@ -48,11 +48,11 @@ import { DeploySuggestionCatalogV1Schema } from '@happier-dev/protocol/deploymen
 import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
-import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
@@ -187,6 +187,44 @@ export function resolveKnownDeploymentDataSizeMachineId(
         && context.externalActionTarget.machineId === input.machineId
         ? input.machineId
         : undefined;
+}
+
+/** The Home's Broker credential route: signed credential Actions and unsigned grant closes share this one request. */
+function postDeploymentBrokerCredential(scope: ServerAccountScope, body: SignedPrivateBrokerOperationV1 | DeploymentBrokerGrantCloseV1,
+    signal?: AbortSignal, requestAuthority?: LazyActionAccountContext) {
+    return requestHomeDomain({ scope, ...(requestAuthority ? { requestAuthority } : {}),
+        path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
+        schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: body });
+}
+
+export type DeploymentBrokerGrantClosesOutcome = Readonly<{
+    /** The closes the Home did not get acknowledged; the person retries exactly these. */
+    pending: readonly DeploymentBrokerGrantCloseV1[];
+    /** The first typed refusal among them, for the person's result. */
+    failure: ActionExecuteFailure | null;
+}>;
+
+/**
+ * Close Broker grants by their reference. Any signed-in device of the grant's Account may: the Broker matches its
+ * stored scope, so no local enrollment key is needed. Serves the explicit withdrawal and a disposition's pending closes.
+ */
+export async function closeDeploymentBrokerGrants(scope: ServerAccountScope, closes: readonly DeploymentBrokerGrantCloseV1[],
+    signal?: AbortSignal): Promise<DeploymentBrokerGrantClosesOutcome> {
+    // The same captured Account authority the credential Actions borrow, so the Home sees this person.
+    const account = await captureLazyActionAccountContext(scope.serverId, signal);
+    try {
+        if (account.accountId !== scope.accountId) return { pending: closes, failure: {
+            ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' } };
+        const pending: DeploymentBrokerGrantCloseV1[] = [];
+        let refusal: ActionExecuteFailure | null = null;
+        for (const close of closes) {
+            const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, close, signal, account);
+            if (answer.ok) continue;
+            pending.push(close);
+            refusal ??= homeDomainActionFailureFromDomainFailure(DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, answer.failure);
+        }
+        return { pending, failure: refusal };
+    } finally { account.dispose(); }
 }
 
 export type DeploymentInventoryArtifactDelivery = (artifacts: readonly ArtifactHttpReadV1[]) => void;
@@ -429,9 +467,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 || request.homeId !== account.serverIdentityId || request.accountId !== account.accountId) {
                 return failure('broker_signer_unavailable');
             }
-            const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, requestAuthority: account,
-                path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal: context.signal,
-                schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: brokerCredential });
+            const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, brokerCredential, context.signal, account);
             if (!answer.ok) return homeDomainActionFailureFromDomainFailure(actionId, answer.failure);
             const { resourceRevision } = answer.value;
             if (actionId !== DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1) return { status: 'enrolled', resourceRevision };

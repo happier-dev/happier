@@ -1444,6 +1444,14 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Impossible d’enregistrer ce jeton',
     homeTokensFailed: 'Impossible de lire vos jetons enregistrés',
     onPlatformBodyHome: 'Choisissez le jeton, puis un projet qui existe déjà.',
+    grantWithdraw: 'Retirer l’accès',
+    grantWithdrawBody: ({ platform }) => `Désactive cet accès ${platform} sur tous les appareils, y compris un appareil perdu. Les déploiements s’arrêtent jusqu’à ce que vous reconnectiez ${platform}.`,
+    grantWithdrawFailed: 'Impossible de retirer l’accès',
+    grantWithdrawUnconfirmed: 'L’accès est peut-être encore actif.',
+    grantWithdrawn: 'Accès retiré',
+    grantWithdrawnBody: ({ platform }) => `Les déploiements s’arrêtent jusqu’à ce que vous reconnectiez ${platform}.`,
+    grantClosePendingTitle: 'L’accès à la plateforme n’est pas encore retiré',
+    grantClosePendingBody: 'La suppression est terminée, mais son accès à la plateforme reste ouvert. Réessayez pour le désactiver.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "fr">;
 
