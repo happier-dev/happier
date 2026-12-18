@@ -286,6 +286,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
+    workAssetId?: string,
   ) => Promise<readonly string[] | undefined>;
   removeBackground?: Readonly<{
     state?: Readonly<{ frameId: string; nodeId: string }
@@ -989,8 +990,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const insertCommands: DesignInsertCommands = {
     shape: insertShape,
     ...(props.onInsertImage ? { file: (file: File) => placeMedia(target => props.onInsertImage!(file, target)) } : {}),
-    ...(onInsertMediaSource ? { media: (item: DesignMediaSourceIntakeItem) =>
-      placeMedia(target => onInsertMediaSource(item, target), item.size === 'cover') } : {}),
+    ...(onInsertMediaSource ? { media: (item: DesignMediaSourceIntakeItem, workAssetId?: string) =>
+      placeMedia(target => onInsertMediaSource(item, target, workAssetId), item.size === 'cover') } : {}),
     ...(library?.insert ? { async block(block: Readonly<{ systemId: string; blockId: string }>) {
       const target = currentInsertionTarget() ?? { frameId: await props.onCreateFrame?.(framePage), parentId: null };
       if (!target.frameId) throw new Error('Create a frame to place a library block.');

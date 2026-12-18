@@ -4,7 +4,7 @@ import { useFirstSeen } from './useFirstSeen.js';
  * categories alone while replacing an image. It only presents; the editor's insertion owner writes every choice.
  */
 import type { JSX } from 'react';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 
 import type { decodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { DESIGN_IMAGE_MIME_TYPES, type DesignMediaSourceIntakeItem } from '../../artifacts/designMediaImport.js';
@@ -55,6 +55,7 @@ export type DesignInsertTemplateWork = Readonly<{ work: DesignWorkV1; media?: Wo
 
 /** What the mount can list for this Work; an absent reader leaves its category out. */
 export type DesignInsertSources = Readonly<{
+  checkoutUploads?: (signal: AbortSignal) => Promise<WorkMedia['assets'] | undefined>;
   browse?: DesignBrowseMedia;
   templates?: Readonly<{
     list(signal: AbortSignal): Promise<readonly DesignInsertTemplate[]>;
@@ -67,7 +68,7 @@ export type DesignInsertSources = Readonly<{
 /** The editor's writers. Each resolves once the Work holds the choice, and `false` means nothing was placed. */
 export type DesignInsertCommands = Readonly<{
   shape(kind: DesignShapeKind): void;
-  media?(item: DesignMediaSourceIntakeItem): Promise<boolean>;
+  media?(item: DesignMediaSourceIntakeItem, workAssetId?: string): Promise<boolean>;
   file?(file: File): Promise<boolean>;
   block?(block: Readonly<{ systemId: string; blockId: string }>): Promise<boolean>;
   template?(template: DesignInsertTemplateChoice): Promise<boolean>;
@@ -584,10 +585,11 @@ function OwnPacks(props: Omit<Parameters<typeof OwnPack>[0], 'collection'>) {
   return <>{listing.collections.filter(entry => entry.own).map(entry => <OwnPack key={entry.id} {...props} collection={entry} />)}</>;
 }
 
-function UploadsPane({ work, media, resolveAsset, browse, place, onPick, onAsset, upload, importAssets, replacing }: {
+function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, onPick, onAsset, upload, importAssets, replacing }: {
   work: DesignWorkV1;
   media: OwnMedia | undefined;
   resolveAsset: ((assetId: string) => string | null) | undefined;
+  loadUploads: DesignInsertSources['checkoutUploads'];
   browse: DesignBrowseMedia | undefined;
   place: Place;
   onPick: (source: DesignMediaSource, item: DesignMediaItem) => void;
@@ -597,6 +599,27 @@ function UploadsPane({ work, media, resolveAsset, browse, place, onPick, onAsset
   replacing: boolean;
 }) {
   const [query, setQuery] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<Readonly<{
+    inventory: string;
+    attempt: number;
+    assets?: WorkMedia['assets'] | undefined;
+    error?: string;
+  }>>();
+  const missing = loadUploads ? work.assets.filter(id => !media?.assets?.has(id) && !loaded?.assets?.has(id)) : [];
+  const inventory = missing.length ? JSON.stringify(missing) : undefined;
+  useEffect(() => {
+    if (!loadUploads || inventory === undefined || (loaded?.inventory === inventory && loaded.attempt === attempt)) return;
+    const controller = new AbortController();
+    void loadUploads(controller.signal).then(assets => {
+      if (!controller.signal.aborted) setLoaded({ inventory, attempt, assets });
+    }, (cause: unknown) => {
+      if (!controller.signal.aborted) setLoaded({ inventory, attempt, error: errorMessage(cause, 'Checkout uploads could not be opened.') });
+    });
+    return () => controller.abort();
+  }, [attempt, inventory, loadUploads, loaded]);
+  const uploads = inventory !== undefined && loaded?.inventory === inventory && loaded.attempt === attempt ? loaded : undefined;
+  const resolveUpload = useMemo(() => designImageResolver(() => loaded?.assets), [loaded?.assets]);
   const { sources } = useDesignMediaSources(browse, OWN_KINDS);
   const own = sources?.filter(source => source.offline) ?? [];
   const names = new Map<string, string>();
@@ -608,7 +631,9 @@ function UploadsPane({ work, media, resolveAsset, browse, place, onPick, onAsset
     }
   }
   const needle = query.trim().toLowerCase();
-  const images = [...media?.assets ?? []].flatMap(([assetId, asset]) => {
+  const images = work.assets.flatMap(assetId => {
+    const asset = media?.assets?.get(assetId) ?? loaded?.assets?.get(assetId);
+    if (!asset) return [];
     const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === asset.mime);
     const label = names.get(assetId) ?? 'Image';
     return mime && (!needle || label.toLowerCase().includes(needle)) ? [{ assetId, mime, label, bytes: asset.bytes }] : [];
@@ -622,12 +647,14 @@ function UploadsPane({ work, media, resolveAsset, browse, place, onPick, onAsset
         </button>
         {importAssets ? <button type="button" className="dci-up" onClick={importAssets}>
           <DesignIcon name="repo" /><span><b>Import assets…</b><span>Every image in a folder of this checkout</span></span></button> : null}
+        {uploads?.error ? <Failure message={uploads.error} retry={() => setAttempt(current => current + 1)} /> : null}
+        {inventory !== undefined && !uploads ? <Waiting grid="three" count={3} /> : null}
         {images.length ? (
           <Section title="In this design" count={images.length} grid="three">
             {images.map(image => <Tile key={image.assetId} label={image.label} shape="square" pending={place.pending === image.assetId}
               disabled={place.pending !== null} badge={formatBadge(image.mime)}
               onPress={() => onAsset(image.assetId, { mime: image.mime, bytes: image.bytes, label: image.label, ...(sourceAttributes.has(image.assetId) ? { sourceAttributes: sourceAttributes.get(image.assetId)! } : {}) })}>
-              <Preview url={resolveAsset?.(image.assetId) ?? undefined} glyph="image" />
+              <Preview url={resolveAsset?.(image.assetId) ?? resolveUpload(image.assetId) ?? undefined} glyph="image" />
             </Tile>)}
           </Section>
         ) : null}
@@ -746,8 +773,8 @@ export function DesignInsertPanel(props: {
         </Section>
       </div>
     ); break;
-    case 'uploads': pane = <UploadsPane work={work} media={props.media} resolveAsset={props.resolveAsset} browse={browse} place={place} onPick={pick}
-      onAsset={(assetId, item) => place.run(assetId, item.label, () => commands.media!(item))} upload={upload!}
+    case 'uploads': pane = <UploadsPane work={work} media={props.media} resolveAsset={props.resolveAsset} loadUploads={sources.checkoutUploads} browse={browse} place={place} onPick={pick}
+      onAsset={(assetId, item) => place.run(assetId, item.label, () => commands.media!(item, assetId))} upload={upload!}
       importAssets={replacing ? undefined : commands.importAssets} replacing={replacing} />; break;
     default: pane = browse && commands.media ? <MediaPane key={category} category={category} browse={browse} place={place} onPick={pick} lead={shapes}
       upload={upload} autoFocus={dock && focusSearch} onFoot={onFoot} /> : <div className="dci-scroll">{shapes}</div>;

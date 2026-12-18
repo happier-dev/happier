@@ -124,6 +124,7 @@ export type DesignOperationProgressV1 = NonNullable<NonNullable<
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
   asset?: DesignPackageAssetV1;
+  existingCheckoutAsset?: boolean;
   pickedFile?: File;
   replaying?: { direction: DesignHistoryDirection; entry: DesignLayerHistoryEntry };
 }>;
@@ -1656,6 +1657,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const insertSources: DesignInsertSources = {
     ...(browseMedia ? { browse: browseMedia } : {}),
     ...(input.readTemplate ? { templates: { list: listTemplates, read: input.readTemplate, insert: insertTemplate } } : {}),
+    ...(repo ? { checkoutUploads(signal: AbortSignal) {
+      const previous = pending;
+      const read = previous.then(async () => {
+        if (signal.aborted) return;
+        const opened = await readRepoDesignEditor(input.executeAction, repo.ref, signal, true);
+        if (signal.aborted) return;
+        // A frame created for the first placement carries these observations through its own save receipt.
+        if (opened.repoSaveBasis.manifestHash === repo.basis.manifestHash) {
+          repo.basis = { ...repo.basis, files: { ...opened.repoSaveBasis.files, ...repo.basis.files } };
+        }
+        return opened.media?.assets;
+      });
+      pending = previous.then(refusal => read.then(() => refusal, () => refusal));
+      return read.catch(async (cause: unknown) => {
+        throw new Error(await failureText(cause, 'Checkout uploads could not be opened.', input.presentFailure, signal), { cause });
+      });
+    } } : {}),
   };
 
   /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
@@ -2088,7 +2106,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(canWrite() ? {
                 onInsertImage: insertImage,
                 ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
-                onInsertMediaSource: insertMediaSourceItem,
+                onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
                 insertSources,
                 ...(artifact ? {
                   removeBackground: {
@@ -2459,7 +2477,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function writeLayers(snapshot: DesignWorkV1, frameId: string, expectedFrameRevision: number,
     operations: DesignLayerEditV1[], refuse: RefuseSave, write: LayerWriteOptions = {}) {
     if (!canEdit || input.readOnly || input.frozenPreview) return false;
-    const { allowLocked, asset, pickedFile } = write;
+    const { allowLocked, pickedFile } = write;
+    const asset = write.existingCheckoutAsset ? undefined : write.asset;
     const source = asset && pickedFile ? { sourceId: globalThis.crypto.randomUUID(), sizeBytes: pickedFile.size,
       sha256: computeSha256HexDigest(asset.bytes) } : undefined;
     const image = asset ? { mime: asset.mime, ...(asset.mime === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}) } : undefined;
@@ -2795,7 +2814,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
       const pickedFile = repo && input.hostApi?.version?.().actionFileUploads ? file : undefined;
-      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target, pickedFile);
+      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target, { pickedFile });
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The image could not be inserted.');
     }
@@ -2805,7 +2824,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
-    pickedFile?: File,
+    { pickedFile, workAssetId }: { pickedFile?: File; workAssetId?: string } = {},
   ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
@@ -2836,7 +2855,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
         const suppliedAsset = alreadyOpened ? undefined : asset;
-        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, { asset: suppliedAsset, ...(suppliedAsset && pickedFile ? { pickedFile } : {}) })) {
+        const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
+        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
+          asset: suppliedAsset,
+          ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
+          ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
+        })) {
           inserted = replace ? [replace] : layerTree.roots;
         }
       });

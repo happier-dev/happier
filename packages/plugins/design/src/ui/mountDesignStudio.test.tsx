@@ -1541,6 +1541,103 @@ it('previews another design as a template and copies its frames through the fram
     parentId: expect.anything(), fromWork: { ref: { serverId: 'home', artifactId: 'launch' } } }]);
 });
 
+it('places imported checkout uploads after reopening even though the scene has not used them yet', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-gallery-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const readPaths: string[] = [];
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    readPaths.push(...paths);
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  const empty = createPricingWork();
+  empty.roots = ['components'];
+  empty.nodes = { components: empty.nodes.components! };
+  empty.frames = {};
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout gallery', work: empty });
+  await mkdir(join(directory, 'icons'));
+  const icon = decodeBase64(PNG_2PX);
+  await writeFile(join(directory, 'icons/one.png'), icon);
+  await writeFile(join(directory, 'icons/two.png'), Uint8Array.of(...icon, 1));
+
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+      admitCheckout: async ({ machineId, workspaceId }) =>
+        machineId === REPO.machineId && workspaceId === REPO.workspaceId ? checkout : undefined },
+  } });
+  const actions = { async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } } as ActionsService;
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  let imported: Promise<JsonValue | null> | undefined;
+  const placements: Array<{ value: unknown; result: Promise<JsonValue | null> }> = [];
+  const workAction = (id: string, value: unknown) => {
+    const result = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+    if (id === DESIGN_ACTION_IDS.assetsImportRepoFolder) imported = result;
+    if (id === DESIGN_ACTION_IDS.edit) placements.push({ value, result });
+    return result;
+  };
+  const first = await mountStudio({ subPath: REPO_PATH, workAction });
+  const uploads = await openInsertPanel(first.root, 'uploads');
+  await act(async () => insertChoice(uploads, 'Import assets…').click());
+  const form = first.root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
+  form.querySelector<HTMLInputElement>('input')!.value = 'icons';
+  await act(async () => {
+    button(form, 'Import').click();
+    await Promise.resolve();
+    await expect(imported).resolves.toMatchObject({ assetIds: [expect.any(String), expect.any(String)] });
+  });
+  const importedInOpenPicker = () => [...uploads.querySelectorAll<HTMLButtonElement>('button[aria-label="Image"]')];
+  await vi.waitFor(() => expect(importedInOpenPicker(), 'CHECKOUT_UPLOADS_USE_IMPORTED_UNBOUND_MEDIA').toHaveLength(2));
+
+  const manifestPath = join(directory, REPO.path);
+  const manifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+  const storedPaths = Object.values(manifest.assets).map(asset => REPO.path.slice(0, REPO.path.lastIndexOf('/') + 1) + asset.file);
+  await first.unmount();
+  readPaths.length = 0;
+  const reopened = await mountStudio({ subPath: REPO_PATH, workAction });
+  expect(readPaths.filter(path => storedPaths.includes(path))).toEqual([]);
+  const gallery = await openInsertPanel(reopened.root, 'uploads');
+  const choices = () => [...gallery.querySelectorAll<HTMLButtonElement>('button[aria-label="Image"]')];
+  await vi.waitFor(() => expect(choices()).toHaveLength(2));
+  expect(readPaths.filter(path => storedPaths.includes(path))).toEqual(expect.arrayContaining(storedPaths));
+  const previewSources = choices().map(choice => choice.querySelector('img')?.src);
+  expect(previewSources.every(Boolean)).toBe(true);
+  expect(new Set(previewSources).size).toBe(2);
+  for (const index of [0, 1]) {
+    const choice = await vi.waitFor(() => {
+      expect(choices()[index]).toBeDefined();
+      expect(choices()[index]?.getAttribute('aria-disabled')).not.toBe('true');
+      return choices()[index]!;
+    });
+    await act(async () => choice.click());
+    const placed = await vi.waitFor(() => {
+      expect(placements).toHaveLength(index + 1);
+      return placements[index]!;
+    });
+    expect(placed.value, 'Indexed checkout images need no image payload').not.toHaveProperty('image');
+    expect(placed.value).not.toHaveProperty('source');
+    await act(async () => { await expect(placed.result).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  }
+  const galleryReads = reopened.executeAction.mock.calls.filter(([id, value]) =>
+    id === DESIGN_ACTION_IDS.read && (value as { includeAssets?: unknown }).includeAssets === true);
+  expect(galleryReads).toHaveLength(1);
+
+  const published = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+  const member = Object.values(published.frames).flatMap(frame => frame.assetIds ?? []);
+  expect(member.sort()).toEqual(Object.keys(published.assets).sort());
+  await reopened.unmount();
+  const finalStudio = await mountStudio({ subPath: REPO_PATH, workAction });
+  expect([...finalStudio.root.querySelectorAll('[data-dce-placement]')].some(placement =>
+    placement.shadowRoot?.querySelectorAll('img[data-sc-layer]').length === 2)).toBe(true);
+});
+
 it('retains the selected Unsplash photo and credit after repo reopen, offline viewing and export', async () => {
   const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==';
   const imageUrl = 'https://images.unsplash.com/photo-sand?ixid=fixture&auto=format';

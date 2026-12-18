@@ -29,8 +29,9 @@ export async function readRepoDesignEditor(
   executeAction: DesignEditorMountInput['executeAction'],
   ref: DesignRepoRef,
   signal: AbortSignal,
+  includeAssets: 'scene' | true = 'scene',
 ): Promise<DesignRepoEditorOpened> {
-  const result = await executeAction(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }, { signal });
+  const result = await executeAction(DESIGN_ACTION_IDS.read, { ref, includeAssets }, { signal });
   const { header, media, breakpoints, breakpointProjection, work, diagnostics, repoSaveBasis, repoTokenModes } = DesignRepoWorkReadResultSchema.parse(result);
   const resolvedMedia = media
     ? await resolveDesignRepoActionMedia(media, async assetChunk => DesignRepoAssetChunkResultSchema.parse(
