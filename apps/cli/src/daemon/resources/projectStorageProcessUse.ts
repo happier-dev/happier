@@ -19,12 +19,19 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
     const sessions: { path: string; sessionId: string; tree?: boolean }[] = [];
     const byPid = new Map(owners.snapshot.rows.map(row => [row.pid, row]));
     const daemonPrincipal = byPid.get(process.pid)?.principal ?? null;
-    // Foreign, unrelated processes have no cwd/argv census contract. Their
-    // inaccessible cgroup or metrics do not make our path-use evidence unknown.
-    // Missing identities/rows and relevant native container owners still fail closed.
-    const unrelatedPids = new Set(owners.rows.filter(owner => owner.level === 'not_happier' && owner.owner === null
-        && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'other')
-        .map(owner => owner.pid));
+    // Foreign unrelated processes and non-dumpable (PR_SET_DUMPABLE=0) same-UID
+    // host processes (e.g. browsers, ssh-agent) cannot expose /proc/<pid>/{cwd,exe,environ}
+    // to an unprivileged daemon. Omitted rows, unidentified processes, and any
+    // Happier-owned or container process still fail closed.
+    const unrelatedPartialPids = new Set(owners.rows.filter(owner => owner.owner === null && (
+        (owner.level === 'not_happier'
+            && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'other')
+        || ((owner.level === 'unknown' || owner.level === 'not_happier')
+            && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'self'
+            && owners.snapshot.partial?.some(entry => entry.pid === owner.pid
+                && entry.missing.length > 0
+                && entry.missing.every(field => field === 'cwd' || field === 'exe' || field === 'environ' || field === 'cgroup' || field === 'cmdline')))
+    )).map(owner => owner.pid));
     const liveSessions = new Set(owners.roots.flatMap(root => root.live && root.owner.kind === 'session' ? [root.owner.sessionId] : []));
     for (const owner of owners.rows) {
         const row = byPid.get(owner.pid);
@@ -44,5 +51,5 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
             if (row?.cwd) sessions.push({ path: row.cwd, sessionId: ownerSessionId, tree: false });
         }
     }
-    return { reliable: !owners.snapshot.partial?.some(entry => !unrelatedPids.has(entry.pid)) && !owners.rows.some(owner => owner.level === 'unknown'), paths, cwdPaths, sessions };
+    return { reliable: !owners.snapshot.partial?.some(entry => !unrelatedPartialPids.has(entry.pid)) && !owners.rows.some(owner => owner.level === 'unknown' && !unrelatedPartialPids.has(owner.pid)), paths, cwdPaths, sessions };
 }

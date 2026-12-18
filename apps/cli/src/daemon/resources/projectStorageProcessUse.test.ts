@@ -215,21 +215,24 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
 
 // Constructed census observations exercise the real ownership resolver; no internal owner is mocked.
 describe('Storage process census scope', () => {
-    it('keeps same-principal, unidentified, omitted and relevant container observations fail closed', async () => {
+    it('keeps unidentified, omitted and relevant container observations fail closed while tolerating non-dumpable unrelated same-UID processes', async () => {
         const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [] });
         const self = { pid: process.pid, ppid: null, start: { startTimeMs: 1 },
             principal: { kind: 'uid' as const, value: '1000' }, name: 'daemon', memory: null, cpuTimeUs: null };
         const target = { ...self, pid: process.pid + 1, name: 'target' };
-        for (const principal of [self.principal, null]) {
-            const owners = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
-                rows: [self, { ...target, principal }], partial: [{ pid: target.pid, missing: ['environ', 'cwd'] }] });
-            expect(projectStorageProcessUse(owners).reliable).toBe(false);
-        }
+        // Same-UID PR_SET_DUMPABLE=0 host processes (e.g. Chromium, ssh-agent) cannot expose cwd/exe/environ.
+        const nonDumpable = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, target], partial: [{ pid: target.pid, missing: ['cwd', 'exe', 'environ'] }] });
+        expect(projectStorageProcessUse(nonDumpable).reliable).toBe(true);
+        // Unidentified principal still fails closed.
+        const unidentified = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [self, { ...target, principal: null }], partial: [{ pid: target.pid, missing: ['environ', 'cwd'] }] });
+        expect(projectStorageProcessUse(unidentified).reliable).toBe(false);
         const omitted = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
             rows: [self], partial: [{ pid: target.pid, missing: ['start'] }] });
         expect(projectStorageProcessUse(omitted).reliable).toBe(false);
         const container = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [{
-            owner: { kind: 'container', serverId: 'server', machineId: 'machine', serviceId: 'service', containerId: 'container' },
+            owner: { kind: 'container', serverId: 'server', machineId: 'machine', serviceId: 'production/web', containerId: 'a'.repeat(64), composeProject: 'production', composeService: 'web' },
             pid: target.pid, start: target.start, live: true, ownerCreatedAtMs: 0,
             containment: { kind: 'linux_container', prefix: '/container' },
         }] });
