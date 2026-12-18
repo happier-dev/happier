@@ -22,6 +22,42 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 installWebLayoutBridge();
 
+it('exposes and updates glyph-only tab tooltip names on the real web press target', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const renderTabs = async (label: string, glyphOnly: boolean) => {
+        await act(async () => root.render(<SegmentedTabBar
+            presentation="plain"
+            labels={glyphOnly ? 'none' : undefined}
+            tabs={[
+                { id: 'my-work', label, icon: <View /> },
+                { id: 'review', label: 'Review', icon: <View /> },
+            ]}
+            activeTabId="my-work"
+            onSelectTab={() => {}}
+            testIDPrefix="space-tabs"
+        />));
+    };
+    try {
+        await renderTabs('My work', true);
+        const tab = host.querySelector<HTMLElement>('[data-testid="space-tabs:my-work"]')!;
+        expect(tab.textContent).toBe('');
+        expect(tab.getAttribute('aria-label')).toBe('My work');
+        expect(tab.title).toBe('My work');
+        expect(host.querySelector<HTMLElement>('[data-testid="space-tabs:review"]')?.title).toBe('Review');
+        await renderTabs('Team work', true);
+        expect(tab.getAttribute('aria-label')).toBe('Team work');
+        expect(tab.title).toBe('Team work');
+        await renderTabs('Team work', false);
+        expect(tab.textContent).toBe('Team work');
+        expect(tab.hasAttribute('title')).toBe(false);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('keeps speech execution locations readable in equal-width stage tabs', async () => {
     const host = document.createElement('div');
     document.body.append(host);

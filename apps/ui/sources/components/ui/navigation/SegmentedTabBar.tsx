@@ -987,6 +987,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     const baseName = [tab.label, tab.summary?.value, tab.summary?.qualifier, tab.count, tab.shortcut, tab.badge].filter(Boolean).join(' ');
                     const tabName = active && inherited ? `${baseName}, ${t('capabilities.detail.inheritedValue')}` : baseName;
                     const unavailableReason = tab.disabled === true ? tab.unavailableReason : undefined;
+                    const pointerTitle = iconOnly || glyphOnly ? tab.label : !fit.counts && tab.count ? baseName : undefined;
                     const webKeyDownProps = Platform.OS === 'web'
                         ? ({ onKeyDown: (event: any) => handleTabKeyDown(tabIndex, event) } as Record<string, unknown>)
                         : {};
@@ -999,6 +1000,11 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             ref={(node) => {
                                 if (node) tabRefs.current.set(tab.id, node);
                                 else tabRefs.current.delete(tab.id);
+                                // React Native Web filters title props before rendering the host press target.
+                                if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) {
+                                    if (pointerTitle === undefined) node.removeAttribute('title');
+                                    else node.title = pointerTitle;
+                                }
                             }}
                             testID={tab.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${tab.id}` : undefined)}
                             preserveFocusOnPress={props.preserveFocusOnPress}
@@ -1030,7 +1036,6 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 HAPPIER_FOCUS_RING_DELEGATED_STYLE,
                                 readOnly && Platform.OS === 'web' ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null,
                             ]}
-                            {...(iconOnly || glyphOnly ? ({ title: tab.label } as object) : !fit.counts && tab.count ? ({ title: baseName } as object) : {})}
                             accessibilityRole={valueChoice ? 'radio' : 'tab'}
                             accessibilityLabel={[tabName, unavailableReason ?? tab.description].filter(Boolean).join(', ')}
                             accessibilityState={valueChoice
