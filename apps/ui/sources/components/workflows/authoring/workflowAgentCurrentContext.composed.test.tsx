@@ -3,7 +3,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import type { Socket } from 'socket.io-client';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -483,11 +483,18 @@ it.each([
     if (!step) throw new Error('Expected the real editor initial step');
     await act(async () => {
         body.props.onChangeView('steps');
-        body.props.onSelectBlock(step.id);
+        if (width !== 390) body.props.onSelectBlock(step.id);
     });
-    const promptId = `workflow-editor-step-${step.id}-prompt`;
-    const summaryId = promptId.replace(/-prompt$/, '-summary-prompt');
-    if (screen.findHostByTestId(summaryId)) await screen.pressByTestIdAsync(summaryId);
+    const stepId = `workflow-editor-step-${step.id}`;
+    const phone = width === 390;
+    if (phone) {
+        // The phone's List opens the step on its own page, where the Step tab owns the live prompt.
+        await screen.pressByTestIdAsync(`${stepId}-open`);
+    } else {
+        const summaryId = `${stepId}-summary-prompt`;
+        if (screen.findHostByTestId(summaryId)) await screen.pressByTestIdAsync(summaryId);
+    }
+    const promptId = phone ? 'workflow-editor-step-io-step-prompt' : `${stepId}-prompt`;
     let prompt = screen.findHostByTestId(promptId);
     const preview = prompt?.findAll(node => node.props.testID === 'agent-input-document-preview-field'
         && typeof node.props.onPress === 'function').at(0);
@@ -495,7 +502,7 @@ it.each([
     prompt = screen.findHostByTestId(promptId);
     const input = prompt?.findAll(node => node.type === 'HappierComposerInput'
         && typeof node.props.onComposerFocus === 'function').at(-1);
-    if (!input) throw new Error('Expected the real editable step prompt platform input');
+    assert(input, 'Expected the real editable step prompt platform input');
     await act(async () => input.props.onComposerFocus());
     await act(async () => input.props.onComposerChange({ nativeEvent: {
         text: 'Edited in the visible prompt', selection: { start: 28, end: 28 }, eventCount: 1, references: [],
@@ -513,6 +520,9 @@ it.each([
         ...(source === 'saved' ? { workflowId: savedId } : {}),
     } } } });
     await act(async () => input.props.onComposerBlur?.());
+    expect(body.props.draftStore.get().blocks).toContainEqual(expect.objectContaining({
+        id: step.id, document: expect.objectContaining({ text: 'Edited in the visible prompt' }),
+    }));
     expect(await agent.executeActionByToolName('action_execute', { actionId: 'ui.current_context.read', input: {} }, createdSessionId))
         .toMatchObject({ ok: true, result: { entity: { reference: { draftId: mounted.draftId } } } });
 });
