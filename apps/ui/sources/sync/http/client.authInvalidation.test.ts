@@ -42,8 +42,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-    await preparedHomeHarness?.reset();
-    preparedHomeHarness = null;
+    if (preparedHomeHarness) {
+        // A tested credential departure can clear the active Account scope before
+        // the harness can use it to identify and disconnect the prepared runtime.
+        const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        await disconnectActiveServerConnection();
+        await preparedHomeHarness.reset();
+        preparedHomeHarness = null;
+    }
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     await resetServerReachabilitySupervisors();
     const { stopAllEndpointSupervisorsForTests } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
@@ -98,6 +104,9 @@ async function restorePreparedSocketHome(credentials: AuthCredentials = { token:
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await restoreConnectionToActiveServer(credentials);
     const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const active = getActiveServerSnapshot();
+    const prepared = apiSocket.getPreparedAccountCredentials({ endpoint: active.serverUrl, serverId, generation: active.generation });
+    expect(prepared?.token === credentials.token).toBe(true);
     return { harness, serverId, serverUrl, apiSocket };
 }
 
