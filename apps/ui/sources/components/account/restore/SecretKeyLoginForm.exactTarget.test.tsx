@@ -197,6 +197,40 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
     expect(homeBPaths).toEqual(expect.arrayContaining(['/v1/auth/challenge', '/v1/auth']));
 });
 
+it('reclassifies this device\'s active keys as history when the person restores with their recovery key on a Plain Account', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const identity = fixture.home.homeServerIdentityId;
+    const key = 'A'.repeat(43);
+    // A sibling device switched the Account to Plain; this device still holds its genuine keys as active.
+    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: identity }, { token: fixture.token, secret: key });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: true } },
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: home.serverUrl } } });
+    boundary.request.mockImplementation(async (endpoint: string, path: string) => {
+        if (path === '/v1/auth/ping') return Response.json({});
+        expect(endpoint).toBe(home.serverUrl);
+        if (path === '/v1/features') return Response.json(features);
+        if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'plain-restore', nonce: 'nonce',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: home.serverUrl, serverIdentityId: identity } });
+        if (path === '/v1/auth') return Response.json({ token: fixture.token });
+        if (path === '/v1/account/encryption/currentness') return new Response(null, { status: 404 });
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        throw new Error(`Unexpected request: ${path}`);
+    });
+    let completed = false;
+    screen = await renderScreen(<AuthProvider initialCredentials={{ token: fixture.token, secret: key }}>
+        <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
+            serverIdentityId: identity, serverId: identity, requireKeyChallengeV2: true }}
+            onAuthenticated={async () => { completed = true; }} />
+    </AuthProvider>);
+    await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(key); });
+    await act(async () => { await screen!.findByTestId('restore-manual-submit')!.props.onPress(); });
+    await vi.waitFor(() => expect(completed).toBe(true));
+    const stored = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: identity });
+    expect(stored).toMatchObject({ token: fixture.token, secret: key, custody: 'historical' });
+});
+
 it('reopens the original content key after redeeming a tagged backup on the selected Home', async () => {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
