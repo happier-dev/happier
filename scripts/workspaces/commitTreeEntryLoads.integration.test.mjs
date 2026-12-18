@@ -630,6 +630,15 @@ test('reports a new missing route Action when the base fails server readiness', 
   const binding = "homeDomainActionPathForMethod('review.get', 'POST')";
   assert.ok(source.includes(binding));
   const tree = c.packet({ [route]: source.replace(binding, "homeDomainActionPathForMethod('fixture.missingReview', 'POST')") });
+  const options = { repo: c.dir, base: c.head, tree };
+  const selection = await selectCommitTreeEntryGraphs({ ...options, phase: 'commit' });
+  assert.ok(selection.selected.includes('server-routes'), JSON.stringify(selection));
+  const request = { ...options, graphIds: ['server-routes'] };
+  const healthyBase = await commitTreeEntryLoads(request);
+  assert.deepEqual(healthyBase.preexisting, [], JSON.stringify(healthyBase));
+  assert.equal(healthyBase.findings.length, 1, JSON.stringify(healthyBase));
+  assert.match(healthyBase.findings[0], /^server-routes: .*phase=registration Unknown action spec: fixture\.missingReview/u);
+
   const env = {
     ...process.env,
     HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
@@ -638,30 +647,35 @@ test('reports a new missing route Action when the base fails server readiness', 
     HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: '0',
     AUTH_SIGNUP_PROVIDERS: '',
   };
-  const result = await commitTreeEntryLoads({ repo: c.dir, base: c.head, tree, graphIds: ['server-routes'], env });
+  const result = await commitTreeEntryLoads({ ...request, env });
   assert.deepEqual(result.preexisting, [], JSON.stringify(result));
-  assert.equal(result.findings.length, 1, JSON.stringify(result));
-  assert.match(result.findings[0], /^server-routes: .*phase=registration Unknown action spec: fixture\.missingReview/u);
-  const base = await commitTreeEntryLoads({ repo: c.dir, base: c.head, tree: c.head, graphIds: ['server-routes'], env });
+  assert.deepEqual(result.findings, healthyBase.findings, JSON.stringify(result));
+  const base = await commitTreeEntryLoads({ ...request, tree: c.head, env });
   assert.deepEqual(base.findings, [], JSON.stringify(base));
   assert.equal(base.preexisting.length, 1, JSON.stringify(base));
   assert.match(base.preexisting[0], /^server-routes: .*phase=ready No login methods are available/u);
 });
 
-test('refuses the 1f986f64d8a tree: a server route names an Action spec its Protocol lacks', { timeout: 900_000 }, async () => {
-  // The real incident: the route consumed the uncommitted review.get spec; every HEAD server died at boot.
-  const result = await commitTreeEntryLoads({ repo: real, base: '1f986f64d8a~1', tree: '1f986f64d8a', graphIds: ['server-routes'] });
-  assert.equal(result.findings.length, 1, JSON.stringify(result));
-  assert.match(result.findings[0], /^server-routes: .*Unknown action spec: review\.get/);
-  const selection = await selectCommitTreeEntryGraphs({ repo: real, base: '1f986f64d8a~1', tree: '1f986f64d8a' });
+test('selects server route composition for the 1f986f64d8a incident', async t => {
+  const request = { repo: real, base: '1f986f64d8a~1', tree: '1f986f64d8a' };
+  const refs = [request.base, request.tree].map(ref => `${ref}^{tree}`);
+  const types = execFileSync('git', ['cat-file', '--batch-check=%(objecttype)'], {
+    cwd: real, encoding: 'utf8', input: `${refs.join('\n')}\n`,
+  }).trim().split('\n');
+  if (types.some((type, i) => type === `${refs[i]} missing`)) {
+    t.skip('this checkout does not contain the historical incident trees');
+    return;
+  }
+  assert.deepEqual(types, ['tree', 'tree']);
+  const selection = await selectCommitTreeEntryGraphs(request);
   assert.ok(selection.selected.includes('server-routes'), JSON.stringify(selection));
 });
 
 test('selects only the entry graphs whose workspace closure owns a changed path', async () => {
   const git = (...args) => execFileSync('git', args, { cwd: real, encoding: 'utf8' }).trim();
   const head = git('rev-parse', 'HEAD');
-  const docs = await selectCommitTreeEntryGraphs({ repo: real, base: `${head}~1`, tree: `${head}~1` });
-  assert.deepEqual(docs.selected, []);
+  const unchanged = await selectCommitTreeEntryGraphs({ repo: real, base: head, tree: head });
+  assert.deepEqual(unchanged.selected, []);
   // A changed UI file reaches the UI graphs, never the server or the Protocol entries.
   const ui = await selectCommitTreeEntryGraphs({ repo: real, base: head, tree: (() => {
     const index = path.join(os.tmpdir(), `select-index-${process.pid}`);
@@ -816,20 +830,11 @@ test('revision bundles resolve candidate-only entry points and never load primar
 });
 
 test('entry graph generation and workspace resolution stay inside the judged tree', async t => {
+  const entry = 'packages/protocol/src/probe.mjs';
   const { repo, tree, write } = miniatureRevision(t, {
-    'apps/stack/scripts/perf/entry-graphs.mjs': "export const ENTRY_GRAPHS = [{ id: 'isolated', entry: 'packages/protocol/src/index.mjs' }];",
-    'apps/stack/scripts/perf/entry-load.mjs': `
-      import { readFile } from 'node:fs/promises';
-      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-      export async function loadEntryGraph() {
-        const { selected } = await import('@happier-dev/protocol');
-        const generated = await readFile('generated-by-tree', 'utf8').catch(() => 'missing');
-        const absent = await import('@happier-dev/primary-only').then(() => false, () => true);
-        const status = selected === 'judged' && generated === 'judged' && absent ? 'passed' : 'failed';
-        return { graph: 'isolated', status, entry: 'packages/protocol/src/index.mjs', elapsedMs: 1,
-          loadError: { message: JSON.stringify({ selected, generated, absent }) } };
-      }
-    `,
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+      { id: 'isolated', entry: '${entry}', cwd: '.', args: [] }
+    ];`,
     'apps/stack/scripts/build/source_revision.mjs': `
       import { writeFile } from 'node:fs/promises';
       import { join } from 'node:path';
@@ -841,6 +846,14 @@ test('entry graph generation and workspace resolution stay inside the judged tre
     'packages/cli-common/registerSourceRuntime.mjs': '',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol","type":"module","exports":"./src/index.mjs"}',
     'packages/protocol/src/index.mjs': "export const selected = 'judged';",
+    [entry]: `
+      import assert from 'node:assert/strict';
+      import { readFile } from 'node:fs/promises';
+      import { selected } from '@happier-dev/protocol';
+      assert.equal(selected, 'judged');
+      assert.equal(await readFile('generated-by-tree', 'utf8'), 'judged');
+      await assert.rejects(import('@happier-dev/primary-only'), { code: 'ERR_MODULE_NOT_FOUND' });
+    `,
   });
   write('node_modules/@happier-dev/primary-only/package.json', '{"type":"module","exports":"./index.mjs"}');
   write('node_modules/@happier-dev/primary-only/index.mjs', "export const selected = 'primary';");
@@ -864,20 +877,16 @@ test('an archived gate runner launches capped entry loads using the exact worktr
     fs.symlinkSync(path.join(real, 'node_modules'), path.join(runner, 'node_modules'), 'junction');
     const { commitTreeEntryLoads } = await import(pathToFileURL(path.join(runner, 'scripts/workspaces/commitTreeEntryLoads.mjs')).href);
     const entry = 'packages/sample/src/index.mjs';
-    const { repo, tree } = miniatureRevision(t, {
-      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [{ id: 'archive', entry: '${entry}' }];`,
-      'apps/stack/scripts/perf/entry-load.mjs': `
-        export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-        export const loadEntryGraph = async ({ id, entry }) => {
-          await import(new URL('../../../../' + entry, import.meta.url));
-          return { graph: id, entry, status: 'passed', elapsedMs: 1 };
-        };
-      `,
+    const { repo, tree, write } = miniatureRevision(t, {
+      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+        { id: 'archive', entry: '${entry}', cwd: 'packages/sample', args: [] }
+      ];`,
       'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
       'packages/cli-common/registerSourceRuntime.mjs': '',
       'packages/sample/package.json': '{"name":"@fixture/sample"}',
       [entry]: 'export const value = "exact";',
     });
+    write(entry, 'throw new Error("executed the editable checkout");');
     const result = await commitTreeEntryLoads({ repo, base: tree, tree, graphIds: ['archive'], installDir: real });
     assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]), [['archive', 'passed']], JSON.stringify(result));
   });
@@ -898,45 +907,58 @@ test('a signalled runtime entry does not produce a code verdict', { skip: proces
 });
 
 test('overlaps the daemon and CLI probes only when admission covers both', async t => {
-  const harness = 'apps/stack/scripts/perf/entry-load.mjs';
-  const graphIds = ['daemon', 'cli', 'voice-inference-worker'];
-  const { repo, tree: base, write } = miniatureRevision(t, {
+  const { HEAVYWEIGHT_COMMAND_RESOURCES } = await import('../../apps/stack/scripts/utils/dev_targets/command_resources.mjs');
+  const { memoryKiB } = HEAVYWEIGHT_COMMAND_RESOURCES['gate-entry-loads'];
+  const entry = 'apps/cli/src/index.mjs';
+  const graphIds = ['daemon', 'cli', 'fixture-other'];
+  const { repo, tree } = miniatureRevision(t, {
     'apps/cli/package.json': '{"name":"@fixture/cli"}',
     'apps/stack/bin/hstack-exec': '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
     'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
     'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify(
-      graphIds.map(id => ({ id, entry: 'apps/cli/src/index.mjs' })))};
+      graphIds.map(id => ({ id, entry, cwd: 'apps/cli', args: [id] })))};
     `,
-    [harness]: `
-      import { setImmediate } from 'node:timers/promises';
-      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-      let active = new Set();
-      let observed;
-      export async function loadEntryGraph({ id, entry }, { env = process.env } = {}) {
-        active.add(id);
-        await setImmediate();
-        observed ??= active.size === 2 && active.has('daemon') && active.has('cli');
-        const overlap = observed;
-        const expected = id !== 'voice-inference-worker' && process.env.EXPECT_CORE_GRAPH_OVERLAP === '1';
-        active.delete(id);
-        if (active.size === 0) observed = undefined;
-        const pass = overlap === expected && (!expected || env.GOMAXPROCS === '1');
-        return { graph: id, entry, status: pass ? 'passed' : 'failed', elapsedMs: 1,
-          loadError: { message: 'Expected overlap ' + expected + ', saw ' + overlap } };
+    [entry]: `
+      import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+      import { watch } from 'node:fs/promises';
+      import { join } from 'node:path';
+      const id = process.argv[2];
+      const dir = process.env.ENTRY_FIXTURE_RECORDS;
+      const events = join(dir, 'events');
+      appendFileSync(events, id + ' start ' + process.env.GOMAXPROCS + '\\n');
+      if (process.env.EXPECT_CORE_GRAPH_OVERLAP === '1' && id !== 'fixture-other') {
+        const peer = join(dir, id === 'cli' ? 'daemon' : 'cli');
+        const changes = watch(dir, { signal: AbortSignal.timeout(10_000) });
+        // Subscribe first so a peer starting during the check cannot be missed.
+        const next = changes.next();
+        writeFileSync(join(dir, id), '');
+        if (!existsSync(peer)) {
+          await next;
+          while (!existsSync(peer)) await changes.next();
+        }
+        await changes.return();
       }
+      appendFileSync(events, id + ' finish\\n');
     `,
   });
   fs.chmodSync(path.join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
-  write('apps/cli/src/index.mjs', 'export {};');
-  execFileSync('git', ['add', 'apps/cli/src/index.mjs'], { cwd: repo });
-  execFileSync('git', ['commit', '-qm', 'CLI change'], { cwd: repo });
-  for (const [workers, floor, expected] of [[2, 3145728, 1], [1, 3145728, 0], [2, 1572864, 0]]) {
-    const env = { ...process.env, HAPPIER_ADMISSION_WORKERS: String(workers),
-      HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(floor), EXPECT_CORE_GRAPH_OVERLAP: String(expected) };
-    const result = await commitTreeEntryLoads({ repo, base, tree: 'HEAD', graphIds, env, root: path.join(repo, '.git') });
+  for (const [workers, floor, overlap] of [[2, memoryKiB, true], [1, memoryKiB, false], [2, memoryKiB - 1, false]]) {
+    const records = fs.mkdtempSync(path.join(repo, 'probe-records-'));
+    const env = { ...process.env, GOMAXPROCS: '2', HAPPIER_ADMISSION_WORKERS: String(workers),
+      HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(floor), ENTRY_FIXTURE_RECORDS: records,
+      EXPECT_CORE_GRAPH_OVERLAP: overlap ? '1' : '0' };
+    const result = await commitTreeEntryLoads({ repo, base: tree, tree, graphIds, env, root: path.join(repo, '.git') });
     assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]),
       graphIds.map(id => [id, 'passed']), JSON.stringify(result));
+    const events = fs.readFileSync(path.join(records, 'events'), 'utf8').trim().split('\n');
+    if (overlap) {
+      assert.deepEqual(events.slice(0, 2).sort(), ['cli start 1', 'daemon start 1']);
+      assert.deepEqual(events.slice(2, 4).sort(), ['cli finish', 'daemon finish']);
+      assert.deepEqual(events.slice(4), ['fixture-other start 2', 'fixture-other finish']);
+    } else {
+      assert.deepEqual(events, graphIds.flatMap(id => [`${id} start 2`, `${id} finish`]));
+    }
   }
 });
 
@@ -1005,28 +1027,24 @@ test('keeps bundled manifest reports available after the rolling writer takes ow
 test('exact-tree entry loads and their descendants run in a capped Linux scope',
   { skip: process.platform !== 'linux' || process.env.HAPPIER_TEST_USER_SYSTEMD !== '1' }, async t => {
     const entry = 'packages/sample/src/index.mjs';
-    const { repo, tree: base, write } = miniatureRevision(t, {
-      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [{ id: 'sample', entry: '${entry}' }];`,
-      'apps/stack/scripts/perf/entry-load.mjs': `
+    const { repo, tree } = miniatureRevision(t, {
+      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+        { id: 'sample', entry: '${entry}', cwd: 'packages/sample', args: [] }
+      ];`,
+      [entry]: `
+        import assert from 'node:assert/strict';
         import { readFileSync } from 'node:fs';
-        import { execFileSync } from 'node:child_process';
-        export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-        export function loadEntryGraph(graph) {
-          const cgroup = execFileSync('cat', ['/proc/self/cgroup'], { encoding: 'utf8' });
-          const location = cgroup.trim().split('::')[1];
-          const cap = readFileSync('/sys/fs/cgroup' + location + '/memory.max', 'utf8').trim();
-          return { graph: graph.id, entry: graph.entry, status: Number(cap) === 6 * 1024 ** 3 ? 'passed' : 'failed', elapsedMs: 1,
-            loadError: { message: 'expected 6 GiB in descendant memory.max, got ' + cap + ' at ' + location } };
-        }
+        const location = readFileSync('/proc/self/cgroup', 'utf8').trim().split('::')[1];
+        const cap = readFileSync('/sys/fs/cgroup' + location + '/memory.max', 'utf8').trim();
+        assert.equal(Number(cap), 6 * 1024 ** 3, 'descendant memory.max in ' + location);
       `,
       'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
       'packages/cli-common/registerSourceRuntime.mjs': '',
       'packages/sample/package.json': '{"name":"@fixture/sample"}',
-      [entry]: 'export const value = 1;',
     });
-    write(entry, 'export const value = 2;');
-    execFileSync('git', ['commit', '-qam', 'candidate'], { cwd: repo });
-    const result = await commitTreeEntryLoads({ repo, base, tree: 'HEAD', phase: 'commit', root: path.join(repo, '.git') });
+    const result = await commitTreeEntryLoads({
+      repo, base: tree, tree, graphIds: ['sample'], phase: 'commit', root: path.join(repo, '.git'),
+    });
     assert.deepEqual(result.findings, []);
     assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]), [['sample', 'passed']], JSON.stringify(result));
   });
@@ -1034,70 +1052,87 @@ test('exact-tree entry loads and their descendants run in a capped Linux scope',
 test('reports the exact entry graph when its Linux memory cap kills a child',
   { skip: process.platform !== 'linux' || process.env.HAPPIER_TEST_USER_SYSTEMD !== '1' }, async t => {
     const entry = 'packages/sample/src/index.mjs';
-    const { repo, tree: base, write } = miniatureRevision(t, {
-      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
-        { id: 'before-memory-sample', entry: '${entry}' },
-        { id: 'memory-sample', entry: '${entry}' },
-        { id: 'after-memory-sample', entry: '${entry}' },
-      ];`,
-      'apps/stack/scripts/perf/entry-load.mjs': `
-        import { readFileSync } from 'node:fs';
+    const graphIds = ['before-memory-sample', 'memory-sample', 'after-memory-sample'];
+    const testCgroup = fs.readFileSync('/proc/self/cgroup', 'utf8').trim();
+    const scopePrefix = `happier-jobs-${process.pid}-`;
+    const { repo, tree } = miniatureRevision(t, {
+      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify(
+        graphIds.map(id => ({ id, entry, cwd: 'packages/sample', args: [id] })))};`,
+      [entry]: `
+        import assert from 'node:assert/strict';
+        import { readFileSync, writeFileSync } from 'node:fs';
         import { execFileSync } from 'node:child_process';
         import { basename } from 'node:path';
-        export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-        export function loadEntryGraph(graph) {
-          if (graph.id !== 'memory-sample') return { graph: graph.id, entry: graph.entry, status: 'passed', elapsedMs: 1 };
-          const location = readFileSync('/proc/self/cgroup', 'utf8').trim().split('::')[1];
+        if (process.argv[2] === 'memory-sample') {
+          const membership = readFileSync('/proc/self/cgroup', 'utf8').trim();
+          assert.notEqual(membership, ${JSON.stringify(testCgroup)}, 'fixture must have a separate scope');
+          const location = membership.split('::')[1];
           const unit = basename(location);
-          if (!/^happier-jobs-\\d+-[a-f0-9-]{36}\\.scope$/.test(unit)) throw new Error('Expected private gate scope');
-          execFileSync('systemctl', ['--user', 'set-property', '--runtime', unit, 'MemoryMax=192M'], { stdio: 'pipe' });
-          execFileSync(process.execPath, ['-e', 'Buffer.alloc(256 * 1024 ** 2, 5);'], { stdio: 'pipe' });
-          return { graph: graph.id, entry: graph.entry, status: 'passed', elapsedMs: 1 };
+          assert.ok(unit.startsWith(${JSON.stringify(scopePrefix)}) && /^[a-f0-9-]{36}\\.scope$/.test(unit.slice(${scopePrefix.length})),
+            'expected a gate scope created by the test process');
+          assert.ok(location.endsWith('/happier-jobs.slice/' + unit));
+          const controlGroup = execFileSync('systemctl', ['--user', 'show', '--property=ControlGroup', '--value', unit], { encoding: 'utf8' });
+          assert.equal(controlGroup.trim(), location);
+          execFileSync('systemctl', ['--user', 'set-property', '--runtime', unit, 'MemoryMax=192M', 'MemorySwapMax=0'], { stdio: 'pipe' });
+          const cgroup = '/sys/fs/cgroup' + location;
+          const memoryMax = Number(readFileSync(cgroup + '/memory.max', 'utf8').trim());
+          const memorySwapMax = readFileSync(cgroup + '/memory.swap.max', 'utf8').trim();
+          assert.equal(memoryMax, 192 * 1024 ** 2);
+          assert.equal(memorySwapMax, '0');
+          const record = process.env.HAPPIER_TEST_ENTRY_OOM_RECORD;
+          const startedAt = Date.now();
+          const localEvents = () => readFileSync(cgroup + '/memory.events.local', 'utf8').trim();
+          const before = localEvents();
+          writeFileSync(record, JSON.stringify({ unit, memoryMax, memorySwapMax, startedAt, before }));
+          try {
+            execFileSync(process.execPath, ['-e', 'Buffer.alloc(256 * 1024 ** 2, 5);'], { stdio: 'pipe' });
+          } finally {
+            writeFileSync(record, JSON.stringify({ unit, memoryMax, memorySwapMax, startedAt, before,
+              elapsedMs: Date.now() - startedAt, after: localEvents() }));
+          }
         }
       `,
       'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
       'packages/cli-common/registerSourceRuntime.mjs': '',
       'packages/sample/package.json': '{"name":"@fixture/sample"}',
-      [entry]: 'export const value = 1;',
     });
-    write(entry, 'export const value = 2;');
-    execFileSync('git', ['commit', '-qam', 'candidate'], { cwd: repo });
-    await assert.rejects(commitTreeEntryLoads({ repo, base, tree: 'HEAD', phase: 'commit', root: path.join(repo, '.git') }),
-      { message: 'entry-load memory limit exceeded while checking memory-sample' });
+    const record = path.join(repo, 'scope-oom.json');
+    try {
+      await assert.rejects(commitTreeEntryLoads({
+        repo, base: tree, tree, graphIds, phase: 'commit', root: path.join(repo, '.git'),
+        env: { ...process.env, HAPPIER_TEST_ENTRY_OOM_RECORD: record },
+      }), { message: 'entry-load memory limit exceeded while checking memory-sample' });
+    } finally {
+      if (fs.existsSync(record)) t.diagnostic(fs.readFileSync(record, 'utf8'));
+    }
   });
 
 test('post-commit entry loads attribute only newly failed entries and retain actionable diagnostics', async t => {
   const entry = 'packages/protocol/src/index.mjs';
+  const state = 'packages/protocol/fixture-state';
   const stale = 'apps/cli/assets/bundled-plugin-manifests/database-workbench.json';
-  const { repo, tree: base, write } = miniatureRevision(t, {
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
     'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify([
-      { id: 'bundled-manifests', entry, args: ['--check'] },
-      { id: 'other-entry', entry, args: ['--check'] },
+      { id: 'bundled-manifests', entry, cwd: '.', args: ['bundled-manifests'] },
+      { id: 'other-entry', entry, cwd: '.', args: ['other-entry'] },
     ])};`,
-    'apps/stack/scripts/perf/entry-load.mjs': `
+    [entry]: `
       import { readFileSync } from 'node:fs';
-      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-      export function loadEntryGraph(graph) {
-        const n = Number(readFileSync(graph.entry, 'utf8'));
-        if (graph.id === 'other-entry' && n === 10) {
-          return { graph: graph.id, status: 'passed', entry: graph.entry, elapsedMs: n };
-        }
-        const progress = 'bundled-plugins: phase=generation-and-publication deltaMs=' + n;
-        const usage = 'worker resourceUsage={"pid":' + process.pid + '}';
-        const failure = graph.id === 'bundled-manifests'
-          ? 'generated output differs: ${stale}' : 'unrelated entry cannot load';
-        return { graph: graph.id, status: 'failed', entry: graph.entry, elapsedMs: n,
-          firstFailingModule: n === 10 ? '${stale}' : '${entry}',
-          loadError: { message: n === 10 ? failure : [progress, usage, failure].join('\\n') } };
+      const revised = readFileSync('${state}', 'utf8') === 'candidate';
+      if (revised) {
+        console.error('bundled-plugins: phase=generation-and-publication');
+        console.error('worker resourceUsage={"pid":' + process.pid + '}');
       }
+      if (process.argv[2] === 'bundled-manifests') throw new Error('generated output differs: ${stale}');
+      if (revised) throw new Error('unrelated entry cannot load');
     `,
     'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
-    [entry]: '10',
+    'packages/protocol/package.json': '{"name":"@fixture/protocol"}',
+    [state]: 'base',
   });
-  write(entry, '20');
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('add', '--', entry);
+  write(state, 'candidate');
+  git('add', '--', state);
   git('commit', '-qm', 'candidate');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-stable-entry-failure-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
