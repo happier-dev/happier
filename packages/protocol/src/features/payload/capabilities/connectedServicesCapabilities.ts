@@ -1,20 +1,6 @@
 import { z } from 'zod';
-import { ConnectedServiceIdSchema, type ConnectedServiceId } from '../../../connect/connectedServiceBindings.js';
-import { RELEASED_CONNECTED_SERVICE_IDS } from '../../../connect/connectedServiceReaderSupport.js';
+import { AdvertisedConnectedServiceIdsSchema, RELEASED_CONNECTED_SERVICE_IDS } from '../../../connect/connectedServiceReaderSupport.js';
 import { lazySchema } from '../../../lazySchema.js';
-
-function parseRecognizedConnectedServiceIds(rawIds: readonly string[]): ConnectedServiceId[] {
-  const seen = new Set<ConnectedServiceId>();
-  const recognized: ConnectedServiceId[] = [];
-  for (const id of rawIds) {
-    const parsed = ConnectedServiceIdSchema.safeParse(id);
-    if (parsed.success && !seen.has(parsed.data)) {
-      seen.add(parsed.data);
-      recognized.push(parsed.data);
-    }
-  }
-  return recognized;
-}
 
 export const DEFAULT_CONNECTED_SERVICES_CREDENTIAL_DELETE_CAPABILITIES = Object.freeze({
   revisionGuard: false,
@@ -39,9 +25,7 @@ export const DEFAULT_CONNECTED_SERVICES_CAPABILITIES = Object.freeze({
 
 export const ConnectedServicesCapabilitiesSchema = lazySchema(() => z
   .object({
-    supportedServiceIds: z
-      .array(z.string())
-      .transform(parseRecognizedConnectedServiceIds)
+    supportedServiceIds: AdvertisedConnectedServiceIdsSchema
       .catch([...RELEASED_CONNECTED_SERVICE_IDS])
       .default([...RELEASED_CONNECTED_SERVICE_IDS]),
     credentialDelete: ConnectedServicesCredentialDeleteCapabilitiesSchema.optional().default(
