@@ -416,6 +416,7 @@ export function createOpenCodeServerRuntime(params: {
   const turnPendingSteeredPromptTexts = new Set<string>();
   let turnTerminalAssistantIdsBeforeLatestSteer = new Set<string>();
   let turnPreSteerUserMessageIds = new Set<string>();
+  let deferredPreSteerTerminalAssistantInfo: Record<string, unknown> | null = null;
   let turnSteerAwaitingResponse = false;
   let latestSteeredUserMessageId: string | null = null;
   const turnAssistantMessageIds = new Set<string>();
@@ -608,6 +609,9 @@ export function createOpenCodeServerRuntime(params: {
       || (parentId !== null && parentId !== latestSteeredUserMessageId && turnPreSteerUserMessageIds.has(parentId))
     );
     if (isStalePreSteerAssistant) {
+      if (completion.kind === 'terminal_success') {
+        deferredPreSteerTerminalAssistantInfo = info;
+      }
       return false;
     }
 
@@ -623,6 +627,7 @@ export function createOpenCodeServerRuntime(params: {
       turnRequiresPostToolAssistantCompletion = false;
       turnSteerAwaitingResponse = false;
       latestSteeredUserMessageId = null;
+      deferredPreSteerTerminalAssistantInfo = null;
       turnTerminalAssistantIdsBeforeLatestSteer.clear();
       turnPreSteerUserMessageIds.clear();
       clearIdleWithoutTerminalAssistantTimer();
@@ -1462,6 +1467,7 @@ export function createOpenCodeServerRuntime(params: {
     turnPendingSteeredPromptTexts.clear();
     turnTerminalAssistantIdsBeforeLatestSteer.clear();
     turnPreSteerUserMessageIds.clear();
+    deferredPreSteerTerminalAssistantInfo = null;
     turnSteerAwaitingResponse = false;
     latestSteeredUserMessageId = null;
     turnAssistantMessageIds.clear();
@@ -4777,6 +4783,7 @@ export function createOpenCodeServerRuntime(params: {
         latestSteeredUserMessageId = messageId ?? null;
         turnTerminalAssistantIdsBeforeLatestSteer = new Set(turnAssistantMessageIds);
         turnPreSteerUserMessageIds = preSteerUsers;
+        deferredPreSteerTerminalAssistantInfo = null;
         turnSteerAwaitingResponse = true;
         idleSignalSeen = false;
         idleSignalSeenViaControlPlane = false;
@@ -4815,10 +4822,15 @@ export function createOpenCodeServerRuntime(params: {
             turnTerminalAssistantIdsBeforeLatestSteer = previousSteerSnapshot.turnTerminalAssistantIdsBeforeLatestSteer;
             turnPreSteerUserMessageIds = previousSteerSnapshot.turnPreSteerUserMessageIds;
             turnSteerAwaitingResponse = previousSteerSnapshot.turnSteerAwaitingResponse;
-            idleSignalSeen = previousSteerSnapshot.idleSignalSeen;
-            idleSignalSeenViaControlPlane = previousSteerSnapshot.idleSignalSeenViaControlPlane;
-            turnTerminalAssistantEvidenceSeen = previousSteerSnapshot.turnTerminalAssistantEvidenceSeen;
-            turnRequiresPostToolAssistantCompletion = previousSteerSnapshot.turnRequiresPostToolAssistantCompletion;
+            idleSignalSeen = idleSignalSeen || previousSteerSnapshot.idleSignalSeen;
+            idleSignalSeenViaControlPlane = idleSignalSeenViaControlPlane || previousSteerSnapshot.idleSignalSeenViaControlPlane;
+            turnTerminalAssistantEvidenceSeen = turnTerminalAssistantEvidenceSeen || previousSteerSnapshot.turnTerminalAssistantEvidenceSeen;
+            turnRequiresPostToolAssistantCompletion = turnRequiresPostToolAssistantCompletion || previousSteerSnapshot.turnRequiresPostToolAssistantCompletion;
+            const deferredPreSteerInfo = !turnSteerAwaitingResponse ? deferredPreSteerTerminalAssistantInfo : null;
+            deferredPreSteerTerminalAssistantInfo = null;
+            if (deferredPreSteerInfo) {
+              observeAssistantCompletionInfoForActiveTurn(deferredPreSteerInfo);
+            }
             syncInFlightSteerState();
             if (idleSignalSeen) {
               void maybeResolveTurnOnIdleSignal();
@@ -4863,6 +4875,7 @@ export function createOpenCodeServerRuntime(params: {
       turnPendingSteeredPromptTexts.clear();
       turnTerminalAssistantIdsBeforeLatestSteer.clear();
       turnPreSteerUserMessageIds.clear();
+      deferredPreSteerTerminalAssistantInfo = null;
       turnSteerAwaitingResponse = false;
       latestSteeredUserMessageId = null;
       turnPromptLocalId = readNonBlankOpaqueIdentifier(paramsWithMeta.localId);

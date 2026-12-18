@@ -14406,4 +14406,77 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       restoreEnv();
     }
   });
+
+  it('preserves session.idle and original reply completion arriving while a rejected 4xx steer request is in flight', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    try {
+      await runtime.startOrLoad({});
+      runtime.beginTurn();
+      const promptPromise = (runtime as unknown as {
+        sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+      }).sendPromptWithMeta({ text: 'first step', localId: 'local-409-idle-u1' });
+      void promptPromise.catch(() => undefined);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+      const u1MessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+
+      await emitAssistantMessageUpdated(client, {
+        messageId: 'msg_a1',
+        completed: null,
+        extraInfo: { parentID: u1MessageId, time: { created: 100 } },
+      });
+
+      let rejectSteerRequest!: (error: Error) => void;
+      client.sessionPromptAsync.mockImplementationOnce(
+        () => new Promise<void>((_resolve, reject) => {
+          rejectSteerRequest = reject;
+        }),
+      );
+      const steerPromise = runtime.steerPrompt('late steer', { localId: 'local-409-idle-u2' });
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+      // Original reply finishes AND session.idle arrives BEFORE the steer POST rejects with 409.
+      await emitAssistantMessageUpdated(client, {
+        messageId: 'msg_a1',
+        finish: 'stop',
+        extraInfo: { parentID: u1MessageId, time: { created: 100, completed: 115 } },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: {
+          type: 'message.part.delta',
+          properties: { sessionID: 'ses_1', messageID: 'msg_a1', partID: 'part_a1', partType: 'text', delta: 'Original done' },
+        },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+
+      rejectSteerRequest(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'));
+      await expect(steerPromise).rejects.toThrow(/409/);
+
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      await runtime.cancel().catch(() => {});
+      await runtime.reset().catch(() => {});
+      restoreEnv();
+    }
+  });
 });
