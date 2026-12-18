@@ -1,5 +1,6 @@
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { access, mkdtemp, rm, readFile, chmod, mkdir, writeFile, symlink } from 'node:fs/promises';
@@ -445,7 +446,7 @@ it('admits requester MCP through the exact Home of a named profile without its o
 });
 
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;
-  machineGrantCount?: number; pqEnrollmentAvailable?: boolean;
+  machineGrantCount?: number; pqEnrollmentAvailable?: boolean; serveSignedSessionOpen?: boolean;
   sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
   transcriptStoredContentUnavailable?: boolean;
   beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; contentKeyFingerprint?: string; serveEncryptedReviewRole?: Readonly<{ contentRoot: Uint8Array; instructions: string }> }> = {}) {
@@ -453,7 +454,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
   app = fastify();
-  if (options.transcriptStoredContentUnavailable) {
+  if (options.serveSignedSessionOpen || options.transcriptStoredContentUnavailable) {
     enableExternalActionHttpBody(app.withTypeProvider());
   }
   const keyPair = tweetnacl.sign.keyPair();
@@ -611,6 +612,12 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       reply.code(503).send({ error: 'session_transcript_stored_content_unavailable', message: 'private transcript fixture detail' }));
   }
   app.get(`/v1/access-keys/${sessionId}/machine`, async () => ({ accessKey: { id: 'existing' } }));
+  if (options.serveSignedSessionOpen) {
+    app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async (request, reply) =>
+      request.headers.authorization === `Bearer ${credentials.token}`
+        ? ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })
+        : reply.code(403).send({ error: 'access_denied' }));
+  }
   app.post('/v3/automations/runs/workflow-storage', async () => ({ runs: [] }));
   await app.ready();
   restore = installAxiosFastifyAdapter({ app, origin });
@@ -1934,7 +1941,7 @@ describe('requester Session lifecycle custody', () => {
 
   it.each(['protected', 'legacy', 'missing'] as const)('resolves %s existing-Session custody through the real local resume registration and refuses revoked or substituted ownership', async custodyKind => {
     const sessionId = 'caaaaaaaaaaaaaaaaaaaaaaaa';
-    const host = await home({ sessionId, sessionSeq: 17, requesterReadsOnly: true });
+    const host = await home({ sessionId, sessionSeq: 17, requesterReadsOnly: true, serveSignedSessionOpen: true });
     if (custodyKind === 'protected') await createRequesterSessionCredentialCustody({ happyHomeDir: directory!, sessionId, attribution, credentials,
       homeServerIdentityId: 'srv_original_home' });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId,
@@ -1981,8 +1988,18 @@ describe('requester Session lifecycle custody', () => {
     };
     sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: rpc,
       spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
-        // The physical Agent child is the only launch boundary substituted.
-        spawnSession: async options => { launched.push(options); return { type: 'success', sessionId }; } }),
+        // Model the physical child's launch and its subsequent native-open observation.
+        spawnSession: async options => { launched.push(options); return { type: 'success', sessionId }; },
+        awaitAgentSessionOpen: async ({ sessionId: openedSessionId }) => {
+          const launch = launched.at(-1);
+          if (!launch || launch.existingSessionId !== openedSessionId) throw new Error('Expected the launched Session');
+          const address = { sessionId: openedSessionId, cwd: launch.directory };
+          return { status: 'opened', request: launch.resume
+            ? { ...address, kind: 'resume', providerSessionId: launch.resume }
+            : { ...address, kind: 'create' } };
+        },
+        stopSession: async () => { throw new Error('An opened fixture runner must not be retired'); },
+      }),
       requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => runtime.dispose() },
     });
     const input = { type: 'resume-session' as const, sessionId, directory: '/workspace',
@@ -1990,16 +2007,17 @@ describe('requester Session lifecycle custody', () => {
       permissionMode: 'read-only' as const,
       initialTranscriptAfterSeq: 99, initialGoal: { objective: 'Finish the task' }, spawnNonce: 'resume-attempt' };
     const constraints = { models: null, permissionModes: ['read-only' as const] };
-    const options = { rpcContext: { machineAdmission, verifyMachineAdmissionCurrent: current,
-      callerAuthority: 'account_automation' as const, callerInputConstraints: constraints } };
+    const resumeAdmission = { machineAdmission, verifyMachineAdmissionCurrent: current, callerInputConstraints: constraints };
+    const options = { rpcContext: { ...resumeAdmission, callerAuthority: 'account_automation' as const } };
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
       serverId: attribution.serverId, serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: origin,
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, request, localOptions) =>
         rpc.invokeLocal(method, request, { ...localOptions, ...options }) },
     });
     if (!deps.sessionOpen) throw new Error('Missing canonical Session open owner');
+    const resumeContext = { ...resumeAdmission, surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
     const resume = () => runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
-      serverId: 'portable-bob-home', intent: 'resume', resumeRequest: input }));
+      serverId: 'portable-bob-home', intent: 'resume', resumeRequest: input }, resumeContext));
     const resumed = await resume();
     if (custodyKind === 'missing') {
       expect(resumed).toMatchObject({ ok: false, details: { errorDetail: {
@@ -2018,7 +2036,7 @@ describe('requester Session lifecycle custody', () => {
     expect(launched[0]?.requesterSessionBootstrap?.credentials.token).toBe(credentials.token);
     expect(launched[0]?.requesterSessionBootstrap?.getBoundSessionId()).toBe(sessionId);
     await expect(runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
-      serverId: 'portable-bob-home', intent: 'resume', resumeRequest: { ...input, sessionId: 'cbbbbbbbbbbbbbbbbbbbbbbbb' } })))
+      serverId: 'portable-bob-home', intent: 'resume', resumeRequest: { ...input, sessionId: 'cbbbbbbbbbbbbbbbbbbbbbbbb' } }, resumeContext)))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     const accountPrincipal = { accountId: 'bob', authority: 'account_automation' as const,
       authentication: { kind: 'account' as const, tokenEpoch: 1 } };
@@ -2070,8 +2088,8 @@ describe('requester Session lifecycle custody', () => {
     // The replay owner reconstructs this original private context after the
     // deciding caller has selected the executor. Resume must not use that
     // caller's broader closure in place of the original permission ceiling.
-    const originalContext: RpcActionExecutorContext = { surface: 'ui', authority: 'account_automation',
-      serverId: 'portable-bob-home', callerInputConstraints: constraints };
+    const originalContext: RpcActionExecutorContext = { ...resumeAdmission, surface: 'ui',
+      authority: 'account_automation', serverId: 'portable-bob-home' };
     const contextualExecutor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
       serverId: attribution.serverId, serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: origin,
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, request, localOptions) => {
@@ -2091,13 +2109,15 @@ describe('requester Session lifecycle custody', () => {
     const admittedLaunches = launched.length;
     await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, {
       rpcContext: { ...options.rpcContext, machineAdmission: { ...machineAdmission, actorAccountId: 'eve' } },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    })).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable' } });
+    expect(launched).toHaveLength(admittedLaunches);
     host.setAccess(false);
     await expect(resolve(sessionId)).resolves.toBeNull();
     await expect(access(requesterCredentialOwner.requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId, attribution })))
       .rejects.toMatchObject({ code: 'ENOENT' });
     await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, options))
-      .resolves.toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+      .resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
     await expect(resume()).resolves.toMatchObject({ ok: false });
     expect(launched).toHaveLength(admittedLaunches);
   });

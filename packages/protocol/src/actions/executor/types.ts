@@ -2289,7 +2289,7 @@ export type ActionExecutorDeps = Readonly<{
     intent?: PublicActionInputById['session.open']['intent'];
     resumeRequest?: SessionResumeRequestV1;
     signal?: AbortSignal;
-  }>, context?: ActionExecutorContext) => Promise<unknown>;
+  }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionFork?: (args: Readonly<
     Omit<SessionForkRpcParams, 'v' | 'parentSessionId'> & {
       sessionId: string;

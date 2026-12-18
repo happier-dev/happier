@@ -6060,7 +6060,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
   it('treats an already-active session.open as satisfied without spawning another runtime', async () => {
     resolveSession(true);
 
-    await expect(createDeps().sessionOpen({ sessionId: 'session-1', serverId: 'server-a' }))
+    await expect(createDeps().sessionOpen({ sessionId: 'session-1', serverId: 'server-a' }, { surface: 'cli', authority: 'present_user' }))
       .resolves.toEqual({
         ok: true,
         status: 'opened',
@@ -6084,7 +6084,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
       ctx: null,
     });
 
-    await expect(deps.sessionOpen({ sessionId: 'session-1', serverId: 'server-b' }))
+    await expect(deps.sessionOpen({ sessionId: 'session-1', serverId: 'server-b' }, { surface: 'cli', authority: 'present_user' }))
       .resolves.toEqual({ ok: false, errorCode: 'session_not_found', error: 'session_not_found' });
 
     expect(resolveSessionTransportContext).not.toHaveBeenCalled();
