@@ -493,6 +493,7 @@ export type MachineRpcLifecycleRegistration = Readonly<{
   externalSessionPluginAdmissionOwner?: ExternalSessionPluginAdmissionOwner;
   /** The one fenced external-session executor retained for host Action ingress. */
   externalSessionHostActionExecutor?: RpcActionExecutor;
+  requestNativeUsagePublication?: () => void;
   /**
    * Inputs of the new-Session RPC family. The `sessions` Machine role registers it on activation
    * (P03-SESSIONS-SPLIT); machine core registers none of its methods.
@@ -1281,6 +1282,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
             externalSessionsRegistration.pluginAdmissionOwner,
         }
       : {}),
+    ...(externalSessionsRegistration.requestNativeUsagePublication
+      ? { requestNativeUsagePublication: externalSessionsRegistration.requestNativeUsagePublication } : {}),
     connectivityResources: externalSessionsRegistration.connectivityResource
       ? [externalSessionsRegistration.connectivityResource]
       : [],

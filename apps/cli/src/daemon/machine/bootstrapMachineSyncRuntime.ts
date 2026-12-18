@@ -2120,7 +2120,12 @@ export async function bootstrapMachineSyncRuntime(
         const signal = AbortSignal.any([attempt.signal, followLifetime.signal]);
         activeLegacySessionRecovery = attempt;
         void runWithServerHttpBaseUrl(followHome.serverUrl, async () => {
-          legacySessionRecoveryComplete = await params.migrateLegacySessionState?.(signal) === true;
+          legacySessionRecoveryComplete = await params.migrateLegacySessionState?.(signal) === true && !signal.aborted;
+          if (legacySessionRecoveryComplete) {
+            // Reconnect can wake Usage before recovery starts. Successful
+            // backfill releases rows that are still waiting for identity proof.
+            machineRpcLifecycleRegistration?.requestNativeUsagePublication?.();
+          }
         }).catch(error => {
           if (!signal.aborted) logger.warn('[DAEMON RUN] Legacy Session migration remains pending', error);
         }).finally(() => {

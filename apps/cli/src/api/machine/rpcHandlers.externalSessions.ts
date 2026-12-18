@@ -612,6 +612,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
    * switch at the public HTTP boundary.
    */
   hostExternalSessionActionExecutor: RpcActionExecutor;
+  requestNativeUsagePublication?: () => void;
   connectivityResource?: Readonly<{
     name: string;
     pause(): void | Promise<void>;
@@ -1244,6 +1245,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         ? { hookManagementAction: sessionHookActionExecutor.execute }
         : {}),
     },
+    ...(nativeUsage ? { requestNativeUsagePublication: nativeUsage.requestPendingPublication } : {}),
     connectivityResource: {
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),
