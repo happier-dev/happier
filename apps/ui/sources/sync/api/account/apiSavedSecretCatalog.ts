@@ -3,11 +3,12 @@ import {
     type SavedSecretResourceMaterialV1,
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { parseSavedSecretRefV1, type SavedSecretOperationAdmissionFailureReasonV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretListOutputV1Schema, type SharedSavedSecretListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -129,6 +130,27 @@ type SavedSecretReferenceMaterial = Readonly<{ value: string; revision: number; 
 type SavedSecretReferenceAccountContext = Pick<LazyActionAccountContext,
     'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'credentials'>;
 
+/**
+ * Why the capture refused. A reference decision is this owner's own answer about one Saved Secret;
+ * a Home failure is the Home's refusal of the catalog read (sign-in, scope, transport) and keeps its own cause.
+ */
+export type SavedSecretReferenceCaptureCause =
+    | Readonly<{ kind: 'reference'; reason: Extract<SavedSecretOperationAdmissionFailureReasonV1, 'reference_missing' | 'reference_unavailable'> }>
+    | Readonly<{ kind: 'home'; failure: HomeDomainFailure }>;
+
+export class SavedSecretReferenceCaptureError extends Error {
+    /** The Home's own code, so a consumer that reads codes presents the Home's refusal, not a missing key. */
+    readonly code?: string;
+    constructor(readonly refusal: SavedSecretReferenceCaptureCause) {
+        super(refusal.kind === 'home' ? homeDomainFailureCode(refusal.failure) : 'saved-secret-unavailable');
+        this.name = 'SavedSecretReferenceCaptureError';
+        if (refusal.kind === 'home') this.code = this.message;
+    }
+}
+
+const referenceRefusal = (reason: 'reference_missing' | 'reference_unavailable') =>
+    new SavedSecretReferenceCaptureError({ kind: 'reference', reason });
+
 export type SavedSecretReferenceRevisionProof = Readonly<{ resourceId: string; expectedRevision: number }>;
 
 /** Domain row writers share the captured resource-use owner; pending transaction proofs never require a pre-existing row. */
@@ -149,15 +171,17 @@ export async function captureSavedSecretReferenceRevisionsInContext(
     context.assertCurrent();
     const references = [...new Set(input.references)];
     const resourceIds = references.map(reference => {
-        const parsed = parseSavedSecretRefV1(reference);
-        if (parsed.kind !== 'shared_resource') throw new Error('saved-secret-unavailable');
+        let parsed: ReturnType<typeof parseSavedSecretRefV1>;
+        try { parsed = parseSavedSecretRefV1(reference); }
+        catch { throw referenceRefusal('reference_missing'); }
+        if (parsed.kind !== 'shared_resource') throw referenceRefusal('reference_missing');
         return parsed.resourceId;
     });
     const pendingIds = new Set(input.pendingResourceIds ?? []);
     const selections = new Map<string, number>();
     for (const selection of input.selectedSecrets ?? []) {
         if (!references.includes(selection.ref) || selections.has(selection.ref) && selections.get(selection.ref) !== selection.resourceRevision) {
-            throw new Error('saved-secret-unavailable');
+            throw referenceRefusal('reference_unavailable');
         }
         selections.set(selection.ref, selection.resourceRevision);
     }
@@ -167,7 +191,7 @@ export async function captureSavedSecretReferenceRevisionsInContext(
             || resourceIds.some(id => !proofs.has(id))
             || input.savedSecretRevisions.some(proof => !Number.isSafeInteger(proof.expectedRevision)
                 || proof.expectedRevision < 0 || (pendingIds.has(proof.resourceId) && proof.expectedRevision !== 1))) {
-            throw new Error('saved-secret-unavailable');
+            throw referenceRefusal('reference_unavailable');
         }
         context.assertCurrent();
         return { referencedSavedSecretIds: references, savedSecretRevisions: resourceIds.map((id, index) => ({
@@ -177,10 +201,10 @@ export async function captureSavedSecretReferenceRevisionsInContext(
     const existingRefs = references.filter((_, index) => !pendingIds.has(resourceIds[index]!));
     const read = existingRefs.length ? await readSavedSecretCatalogMetadataInContext(context, input.signal)
         : { ok: true as const, resources: [] };
-    if (!read.ok) throw new Error('saved-secret-unavailable');
+    if (!read.ok) throw new SavedSecretReferenceCaptureError({ kind: 'home', failure: read.failure });
     const entries = new Map(read.resources.flatMap(entry => 'ref' in entry ? [[entry.ref, entry] as const] : []));
     if (existingRefs.some(ref => { const entry = entries.get(ref); return !entry || !entry.capabilities.use
-        || entry.materialStatus !== 'ready' || entry.revision === null; })) throw new Error('saved-secret-unavailable');
+        || entry.materialStatus !== 'ready' || entry.revision === null; })) throw referenceRefusal('reference_unavailable');
     const savedSecretRevisions = resourceIds.map((resourceId, index) => ({ resourceId,
         expectedRevision: pendingIds.has(resourceId) ? 1 : selections.get(references[index]!) ?? entries.get(references[index]!)!.revision! }));
     context.assertCurrent();

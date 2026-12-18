@@ -1,6 +1,9 @@
+import { isAxiosError } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { $ZodError } from 'zod/v4/core';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { loadProviderConnectionsCatalogV1, providerConnectionsSourceNeedsCleanupV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
@@ -11,7 +14,7 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
   rewriteProviderConnectionsCatalogSavedSecretRefsV1,
   type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
-import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -23,10 +26,31 @@ import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } 
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
-import { createLaunchSecretReferenceOverlayProviderErrorV1 } from '@/settings/secrets/secretReferenceOverlay';
 import { logger } from '@/ui/logger';
 
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+
+/** A failed Saved Secret read, before any write. The Home's answer, or its silence, is not a decision about the selected key. */
+export function projectProviderSavedSecretReadFailure(error: unknown): ActionExecuteFailure {
+  // The credential transport already projected a signed request's refusal.
+  const carried = parseActionExecuteFailure(error);
+  if (carried) return { ...carried, effectAttempted: false };
+  const httpStatus = readHttpStatus(error);
+  if (httpStatus !== null || isAxiosError(error) || error instanceof $ZodError) {
+    const body: unknown = isAxiosError(error) ? error.response?.data : undefined;
+    const failureCause = projectActionFailureCauseV1(error, 'providers.connections.save');
+    const scopeDenial = httpStatus === null ? null : readActionCredentialScopeDeniedHttpFailureV1(httpStatus, body);
+    if (scopeDenial) return { failureCause, ...scopeDenial, effectAttempted: false };
+    const refusal = isAuthenticationStatus(httpStatus) ? createAuthenticationHttpStatusError(httpStatus, 'not_authenticated', body).code : null;
+    const errorCode = httpStatus === null ? error instanceof $ZodError ? 'home_invalid' : 'home_unreachable'
+      : refusal ?? readHomeRefusalCode(error) ?? readServerRefusalCode(body) ?? 'home_unknown';
+    return { ok: false, errorCode, error: errorCode, effectAttempted: false,
+      ...(httpStatus === null ? {} : { details: { httpStatus } }), failureCause };
+  }
+  const details = createSavedSecretProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
+    ? error.reason : 'reference_unavailable');
+  return { ok: false, errorCode: details.code, error: details.code, effectAttempted: false, details };
+}
 
 type CatalogReadPhase = 'admission_currentness' | 'account_currentness' | 'storage_currentness' | 'row' | 'source' | 'history';
 
@@ -159,9 +183,10 @@ function createCapturedStore(input: Readonly<{
       references: listProviderConnectionsCatalogSavedSecretRefsV1(value.catalog).map(ref => ref.secretId),
       canResolveResourceId: id => id === value.selectedMachineSavedSecretId,
       operationContext: input.operationContext, signal: input.signal })).catch(error => {
-        if (input.signal?.aborted) throw error;
-        throw createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
-          ? error.reason : 'reference_unavailable');
+        if (input.signal?.aborted) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false });
+        }
+        throw createActionExecuteFailureError(projectProviderSavedSecretReadFailure(error));
       });
     await verifyCurrent();
     const admitted = await readStorageContext();

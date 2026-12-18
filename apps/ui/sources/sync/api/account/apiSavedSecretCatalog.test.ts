@@ -98,6 +98,10 @@ describe('SavedSecret catalog captured request boundary', () => {
             selectedSecrets: [{ ref: entry.ref, resourceRevision: 6 }] })).resolves.toMatchObject({
             savedSecretRevisions: [{ resourceId: 'reference-only', expectedRevision: 6 }],
         });
+        request.mockClear();
+        await expect(catalog.captureSavedSecretReferenceRevisionsInContext(context, { references: ['reference-only'] }))
+            .rejects.toMatchObject({ refusal: { kind: 'reference', reason: 'reference_missing' } });
+        expect(request).not.toHaveBeenCalled();
         for (const unavailable of [[], [{ ...entry, capabilities: { ...entry.capabilities, use: false } }],
             [{ ...entry, materialStatus: 'temporarily_unavailable' }]]) {
             resources = unavailable;

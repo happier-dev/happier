@@ -1,4 +1,5 @@
-import axios from 'axios';
+import axios, { AxiosError, CanceledError } from 'axios';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -186,6 +187,127 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
     displayName: 'Renamed DeepSeek', displayNameMode: 'custom',
   })).toMatchObject({ ok: true, result: { status: 'success', connection: { displayName: 'Renamed DeepSeek' } } });
   expect(binding('pc_secret')).toEqual({ apiKey: ref });
+});
+
+it.each([
+  { status: 401, body: { error: 'invalid_token' }, errorCode: 'not_authenticated', settled: 'failed' },
+  { status: 403, body: { error: 'credential_scope_denied' }, errorCode: 'credential_scope_denied', settled: 'failed' },
+  { status: 431, body: null, errorCode: 'request_headers_too_large', settled: 'failed' },
+  { status: 500, body: { error: 'internal' }, errorCode: 'internal', settled: 'open' },
+  { status: 200, body: { resources: 'malformed' }, errorCode: 'home_invalid', settled: 'open' },
+  { status: null, body: null, errorCode: 'home_unreachable', settled: 'open' },
+])('settles an approval under the Home cause when the Saved Secret read ends with $status', async ({ status, body, errorCode, settled }) => {
+  const credentials = { token: 'provider-requester', encryption: null };
+  const base = 'https://provider-requester-home.invalid';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: base,
+    isCurrent: async () => true });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 4,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+      status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+    // Axios rejects a non-2xx answer unless the caller opts out.
+    if (path === '/v1/account/saved-secrets/resources' && status === 200) return { status, data: body };
+    if (path === '/v1/account/saved-secrets/resources') throw Object.assign(new AxiosError('Request failed'), status === null ? {} : { response: { status, data: body } });
+    throw new Error(`Unexpected Home read: ${path}`);
+  });
+  const writes = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Provider write'));
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base,
+    readDefinitions: async () => [{ contributionKey: 'happier.provider.deepseek/deepseek',
+      definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
+  let stored: ApprovalRequestV2 | undefined;
+  // Artifact persistence is the boundary; the capture, Provider Action and settlement are real.
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute,
+    isApprovalExecutionOriginCurrent: async () => true,
+    approvalsCreate: async ({ request }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'provider-approval' };
+    },
+    approvalsGet: async () => structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      stored = structuredClone(next);
+      return { ok: true };
+    },
+  });
+  const actionId = 'providers.connections.create_contribution';
+  const requester = { runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'home', actionCaller: { kind: 'host' } } as const;
+  expect(await executor.execute(actionId, { action: 'createContribution', connectionId: 'pc_secret',
+    contributionKey: 'happier.provider.deepseek/deepseek', displayName: null, savedSecretId: 'happier:shared-secret:v1:key', enable: false,
+  }, { ...requester, surface: 'cli', authority: 'account_automation', actionRequestId: 'provider-request',
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }) }))
+    .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const result = await executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
+    { ...requester, surface: 'ui', authority: 'present_user' });
+  if (settled === 'open') {
+    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false });
+    expect(stored).toMatchObject({ status: 'open' });
+  } else {
+    expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode } } });
+    expect(stored).toMatchObject({ status: 'failed' });
+  }
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it.each([
+  { status: 401, errorCode: 'not_authenticated' },
+  { status: null, errorCode: 'home_unreachable' },
+])('keeps the Home cause when qualifying a Saved Secret resource ID ends with $status', async ({ status, errorCode }) => {
+  const credentials = { token: 'provider-requester', encryption: null };
+  const base = 'https://provider-requester-home.invalid';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: base,
+    isCurrent: async () => true });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    expect(new URL(String(url)).pathname).toBe('/v1/account/saved-secrets/resources');
+    throw Object.assign(new AxiosError('Request failed'), status === null ? {} : { response: { status, data: { error: 'invalid_token' } } });
+  });
+  const actionId = 'providers.connections.create_contribution';
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    prepareProviderActionInput: prepareCliProviderActionInput({ credentials, serverId: 'home', serverHttpBaseUrl: base, operationContext }),
+    providerActionExecute: async () => { throw new Error('An unqualified request cannot reach the Provider writer'); } });
+  expect(await executor.execute(actionId, { action: 'createContribution', connectionId: 'pc_secret',
+    contributionKey: 'happier.provider.deepseek/deepseek', displayName: null, savedSecretId: 'saved-secret-from-list', enable: false,
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId } }))
+    .toMatchObject({ ok: false, errorCode, effectAttempted: false });
+});
+
+it('keeps a cancelled Saved Secret read a cancellation', async () => {
+  const credentials = { token: 'provider-requester', encryption: null };
+  const base = 'https://provider-requester-home.invalid';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: base,
+    isCurrent: async () => true });
+  const controller = new AbortController();
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 4,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+      status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+    if (path !== '/v1/account/saved-secrets/resources') throw new Error(`Unexpected Home read: ${path}`);
+    controller.abort();
+    throw new CanceledError();
+  });
+  const writes = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Provider write'));
+  const execute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base,
+    readDefinitions: async () => [{ contributionKey: 'happier.provider.deepseek/deepseek',
+      definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
+  const actionId = 'providers.connections.create_contribution';
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute: execute });
+  expect(await executor.execute(actionId, { action: 'createContribution', connectionId: 'pc_secret',
+    contributionKey: 'happier.provider.deepseek/deepseek', displayName: null, savedSecretId: 'happier:shared-secret:v1:key', enable: false },
+  { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId }, signal: controller.signal }))
+    .toMatchObject({ ok: false, errorCode: 'cancelled' });
+  expect(writes).not.toHaveBeenCalled();
 });
 
 it('refuses a concurrent Account create without replay, then admits an explicit fresh create without losing the winner', async () => {

@@ -1,4 +1,4 @@
-import type { ActionExecuteResult } from '../../actions/actionExecutionResult.js';
+import { parseActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
@@ -544,10 +544,13 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       // A durable receipt survives Account retirement; projections are transport-owned best effort.
       return { ok: true, result: parsed };
     } catch (caught) {
+      const failure = parseActionExecuteFailure(caught);
+      if (failure) return failure;
       const error = ProviderErrorV1Schema.safeParse(caught);
       if (error.success) return { ok: false, errorCode: error.data.code, error: error.data.code, details: error.data };
-      if (caught && typeof caught === 'object' && 'code' in caught) {
-        const code = String(caught.code);
+      // A DOMException's numeric code is not a public code; the executor settles its cancellation.
+      if (caught && typeof caught === 'object' && 'code' in caught && typeof caught.code === 'string') {
+        const code = caught.code;
         if (['scope-retired', 'action_account_scope_changed', 'not_authenticated', 'server_scope_mismatch'].includes(code)) throw caught;
         const errorCode = code.startsWith('provider_catalog_') ? code : `provider_catalog_${code}`;
         return { ok: false, errorCode, error: errorCode, details: { status: code } };

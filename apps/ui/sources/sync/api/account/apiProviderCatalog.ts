@@ -17,11 +17,13 @@ import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSetti
 import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { importLegacySavedSecretsInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
+import { captureSavedSecretReferenceRevisionsInContext, SavedSecretReferenceCaptureError } from './apiSavedSecretCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyAcknowledgedProviderCatalog } from '@/sync/store/settings/providerCatalogSnapshot';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -233,8 +235,13 @@ function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: P
             savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds }).catch(error => {
                 // The shared Saved Secret capture refuses before the Provider
                 // row write. Preserve that domain failure through Action dispatch.
-                if (error instanceof Error && error.message === 'saved-secret-unavailable') {
-                    throw createProviderErrorV1('provider_secret_unavailable');
+                if (error instanceof SavedSecretReferenceCaptureError) {
+                    // The capture runs before the row write is sent, so neither refusal attempted an effect.
+                    if (error.refusal.kind === 'home') throw createActionExecuteFailureError({
+                        ...homeDomainActionFailureFromDomainFailure('secrets.shared.list', error.refusal.failure), effectAttempted: false });
+                    const details = createSavedSecretProviderErrorV1(error.refusal.reason);
+                    throw createActionExecuteFailureError({ ok: false, errorCode: details.code, error: details.code,
+                        effectAttempted: false, details });
                 }
                 throw error;
             });

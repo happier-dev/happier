@@ -23,12 +23,14 @@ import { ActionAutomationIndexV1Schema, createActionAutomationPortV1 } from '@ha
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
+import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { teamCredentialCatalogEntryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
@@ -217,6 +219,124 @@ describe('Provider Account source visibility Action', () => {
         expect(rowWrites).toBe(0);
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources')).toHaveLength(1);
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
+    });
+    it('settles a Home refusal under its own cause and reopens an approval after a Home failure or a retryable Saved Secret', async () => {
+        const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
+        const ref = formatSharedSavedSecretRefV1('requester-key');
+        const entry = { ref, source: 'shared_resource', relationship: 'owner', name: 'Requester key', kind: 'apiKey', revision: 3,
+            materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } };
+        let home: HomeDomainAnswer = {};
+        account.home.answer(serverId, '/v1/account/saved-secrets/resources', { select: () => home });
+        let rowWrites = 0;
+        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { select: () => {
+            rowWrites++;
+            return { body: { status: 'updated', revision: 2, cursor: 2 } };
+        } });
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { createUiProviderActionExecuteV1 } = await import('./providerActionDeps');
+        const captured = await captureLazyActionAccountContext(serverId);
+        const approvals = new Map<string, ApprovalRequestV2>();
+        // Artifact persistence is the boundary. The Saved Secret capture, Provider Action and settlement are real.
+        const createExecutor = (providerActionExecute: ReturnType<typeof createUiProviderActionExecuteV1>) =>
+            createActionExecutor(createActionExecutorBoundaryFixture({
+                isApprovalExecutionOriginCurrent: async () => true,
+                approvalsCreate: async ({ request }) => {
+                    const artifactId = `approval-${approvals.size + 1}`;
+                    approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+                    return { artifactId };
+                },
+                approvalsGet: async ({ artifactId }) => structuredClone(approvals.get(artifactId) ?? null),
+                approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+                    const next = ApprovalRequestV2Schema.parse(request);
+                    const transition = decideApprovalRequestTransition(approvals.get(artifactId)!, next, { expectedStatus });
+                    if (!transition.ok) return transition;
+                    approvals.set(artifactId, structuredClone(next));
+                    return { ok: true };
+                },
+                providerActionExecute,
+            }));
+        const executor = createExecutor(createUiProviderActionExecuteV1(captured));
+        const actionId = 'providers.connections.secrets.bind';
+        const requester = { serverId, serverIdentityId: serverId, runtimeAccountId: accountId, actionCaller: { kind: 'host' } } as const;
+        const request = async (actionRequestId: string) => {
+            const created = await executor.execute(actionId, { action: 'bindSecret', connectionId: 'pc_a',
+                credentialSlotId: 'apiKey', savedSecretId: ref, scope: 'account' }, { ...requester, surface: 'cli',
+                authority: 'account_automation', actionRequestId, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+                    actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }) });
+            expect(created).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            return `approval-${approvals.size}`;
+        };
+        const approve = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { ...requester, surface: 'ui', authority: 'present_user' });
+        try {
+            const refused = await request('home-refusal');
+            for (const [answer, errorCode] of [
+                [{ status: 500, body: { error: 'internal' } }, 'internal'],
+                [{ body: { resources: 'malformed' } }, 'home_invalid'],
+                [{ dispatchThenFail: true }, 'home_unreachable'],
+            ] as const) {
+                home = answer;
+                expect(await approve(refused)).toMatchObject({ ok: false, errorCode, effectAttempted: false });
+                expect(approvals.get(refused)).toMatchObject({ status: 'open' });
+                expect(rowWrites).toBe(0);
+            }
+
+            home = { status: 403, body: { error: 'forbidden' } };
+            const homeRefusal = { ok: false, errorCode: 'forbidden' };
+            expect(await approve(refused)).toMatchObject({ ok: true, result: { status: 'failed', execution: homeRefusal } });
+            expect(rowWrites).toBe(0);
+            expect(approvals.get(refused)).toMatchObject({ status: 'failed', execution: homeRefusal });
+
+            // The recorded result is replayed for another person and Machine owner, never re-derived from their Home.
+            const readsBeforeReplay = account.home.requestsFor('/v1/account/saved-secrets/resources').length;
+            const foreignProvider = vi.fn(async () => ({ ok: true as const, result: {} }));
+            const replay = await createExecutor(foreignProvider).replayApprovedApprovalRequest({ artifactId: refused,
+                callerAuthority: 'present_user', currentAccount: { accountId: 'worker-custodian', serverId: 'other-home',
+                    serverIdentityId: 'other-home' } });
+            expect(replay).toMatchObject({ ok: true, result: { status: 'failed', execution: homeRefusal } });
+            expect(foreignProvider).not.toHaveBeenCalled();
+            expect(account.home.requestsFor('/v1/account/saved-secrets/resources')).toHaveLength(readsBeforeReplay);
+
+            home = { body: { resources: [{ ...entry, materialStatus: 'temporarily_unavailable' }] } };
+            const retryable = await request('retryable-key');
+            expect(await approve(retryable)).toMatchObject({ ok: false, errorCode: 'provider_secret_unavailable',
+                effectAttempted: false, details: { savedSecretReason: 'reference_unavailable' } });
+            expect(approvals.get(retryable)).toMatchObject({ status: 'open' });
+            expect(rowWrites).toBe(0);
+
+            home = { body: { resources: [entry] } };
+            expect(await approve(retryable)).toMatchObject({ ok: true, result: { status: 'executed' } });
+            expect(rowWrites).toBe(1);
+        } finally { captured.dispose(); }
+    });
+    it('keeps a cancelled Saved Secret read a cancellation', async () => {
+        const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
+        const controller = new AbortController();
+        const cancelled = () => new DOMException('The operation was aborted.', 'AbortError');
+        let rowWrites = 0;
+        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { select: () => {
+            rowWrites++;
+            return { body: { status: 'updated', revision: 2, cursor: 2 } };
+        } });
+        account.home.answer(serverId, '/v1/account/saved-secrets/resources', { select: () => {
+            // The person cancels while the Home still holds the request.
+            controller.abort(cancelled());
+            throw cancelled();
+        } });
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { createUiProviderActionExecuteV1 } = await import('./providerActionDeps');
+        const captured = await captureLazyActionAccountContext(serverId);
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            providerActionExecute: createUiProviderActionExecuteV1(captured) }));
+        const actionId = 'providers.connections.secrets.bind';
+        try {
+            expect(await executor.execute(actionId, { action: 'bindSecret', connectionId: 'pc_a', credentialSlotId: 'apiKey',
+                savedSecretId: formatSharedSavedSecretRefV1('requester-key'), scope: 'account' }, { surface: 'ui', serverId,
+                serverIdentityId: serverId, runtimeAccountId: accountId, authority: 'present_user', actionCaller: { kind: 'host' },
+                presentUserConfirmation: { actionId }, signal: controller.signal })).toMatchObject({ ok: false, errorCode: 'cancelled' });
+            expect(account.home.requestsFor('/v1/account/saved-secrets/resources')).toHaveLength(1);
+            expect(rowWrites).toBe(0);
+        } finally { captured.dispose(); }
     });
     it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe',
         'providers.binding.status'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {

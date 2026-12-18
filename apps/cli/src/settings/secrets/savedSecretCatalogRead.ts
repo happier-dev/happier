@@ -474,13 +474,13 @@ export async function captureSavedSecretReferencesForOperation(input: Readonly<{
   for (const ref of new Set(input.references)) {
     let parsed: ReturnType<typeof parseSavedSecretRefV1>;
     try { parsed = parseSavedSecretRefV1(ref); }
-    catch { throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref }); }
+    catch { throw new SavedSecretOperationAdmissionError({ reason: 'reference_missing', reference: ref }); }
     if (parsed.kind === 'shared_resource') {
       resourceIds.set(ref, parsed.resourceId);
       continue;
     }
     if (!input.canResolveResourceId?.(ref)) {
-      throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref });
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_missing', reference: ref });
     }
     if (snapshot.settings.secrets.some(secret => secret.id === ref)) {
       throw new SavedSecretOperationAdmissionError({ reason: 'reference_collision_migration_required', reference: ref });

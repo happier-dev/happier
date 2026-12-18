@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderErrorV1Schema, createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -100,6 +101,6 @@ export function requireSavedSecretReferenceReady(input: Readonly<{
 }
 
 export function parseProviderError(value: unknown): ProviderErrorV1 | null {
-  const parsed = ProviderErrorV1Schema.safeParse(value);
+  const parsed = ProviderErrorV1Schema.safeParse(parseActionExecuteFailure(value)?.details ?? value);
   return parsed.success ? parsed.data : null;
 }

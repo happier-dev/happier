@@ -192,6 +192,40 @@ export function createProviderErrorV1(
   });
 }
 
+const SAVED_SECRET_REASON_PROVIDER_CODES = {
+  reference_missing: 'provider_secret_missing',
+  reference_forbidden: 'provider_secret_missing',
+  reference_deleted: 'provider_secret_missing',
+  reference_mode_incompatible: 'provider_secret_missing',
+  reference_repair_required: 'provider_secret_missing',
+  reference_corrupt: 'provider_secret_missing',
+  reference_unavailable: 'provider_secret_unavailable',
+  reference_stale: 'provider_binding_changed',
+  reference_collision_migration_required: 'provider_binding_changed',
+} as const satisfies Record<SavedSecretOperationAdmissionFailureReasonV1, ProviderErrorCodeV1>;
+
+/** The one Provider refusal for a Saved Secret owner's admission reason; the reason rides along unchanged. */
+export function createSavedSecretProviderErrorV1(
+  reason: SavedSecretOperationAdmissionFailureReasonV1,
+  context: Omit<NonNullable<Parameters<typeof createProviderErrorV1>[1]>, 'savedSecretReason'> = {},
+): ProviderErrorV1 {
+  return createProviderErrorV1(SAVED_SECRET_REASON_PROVIDER_CODES[reason], { ...context, savedSecretReason: reason });
+}
+
+/**
+ * Whether the same Provider request can succeed unchanged after a failure that attempted no effect.
+ * A Home failure is final only when the Home definitely refused: a 4xx other than 408 and 429.
+ */
+export function isRetryableProviderActionFailureV1(failure: Readonly<{ errorCode: string; details?: unknown }>): boolean {
+  const error = ProviderErrorV1Schema.safeParse(failure.details);
+  if (error.success) return error.data.retryable && error.data.code === failure.errorCode;
+  const status = failure.details && typeof failure.details === 'object' && 'httpStatus' in failure.details
+    ? failure.details.httpStatus : undefined;
+  if (typeof status === 'number') return status < 400 || status >= 500 || status === 408 || status === 429;
+  // Without a status, only silence or an unreadable answer from the Home is known to be repeatable.
+  return failure.errorCode === 'home_unreachable' || failure.errorCode === 'home_invalid';
+}
+
 function readProviderRecoveryCode(code: string | undefined): ProviderErrorCodeV1 | undefined {
   if (isActionOutcomeUnknownErrorCodeV1(code)) return 'provider_rpc_mutation_outcome_unknown';
   switch (code) {

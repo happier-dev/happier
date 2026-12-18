@@ -1,3 +1,4 @@
+import { isProviderActionIdV1 } from '../providers/providerActionIdsV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 
@@ -31,6 +32,7 @@ export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertA
  *
  *   open -> approved -> executing -> executed | failed
  *   open -> executing            (local person-approved deferred execution)
+ *   executing -> open            (retryable, no-effect local Account Provider attempt)
  *   open -> rejected | canceled
  *   open -> failed               (bound Session exited before a secret answer)
  *   approved -> failed            (definitive pre-execution failure)
@@ -414,10 +416,13 @@ export function decideApprovalRequestTransition(
     return SUBJECT_MISMATCH;
   }
   if (!preservesAutomaticChecks(expected, next)) return SUBJECT_MISMATCH;
+  const isRetryRelease = existing.v === 2 && next.v === 2
+    && existing.status === 'executing' && next.status === 'open' && options?.expectedStatus === 'executing'
+    && isProviderActionIdV1(existing.actionId) && next.decision === undefined && next.execution === undefined;
   if (existing.status === 'open') {
     if (next.v === 2 && next.decision?.narrowedInput !== undefined
       && (next.status !== 'approved' || !resolveApprovalRequestExecutionInput(next).ok)) return SUBJECT_MISMATCH;
-  } else if (!durablyEqual(expected.decision, next.decision)) {
+  } else if (!isRetryRelease && !durablyEqual(expected.decision, next.decision)) {
     return SUBJECT_MISMATCH;
   }
   let nextV2ValidCache: boolean | undefined;
@@ -523,6 +528,7 @@ export function decideApprovalRequestTransition(
       && !isApprovedPreExecutionFailure
       && !isLegacyApprovedStaleFailure
       && !isExecutingTerminal
+      && !(isRetryRelease && isNextUpdateValid())
       && !isWorkspaceLinkReadBack
       && !isStorageRetryReceipt
       && !isDeliveryReceipt

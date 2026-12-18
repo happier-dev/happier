@@ -2,7 +2,7 @@ import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1R
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
 import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
@@ -16,19 +16,6 @@ export class LaunchSecretReferenceOverlayError extends Error {
   }
 }
 
-function readLaunchSecretReferenceOverlayProviderErrorCodeV1(
-  reason: LaunchSecretReferenceOverlayFailureReasonV1,
-): 'provider_settings_invalid' | 'provider_secret_missing' | 'provider_secret_unavailable' | 'provider_binding_changed' {
-  switch (reason) {
-    case 'undeclared_requirement': return 'provider_settings_invalid';
-    case 'reference_missing': case 'reference_forbidden': case 'reference_deleted':
-    case 'reference_mode_incompatible': case 'reference_repair_required': case 'reference_corrupt':
-      return 'provider_secret_missing';
-    case 'reference_unavailable': return 'provider_secret_unavailable';
-    case 'reference_stale': case 'reference_collision_migration_required': return 'provider_binding_changed';
-  }
-}
-
 /** The launch projection as one Provider refusal; a Saved Secret reason rides along unchanged. */
 export function createLaunchSecretReferenceOverlayProviderErrorV1(
   reason: LaunchSecretReferenceOverlayFailureReasonV1,
@@ -39,8 +26,8 @@ export function createLaunchSecretReferenceOverlayProviderErrorV1(
     failureCause?: ActionFailureCauseV1;
   }> = {},
 ): ProviderErrorV1 {
-  return createProviderErrorV1(readLaunchSecretReferenceOverlayProviderErrorCodeV1(reason),
-    reason === 'undeclared_requirement' ? context : { ...context, savedSecretReason: reason });
+  return reason === 'undeclared_requirement' ? createProviderErrorV1('provider_settings_invalid', context)
+    : createSavedSecretProviderErrorV1(reason, context);
 }
 
 /** Thrown-refusal carrier: keeps the projected code and adds the typed Provider error as details. */

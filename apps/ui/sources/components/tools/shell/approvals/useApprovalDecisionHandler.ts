@@ -95,7 +95,7 @@ export function presentApprovalFailure(
         ? code : null;
     const providerCode = ProviderErrorCodeV1Schema.safeParse(code);
     if (providerCode.success && providerCode.data.startsWith('provider_')) {
-        return { reason: t(presentProviderError(providerCode.data).descriptionKey), code: null };
+        return { reason: t(presentProviderError(providerCode.data).descriptionKey), code: providerCode.data };
     }
     if (error instanceof HappyError && error.code === 'present_user_required') {
         return { reason: t('approvals.decisionAuthorityError'), code: null };

@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -39,7 +39,7 @@ export function prepareCliProviderActionInput(params: Readonly<{
     if (params.preparedSavedSecret || !('savedSecretId' in request.input) || !request.input.savedSecretId
       || resolveProviderActionOwnerV1(request) !== 'accountCatalog') return null;
     const selectedId = request.input.savedSecretId;
-    const { captureSavedSecretReferencesForOperation, SavedSecretOperationAdmissionError } = await import('@/settings/secrets/savedSecretCatalogRead');
+    const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
     try {
       if (parseSavedSecretRefV1(selectedId).kind === 'shared_resource') return null;
       const authorization = context.externalActionExecutionAuthorization;
@@ -76,12 +76,8 @@ export function prepareCliProviderActionInput(params: Readonly<{
       });
     } catch (error) {
       if (context.signal?.aborted) throw error;
-      const failure = parseActionExecuteFailure(error);
-      if (failure) return failure;
-      const { createLaunchSecretReferenceOverlayProviderErrorV1 } = await import('@/settings/secrets/secretReferenceOverlay');
-      const details = createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
-        ? error.reason : 'reference_unavailable');
-      return { ok: false, errorCode: details.code, error: details.code, effectAttempted: false, details };
+      const { projectProviderSavedSecretReadFailure } = await import('@/providers/settings/catalogStore');
+      return projectProviderSavedSecretReadFailure(error);
     }
   };
 }

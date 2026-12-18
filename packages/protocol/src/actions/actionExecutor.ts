@@ -95,7 +95,7 @@ import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPul
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
 import { resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
-import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
+import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, readRetryableProviderApprovalRefusal, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
@@ -2843,8 +2843,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : { ok: false, ...failure, error: redactBugReportSensitiveText(failure.error) };
     });
     const executedAtMs = Date.now();
-    const { request: nextExecuted, exec: settledExec } = projectSettledApprovalExecution({ request, actionId, exec,
-      dispatchEffectAttempted: effectAttempted, executedAtMs });
+    const reopenedFrom = actionId !== null && isProviderActionIdV1(actionId) ? args.claimFromOpen : undefined;
+    const retryRefusal = reopenedFrom ? readRetryableProviderApprovalRefusal(exec) : null;
+    const { request: nextRequest, exec: settledExec } = reopenedFrom && retryRefusal
+      ? { request: { ...reopenedFrom, updatedAtMs: Math.max(executedAtMs, request.updatedAtMs) }, exec: retryRefusal }
+      : projectSettledApprovalExecution({ request, actionId, exec, dispatchEffectAttempted: effectAttempted, executedAtMs });
+    const finishSettlement = (persisted: ApprovalRequest) => retryRefusal ?? finishExecution(persisted, settledExec);
 
     // The side effect ran after the durable execution claim. If its terminal
     // projection cannot be committed, the Artifact intentionally remains
@@ -2869,9 +2873,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // outcome from the resource's later state. The private live result stays
       // with this invocation, even when durable history contains its projection.
       const persisted = await readMatchingApprovalRequestReceipt({
-        artifactId: args.artifactId, serverId: args.artifactServerId, request: nextExecuted,
+        artifactId: args.artifactId, serverId: args.artifactServerId, request: nextRequest,
       });
-      if (persisted) return finishExecution(persisted, settledExec);
+      if (persisted) return finishSettlement(persisted);
       if (actionId === MACHINE_REMOVE_ACTION_ID_V1 && !settledExec.ok && settledExec.errorCode === 'revoke_outcome_unknown') {
         return settledExec;
       }
@@ -2880,13 +2884,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     try {
       let updated: unknown;
       try {
-        updated = await approvalsUpdate({ artifactId: args.artifactId, request: nextExecuted, serverId: args.artifactServerId });
+        updated = await approvalsUpdate({ artifactId: args.artifactId, request: nextRequest, serverId: args.artifactServerId,
+          ...(retryRefusal ? { expectedStatus: 'executing' as const } : {}) });
       } catch (error) {
         return await terminalPersistenceFailure({ ok: false, ...normalizeActionExecutorThrownError(error, 'approval.settlement') });
       }
       const updateFailure = readActionFailureEnvelope(updated);
       if (updateFailure) return await terminalPersistenceFailure(updateFailure);
-      return await finishExecution(nextExecuted, settledExec);
+      return await finishSettlement(nextRequest);
     } finally {
       if (originIsCurrent && actionId !== null && args.observeExecution) {
         void observeTerminalAction(actionId, replayInput, executionContext, exec,

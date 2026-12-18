@@ -361,3 +361,14 @@ describe('provider stable errors and compatibility envelopes', () => {
     }).success).toBe(true);
   });
 });
+
+it.each([
+  ['home_unreachable', undefined, true], ['home_invalid', undefined, true], ['home_invalid', 200, true],
+  ['home_unknown', 408, true], ['home_unknown', 429, true], ['internal', 500, true], ['home_unknown', 503, true],
+  ['home_invalid', 400, false], ['not_authenticated', 401, false], ['forbidden', 403, false],
+  ['unsupported_action', 404, false], ['home_conflict', 409, false],
+  ['cancelled', undefined, false], ['action_failed', undefined, false],
+] as const)('decides whether a no-effect Home failure can be retried (%s, %s)', async (errorCode, httpStatus, retryable) => {
+  const { isRetryableProviderActionFailureV1 } = await import('./errors.js');
+  expect(isRetryableProviderActionFailureV1({ errorCode, ...(httpStatus === undefined ? {} : { details: { httpStatus } }) })).toBe(retryable);
+});

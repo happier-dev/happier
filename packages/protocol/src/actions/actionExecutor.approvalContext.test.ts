@@ -9,6 +9,8 @@ import { describeApprovalActionFields, projectApprovalRequestForPublicRead, reso
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { createProviderActionExecuteV1 } from '../providers/executeProviderActionV1.js';
 import { createAccountProviderActionExecuteV1 } from '../providers/connections/accountProviderActionV1.js';
+import { createProviderErrorV1 } from '../providers/errors.js';
+import { normalizeCustomProviderTemplateV1 } from '../providers/connections/normalizeCustomTemplateV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../providers/connections/connectionRowsV1.js';
 import { createPersonalSavedSecretActionExecuteV1 } from '../account/settings/personalSavedSecretActionsV1.js';
 import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
@@ -17,6 +19,73 @@ import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 
 import tweetnacl from 'tweetnacl';
 
 describe('approval captured canonical context', () => {
+  it.each([
+    { title: 'reopens a retryable Account Provider refusal and retries the same admitted request',
+      ref: 'happier:shared-secret:v1:requester-key', code: 'provider_secret_unavailable', reason: 'reference_unavailable', retryable: true },
+    { title: 'settles a historical bare Account Provider reference as a terminal refusal',
+      ref: 'requester-key', code: 'provider_secret_missing', reason: 'reference_missing', retryable: false },
+  ] as const)('$title', async ({ ref, code, reason, retryable }) => {
+    const actionId = 'providers.connections.create_custom';
+    const input = {
+      action: 'createCustom', connectionId: 'provider', savedSecretId: ref, enable: false,
+      template: normalizeCustomProviderTemplateV1({ name: 'Custom', protocol: 'openai-responses',
+        baseUrl: 'https://example.com/v1', credentialStyle: 'bearer', catalog: 'manual' }),
+    };
+    const details = createProviderErrorV1(code, { savedSecretReason: reason });
+    const refusal = { ok: false, errorCode: details.code, error: details.code, effectAttempted: false, details } as const;
+    let stored: ApprovalRequestV2 | undefined;
+    let ready = false;
+    let writes = 0;
+    const provider = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
+      readDefinitions: async () => [], writeCatalog: async () => {
+        if (!ready) throw createActionExecuteFailureError(refusal);
+        writes++;
+        return { status: 'updated' };
+      },
+    });
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'provider-approval' };
+      },
+      approvalsGet: async () => structuredClone(stored),
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = structuredClone(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      providerActionExecute: provider,
+    });
+    const account = { runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'home', actionCaller: { kind: 'host' } } as const;
+    expect(await executor.execute(actionId, input, { ...account, surface: 'cli', authority: 'account_automation',
+      actionRequestId: 'provider-request', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const original = ApprovalRequestV2Schema.parse(stored);
+    const approve = () => executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
+      { ...account, surface: 'ui', authority: 'present_user' });
+    const result = await approve();
+    if (!retryable) {
+      expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: code } } });
+      expect(stored?.status).toBe('failed');
+      expect(writes).toBe(0);
+      return;
+    }
+    expect(result).toMatchObject(refusal);
+    expect(stored).toMatchObject({ status: 'open', actionArgs: original.actionArgs, executionOriginV1: original.executionOriginV1 });
+    expect(stored?.decision).toBeUndefined();
+    expect(stored?.execution).toBeUndefined();
+    expect(writes).toBe(0);
+    ready = true;
+    expect(await approve()).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(writes).toBe(1);
+  });
+
   it.each([
     ['providers.probe', { connectionId: 'provider', machineId: 'machine' }, { status: 'not_supported' }],
     ['secrets.delete', { secretId: 'saved-secret', expectedUpdatedAt: 7 }, { deleted: true }],
