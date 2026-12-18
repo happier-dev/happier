@@ -168,6 +168,8 @@ export type DeploymentDatabaseEndpointV1 = Readonly<{
     connectionString: string;
     /** A provider-selected `.project` suffix. Shared-endpoint usernames take the form `role.project`. */
     loginUsernameSuffix?: string;
+    /** Resolve the exact superseded address when a retained read binding needs to be rebound. */
+    readSupersededConnectionString?(): Promise<string>;
 }
     & ({ trust?: 'verified'; ca?: string } | { trust: 'encrypted_unverified' })>;
 
@@ -180,7 +182,7 @@ export interface DeploymentTargetDatabaseRuntimeV1 {
         preparation: DeploymentTargetPreparationBaseV1;
         target: DatabaseManagedDeploymentTargetV1;
     }>, context: PluginAccountActionContext): Promise<DeploymentDatabaseEndpointV1>;
-    /** Allow the provider's restricted read transport while neither data role is bound. */
+    /** Allow the provider's restricted read transport while no read-only role is bound. */
     readonly readFallbackWithoutDataRole?: true;
     listTargets(input: Readonly<{
         preparation: DeploymentTargetPreparationBaseV1;

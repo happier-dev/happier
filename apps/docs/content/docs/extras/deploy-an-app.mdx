@@ -607,6 +607,12 @@ To open a database hosted on your own Machine, select it in **Data** and open
 Workbench. If it asks for a read-only login, an Environment manager can choose
 **Set up read-only login**. Workbench retries the read when setup finishes.
 
+For a linked Supabase database, Workbench can list schemas and run restricted
+reads before a read-only login is bound. To browse typed Structure and Rows,
+set up a read-only login using the selected branch's session pooler. If Workbench
+asks you to set up a login after a direct connection was already bound, use the
+same control to rebind it with a session-pooler login.
+
 Open the database's **Backups** controls and choose **Set up backups** to open
 the Environment's backup settings, then **Set up**. Choose backup
 storage; if none is available, use **Open Store** to add it first. Enter its

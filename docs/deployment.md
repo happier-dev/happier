@@ -1466,11 +1466,13 @@ transaction commit and rollback for direct connections.
 For a managed PostgreSQL or MySQL target that supplies a direct SQL endpoint to
 the Workbench, a missing limited login returns `read_role_setup_required`.
 In 0.3 development, Supabase keeps its restricted Management API reads until
-either data role is bound. A writer-only link prompts for read setup. Attach a
-limited login at the direct PostgreSQL address for typed Structure and Rows.
-The controller must trust the Supabase database CA for that address. The
-[Supabase SSL guide](https://supabase.com/docs/guides/platform/ssl-enforcement)
-shows where to download it.
+the selected database has a read-only role binding. For typed Structure and
+Rows, attach a limited login for the selected branch's session pooler.
+If an existing read-only binding matches the previous direct address for that
+branch and database, Workbench offers **Set up read-only login** to rebind it.
+The controller verifies the current endpoint and the login's read privileges.
+The [Supabase SSL guide](https://supabase.com/docs/guides/platform/ssl-enforcement)
+describes the database CA.
 The Workbench offers two Actions. **Attach read-only database login** selects the
 exact revision of a Saved Secret containing the login's connection URL. The
 controller checks the URL against the linked database and verifies the account's

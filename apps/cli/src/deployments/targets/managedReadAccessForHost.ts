@@ -8,6 +8,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 
 type Engine = 'postgresql' | 'mysql';
+type ConnectionAddress = ReturnType<typeof parseDatabaseConnectionUrl>;
 type Secret = Readonly<{ ref: string; resourceRevision: number }>;
 type Role = 'readOnlyPassword' | 'write';
 type Configured = Extract<DatabaseReadAccessSetupResultV1, { status: 'configured' }>;
@@ -40,40 +41,47 @@ function declaredTls(endpoint: DeploymentDatabaseEndpointV1): DatabaseTls {
     return endpoint.ca ? { ca: endpoint.ca } : {};
 }
 
-function portFor(target: ReturnType<typeof parseDatabaseConnectionUrl>): number {
+function portFor(target: ConnectionAddress): number {
     return target.port ?? (target.engine === 'postgresql' ? 5432 : 3306);
 }
 
-function parse(value: string, code: string): ReturnType<typeof parseDatabaseConnectionUrl> {
+function parse(value: string, code: string): ConnectionAddress {
     try { return parseDatabaseConnectionUrl(value); }
     catch { return refuse(code); }
 }
 
+function matchesDatabase(supplied: ConnectionAddress, address: ConnectionAddress): boolean {
+    return supplied.engine === address.engine && supplied.database === address.database;
+}
+
+function matchesEndpoint(supplied: ConnectionAddress, address: ConnectionAddress): boolean {
+    return matchesDatabase(supplied, address) && supplied.hostname.toLowerCase() === address.hostname.toLowerCase()
+        && portFor(supplied) === portFor(address);
+}
+
 /** The managed attachment selects one endpoint and the existing role binding owns all credential custody. */
 export function createManagedReadAccessForHost(ports: Ports) {
+    const endpointFailure = (error: unknown): never => {
+        ports.signal.throwIfAborted();
+        // Keep the provider's typed reason and avoid exposing details from native failures.
+        if (isPluginError(error)) throw error;
+        return refuse('database_connection_unavailable');
+    };
     const readEndpoint = async () => {
-        const endpoint = await ports.readEndpoint().catch((error: unknown) => {
-            ports.signal.throwIfAborted();
-            // A provider's typed reason tells the person what to change; native failures stay generic.
-            if (isPluginError(error)) throw error;
-            return refuse('database_connection_unavailable');
-        });
+        const endpoint = await ports.readEndpoint().catch(endpointFailure);
         const address = parse(endpoint.connectionString, 'target_mismatch');
         if (address.engine !== ports.engine || address.database !== ports.database || !address.hostname
             || address.username || address.password) return refuse('target_mismatch');
         const tls = declaredTls(endpoint);
         return { tls, address, loginUsernameSuffix: endpoint.loginUsernameSuffix,
+            readSupersededConnectionString: endpoint.readSupersededConnectionString,
             connectionString: databaseConnectionUrlWithoutOptions(endpoint.connectionString),
             reported: tls.trust === 'encrypted_unverified' ? { endpointTrust: tls.trust } : {} };
     };
-    const open = async (selected: Awaited<ReturnType<typeof readEndpoint>>, login: string, role: Role) => {
+    const open = async (selected: Awaited<ReturnType<typeof readEndpoint>>, supplied: ConnectionAddress, role: Role) => {
         const unavailable = role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid';
-        const supplied = parse(login, unavailable);
         const { address, connectionString, loginUsernameSuffix, tls } = selected;
-        if (supplied.engine !== address.engine || supplied.database !== address.database
-            || supplied.hostname.toLowerCase() !== address.hostname.toLowerCase() || portFor(supplied) !== portFor(address)) {
-            return refuse('target_mismatch');
-        }
+        if (!matchesEndpoint(supplied, address)) return refuse('target_mismatch');
         const { username, password } = supplied;
         if (loginUsernameSuffix) {
             const separator = username?.indexOf('.') ?? -1;
@@ -90,7 +98,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
             return refuse(unavailable);
         }
     };
-    const checked = async (selected: Awaited<ReturnType<typeof readEndpoint>>, login: string) => {
+    const checked = async (selected: Awaited<ReturnType<typeof readEndpoint>>, login: ConnectionAddress) => {
         const connection = await open(selected, login, 'readOnlyPassword');
         try {
             const result = await connection.verifyReadRole(ports.signal);
@@ -113,7 +121,13 @@ export function createManagedReadAccessForHost(ports: Ports) {
         const login = await binding;
         if (!login) return refuse(missingBinding);
         const selected = await endpoint;
-        const connection = role === 'write' ? await open(selected, login, 'write') : await checked(selected, login);
+        const supplied = parse(login, role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid');
+        if (role === 'readOnlyPassword' && supplied.username && supplied.password && matchesDatabase(supplied, selected.address)
+            && !matchesEndpoint(supplied, selected.address) && selected.readSupersededConnectionString) {
+            const previous = parse(await selected.readSupersededConnectionString().catch(endpointFailure), 'target_mismatch');
+            if (previous.hostname && !previous.username && !previous.password && matchesEndpoint(supplied, previous)) return refuse(missingBinding);
+        }
+        const connection = role === 'write' ? await open(selected, supplied, 'write') : await checked(selected, supplied);
         return { connection, reported: selected.reported };
     };
 
@@ -123,7 +137,8 @@ export function createManagedReadAccessForHost(ports: Ports) {
         openWrite: () => openBound('write'),
         async attach(secret: Secret): Promise<Configured> {
             const selected = await readEndpoint();
-            const connection = await checked(selected, await ports.readSavedSecret(secret));
+            const login = parse(await ports.readSavedSecret(secret), 'read_role_invalid');
+            const connection = await checked(selected, login);
             await connection.close().catch(() => {});
             await ports.setBinding(secret);
             return { ok: true, status: 'configured', ...selected.reported };
@@ -133,7 +148,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
             const selected = await readEndpoint();
             const login = await ports.prepareBinding('write')?.();
             if (!login) return refuse('write_connection_setup_required');
-            const writer = await open(selected, login, 'write');
+            const writer = await open(selected, parse(login, 'database_connection_unavailable'), 'write');
             const role = request.mode === 'preview' ? generateDatabaseReadRoleName() : request.role;
             let password: string;
             try {

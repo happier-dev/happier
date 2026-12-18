@@ -44,7 +44,6 @@ import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentFor
 import { createManagedReadAccessForHost } from './managedReadAccessForHost';
 import { bindReviewedReadLoginForHost } from './bindReviewedReadLoginForHost';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { isManagedDeploymentDataRoleBindingV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
@@ -613,8 +612,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const bound = await bind(admission, selected, { access: operation, database: target.database });
             try {
                 const useReadFallback = operation === 'read' && bound.runtime.readFallbackWithoutDataRole
-                    && !(admission.detail.content?.bindings ?? []).some(binding =>
-                        isManagedDeploymentDataRoleBindingV1(binding) && binding.targetLinkId === target.targetLinkId);
+                    && !readManagedDataRoleBinding(admission.detail.content?.bindings ?? [], target.targetLinkId, 'readOnlyPassword');
                 const resolved = (operation === 'read' || operation === 'write') && bound.runtime.readRoleEndpoint && !useReadFallback
                     ? await (operation === 'read' ? bindReadAccess(admitted, bound).openRead()
                         : bindReadAccess(admitted, bound).openWrite()).then(({ connection, reported }) => ({ connection, descriptor: {

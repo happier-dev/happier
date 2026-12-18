@@ -17,7 +17,6 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { EventEmitter, once } from 'node:events';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -55,6 +54,13 @@ import { createNativePostgresqlFixture, nativePostgresqlAvailable } from './ownS
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createRequire } from 'node:module';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+// Substitute the provider's trust root for a local TLS fixture, keeping the real
+// Supabase endpoint selection, credential materialization and Postgres verifier.
+const supabaseFixtureTrust = vi.hoisted(() => ({ certificate: '' }));
+vi.mock('../../../../../packages/plugins/deployment-supabase/src/data/databaseRootCa', () => ({
+    get SUPABASE_DATABASE_ROOT_CA() { return supabaseFixtureTrust.certificate; },
+}));
 
 // Exercise the real engine and dialect, substituting only the external mysql2 connection.
 // Under strict pnpm node_modules, mysql2 lives under @happier-dev/databases rather than apps/cli.
@@ -879,21 +885,20 @@ describe('managed database attachment at the deployment owner', () => {
                 '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
                 '-out', certificateFile, '-keyout', keyFile], { stdio: 'pipe' });
             const [certificate, key] = await Promise.all([readFile(certificateFile, 'utf8'), readFile(keyFile, 'utf8')]);
-            const trusted = getCACertificates('default');
-            setDefaultCACertificates([...trusted, certificate]);
-            cleanup.push(async () => { setDefaultCACertificates(trusted); });
+            supabaseFixtureTrust.certificate = certificate;
+            cleanup.push(async () => { supabaseFixtureTrust.certificate = ''; });
             const postgres = await createNativePostgresqlFixture(root, undefined, { certificate, key });
             cleanup.push(postgres.close);
             await postgres.execute(`
                 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
                 CREATE TABLE items (id bigint PRIMARY KEY, label text NOT NULL);
                 INSERT INTO items VALUES (9007199254740993, 'fixture-row');
-                CREATE ROLE workbench_reader LOGIN PASSWORD 'fixture-reader';
-                GRANT SELECT ON items TO workbench_reader;
-                CREATE ROLE workbench_writer LOGIN CREATEROLE PASSWORD 'fixture-writer';
-                GRANT SELECT, UPDATE ON items TO workbench_writer;
-                GRANT USAGE ON SCHEMA public TO workbench_writer WITH GRANT OPTION;
-                GRANT SELECT ON items TO workbench_writer WITH GRANT OPTION;
+                CREATE ROLE "workbench_reader.branch-main" LOGIN PASSWORD 'fixture-reader';
+                GRANT SELECT ON items TO "workbench_reader.branch-main";
+                CREATE ROLE "workbench_writer.branch-main" LOGIN CREATEROLE PASSWORD 'fixture-writer';
+                GRANT SELECT, UPDATE ON items TO "workbench_writer.branch-main";
+                GRANT USAGE ON SCHEMA public TO "workbench_writer.branch-main" WITH GRANT OPTION;
+                GRANT SELECT ON items TO "workbench_writer.branch-main" WITH GRANT OPTION;
             `);
             const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
             stored.state.environment.environment.capabilities.editData = true;
@@ -928,9 +933,12 @@ describe('managed database attachment at the deployment owner', () => {
                     adapter: { async request(request) {
                         const path = new URL(request.url).pathname;
                         httpPaths.push(path);
-                        const response = path === '/v1/branches/branch-main'
-                            ? { ref: 'branch-main', db_host: 'localhost', db_port: postgres.port }
-                            : path === '/v1/projects/branch-main/database/query/read-only' ? [{ database: 'postgres' }] : undefined;
+                        const response = path === '/v1/projects/branch-main/config/database/pooler'
+                            ? [{ db_host: 'localhost', db_port: postgres.port, db_user: 'postgres.branch-main',
+                                db_name: 'postgres', pool_mode: 'session' }]
+                            : path === '/v1/branches/branch-main'
+                                ? { ref: 'branch-main', db_host: 'legacy.branch.fixture.example', db_port: 5433 }
+                                : path === '/v1/projects/branch-main/database/query/read-only' ? [{ database: 'postgres' }] : undefined;
                         if (!response) throw new Error('Unexpected provider request');
                         return { status: 200, body: new TextEncoder().encode(JSON.stringify(response)), headers: {}, finalUrl: request.url };
                     }, openWebSocket: unused } }) });
@@ -946,17 +954,20 @@ describe('managed database attachment at the deployment owner', () => {
                 privateKey: encodeBase64(keys.secretKey, 'base64url') });
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const grantedRoles: ('readOnlyPassword' | 'write')[] = [];
+            let retainedReader = false;
             const grants = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
                 const { materialization } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(data);
                 if (materialization.kind !== 'dataRole' || !('targetLinkId' in materialization)) throw new Error('Expected one managed data role');
                 const role = materialization.role ?? 'readOnlyPassword';
                 grantedRoles.push(role);
-                const login = role === 'write' ? 'workbench_writer:fixture-writer' : 'workbench_reader:fixture-reader';
+                const loginUrl = role === 'write' ? `postgresql://workbench_writer.branch-main:fixture-writer@localhost:${postgres.port}/postgres`
+                    : retainedReader ? 'postgresql://workbench_reader:fixture-reader@legacy.branch.fixture.example:5433/postgres'
+                        : `postgresql://workbench_reader.branch-main:fixture-reader@localhost:${postgres.port}/postgres`;
                 return { status: 200, data: { ok: true, grants: [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
                     subject: { v: 1, kind: 'secret', environmentId: environment.environmentId, machineId: stored.host.machineId,
                         installationId: stored.host.installationId, resourceId: role, resourceRevision: 1 },
                     installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
-                    content: { kind: 'secret', value: `postgresql://${login}@localhost:${postgres.port}/postgres` },
+                    content: { kind: 'secret', value: loginUrl },
                 })] } };
             });
             const host = { ...stored.host, credentials: { encryption: null, token: `header.${encodeBase64(
@@ -1010,7 +1021,15 @@ describe('managed database attachment at the deployment owner', () => {
                 purpose: 'dataRole', targetLinkId: target.targetLinkId, role,
                 source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
             });
+            bind('write');
+            await expect(execute({ operation: 'statement.run', target, mode: 'read',
+                statement: { sql: 'SELECT current_database() AS database', parameters: [] } })).resolves.toMatchObject({ ok: true });
+            expect(grants).not.toHaveBeenCalled();
+            stored.state.environment.content.bindings.pop();
             bind('readOnlyPassword');
+            retainedReader = true;
+            await expect(service.resolve({ operation: 'describe', target }, 'read')).rejects.toMatchObject({ code: 'read_role_setup_required' });
+            retainedReader = false;
             const describeDirect = await service.resolve({ operation: 'describe', target }, 'read');
             try {
                 expect(describeDirect.descriptor.capabilities).toContainEqual({ operation: 'edits.apply', available: true });
@@ -1021,7 +1040,7 @@ describe('managed database attachment at the deployment owner', () => {
             await expect(execute(rows)).resolves.toMatchObject({ ok: true, result: { rows: [{ cells: [
                 { type: 'integer', value: '9007199254740993' }, { type: 'text', value: 'fixture-row' },
             ] }] } });
-            expect(httpPaths.slice(nativeAt)).toEqual(['/v1/branches/branch-main', '/v1/branches/branch-main']);
+            expect(httpPaths.slice(nativeAt)).toEqual(Array(2).fill('/v1/projects/branch-main/config/database/pooler'));
 
             const write = { operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
                 statements: [{ sql: "UPDATE items SET label = 'applied' WHERE id = 9007199254740993", parameters: [] }] } satisfies DatabaseOperationInputV1;
@@ -1035,11 +1054,11 @@ describe('managed database attachment at the deployment owner', () => {
             await expect(execute(rows)).resolves.toMatchObject({ ok: true, result: { rows: [{ cells: [
                 { type: 'integer', value: '9007199254740993' }, { type: 'text', value: 'applied' },
             ] }] } });
-            expect(grantedRoles).toEqual(['readOnlyPassword', 'readOnlyPassword', 'readOnlyPassword', 'write', 'readOnlyPassword']);
+            expect(grantedRoles).toEqual(['readOnlyPassword', 'readOnlyPassword', 'readOnlyPassword', 'readOnlyPassword', 'write', 'readOnlyPassword']);
             stored.state.environment.content.bindings = stored.state.environment.content.bindings.filter(binding =>
                 !('role' in binding && binding.role === 'readOnlyPassword'));
             grants.mockClear();
-            await expect(execute(rows)).rejects.toMatchObject({ code: 'read_role_setup_required' });
+            await expect(execute(rows)).resolves.toMatchObject({ ok: false, code: 'database_operation_unavailable' });
             expect(grants).not.toHaveBeenCalled();
 
             stored.state.environment.environment.capabilities.manageBindings = true;
@@ -1085,7 +1104,7 @@ describe('managed database attachment at the deployment owner', () => {
                 await vi.waitFor(() => expect(lockOutput).toContain('locked'));
                 settlement = reviewed.createReadAccess!(apply).catch(error => error);
                 await vi.waitFor(async () => {
-                    const waiting = await postgres.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = 'workbench_writer' AND wait_event = 'transactionid' AND query LIKE 'GRANT%'");
+                    const waiting = await postgres.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = 'workbench_writer.branch-main' AND wait_event = 'transactionid' AND query LIKE 'GRANT%'");
                     expect(waiting.stdout).toMatch(/^\s*1\s*$/mu);
                 });
                 expect((await readRoles()).stdout).not.toContain(preview.role);
