@@ -18,6 +18,8 @@ const PURPOSE_MAX_LINES = 2;
  */
 export function CapabilityDetailHeader(props: Readonly<{
     mark?: React.ReactNode;
+    /** What it is, over the name ("App · Monitoring"): the kind and its category. */
+    kicker?: string;
     title: string;
     purpose?: string;
     facts: Omit<CapabilityFactsProps, 'presentation'>;
@@ -45,6 +47,7 @@ export function CapabilityDetailHeader(props: Readonly<{
         <PageHeader
             testID={props.testID}
             alwaysShowTitle
+            {...(props.kicker ? { kicker: props.kicker } : {})}
             title={props.title}
             description={props.purpose}
             descriptionLines={PURPOSE_MAX_LINES}

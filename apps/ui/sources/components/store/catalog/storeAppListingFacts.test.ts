@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appListingCatalogFacts, appListingProse } from './storeAppListingFacts';
+import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './storeAppListingFacts';
 
 const catalog = { title: 'Dokploy templates', url: 'https://templates.dokploy.com/meta.json' };
 
@@ -35,5 +35,55 @@ describe('appListingCatalogFacts', () => {
     const long = 'Uptime Kuma is an open-source monitoring tool that tracks the uptime of your websites and services. Self-host it on your own server.';
     expect(appListingProse({ summary: long, about: null })).toEqual({ purpose: null, about: long });
     expect(appListingProse({ summary: long, about: long })).toEqual({ purpose: null, about: long });
+  });
+
+  it('leads with the curated sentence the row shows and keeps the upstream prose, whole, for the body', () => {
+    const upstream = 'Uptime Kuma is a monitoring tool for tracking the status and performance of your applications in real-time.';
+    expect(appListingProse({ curated: 'Watch the availability of your sites and services.', summary: upstream, about: null }))
+      .toEqual({ purpose: 'Watch the availability of your sites and services.', about: upstream });
+    expect(appListingProse({ curated: 'Watch your sites.', summary: 'Watch your sites.', about: null }))
+      .toEqual({ purpose: 'Watch your sites.', about: null });
+  });
+});
+
+describe('curatedListingSentence', () => {
+  const pages = [{ sourceId: 'picks', discovery: { items: [
+    { reference: { type: 'registryItem', kind: 'app', sourceId: 'templates', itemId: 'uptime-kuma' }, title: 'Uptime Kuma',
+      description: ' Watch the availability of your sites and services. ' },
+    { reference: { type: 'registryItem', kind: 'app', sourceId: 'templates', itemId: 'ntfy' }, title: 'ntfy' },
+  ] } }] as never;
+
+  it('reads the curated words for this exact item', () => {
+    expect(curatedListingSentence(pages, { kind: 'app', sourceId: 'templates', itemId: 'uptime-kuma' }))
+      .toBe('Watch the availability of your sites and services.');
+  });
+
+  it('says nothing for an item the curation does not describe', () => {
+    expect(curatedListingSentence(pages, { kind: 'app', sourceId: 'templates', itemId: 'ntfy' })).toBeNull();
+    expect(curatedListingSentence(pages, { kind: 'app', sourceId: 'other', itemId: 'uptime-kuma' })).toBeNull();
+  });
+});
+
+describe('appListingImage', () => {
+  const compose = (image: string) => ({ document: `services:\n  kuma:\n    image: ${image}\n`, profiles: [], services: ['kuma'] }) as never;
+
+  it('names the image the primary service runs and whether it follows a tag', () => {
+    expect(appListingImage(compose('louislam/uptime-kuma:2'))).toEqual({ reference: 'louislam/uptime-kuma:2', tag: '2', pinned: false });
+  });
+
+  it('reads an image pinned to a digest as pinned', () => {
+    expect(appListingImage(compose('louislam/uptime-kuma@sha256:0123456789abcdef'))).toMatchObject({ pinned: true, tag: null });
+  });
+
+  it('says nothing when the image is chosen at deploy time', () => {
+    expect(appListingImage(compose('${KUMA_IMAGE}'))).toBeNull();
+  });
+});
+
+describe('appListingHeadlineFacts', () => {
+  it('keeps the strip to facts no row below repeats: Runs, Needs, Licence', () => {
+    expect(appListingHeadlineFacts({ services: 1, memoryBytes: 512 * 1024 * 1024, license: 'MIT' }).map(fact => fact.key))
+      .toEqual(['runs', 'needs', 'licence']);
+    expect(appListingHeadlineFacts({ services: 1, memoryBytes: null, license: null }).map(fact => fact.key)).toEqual(['runs']);
   });
 });

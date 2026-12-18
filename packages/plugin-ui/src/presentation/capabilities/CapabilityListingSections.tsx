@@ -17,6 +17,10 @@ export type HappierCapabilityListingSectionsLabels = Readonly<{
   sourceOnlyTitle?: string;
   current: string;
   currentIn: (source: string) => string;
+  /** The catalog row's second line: what that catalog is to this listing. */
+  sourceNote?: string;
+  /** The item's own link's second line, after its licence: whose project it is. */
+  projectNote?: string;
 }>;
 
 export type HappierCapabilityListingRowProps = Readonly<{
@@ -62,6 +66,7 @@ export function HappierCapabilityListingSections(props: HappierCapabilityListing
   const { version, versionNote, sourceTitle, license } = props.facts;
   const link = webLink(props.facts.links?.repository) ?? webLink(props.facts.links?.website);
   const hasSource = Boolean(sourceTitle) || link !== null || Boolean(license);
+  const linkNote = [license, props.labels.projectNote].filter(Boolean).join(' · ');
   return (
     <>
       {version ? (
@@ -72,10 +77,11 @@ export function HappierCapabilityListingSections(props: HappierCapabilityListing
       ) : null}
       {hasSource ? (
         <Group testID={`${props.testID}.source`} title={license ? props.labels.sourceTitle : props.labels.sourceOnlyTitle ?? props.labels.sourceTitle}>
-          {sourceTitle ? <Row kind="source" title={sourceTitle} /> : null}
+          {sourceTitle ? <Row kind="source" title={sourceTitle}
+            {...(props.labels.sourceNote ? { subtitle: props.labels.sourceNote } : {})} /> : null}
           {link ? (
             <Row kind="link" testID={`${props.testID}.source.link`} title={linkLabel(link)}
-              {...(license ? { subtitle: license } : {})} onPress={() => props.onOpenExternal(link)} />
+              {...(linkNote ? { subtitle: linkNote } : {})} onPress={() => props.onOpenExternal(link)} />
           ) : license ? <Row kind="license" title={license} /> : null}
         </Group>
       ) : null}

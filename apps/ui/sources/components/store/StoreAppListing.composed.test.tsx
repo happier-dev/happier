@@ -693,10 +693,13 @@ it.each([null, 'MIT'])('supplies the exact catalog pin, literal image tag and op
     if (ref.kind !== 'content') throw new Error('Expected the catalog content digest');
     expect(listing).toMatchObject({ catalogRef: listing.templateRef.ref, imageTag: '2', license });
     expect(screen.findHostByTestId('store.app.listing.versions')).toBeTruthy();
-    // Versions names the image tag the install runs, then the pin it came from, short and said for what it is (R6-D5).
+    // Versions is titled by the image tag the install runs; the catalog pin is no version and stays out (S10 fix 11).
     const [algorithm, hex] = ref.digest.split(':');
-    expect(screen.getTextContent()).toContain(t('capabilities.store.appPage.catalogContent', { ref: `${algorithm}:${hex!.slice(0, 12)}` }));
+    expect(screen.getTextContent()).toContain(t('capabilities.store.appPage.imageTagVersion', { tag: '2' }));
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.appPage.catalogContent', { ref: `${algorithm}:${hex!.slice(0, 12)}` }));
     expect(screen.getTextContent()).not.toContain(ref.digest);
+    // What it runs leads its section: the image the primary service runs (S10 fix 10).
+    expect(screen.findHostByTestId('store.app.listing.image')).toBeTruthy();
   } finally {
     await screen.unmount();
     await fixture.dispose();
@@ -776,6 +779,8 @@ it('keeps the selected App and its open install sheet when its pane becomes phon
       await act(async () => { await primary!.props.onPress?.(); });
       expect(show).toHaveBeenCalledTimes(1);
     });
+    // The pane stays bare: the listing's kicker already says it is an App (S10 fix 7).
+    expect(screen.findByTestId('store.detailPane.header.title')?.props.children || '').toBe('');
     const listing = screen.findHostByTestId('store.app.listing:primary');
     viewport.width = 390;
     await screen.update(tree());

@@ -19,10 +19,14 @@ export type StoreAppPageTranslation = Readonly<{
   needsLabel: string;
   memory: (params: Size) => string;
   licenceLabel: string;
-  firstRunLabel: string;
-  firstRunValue: string;
-  dataLabel: string;
-  volumes: (params: Count) => string;
+  /** Versions' title when the image tag is all the App says about its version. */
+  imageTagVersion: (params: Readonly<{ tag: string }>) => string;
+  /** The main service's image is pinned to one exact build (a digest). */
+  imagePinned: string;
+  /** The main service's image follows a tag, so a redeploy can pull a newer build. */
+  imageFollowsTag: (params: Readonly<{ tag: string }>) => string;
+  /** When the catalog last changed this listing. */
+  updated: (params: Readonly<{ date: string }>) => string;
   reachTitle: string;
   addressTitle: string;
   addressBody: (params: Port) => string;
@@ -95,10 +99,6 @@ const en: StoreAppPageTranslation = {
   needsLabel: 'Needs',
   memory: ({ size }) => `About ${size}`,
   licenceLabel: 'Licence',
-  firstRunLabel: 'First run',
-  firstRunValue: 'You create the admin',
-  dataLabel: 'Data',
-  volumes: ({ count }) => (count === 1 ? '1 volume' : `${count} volumes`),
   reachTitle: 'What it runs and can reach',
   addressTitle: 'Your address, with HTTPS',
   addressBody: ({ service, port }) =>
@@ -166,6 +166,10 @@ const en: StoreAppPageTranslation = {
   refused: ({ name }) => `Couldn’t prepare ${name}`,
   approvalWaiting: 'Waiting for approval',
   approvalDescription: 'Once it’s approved, review it again here.',
+  imageTagVersion: ({ tag }) => `Image tag ${tag}`,
+  imagePinned: 'Pinned to one exact build',
+  imageFollowsTag: ({ tag }) => `Follows its ${tag} tag`,
+  updated: ({ date }) => `updated ${date}`,
   catalogCommit: ({ ref }) => `Catalog commit ${ref}`,
   catalogContent: ({ ref }) => `Catalog content ${ref}`,
 };
@@ -180,10 +184,6 @@ const ca: StoreAppPageTranslation = {
   needsLabel: 'Necessita',
   memory: ({ size }) => `Uns ${size}`,
   licenceLabel: 'Llicència',
-  firstRunLabel: 'Primer ús',
-  firstRunValue: 'Tu crees l’administrador',
-  dataLabel: 'Dades',
-  volumes: ({ count }) => (count === 1 ? '1 volum' : `${count} volums`),
   reachTitle: 'Què executa i què pot abastar',
   addressTitle: 'La teva adreça, amb HTTPS',
   addressBody: ({ service, port }) =>
@@ -251,6 +251,10 @@ const ca: StoreAppPageTranslation = {
   refused: ({ name }) => `No s’ha pogut preparar ${name}`,
   approvalWaiting: 'Esperant l’aprovació',
   approvalDescription: 'Quan s’aprovi, torna-la a revisar aquí.',
+  imageTagVersion: ({ tag }) => `Etiqueta d’imatge ${tag}`,
+  imagePinned: 'Fixada a una compilació exacta',
+  imageFollowsTag: ({ tag }) => `Segueix l’etiqueta ${tag}`,
+  updated: ({ date }) => `actualitzat el ${date}`,
   catalogCommit: ({ ref }) => `Commit del catàleg ${ref}`,
   catalogContent: ({ ref }) => `Contingut del catàleg ${ref}`,
 };
@@ -265,10 +269,6 @@ const de: StoreAppPageTranslation = {
   needsLabel: 'Braucht',
   memory: ({ size }) => `Etwa ${size}`,
   licenceLabel: 'Lizenz',
-  firstRunLabel: 'Erster Start',
-  firstRunValue: 'Du legst den Admin an',
-  dataLabel: 'Daten',
-  volumes: ({ count }) => (count === 1 ? '1 Volume' : `${count} Volumes`),
   reachTitle: 'Was sie ausführt und erreicht',
   addressTitle: 'Deine Adresse, mit HTTPS',
   addressBody: ({ service, port }) =>
@@ -337,6 +337,10 @@ const de: StoreAppPageTranslation = {
   refused: ({ name }) => `${name} konnte nicht vorbereitet werden`,
   approvalWaiting: 'Wartet auf Freigabe',
   approvalDescription: 'Sobald sie freigegeben ist, prüfe sie hier erneut.',
+  imageTagVersion: ({ tag }) => `Image-Tag ${tag}`,
+  imagePinned: 'Auf einen exakten Build festgelegt',
+  imageFollowsTag: ({ tag }) => `Folgt dem Tag ${tag}`,
+  updated: ({ date }) => `aktualisiert am ${date}`,
   catalogCommit: ({ ref }) => `Katalog-Commit ${ref}`,
   catalogContent: ({ ref }) => `Kataloginhalt ${ref}`,
 };
@@ -351,10 +355,6 @@ const es: StoreAppPageTranslation = {
   needsLabel: 'Necesita',
   memory: ({ size }) => `Unos ${size}`,
   licenceLabel: 'Licencia',
-  firstRunLabel: 'Primer uso',
-  firstRunValue: 'Tú creas el administrador',
-  dataLabel: 'Datos',
-  volumes: ({ count }) => (count === 1 ? '1 volumen' : `${count} volúmenes`),
   reachTitle: 'Qué ejecuta y a qué llega',
   addressTitle: 'Tu dirección, con HTTPS',
   addressBody: ({ service, port }) =>
@@ -422,6 +422,10 @@ const es: StoreAppPageTranslation = {
   refused: ({ name }) => `No se pudo preparar ${name}`,
   approvalWaiting: 'Esperando aprobación',
   approvalDescription: 'Cuando se apruebe, revísala de nuevo aquí.',
+  imageTagVersion: ({ tag }) => `Etiqueta de imagen ${tag}`,
+  imagePinned: 'Fijada a una compilación exacta',
+  imageFollowsTag: ({ tag }) => `Sigue la etiqueta ${tag}`,
+  updated: ({ date }) => `actualizado el ${date}`,
   catalogCommit: ({ ref }) => `Commit del catálogo ${ref}`,
   catalogContent: ({ ref }) => `Contenido del catálogo ${ref}`,
 };
@@ -436,10 +440,6 @@ const fr: StoreAppPageTranslation = {
   needsLabel: 'Requiert',
   memory: ({ size }) => `Environ ${size}`,
   licenceLabel: 'Licence',
-  firstRunLabel: 'Premier lancement',
-  firstRunValue: 'Tu crées l’administrateur',
-  dataLabel: 'Données',
-  volumes: ({ count }) => (count === 1 ? '1 volume' : `${count} volumes`),
   reachTitle: 'Ce qu’elle exécute et peut atteindre',
   addressTitle: 'Ton adresse, en HTTPS',
   addressBody: ({ service, port }) =>
@@ -507,6 +507,10 @@ const fr: StoreAppPageTranslation = {
   refused: ({ name }) => `Impossible de préparer ${name}`,
   approvalWaiting: 'En attente d’approbation',
   approvalDescription: 'Une fois approuvée, vérifie-la à nouveau ici.',
+  imageTagVersion: ({ tag }) => `Tag d’image ${tag}`,
+  imagePinned: 'Épinglée sur un build exact',
+  imageFollowsTag: ({ tag }) => `Suit le tag ${tag}`,
+  updated: ({ date }) => `mis à jour le ${date}`,
   catalogCommit: ({ ref }) => `Commit du catalogue ${ref}`,
   catalogContent: ({ ref }) => `Contenu du catalogue ${ref}`,
 };
@@ -521,10 +525,6 @@ const it: StoreAppPageTranslation = {
   needsLabel: 'Richiede',
   memory: ({ size }) => `Circa ${size}`,
   licenceLabel: 'Licenza',
-  firstRunLabel: 'Primo avvio',
-  firstRunValue: 'Crei tu l’amministratore',
-  dataLabel: 'Dati',
-  volumes: ({ count }) => (count === 1 ? '1 volume' : `${count} volumi`),
   reachTitle: 'Cosa esegue e cosa raggiunge',
   addressTitle: 'Il tuo indirizzo, con HTTPS',
   addressBody: ({ service, port }) =>
@@ -593,6 +593,10 @@ const it: StoreAppPageTranslation = {
   refused: ({ name }) => `Impossibile preparare ${name}`,
   approvalWaiting: 'In attesa di approvazione',
   approvalDescription: 'Quando viene approvata, verificala di nuovo qui.',
+  imageTagVersion: ({ tag }) => `Tag immagine ${tag}`,
+  imagePinned: 'Fissata a una build esatta',
+  imageFollowsTag: ({ tag }) => `Segue il tag ${tag}`,
+  updated: ({ date }) => `aggiornato il ${date}`,
   catalogCommit: ({ ref }) => `Commit del catalogo ${ref}`,
   catalogContent: ({ ref }) => `Contenuto del catalogo ${ref}`,
 };
@@ -607,10 +611,6 @@ const ja: StoreAppPageTranslation = {
   needsLabel: '必要',
   memory: ({ size }) => `約 ${size}`,
   licenceLabel: 'ライセンス',
-  firstRunLabel: '初回起動',
-  firstRunValue: 'あなたが管理者を作成',
-  dataLabel: 'データ',
-  volumes: ({ count }) => `${count} 個のボリューム`,
   reachTitle: '実行するものとアクセス先',
   addressTitle: 'あなたのアドレス（HTTPS）',
   addressBody: ({ service, port }) =>
@@ -672,6 +672,10 @@ const ja: StoreAppPageTranslation = {
   refused: ({ name }) => `${name} を準備できませんでした`,
   approvalWaiting: '承認待ち',
   approvalDescription: '承認されたら、ここで再度確認してください。',
+  imageTagVersion: ({ tag }) => `イメージタグ ${tag}`,
+  imagePinned: '特定のビルドに固定',
+  imageFollowsTag: ({ tag }) => `${tag} タグに追従`,
+  updated: ({ date }) => `${date} に更新`,
   catalogCommit: ({ ref }) => `カタログのコミット ${ref}`,
   catalogContent: ({ ref }) => `カタログの内容 ${ref}`,
 };
@@ -686,10 +690,6 @@ const pl: StoreAppPageTranslation = {
   needsLabel: 'Wymaga',
   memory: ({ size }) => `Około ${size}`,
   licenceLabel: 'Licencja',
-  firstRunLabel: 'Pierwsze uruchomienie',
-  firstRunValue: 'Ty tworzysz administratora',
-  dataLabel: 'Dane',
-  volumes: ({ count }) => (count === 1 ? '1 wolumin' : `Woluminy: ${count}`),
   reachTitle: 'Co uruchamia i do czego sięga',
   addressTitle: 'Twój adres, z HTTPS',
   addressBody: ({ service, port }) =>
@@ -757,6 +757,10 @@ const pl: StoreAppPageTranslation = {
   refused: ({ name }) => `Nie udało się przygotować ${name}`,
   approvalWaiting: 'Czeka na zatwierdzenie',
   approvalDescription: 'Po zatwierdzeniu przejrzyj ją tu ponownie.',
+  imageTagVersion: ({ tag }) => `Tag obrazu ${tag}`,
+  imagePinned: 'Przypięty do jednej konkretnej kompilacji',
+  imageFollowsTag: ({ tag }) => `Podąża za tagiem ${tag}`,
+  updated: ({ date }) => `zaktualizowano ${date}`,
   catalogCommit: ({ ref }) => `Commit katalogu ${ref}`,
   catalogContent: ({ ref }) => `Zawartość katalogu ${ref}`,
 };
@@ -771,10 +775,6 @@ const pt: StoreAppPageTranslation = {
   needsLabel: 'Precisa',
   memory: ({ size }) => `Cerca de ${size}`,
   licenceLabel: 'Licença',
-  firstRunLabel: 'Primeira execução',
-  firstRunValue: 'Tu crias o administrador',
-  dataLabel: 'Dados',
-  volumes: ({ count }) => (count === 1 ? '1 volume' : `${count} volumes`),
   reachTitle: 'O que executa e o que alcança',
   addressTitle: 'O teu endereço, com HTTPS',
   addressBody: ({ service, port }) =>
@@ -841,6 +841,10 @@ const pt: StoreAppPageTranslation = {
   refused: ({ name }) => `Não foi possível preparar ${name}`,
   approvalWaiting: 'À espera de aprovação',
   approvalDescription: 'Quando for aprovada, revê-a aqui de novo.',
+  imageTagVersion: ({ tag }) => `Tag da imagem ${tag}`,
+  imagePinned: 'Fixada numa compilação exata',
+  imageFollowsTag: ({ tag }) => `Segue a tag ${tag}`,
+  updated: ({ date }) => `atualizado em ${date}`,
   catalogCommit: ({ ref }) => `Commit do catálogo ${ref}`,
   catalogContent: ({ ref }) => `Conteúdo do catálogo ${ref}`,
 };
@@ -855,10 +859,6 @@ const ru: StoreAppPageTranslation = {
   needsLabel: 'Нужно',
   memory: ({ size }) => `Около ${size}`,
   licenceLabel: 'Лицензия',
-  firstRunLabel: 'Первый запуск',
-  firstRunValue: 'Вы создаёте администратора',
-  dataLabel: 'Данные',
-  volumes: ({ count }) => `Томов: ${count}`,
   reachTitle: 'Что запускает и к чему обращается',
   addressTitle: 'Ваш адрес, с HTTPS',
   addressBody: ({ service, port }) =>
@@ -922,6 +922,10 @@ const ru: StoreAppPageTranslation = {
   refused: ({ name }) => `Не удалось подготовить ${name}`,
   approvalWaiting: 'Ожидает одобрения',
   approvalDescription: 'После одобрения проверьте его здесь ещё раз.',
+  imageTagVersion: ({ tag }) => `Тег образа ${tag}`,
+  imagePinned: 'Закреплён за одной точной сборкой',
+  imageFollowsTag: ({ tag }) => `Следует тегу ${tag}`,
+  updated: ({ date }) => `обновлено ${date}`,
   catalogCommit: ({ ref }) => `Коммит каталога ${ref}`,
   catalogContent: ({ ref }) => `Содержимое каталога ${ref}`,
 };
@@ -936,10 +940,6 @@ const zhHans: StoreAppPageTranslation = {
   needsLabel: '需要',
   memory: ({ size }) => `约 ${size}`,
   licenceLabel: '许可证',
-  firstRunLabel: '首次运行',
-  firstRunValue: '由你创建管理员',
-  dataLabel: '数据',
-  volumes: ({ count }) => `${count} 个卷`,
   reachTitle: '它运行什么、能访问什么',
   addressTitle: '你的地址，使用 HTTPS',
   addressBody: ({ service, port }) =>
@@ -998,6 +998,10 @@ const zhHans: StoreAppPageTranslation = {
   refused: ({ name }) => `无法准备 ${name}`,
   approvalWaiting: '等待批准',
   approvalDescription: '批准后，请在这里再次审核。',
+  imageTagVersion: ({ tag }) => `镜像标签 ${tag}`,
+  imagePinned: '固定到一个确切的构建',
+  imageFollowsTag: ({ tag }) => `跟随 ${tag} 标签`,
+  updated: ({ date }) => `更新于 ${date}`,
   catalogCommit: ({ ref }) => `目录提交 ${ref}`,
   catalogContent: ({ ref }) => `目录内容 ${ref}`,
 };
@@ -1012,10 +1016,6 @@ const zhHant: StoreAppPageTranslation = {
   needsLabel: '需要',
   memory: ({ size }) => `約 ${size}`,
   licenceLabel: '授權',
-  firstRunLabel: '首次執行',
-  firstRunValue: '由你建立管理員',
-  dataLabel: '資料',
-  volumes: ({ count }) => `${count} 個磁碟區`,
   reachTitle: '它執行什麼、能存取什麼',
   addressTitle: '你的位址，使用 HTTPS',
   addressBody: ({ service, port }) =>
@@ -1074,6 +1074,10 @@ const zhHant: StoreAppPageTranslation = {
   refused: ({ name }) => `無法準備 ${name}`,
   approvalWaiting: '等待核准',
   approvalDescription: '核准後，請在這裡再次審核。',
+  imageTagVersion: ({ tag }) => `映像標籤 ${tag}`,
+  imagePinned: '固定到一個確切的建置',
+  imageFollowsTag: ({ tag }) => `跟隨 ${tag} 標籤`,
+  updated: ({ date }) => `更新於 ${date}`,
   catalogCommit: ({ ref }) => `目錄提交 ${ref}`,
   catalogContent: ({ ref }) => `目錄內容 ${ref}`,
 };

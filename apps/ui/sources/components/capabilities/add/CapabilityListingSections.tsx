@@ -50,6 +50,8 @@ export function CapabilityListingSections(
         sourceTitle: t('capabilities.detail.listing.sourceTitle'),
         current: t('capabilities.detail.listing.current'),
         currentIn: source => t('capabilities.detail.listing.currentIn', { source }),
+        sourceNote: t('capabilities.detail.listing.sourceNote'),
+        projectNote: t('capabilities.detail.listing.projectNote'),
       }}
       onOpenExternal={url => { void openExternalUrl(url); }} />
   );

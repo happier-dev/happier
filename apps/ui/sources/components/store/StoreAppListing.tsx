@@ -1,7 +1,9 @@
 import { DeploymentTemplateMappingCorrection } from '@/components/projects/deployments/DeploymentTemplateMappingCorrection';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
-import { appListingCatalogFacts, appListingProse } from './catalog/storeAppListingFacts';
+import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './catalog/storeAppListingFacts';
+import { useRegistryCuration } from '@/registries/useRegistrySuggestions';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { View } from 'react-native';
@@ -32,6 +34,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { catalogText, showStoreAppPreparation } from './StoreAppPreparation';
+import { useStoreListingPaneTitle } from './storeListingPaneTitle';
 import { StoreAddToPresetButton, StorePresetEditorHandoff, type StorePresetChoice } from './presets/StoreAddToPreset';
 import { storeAppPresetItem, type StorePresetDoorItem } from './presets/storePresetDoor';
 import {
@@ -138,6 +141,8 @@ export function StoreAppListing(
   const presetItem = React.useMemo((): StorePresetDoorItem | null => templateRef ? storeAppPresetItem(name, templateRef) : null, [templateRef, name]);
   const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | null>(null);
   const returnFromPreset = React.useCallback(() => setPresetHandoff(null), []);
+  // The App's header carries its kind in the kicker, so the pane or phone bar around it stays bare (S10 fix 7).
+  useStoreListingPaneTitle(presetHandoff ? null : '');
   // The listing that asked owns its install sheet: once it stops being presented (a route change, Back, a
   // closed pane) the sheet is withdrawn with it, never left open over another page.
   const focused = useIsFocused();
@@ -220,59 +225,45 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
   const focused = useIsFocused();
   const visible = useLayoutPresentationActive();
   const presented = focused && visible;
-  const facts = React.useMemo((): FactStripFact[] => {
-    const list: FactStripFact[] = [];
-    if (!app) return list;
-    const services = app.compose.services.length;
-    if (services > 0)
-      list.push({
-        key: 'runs',
-        label: t('capabilities.store.appPage.runsLabel'),
-        value: t('capabilities.store.appPage.services', { count: services }),
-      });
-    const memory = app.minimumResources?.memoryBytes;
-    if (memory)
-      list.push({
-        key: 'needs',
-        label: t('capabilities.store.appPage.needsLabel'),
-        value: t('capabilities.store.appPage.memory', {
-          size: formatMemory(memory),
-        }),
-      });
-    if (state.license)
-      list.push({
-        key: 'licence',
-        label: t('capabilities.store.appPage.licenceLabel'),
-        value: state.license,
-      });
-    const kept = app.volumes.filter((volume) => volume.persistent).length;
-    if (kept > 0)
-      list.push({
-        key: 'data',
-        label: t('capabilities.store.appPage.dataLabel'),
-        value: t('capabilities.store.appPage.volumes', { count: kept }),
-      });
-    if (app.firstRunSetup)
-      list.push({
-        key: 'firstRun',
-        label: t('capabilities.store.appPage.firstRunLabel'),
-        value: t('capabilities.store.appPage.firstRunValue'),
-      });
-    return list;
-  }, [app, state.license]);
+  // The strip keeps only what no row below says again (S10 fix 9): volumes and the first-run admin are rows.
+  const facts = React.useMemo((): FactStripFact[] => !app ? [] : appListingHeadlineFacts({
+    services: app.compose.services.length,
+    memoryBytes: app.minimumResources?.memoryBytes ?? null,
+    license: state.license,
+  }).map((fact): FactStripFact => {
+    switch (fact.key) {
+      case 'runs': return { key: fact.key, label: t('capabilities.store.appPage.runsLabel'),
+        value: t('capabilities.store.appPage.services', { count: fact.services }) };
+      case 'needs': return { key: fact.key, label: t('capabilities.store.appPage.needsLabel'),
+        value: t('capabilities.store.appPage.memory', { size: formatMemory(fact.memoryBytes) }) };
+      case 'licence': return { key: fact.key, label: t('capabilities.store.appPage.licenceLabel'), value: fact.license };
+    }
+  }), [app, state.license]);
+  const image = React.useMemo(() => app ? appListingImage(app.compose) : null, [app]);
+  // The sentence the App's row shows, from the curation the Store already reads (S10 fix 8).
+  const curation = useRegistryCuration({ ...(props.scope ? { scope: props.scope } : {}) }, presented);
+  const curated = curatedListingSentence(curation.curation, summary);
 
   const catalogSource = useRegistrySourceDescriptor(summary.sourceId, presented, props.scope);
   const catalogFacts = appListingCatalogFacts({ version: summary.version, appVersion: app?.data?.version,
     repository: summary.links?.repository, catalog: catalogSource });
-  // The exact pin says what it is, short (R6-D5): a catalog commit or content digest is not a release version.
+  // The exact pin is a catalog fact, not a version: it titles Versions only when nothing else can (S10 fix 11).
   const exactPin = catalogRef.kind === 'gitTree' ? (catalogRef.commit.trim()
     ? t('capabilities.store.appPage.catalogCommit', { ref: catalogRef.commit.trim().slice(0, 7) }) : null)
     : catalogRef.kind === 'version' ? (catalogRef.version.trim() && catalogRef.version.trim() !== '0.0.0' ? catalogRef.version.trim() : null)
     : catalogRef.digest.trim() ? t('capabilities.store.appPage.catalogContent', { ref: formatContentDigestPrefix(catalogRef.digest.trim()) }) : null;
   const release = catalogFacts.version?.trim();
-  // The version the install runs: the App's release, else the image tag its primary service pins.
-  const appVersion = (release === '0.0.0' ? null : release || null) ?? (state.kind === 'ready' ? state.imageTag : null);
-  const prose = appListingProse({ summary: summary.description, about: catalogText(app?.description) });
+  // The version the install runs: the App's release, else the image tag its primary service follows.
+  const appRelease = release === '0.0.0' ? null : release || null;
+  const imageTag = state.kind === 'ready' ? state.imageTag : null;
+  const versionTitle = appRelease ?? (imageTag ? t('capabilities.store.appPage.imageTagVersion', { tag: imageTag }) : exactPin);
+  const current = catalogFacts.sourceTitle
+    ? t('capabilities.detail.listing.currentIn', { source: catalogFacts.sourceTitle }) : t('capabilities.detail.listing.current');
+  const versionNote = summary.updatedAt
+    ? `${current} · ${t('capabilities.store.appPage.updated', { date: formatCalendarDate(summary.updatedAt) })}` : null;
+  const prose = appListingProse({ curated, summary: summary.description, about: catalogText(app?.description) });
+  // What it is above the name: the kind and, when the catalog files it, its category (S10 fix 7).
+  const kicker = [storeKindWord('app'), summary.appMetadata?.category?.trim()].filter(Boolean).join(' · ');
   const website = summary.links?.website ?? app?.documentationUrl;
   const glyph = (icon: IconName) => (
     <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
@@ -286,15 +277,15 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
             <CapabilityDetailHeader
               testID="store.app.listing.header"
               mark={<StoreItemMark facts={markFacts} size={30} />}
+              kicker={kicker}
               title={name}
               {...(prose.purpose ? { purpose: prose.purpose } : {})}
               facts={{
-                // What it is and where it comes from, on one line: App · its catalog · that catalog's version.
+                // Who publishes it, where it comes from and its release, on one line; the kind leads the kicker.
                 extra: [
-                  storeKindWord('app'),
                   summary.publisher?.name,
                   catalogFacts.sourceTitle,
-                  catalogFacts.version,
+                  appRelease,
                 ].filter((fact): fact is string => Boolean(fact)),
               }}
             />
@@ -340,6 +331,16 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
         source={state.reviewSource} onReview={state.correctMappings} testID="store.app.mapping" /> : null}
       {app ? (
         <ItemGroup title={t('capabilities.store.appPage.reachTitle')}>
+          {image ? (
+            <Item
+              testID="store.app.listing.image"
+              mode="info"
+              icon={glyph('package')}
+              title={<Text variant="body" style={styles.mono}>{image.reference}</Text>}
+              subtitle={image.pinned ? t('capabilities.store.appPage.imagePinned')
+                : t('capabilities.store.appPage.imageFollowsTag', { tag: image.tag ?? 'latest' })}
+            />
+          ) : null}
           {app.domains.map((domain) => (
             <Item
               key={`domain:${domain.key}`}
@@ -397,8 +398,8 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
       <CapabilityListingSections
         testID="store.app.listing"
         facts={{
-          version: appVersion ?? exactPin,
-          versionNote: appVersion ? exactPin : null,
+          version: versionTitle,
+          versionNote,
           license: state.license,
           sourceTitle: catalogFacts.sourceTitle,
           links: {
