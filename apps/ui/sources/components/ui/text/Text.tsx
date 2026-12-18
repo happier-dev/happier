@@ -28,6 +28,8 @@ import { TextGrowthCapContext } from './textGrowthCap';
 import { scaleTextStyle } from './uiFontScale';
 
 const WEB_FONT_SCALING_DISABLED_PROPS = { 'data-happier-ui-font-scaling': 'disabled' } as const;
+/** True below an app `Text`. A text nested in another inherits its ink on every host, so only the outermost one names a default. */
+const InsideAppTextContext = React.createContext(false);
 
 function isIosWeb(): boolean {
     if (Platform.OS !== 'web') return false;
@@ -103,7 +105,9 @@ export const Text = React.memo(
         const uiFontScaleSetting = useLocalSetting('uiFontScale');
         const growthCap = React.useContext(TextGrowthCapContext);
         const { theme } = useUnistyles();
+        const insideText = React.useContext(InsideAppTextContext);
         const themeFontFamily = Platform.OS === 'web' ? null : theme.typography.fontFamily;
+        const defaultInk = insideText ? undefined : theme.colors.text.primary;
         const uiFontScale = disableUiFontScaling ? 1 : uiFontScaleSetting;
         const baseStyle = React.useMemo(() => variant ? Typography.variant(variant, emphasis) : useDefaultTypography ? Typography.default(emphasis) : undefined, [variant, emphasis, useDefaultTypography]);
         const presentation = useHappierTextPresentation({ selectable, textScale: uiFontScale });
@@ -125,12 +129,14 @@ export const Text = React.memo(
             // Faint ink passed as the theme's secondary value takes the containing material's step.
             const authored = readSurfaceStyleProperty(entries, 'color');
             const color = typeof authored === 'string' ? authored : undefined;
-            const ink = backedInk(color);
+            // A text that starts a run and names no ink reads in the theme's primary one; the host's own is black,
+            // unreadable on dark. A run inside another text names none, so it keeps the ink of the text around it.
+            const ink = backedInk(authored === undefined ? defaultInk : color);
             if (ink !== color) entries.push({ color: ink });
             return entries;
-        }, [baseStyle, scaledStyle, metricScale, backedInk, themeFontFamily]);
+        }, [baseStyle, scaledStyle, metricScale, backedInk, themeFontFamily, defaultInk]);
 
-        return (
+        const text = (
             <RNText
                 ref={ref}
                 style={mergedStyle}
@@ -141,6 +147,7 @@ export const Text = React.memo(
                 maxFontSizeMultiplier={maxFontSizeMultiplier ?? growthCap}
             />
         );
+        return insideText ? text : <InsideAppTextContext.Provider value>{text}</InsideAppTextContext.Provider>;
     })
 );
 
