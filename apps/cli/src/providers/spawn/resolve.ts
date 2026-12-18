@@ -8,6 +8,7 @@ import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happ
 import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { resolveProviderGrantV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import type { AssessedProviderEndpoint } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
 import { ProviderModelDescriptorV1Schema, resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
@@ -34,8 +35,11 @@ import {
 import type {
   ProviderContributionRegistryView,
   ProviderEndpointDnsEvidence,
+  ResolvedProviderConnectionEndpoint,
   ResolvedProviderConnectionRecord,
 } from '../registry/types';
+import { resolveProviderDispatchEndpoint } from '../registry/dnsEvidence';
+import { ProviderOperationAbandonedError, type ProviderOperationLifetime } from '../operationLifetime';
 import { providerConnectionResolutionError } from '../registry/resolutionError';
 export { providerConnectionResolutionError } from '../registry/resolutionError';
 import {
@@ -180,6 +184,39 @@ export function captureProviderDispatchGrantAuthorization(input: Readonly<{
     return grant.authorized ? { ok: true } : { ok: false,
       error: createProviderErrorV1(grant.errorCode, { connectionId: input.record.connectionId, machineId: input.record.machineId }) };
   };
+}
+
+export type ProviderDispatchAssessment =
+  | Readonly<{ ok: true; destination: AssessedProviderEndpoint; addresses: readonly string[] }>
+  | Readonly<{ ok: false; error: ProviderErrorV1 }>;
+
+/**
+ * The one dispatch check before a Provider request dials: resolve and assess
+ * the actual destination, require it to match the admitted origin and scope,
+ * and apply the grant. Callers dial only the returned addresses.
+ */
+export async function assessProviderDispatch(input: Readonly<{
+  record: ResolvedProviderConnectionRecord;
+  providerSettings: ProviderSettingsV1;
+  endpoint: ResolvedProviderConnectionEndpoint;
+  lifetime: ProviderOperationLifetime;
+  resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
+}>): Promise<ProviderDispatchAssessment> {
+  const context = { connectionId: input.record.connectionId, machineId: input.record.machineId };
+  let destination: AssessedProviderEndpoint;
+  try {
+    destination = await resolveProviderDispatchEndpoint(input.endpoint.normalizedUrl, input.lifetime, input.resolveAddresses);
+  } catch (error) {
+    if (error instanceof ProviderOperationAbandonedError) throw error;
+    return { ok: false, error: createProviderErrorV1('provider_endpoint_unreachable', {
+      ...context, failureCause: projectActionFailureCauseV1(error, 'providers.dispatch.resolve_host') }) };
+  }
+  if (!matchesProviderDispatchDestination(destination, input.endpoint.normalizedUrl, input.record.scope)) {
+    return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
+  }
+  const granted = captureProviderDispatchGrantAuthorization({ record: input.record, providerSettings: input.providerSettings,
+    endpointTemplateId: input.endpoint.endpointTemplateId })(destination);
+  return granted.ok ? { ok: true, destination, addresses: destination.resolvedAddresses } : granted;
 }
 
 export type ProviderExternalProbeHostAuthorizationTicket = Readonly<{

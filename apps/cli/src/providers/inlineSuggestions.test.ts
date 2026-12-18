@@ -114,8 +114,10 @@ describe('inline suggestion admission', () => {
     expect(await f.query(request(), machineId)).toMatchObject({ status: 'ok', text: 'answer' });
     expect(dialed).toEqual([[publicAddress]]);
     expect(f.resolveAddresses).toHaveBeenCalledTimes(1);
-    // A new request gets the private answer and cannot borrow the public grant.
-    expect(await f.query(request(), machineId)).toEqual({ status: 'error', errorCode: 'model_unavailable' });
+    // A new request gets the private answer and cannot borrow the public grant;
+    // the dispatch owner's typed refusal passes through unchanged.
+    expect(await f.query(request(), machineId)).toMatchObject({ status: 'error', errorCode: 'provider_error',
+      error: { code: 'provider_authorization_changed' } });
     expect(dialed).toEqual([[publicAddress]]);
   });
 

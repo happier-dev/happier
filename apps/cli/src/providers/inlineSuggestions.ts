@@ -18,14 +18,14 @@ import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterW
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ResolveSharedManagedProviderGatewayBinding } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { resolveProviderContributionRegistryView } from './registry/contributions';
-import { collectProviderConnectionDnsEvidence, resolveProviderDispatchEndpoint } from './registry/dnsEvidence';
+import { collectProviderConnectionDnsEvidence } from './registry/dnsEvidence';
 import { resolveProviderConnectionForMachineFromSettingsRead } from './registry/resolve';
 import type { ProviderContributionRegistryView, ResolvedProviderConnectionRecord } from './registry/types';
 import { readProviderSettingsForCli } from './settings/read';
 import { prepareProviderConnectionsCatalogForCli } from './settings/hydrate';
 import { createAccountBoundProviderSnapshotReader } from './lifecycle/currentAccountSettingsSnapshot';
 import { resolveProviderCredentialReference } from './spawn/credentials';
-import { captureProviderDispatchGrantAuthorization, matchesProviderDispatchDestination } from './spawn/resolve';
+import { assessProviderDispatch } from './spawn/resolve';
 import { admitRuntimeProviderSavedSecret, resolveRuntimeProviderCredential } from './spawn/runtimeCredential';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { resolveProviderSourceFacts } from './registry/sourceFacts';
@@ -270,14 +270,9 @@ export function createProviderInlineSuggestionQuery(dependencies: ProviderInline
         credentialSlotId: facts.credential.slotId, required: facts.credential.required, additionalCredentials: transport[0]?.additionalCredentials }) : { ok: true as const, reference: { kind: 'none' as const } };
       if (!reference.ok) return providerFailure(reference.error);
       const dispatchUrl = new URL(operation.path, endpoint.normalizedUrl).toString();
-      // Destination grants carry no DNS evidence; assess the actual dial like
-      // every other Provider dispatch, so a public grant never dials privately.
-      const destination = await resolveProviderDispatchEndpoint(endpoint.normalizedUrl, lifetime, resolveAddresses);
-      if (!matchesProviderDispatchDestination(destination, endpoint.normalizedUrl, record.scope)) return failure('model_unavailable');
-      const dispatch = captureProviderDispatchGrantAuthorization({ record, providerSettings: settingsRead.settings,
-        endpointTemplateId: endpoint.endpointTemplateId })(destination);
+      const dispatch = await assessProviderDispatch({ record, providerSettings: settingsRead.settings, endpoint, lifetime, resolveAddresses });
       if (!dispatch.ok) return providerFailure(dispatch.error);
-      const addresses = destination.resolvedAddresses;
+      const { addresses } = dispatch;
       const credential = reference.reference.kind === 'apiKey' && transport[0] ? await resolveRuntimeProviderCredential({ getAccountSettingsSnapshot: getSnapshot,
         secretSources: dependencies.secretSources ?? registryLease?.registry.secretSources, signal,
         credentialRef: { connectionId: record.connectionId, machineId, reference: reference.reference, transport: transport[0], protocol: endpoint.protocol,

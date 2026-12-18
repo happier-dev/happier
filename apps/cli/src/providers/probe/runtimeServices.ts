@@ -62,13 +62,12 @@ import {
   ProviderOperationAbandonedError,
 } from '@/providers/operationLifetime';
 import {
-  captureProviderDispatchGrantAuthorization,
-  matchesProviderDispatchDestination,
+  assessProviderDispatch,
   providerConnectionResolutionError,
   resolveProviderProbeAuthorization,
   type ProviderProbeHostAuthorizationTicket,
 } from '@/providers/spawn/resolve';
-import { collectProviderConnectionDnsEvidence, resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
+import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
 import {
   createRuntimeProviderModelLoadAuthorizationPort,
   createRuntimeProviderProbeAuthorizationPort,
@@ -1366,13 +1365,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       const endpoint = connection.endpoints.find(row => row.endpointTemplateId === declaration.endpointTemplateId);
       const applicationBaseUrl = definition.endpointTemplates.find(row => row.id === declaration.endpointTemplateId)?.baseUrl;
       if (!endpoint || !applicationBaseUrl) return refuse('provider_endpoint_unavailable');
-      const destination = await resolveProviderDispatchEndpoint(endpoint.normalizedUrl, scope.lifetime, input.resolveAddresses);
-      if (!matchesProviderDispatchDestination(destination, endpoint.normalizedUrl, connection.scope)) {
-        return refuse('provider_authorization_changed');
-      }
-      const authorizeDispatch = captureProviderDispatchGrantAuthorization({ record: connection, providerSettings,
-        endpointTemplateId: endpoint.endpointTemplateId });
-      const dispatch = authorizeDispatch(destination);
+      const dispatch = await assessProviderDispatch({ record: connection, providerSettings, endpoint,
+        lifetime: scope.lifetime, resolveAddresses: input.resolveAddresses });
       if (!dispatch.ok) return { status: 'error', error: dispatch.error };
       const transport = definition.credential?.transports.find(row => row.id === declaration.credentialTransportId);
       const admitted = await admitRuntimeProviderSavedSecret({ connection, providerSettings, snapshot,
@@ -1392,7 +1386,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       if (!batch) return refuse('provider_contribution_unavailable');
       const access = await createProviderConnectionHttpTransport({ openHttp: input.openBatchHttp }).open({
         applicationEndpointTemplateId: declaration.endpointTemplateId, applicationBaseUrl,
-        endpoint: { ...endpoint, resolvedAddresses: destination.resolvedAddresses }, signal,
+        endpoint: { ...endpoint, resolvedAddresses: dispatch.addresses }, signal,
         isCurrent: async () => !signal.aborted,
         async acquireRequestCredential(requestSignal) {
           if (reference?.kind !== 'apiKey' || !transport) return createProviderRedactionLease({ values: [] });
