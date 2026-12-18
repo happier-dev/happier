@@ -23,6 +23,7 @@ it('reaches the first row of a 12-column table in three Tab presses, and shows a
   const { createHostApiStub, createSurfaceContext } = await import('../../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
   const context = createSurfaceContext();
   const fields = Array.from({ length: 12 }, (_unused, index) => ({ key: `c${index}`, title: `Column ${index}`, minWidth: 140, priority: 1, sortable: true,
+    ...(index === 2 ? { subtitle: 'int8' } : {}),
     render: (row: { id: string }) => `${row.id} ${index}` }));
   const sizing = { widths: new Map(fields.map(field => [field.key, 140] as const)), onResizeEnd: noop };
   const sort = { key: 'c2', direction: 'ascending' as const, onChange: noop };
@@ -42,9 +43,14 @@ it('reaches the first row of a 12-column table in three Tab presses, and shows a
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}><View style={{ width: 900, height: 500 }}><Table /></View></PluginUiProvider>,
     ); });
     const options = { viewport: { width: 900, height: 500 }, settle: (replay: () => Promise<void>) => act(replay) };
-    const entered = await measureWebLayout(host, { ...options, tabPresses: 3 });
+    const entered = await measureWebLayout(host, { ...options, tabPresses: 3, texts: ['int8'] });
     expect(entered.tabStops.slice(0, 2)).toEqual(['wide:sort:c2', 'wide:resize:c2']);
     expect(entered.tabStops[2]).toMatch(/^row-/u);
+    const titleControl = entered.rect('wide:sort:c2');
+    const [typeLine] = entered.textRects('int8');
+    expect(typeLine).toBeDefined();
+    expect(titleControl.top).toBeLessThan(typeLine!.top);
+    expect(titleControl.bottom).toBeGreaterThanOrEqual(typeLine!.bottom);
     // A title scrolled out of sight comes into view whole when it takes focus.
     expect(entered.rect('wide:sort:c11').left).toBeGreaterThan(900);
     const reached = (await measureWebLayout(host, { ...options, focusedTestId: 'wide:sort:c11' })).rect('wide:sort:c11');

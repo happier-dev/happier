@@ -128,6 +128,7 @@ import { CollectionVirtualizerContext, type CollectionVirtualizer } from '../pre
 import { createCollectionCellCursor, HappierCollectionCellCursorContext, useHappierCollectionCellCursorColumn } from '../presentation/collection/cellCursor.js';
 import { useResizableSize } from '../presentation/layout/resize/useResizableSize.js';
 import { HAPPIER_FOCUS_RING_V1 } from '../presentation/interaction/focusRingMetrics.js';
+import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { useCollectionShownFields, type CollectionColumnsBinding } from './collectionColumnChoice.js';
 import { useOptionalPluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
 import { isHappierTextEntryTarget } from '../presentation/interaction/textEntryTarget.js';
@@ -4533,15 +4534,20 @@ function CollectionPlainHeader(props: Readonly<{
   const { column, resizeHandle } = props;
   const resizable = resizeHandle != null;
   const cellRef = useTableHeaderStop(false);
-  const title = (
-    <><HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
-      <ColumnReferenceMark column={column} /></>
+  const label = (
+    <>
+      <View style={sortHeaderStyle}>
+        <HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
+        <ColumnReferenceMark column={column} />
+      </View>
+      <ColumnSubtitle column={column} />
+    </>
   );
   return (
     <View ref={cellRef} style={[cellStyle(column), headerCellOverflow(column)]}
       {...(props.sortableHeader && !resizable ? { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const } : {})}>
-      {resizable && Platform.OS === 'web' ? <View role="group" aria-label={column.title} tabIndex={-1}>{title}</View> : title}
-      <ColumnSubtitle column={column} />
+      {resizable && Platform.OS === 'web' ? <View role="group" aria-label={column.title} tabIndex={-1}
+        style={[columnHeaderControlStyle, column.align === 'end' ? trailingColumnHeaderStyle : null]}>{label}</View> : label}
       {resizeHandle}
     </View>
   );
@@ -4559,24 +4565,29 @@ function CollectionSortHeader(props: Readonly<{
 }>): ReactElement {
   const active = props.sort.key === props.fieldKey;
   const cellRef = useTableHeaderStop(active);
+  const theme = useHappierUiTheme();
   const onChange = props.sort.onChange;
   const fieldKey = props.fieldKey;
   return (
-    <View ref={cellRef} style={[props.cellStyle ?? cellStyle(props.column), headerCellOverflow(props.column)]} aria-sort={active ? props.sort.direction : 'none'}>
+    <View ref={cellRef} style={[props.cellStyle ?? cellStyle(props.column), visibleOverflowStyle]} aria-sort={active ? props.sort.direction : 'none'}>
       <HappierPressable
         accessibilityRole="button"
         accessibilityLabel={props.column.title}
         onPress={() => { onChange(fieldKey); }}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
-        style={() => sortHeaderStyle}
+        style={({ focused }) => [
+          columnHeaderControlStyle,
+          props.column.align === 'end' ? trailingColumnHeaderStyle : null,
+          happierFocusRingStyle({ visible: focused, color: theme.colors.focus }),
+        ]}
       >
-        <HappierText variant="meta" tone={active ? 'neutral' : 'muted'} numberOfLines={1}>{props.column.title}</HappierText>
-        <ColumnReferenceMark column={props.column} />
-        {active ? (
-          <CollectionSortArrow sort={props.sort} testID={props.testID} />
-        ) : null}
+        <View style={sortHeaderStyle}>
+          <HappierText variant="meta" tone={active ? 'neutral' : 'muted'} numberOfLines={1}>{props.column.title}</HappierText>
+          <ColumnReferenceMark column={props.column} />
+          {active ? <CollectionSortArrow sort={props.sort} testID={props.testID} /> : null}
+        </View>
+        <ColumnSubtitle column={props.column} />
       </HappierPressable>
-      <ColumnSubtitle column={props.column} />
       {props.resizeHandle}
     </View>
   );
@@ -4636,6 +4647,9 @@ function CollectionSortArrow(props: Readonly<{ sort: CollectionSort; testID?: st
   );
 }
 
+// Both header lines share a keyboard focus target. The adjacent resize handle keeps its own target.
+const columnHeaderControlStyle: HappierPortableStyle = { alignSelf: 'stretch', borderRadius: HAPPIER_RADIUS_V1.sm };
+const trailingColumnHeaderStyle: HappierPortableStyle = { alignItems: 'flex-end' };
 const sortHeaderStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 0 };
 /** A page section heading's rhythm: one section gap above, the header gap down to its sheet. */
 const pageSectionHeadingRhythm = {
