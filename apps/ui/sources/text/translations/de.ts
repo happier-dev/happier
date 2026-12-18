@@ -2214,6 +2214,7 @@ export const de: TranslationStructure = {
         systemTaskCurrentStepLabel: 'Aktueller Schritt',
         systemTaskLatestUpdateLabel: 'Letztes Update',
         systemTaskBridgeUnavailable: 'Systemaufgaben sind in diesem Build noch nicht verfügbar.',
+        desktopSetupHelperMissing: "Happier Desktop findet das mitgelieferte Setup-Programm (hsetup) nicht. Öffne die installierte App. Besteht das Problem weiterhin, führe das offizielle Installationsprogramm erneut aus.",
         systemTaskStartFailed: 'Die Systemaufgabe konnte nicht gestartet werden.',
         appearance: 'Erscheinungsbild',
         appearanceSubtitle: 'Das Aussehen der App anpassen',
@@ -2601,8 +2602,8 @@ export const de: TranslationStructure = {
                     `settings.json: ${settings} • aufgelöst: ${resolved}`,
             },
             accountMismatch: {
-                title: 'Konto-Abweichung (UI vs. Daemon)',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+                title: "App und CLI verwenden unterschiedliche Konten",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `App: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: 'Stell sicher, dass UI und CLI mit demselben Konto auf demselben Server angemeldet sind.',
                     cliReauth: 'In der CLI: abmelden und die Auth für den richtigen Server erneut ausführen.',

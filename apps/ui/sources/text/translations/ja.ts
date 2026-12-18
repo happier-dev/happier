@@ -2720,6 +2720,7 @@ localTailscale: {
     systemTaskCurrentStepLabel: "現在の手順",
     systemTaskLatestUpdateLabel: "最新の更新",
     systemTaskBridgeUnavailable: "このビルドではシステムタスクをまだ利用できません。",
+    desktopSetupHelperMissing: "Happier Desktop に同梱のセットアップツール（hsetup）が見つかりません。インストール済みのアプリを開いてください。問題が続く場合は公式インストーラーをもう一度実行してください。",
     systemTaskStartFailed: "システムタスクを開始できませんでした。",
     appearance: "外観",
     appearanceSubtitle: "アプリの見た目をカスタマイズ",
@@ -3129,8 +3130,8 @@ localTailscale: {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
       },
       accountMismatch: {
-        title: "アカウント不一致（UI vs デーモン）",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • デーモン: ${machine}`,
+        title: "アプリと CLI で使用しているアカウントが異なります",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `アプリ: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "UI と CLI を同じサーバーの同じアカウントでサインインしてください。",
           cliReauth: "CLIでログアウトし、正しいサーバーで再認証してください。",

@@ -2300,6 +2300,7 @@ export const ca: TranslationStructure = {
         systemTaskCurrentStepLabel: 'Pas actual',
         systemTaskLatestUpdateLabel: 'Última actualització',
         systemTaskBridgeUnavailable: 'Les tasques del sistema encara no estan disponibles en aquesta compilació.',
+        desktopSetupHelperMissing: "Happier Desktop no troba l’eina de configuració inclosa (hsetup). Obre l’aplicació instal·lada. Si el problema persisteix, torna a executar l’instal·lador oficial.",
         systemTaskStartFailed: 'No s’ha pogut iniciar la tasca del sistema.',
         appearance: 'Aparença',
         appearanceSubtitle: 'Personalitza l\'aspecte de l\'aplicació',
@@ -2687,8 +2688,8 @@ export const ca: TranslationStructure = {
                     `settings.json: ${settings} • resolt: ${resolved}`,
             },
             accountMismatch: {
-                title: 'Desajust de compte (UI vs dimoni)',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Dimoni: ${machine}`,
+                title: "L’aplicació i la CLI fan servir comptes diferents",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplicació: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: 'Assegura\'t que UI i CLI estan connectats al mateix compte i servidor.',
                     cliReauth: 'Al CLI: tanca sessió i autentica\'t de nou al servidor correcte.',

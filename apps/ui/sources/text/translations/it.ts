@@ -2756,6 +2756,7 @@ export const it: TranslationStructure = {
     systemTaskCurrentStepLabel: "Passaggio corrente",
     systemTaskLatestUpdateLabel: "Ultimo aggiornamento",
     systemTaskBridgeUnavailable: "Le attività di sistema non sono ancora disponibili in questa build.",
+    desktopSetupHelperMissing: "Happier Desktop non trova lo strumento di configurazione incluso (hsetup). Apri l’app installata. Se il problema persiste, esegui di nuovo il programma di installazione ufficiale.",
     systemTaskStartFailed: "Impossibile avviare l’attività di sistema.",
     appearance: "Aspetto",
     appearanceSubtitle: "Personalizza l'aspetto dell'app",
@@ -3168,8 +3169,8 @@ export const it: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • risolto: ${resolved}`,
       },
       accountMismatch: {
-        title: "Mismatch account (UI vs daemon)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Demone: ${machine}`,
+        title: "L’app e la CLI usano account diversi",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `App: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Assicurati che UI e CLI usino lo stesso account sullo stesso server.",
           cliReauth: "Nel CLI: disconnettiti e autentica di nuovo sul server corretto.",

@@ -2372,6 +2372,7 @@ export const ru: TranslationStructure = {
     systemTaskCurrentStepLabel: "Текущий шаг",
     systemTaskLatestUpdateLabel: "Последнее обновление",
     systemTaskBridgeUnavailable: "Системные задачи пока недоступны в этой сборке.",
+    desktopSetupHelperMissing: "Happier Desktop не нашёл встроенную программу настройки (hsetup). Откройте установленное приложение. Если ошибка повторится, запустите официальный установщик ещё раз.",
     systemTaskStartFailed: "Не удалось запустить системную задачу.",
     appearance: "Внешний вид",
     appearanceSubtitle: "Настройка внешнего вида приложения",
@@ -2773,8 +2774,8 @@ export const ru: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
       },
       accountMismatch: {
-        title: "Несоответствие аккаунта (UI vs демон)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Демон: ${machine}`,
+        title: "Приложение и CLI используют разные учётные записи",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Приложение: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Убедитесь, что UI и CLI входят в один и тот же аккаунт на одном сервере.",
           cliReauth: "В CLI: выйдите и заново выполните авторизацию на нужном сервере.",

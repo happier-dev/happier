@@ -2351,6 +2351,7 @@ export const zhHans: TranslationStructure = {
     systemTaskCurrentStepLabel: "当前步骤",
     systemTaskLatestUpdateLabel: "最新进展",
     systemTaskBridgeUnavailable: "此构建中暂时无法使用系统任务。",
+    desktopSetupHelperMissing: "Happier 桌面版找不到随应用安装的设置工具（hsetup）。请打开已安装的应用。如果仍然报错，请重新运行官方安装程序。",
     systemTaskStartFailed: "无法启动系统任务。",
     appearance: "外观",
     appearanceSubtitle: "自定义应用外观",
@@ -2750,8 +2751,8 @@ export const zhHans: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json：${settings} • 解析：${resolved}`,
       },
       accountMismatch: {
-        title: "账号不匹配（UI vs 守护进程）",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI：${ui} • 守护进程：${machine}`,
+        title: "应用和 CLI 登录了不同的账号",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `应用: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "确保 UI 与 CLI 在同一服务器上登录同一账号。",
           cliReauth: "在 CLI 中退出并在正确服务器上重新登录。",

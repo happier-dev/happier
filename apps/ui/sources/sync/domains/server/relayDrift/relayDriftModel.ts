@@ -66,6 +66,15 @@ export function resolveKnownRelayEquivalentUrl(params: Readonly<{
     return alternateCandidate?.url ?? null;
 }
 
+export function isDaemonOfAnotherAccount(params: Readonly<{
+    daemonAccountId: string | null | undefined;
+    appAccountId: string | null | undefined;
+}>): boolean {
+    const daemonAccountId = params.daemonAccountId?.trim();
+    const appAccountId = params.appAccountId?.trim();
+    return Boolean(daemonAccountId && appAccountId && daemonAccountId !== appAccountId);
+}
+
 export function classifyRelayDrift(params: Readonly<{
     activeRelayUrl: string | null | undefined;
     activeLocalRelayUrl?: string | null | undefined;
@@ -157,8 +166,7 @@ export function classifyRelayDrift(params: Readonly<{
         };
     }
 
-    const appAccountId = String(params.appAccountId ?? '').trim();
-    if (appAccountId && daemonAccountId !== appAccountId) {
+    if (isDaemonOfAnotherAccount({ appAccountId: params.appAccountId, daemonAccountId })) {
         return {
             status: 'daemon_account_mismatch',
             repairAction: { kind: 'setupThisComputer' },

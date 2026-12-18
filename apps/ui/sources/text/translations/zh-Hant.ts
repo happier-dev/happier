@@ -2799,6 +2799,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         systemTaskCurrentStepLabel: '目前步驟',
         systemTaskLatestUpdateLabel: '最新進度',
         systemTaskBridgeUnavailable: '此版本目前尚未提供系統任務。',
+        desktopSetupHelperMissing: "Happier 桌面版找不到隨應用程式安裝的設定工具（hsetup）。請開啟已安裝的應用程式。如果仍然出現錯誤，請重新執行官方安裝程式。",
         systemTaskStartFailed: '無法啟動系統任務。',
         appearance: '外觀',
         appearanceSubtitle: '自訂應用程式外觀',
@@ -3362,8 +3363,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json：${settings} • 解析：${resolved}`,
             },
             accountMismatch: {
-                title: '帳戶不一致（UI vs 守護程式）',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI：${ui} • 守護程式：${machine}`,
+                title: "應用程式與 CLI 登入了不同的帳號",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `應用程式: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: '確保 UI 與 CLI 在同一伺服器上登入同一帳戶。',
                     cliReauth: '在 CLI 中登出並在正確伺服器上重新登入。',

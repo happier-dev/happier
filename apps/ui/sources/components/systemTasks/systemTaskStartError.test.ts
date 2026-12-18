@@ -14,6 +14,13 @@ describe('systemTaskStartError', () => {
         expect(isSystemTaskBridgeUnavailableError(new Error('failed to start hsetup bridge probe'))).toBe(false);
     });
 
+    it('explains how to recover from a missing bundled helper and preserves the native detail', () => {
+        const detail = 'Unable to resolve bundled hsetup executor. Checked: hsetup.exe';
+        const message = readSystemTaskStartErrorMessage(detail);
+        expect(message).toContain(detail);
+        expect(message).not.toBe(detail);
+    });
+
     it('returns a trimmed message for generic start failures', () => {
         expect(readSystemTaskStartErrorMessage(new Error('  failed to start hsetup  '))).toBe('failed to start hsetup');
     });

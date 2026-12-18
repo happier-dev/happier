@@ -35,7 +35,18 @@ describe('buildDiagnosisReport', () => {
     expect(report.findings.some((f) => f.code === 'server.mismatch.ui_vs_machine')).toBe(true);
   });
 
-  it('detects UI vs machine accountId mismatch', () => {
+  it.each(['collected', 'pasted'])('detects a different account in a %s doctor snapshot', (source) => {
+    const snapshot = {
+      capturedAt: '2026-02-23T00:00:00.000Z',
+      server: {
+        activeServerId: 'cloud',
+        serverUrl: 'https://api.happier.dev',
+        publicServerUrl: 'https://api.happier.dev',
+        webappUrl: 'https://app.happier.dev',
+      },
+      accountId: 'acct_machine',
+      settings: { activeServerId: 'cloud', servers: [], knownAccountIds: ['acct_machine'] },
+    };
     const report = buildDiagnosisReport({
       ui: {
         activeServerId: 'cloud',
@@ -44,22 +55,8 @@ describe('buildDiagnosisReport', () => {
       },
       serverProfiles: [{ id: 'cloud', serverUrl: 'https://api.happier.dev' }],
       machinesByServerId: { cloud: [{ id: 'm1', active: true }] },
-      machineDoctorSnapshots: [{
-        machineId: 'm1',
-        serverId: 'cloud',
-        snapshot: {
-          capturedAt: '2026-02-23T00:00:00.000Z',
-          server: {
-            activeServerId: 'cloud',
-            serverUrl: 'https://api.happier.dev',
-            publicServerUrl: 'https://api.happier.dev',
-            webappUrl: 'https://app.happier.dev',
-          },
-          accountId: 'acct_machine',
-          settings: { activeServerId: 'cloud', servers: [], knownAccountIds: ['acct_machine'] },
-        },
-      }],
-      pastedDoctorSnapshots: [],
+      machineDoctorSnapshots: source === 'collected' ? [{ machineId: 'm1', serverId: 'cloud', snapshot }] : [],
+      pastedDoctorSnapshots: source === 'pasted' ? [snapshot] : [],
       serverDiagnostics: { state: 'ok' },
       nowMs: 0,
     });

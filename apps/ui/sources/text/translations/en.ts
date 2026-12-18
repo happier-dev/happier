@@ -2214,6 +2214,7 @@ export const en = {
         systemTaskCurrentStepLabel: 'Current step',
         systemTaskLatestUpdateLabel: 'Latest update',
         systemTaskBridgeUnavailable: 'System tasks are not available in this build yet.',
+        desktopSetupHelperMissing: "Happier Desktop could not find its bundled setup tool (hsetup). Open the installed app. If this persists, run the official installer again.",
         systemTaskStartFailed: 'Could not start the system task.',
         appearance: 'Appearance',
         appearanceSubtitle: 'Customize how the app looks',
@@ -2601,8 +2602,8 @@ export const en = {
                     `settings.json: ${settings} • resolved: ${resolved}`,
             },
             accountMismatch: {
-                title: 'Account mismatch (UI vs daemon)',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+                title: "The app and CLI use different accounts",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `App: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: 'Make sure UI and CLI are signed in to the same account on the same server.',
                     cliReauth: 'In CLI: log out, then run auth again for the correct server.',
