@@ -147,6 +147,32 @@ describe('SettingsPageSearch', () => {
         expect(screen.findByTestId('settings-page-search')).toBeTruthy();
     });
 
+    // Opus visual CHANGES (12-18): the Settings overview's account header, below the title row, took the launcher and
+    // drew it orphaned under "Your account". Only the title row stands in the page's top corner.
+    it('keeps the phone Side Chat launcher in the title row when the page body draws its own header', async () => {
+        const { SettingsPageSearch } = await import('./SettingsPageSearch');
+        const { SettingsShell } = await import('./SettingsShell');
+        const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+        const { SideChatLauncherReserveContext, SideChatInFlowLauncherContext, useSideChatTitleRowClaims } =
+            await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        function LauncherHost() {
+            const claims = useSideChatTitleRowClaims(true);
+            return <SideChatLauncherReserveContext.Provider value={60}>
+                <SideChatInFlowLauncherContext.Provider value={{ ...claims, launcher: <View testID="test-side-chat-launcher" /> }}>
+                    <SettingsShell><SettingsPageSearch>
+                        <PageHeader testID="settings-account-header" title="Your account" />
+                    </SettingsPageSearch></SettingsShell>
+                </SideChatInFlowLauncherContext.Provider>
+            </SideChatLauncherReserveContext.Provider>;
+        }
+        const screen = await renderScreen(<LauncherHost />);
+        expect(screen.findByTestId('settings-account-header')).toBeTruthy();
+        expect(screen.findByTestId('settings-account-header-side-chat-reserve')).toBeNull();
+        const titleRowSlot = screen.findByTestId('settings-page-header-side-chat-reserve');
+        expect(titleRowSlot?.findAll(node => node.props.testID === 'test-side-chat-launcher').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('settings-page-search-toggle').length).toBeGreaterThan(0);
+    });
+
     // Owner 11-10: Settings is a main screen, its search a magnifier on the title row, opening the field beneath.
     it('keeps the search field behind the title row\'s magnifier until it is opened, and closing it clears the query', async () => {
         const screen = await renderSearch();

@@ -12,7 +12,7 @@ import { useSettingsPageSearchQuery } from './SettingsPageSearchContext';
 import { SettingsPageHeader } from './SettingsPageHeader';
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
 import { useMainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
-import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationPageTopTaken, NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -76,15 +76,19 @@ export const SettingsPageSearch = React.memo(function SettingsPageSearch(props: 
                 ) : null}
                 <PaneHeaderShade />
             </View>
-            {search.active ? (
-                <SettingsQueryResults
-                    presentation="page"
-                    query={search.normalizedQuery}
-                    testIDPrefix="settings-page-search.result"
-                    emptyTestID="settings-page-search.empty"
-                    onOpen={search.openRoute}
-                />
-            ) : <ItemList testID="settings-page-body" style={styles.body}>{props.children}</ItemList>}
+            {/* The title row above holds the page's top corner (and the phone Side Chat launcher there): a header the
+                body draws, such as the overview's account block, stands below it (Opus visual CHANGES 12-18). */}
+            <NavigationPageTopTaken taken>
+                {search.active ? (
+                    <SettingsQueryResults
+                        presentation="page"
+                        query={search.normalizedQuery}
+                        testIDPrefix="settings-page-search.result"
+                        emptyTestID="settings-page-search.empty"
+                        onOpen={search.openRoute}
+                    />
+                ) : <ItemList testID="settings-page-body" style={styles.body}>{props.children}</ItemList>}
+            </NavigationPageTopTaken>
         </View>
         </PaneHeaderScrollScope>
         </NavigationTitleChromeProvider>
