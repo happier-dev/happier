@@ -19,19 +19,13 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
     const sessions: { path: string; sessionId: string; tree?: boolean }[] = [];
     const byPid = new Map(owners.snapshot.rows.map(row => [row.pid, row]));
     const daemonPrincipal = byPid.get(process.pid)?.principal ?? null;
-    // Foreign unrelated processes and non-dumpable (PR_SET_DUMPABLE=0) same-UID
-    // host processes (e.g. browsers, ssh-agent) cannot expose /proc/<pid>/{cwd,exe,environ}
-    // to an unprivileged daemon. Omitted rows, unidentified processes, and any
-    // Happier-owned or container process still fail closed.
-    const unrelatedPartialPids = new Set(owners.rows.filter(owner => owner.owner === null && (
-        (owner.level === 'not_happier'
-            && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'other')
-        || ((owner.level === 'unknown' || owner.level === 'not_happier')
-            && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'self'
-            && owners.snapshot.partial?.some(entry => entry.pid === owner.pid
-                && entry.missing.length > 0
-                && entry.missing.every(field => field === 'cwd' || field === 'exe' || field === 'environ' || field === 'cgroup' || field === 'cmdline')))
-    )).map(owner => owner.pid));
+    // A definitive foreign-principal exclusion can ignore unreadable paths.
+    // Unknown ownership and same-principal partial rows remain incomplete;
+    // missing observations never establish that they are unrelated.
+    const unrelatedPartialPids = new Set(owners.rows.filter(owner => owner.owner === null
+        && owner.level === 'not_happier'
+        && compareProcessPrincipals(byPid.get(owner.pid)?.principal ?? null, daemonPrincipal) === 'other')
+        .map(owner => owner.pid));
     const liveSessions = new Set(owners.roots.flatMap(root => root.live && root.owner.kind === 'session' ? [root.owner.sessionId] : []));
     for (const owner of owners.rows) {
         const row = byPid.get(owner.pid);

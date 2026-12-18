@@ -41,8 +41,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         if (scratch) await rm(scratch, { recursive: true, force: true });
     });
 
-    it('protects ordinary cwd descendants while releasing only unused child worktrees', async () => {
-        const home = join(scratch, 'home');
+    it.each(process.platform === 'linux' ? ['same-principal', 'container', 'orphan', 'omitted', 'dirty', 'held'] : ['same-principal'])(
+        'protects ordinary cwd descendants and refuses cleanup with unavailable %s evidence', async incompleteEvidence => {
+        const home = join(scratch, incompleteEvidence, 'home');
         const server = join(home, 'servers', 'fixture');
         const ordinary = join(home, 'cache', 'ordinary');
         const repo = join(home, 'repository');
@@ -57,7 +58,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         await execute('git', ['-C', repo, 'add', 'bytes']);
         await execute('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture']);
         await execute('git', ['-C', repo, 'worktree', 'add', '-b', 'unused', held]);
-        const remote = join(scratch, 'remote.git');
+        const remote = join(scratch, `remote-${incompleteEvidence}.git`);
         await execute('git', ['init', '--bare', '-b', 'main', remote]);
         await execute('git', ['-C', repo, 'remote', 'add', 'origin', remote]);
         await execute('git', ['-C', repo, 'push', '-u', 'origin', 'main']);
@@ -72,20 +73,33 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let workspacePath: string | undefined;
         let rootPid: number | undefined;
         let enumerations = 0;
+        let unreadableEnvironPid: number | undefined;
+        let managedContainerActive = false;
+        let omittedProcessActive = false;
         const censusPids = new Set([process.pid]);
         const foreignPid = 2_000_000_000;
+        const omittedPid = foreignPid + 1;
         let latestWorktrees: readonly StorageWorktree[] = [];
         const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', listRoots: snapshot => {
             const row = snapshot.rows.find(row => row.pid === (rootPid ?? ambient.pid));
-            return row ? [{ owner: ambientOwner, pid: row.pid, start: row.start, live: true,
-                ownerCreatedAtMs: 0, workspacePath }] : [];
+            if (!row) return [];
+            return [{ owner: ambientOwner, pid: row.pid, start: row.start, live: true,
+                ownerCreatedAtMs: 0, workspacePath }, ...(managedContainerActive ? [{
+                    owner: { kind: 'container' as const, serverId: 'server', machineId: 'machine', serviceId: 'production/web',
+                        containerId: 'a'.repeat(64), composeProject: 'production', composeService: 'web' },
+                    pid: row.pid, start: row.start, live: true, ownerCreatedAtMs: 0,
+                    containment: { kind: 'linux_container' as const, prefix: '/fixture-container' },
+                }] : [])];
         },
             // Observe only this fixture's real processes at the OS boundary.
             // Unrelated shared-host processes may have unreadable custody fields.
             censusDependencies: process.platform === 'linux' ? { linuxBoundary: {
                 readFile: async (path, encoding) => {
+                    if (path === `/proc/${omittedPid}/stat`) throw Object.assign(new Error('process identity denied'), { code: 'EACCES' });
                     if (path === `/proc/${foreignPid}/stat`) return `${foreignPid} (foreign) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 4096 1`;
                     if (path === `/proc/${foreignPid}/status`) return `Uid:\t${process.getuid?.() === 0 ? 1001 : 0}\n`;
+                    if (path === `/proc/${unreadableEnvironPid}/environ`) throw Object.assign(new Error('same-principal environ denied'), { code: 'EACCES' });
+                    if (managedContainerActive && path === `/proc/${ambient.pid}/cgroup`) return '0::/fixture-container\n';
                     if (path === `/proc/${foreignPid}/cgroup`) throw Object.assign(new Error('foreign cgroup denied'), { code: 'EACCES' });
                     return readLinuxProcFile(path, encoding);
                 }, readlink,
@@ -93,7 +107,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                     const entries = await readdir(path);
                     if (path !== '/proc') return entries;
                     enumerations++;
-                    return [...entries.filter(entry => censusPids.has(Number(entry))), String(foreignPid)];
+                    return [...entries.filter(entry => censusPids.has(Number(entry))), String(foreignPid), ...(omittedProcessActive ? [String(omittedPid)] : [])];
                 },
             } } : { execFile: (file, args, options) => execFileWithDeadline(file,
                 args[0] === 'process-census' ? [...args, `--pids=${[...censusPids].join(',')}`] : args, options) },
@@ -197,8 +211,85 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             holder.kill('SIGKILL'); await once(holder, 'exit'); censusPids.delete(holder.pid!); holder = undefined;
             rootPid = ambient.pid;
             workspacePath = home;
-            const unusedChild = await service.itemsCheck(collected.items, { actor });
+            let unusedChild = await service.itemsCheck(collected.items, { actor });
             expect(unusedChild.items[0]).toMatchObject({ verdict: 'safe' });
+            const expectedHeldBytes = incompleteEvidence === 'dirty' ? 'dirty input' : 'tracked input';
+            if (incompleteEvidence === 'dirty') {
+                await writeFile(join(held, 'bytes'), expectedHeldBytes);
+                unusedChild = await service.itemsCheck(collected.items, { actor });
+                expect(unusedChild.items[0]).toMatchObject({ verdict: 'keep', reason: { code: 'changed_files' } });
+            }
+            if (incompleteEvidence === 'held') {
+                holder = childProcess.spawn(testHostExecutable, ['-e', "process.send('ready'); setInterval(() => {}, 60_000);"],
+                    { cwd: held, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+                await once(holder, 'message');
+                censusPids.add(holder.pid!);
+                expect((await service.itemsCheck(collected.items, { actor })).items[0])
+                    .toMatchObject({ verdict: 'keep', reason: { code: 'in_use' } });
+            }
+            if (incompleteEvidence === 'orphan') {
+                // Preserve the checkout bytes while removing only this fixture's
+                // Git registration, so the real SCM owner discovers an orphan.
+                await rm(join(repo, '.git', 'worktrees', 'unused'), { recursive: true });
+                unusedChild = await service.itemsCheck(collected.items, { actor });
+                expect(unusedChild.items[0]).toMatchObject({ verdict: 'caution', reason: { code: 'not_rebuildable' } });
+            }
+            if (process.platform === 'linux' && incompleteEvidence === 'same-principal') {
+                // The exact child has no matching cwd/argument hold. Missing observations
+                // must still survive ownership and projection into cleanup admission.
+                holder = childProcess.spawn(testHostExecutable, ['-e', "process.send('ready'); setInterval(() => {}, 60_000);"],
+                    { cwd: home, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+                await once(holder, 'message');
+                censusPids.add(holder.pid!);
+                expect((await service.itemsCheck(collected.items, { actor })).items[0]).toMatchObject({ verdict: 'safe' });
+                unreadableEnvironPid = holder.pid;
+                const unreadable = await ownership.readOwners({ freshness: 'fresh' });
+                expect(unreadable.status === 'ok' && unreadable.rows.find(row => row.pid === holder!.pid)?.level).toBe('unknown');
+                const unreadableUse = projectStorageProcessUse(unreadable);
+                expect([...unreadableUse.paths, ...(unreadableUse.cwdPaths ?? [])]).not.toContain(held);
+                const unreadableReview = await service.itemsCheck(collected.items, { actor });
+                expect(unreadableReview.items[0]).toMatchObject({ verdict: 'check', reason: { code: 'facts_unavailable' } });
+                expect((await service.deleteNow({ machineId: 'machine', items: unreadableReview.items.map(item => ({
+                    ref: item.ref, expect: item.expect,
+                })) }, { actor })).outcomes).toMatchObject([{ status: 'skipped', reason: { code: 'facts_unavailable' } }]);
+                expect(await readFile(join(held, 'bytes'), 'utf8')).toBe(expectedHeldBytes);
+                unreadableEnvironPid = undefined;
+                expect((await service.itemsCheck(collected.items, { actor })).items[0]).toMatchObject({ verdict: 'safe' });
+                holder.kill('SIGKILL'); await once(holder, 'exit'); censusPids.delete(holder.pid!); holder = undefined;
+            }
+            if (process.platform === 'linux' && incompleteEvidence !== 'same-principal') {
+                // An unreadable cgroup cannot rule out membership in a managed
+                // container merely because the process has another host UID.
+                managedContainerActive = incompleteEvidence === 'container';
+                omittedProcessActive = !managedContainerActive;
+                const containerUnknown = await ownership.readOwners({ freshness: 'fresh' });
+                const containerUse = projectStorageProcessUse(containerUnknown);
+                const observedPaths = [...containerUse.paths, ...(containerUse.cwdPaths ?? [])];
+                if (incompleteEvidence === 'held') expect(observedPaths).toContain(held);
+                else expect(observedPaths).not.toContain(held);
+                const containerReview = await service.itemsCheck(collected.items, { actor });
+                expect(containerReview.items[0]).toMatchObject(incompleteEvidence === 'dirty'
+                    ? { verdict: 'keep', reason: { code: 'changed_files' } }
+                    : incompleteEvidence === 'held' ? { verdict: 'keep', reason: { code: 'in_use' } }
+                    : { verdict: 'check', reason: { code: 'facts_unavailable' } });
+                if (managedContainerActive) {
+                    expect(containerUnknown.status === 'ok' && containerUnknown.rows.find(row => row.pid === foreignPid)?.level).toBe('unknown');
+                } else {
+                    expect(containerUnknown.status === 'ok' && containerUnknown.snapshot.partial)
+                        .toContainEqual({ pid: omittedPid, missing: ['start'] });
+                }
+                expect((await service.deleteNow({ machineId: 'machine', items: containerReview.items.map(item => ({
+                    ref: item.ref, expect: item.expect,
+                })) }, { actor })).outcomes).toMatchObject([{ status: 'skipped', reason: { code: 'facts_unavailable' } }]);
+                expect(await readFile(join(held, 'bytes'), 'utf8')).toBe(expectedHeldBytes);
+                managedContainerActive = false;
+                omittedProcessActive = false;
+                expect((await service.itemsCheck(collected.items, { actor })).items[0])
+                    .toMatchObject({ verdict: incompleteEvidence === 'orphan' ? 'caution' : incompleteEvidence === 'dirty' || incompleteEvidence === 'held' ? 'keep' : 'safe' });
+            }
+            if (holder) {
+                holder.kill('SIGKILL'); await once(holder, 'exit'); censusPids.delete(holder.pid!); holder = undefined;
+            }
             const removed = await service.deleteNow({ machineId: 'machine', items: unusedChild.items.map(item => ({
                 ref: item.ref, expect: item.expect,
             })) }, { actor });
@@ -215,7 +306,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
 
 // Constructed census observations exercise the real ownership resolver; no internal owner is mocked.
 describe('Storage process census scope', () => {
-    it('keeps unidentified, omitted and relevant container observations fail closed while tolerating non-dumpable unrelated same-UID processes', async () => {
+    it('preserves unknown ownership and incomplete same-principal observations while excluding proven foreign processes', async () => {
         const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [] });
         const self = { pid: process.pid, ppid: null, start: { startTimeMs: 1 },
             principal: { kind: 'uid' as const, value: '1000' }, name: 'daemon', memory: null, cpuTimeUs: null };
@@ -223,7 +314,7 @@ describe('Storage process census scope', () => {
         // Same-UID PR_SET_DUMPABLE=0 host processes (e.g. Chromium, ssh-agent) cannot expose cwd/exe/environ.
         const nonDumpable = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
             rows: [self, target], partial: [{ pid: target.pid, missing: ['cwd', 'exe', 'environ'] }] });
-        expect(projectStorageProcessUse(nonDumpable).reliable).toBe(true);
+        expect(projectStorageProcessUse(nonDumpable).reliable).toBe(false);
         // Unidentified principal still fails closed.
         const unidentified = await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
             rows: [self, { ...target, principal: null }], partial: [{ pid: target.pid, missing: ['environ', 'cwd'] }] });

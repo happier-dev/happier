@@ -131,10 +131,8 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             const draft = drafts.some(value => value.status === 'present') ? 'present' : drafts.some(value => value.status === 'unknown') ? 'unknown' : 'absent';
             const inUse = context.inUse.paths.some(live => contains(path, live))
                 || (context.inUse.cwdPaths ?? []).some(cwd => contains(path, cwd)) || sessions.some(session => session.running);
-            const verdict = worktree.retentionKind === 'orphan'
-                ? { verdict: 'caution' as const, collectable: true,
-                    reason: { code: 'not_rebuildable' as const, detail: { kind: 'orphan' } } }
-                : worktreeVerdict({ isMain: worktree.isMain, inUse: inUse || (context.inUse.reliable ? false : 'unknown'),
+            const verdict = worktreeVerdict({ isMain: worktree.isMain, isOrphan: worktree.retentionKind === 'orphan',
+                inUse: context.inUse.reliable ? inUse : 'unknown',
                 scm: worktree.facts, draft, pullRequest: worktree.pullRequestState === 'open' ? 'open'
                     : worktree.pullRequestState === undefined ? 'unknown' : 'none' });
             const retirementKind = worktree.retentionKind ?? (worktree.isMain ? 'main' as const : undefined);

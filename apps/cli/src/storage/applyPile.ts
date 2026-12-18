@@ -36,6 +36,8 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (!preloadedFacts) await input.assertCurrent?.();
             const reviewedFacts = preloadedFacts ?? await readPileFacts(checked.ref, deps);
             if (reviewedFacts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', reviewedFacts.classification.reason);
+            if (!reviewedFacts.classification.collectable) throw new PileFactError('facts_unavailable',
+                reviewedFacts.classification.verdict === 'check' ? reviewedFacts.classification.reason : undefined);
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
             const recheck = async () => {
                 await input.assertCurrent?.();

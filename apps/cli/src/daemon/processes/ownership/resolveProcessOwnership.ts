@@ -248,7 +248,10 @@ export function resolveProcessOwnership(input: Readonly<{
         const missing = partial.get(row.pid) ?? [];
         const observationsIncomplete = markerUnknown || missing.some(field => ['principal', 'start', 'ownerTag', 'environ', 'argv', 'cmdline', 'commandLine', 'ppid', 'cgroup'].includes(field));
         const result: ResolvedProcessOwnership = { pid: row.pid, start: row.start, owner: selected?.owner ?? null, ownerEnded,
-            level: resolveProcessOwnershipLevel({ samePrincipal: nativeConflict ? undefined
+            // Another host UID excludes ordinary Happier roots, but cannot exclude
+            // a managed container when its native membership observation is unreadable.
+            level: resolveProcessOwnershipLevel({ samePrincipal: nativeConflict
+                || principal === 'other' && nativePrefixes.size > 0 && missing.includes('cgroup') ? undefined
                 : principal === undefined ? undefined : principal === 'self', ownerEnded, evidence, observationsIncomplete }),
             evidence, chain: prior && selected && ownerEnded && equalProcessStart(prior.start, row.start) ? prior.chain : chain,
             ...(selected?.workspacePath ? { workspacePath: selected.workspacePath } : {}) };
