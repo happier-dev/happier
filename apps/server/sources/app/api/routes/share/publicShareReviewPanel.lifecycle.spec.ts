@@ -167,14 +167,17 @@ it("uses the same unavailable copy when a real next-action client receives publi
 });
 
 it("keeps Reply, Edit, and Delete drafts cancellable after a real comments-disabled response without another write", async () => {
-  const earlierPage = Promise.withResolvers<Response>();
+  let resolveEarlierPage!: (response: Response) => void;
+  const earlierPage = new Promise<Response>(resolve => {
+    resolveEarlierPage = resolve;
+  });
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: 5, comments: [
       plainComment("reply-root", "Reply source", 1),
       plainComment("edit-root", "Edit source", 2),
       plainComment("delete-root", "Delete source", 3),
     ] }))
-    .mockReturnValueOnce(earlierPage.promise)
+    .mockReturnValueOnce(earlierPage)
     .mockResolvedValueOnce(Response.json({ error: "public_share_comments_disabled" }, { status: 403 }))
     .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, comments: [
       plainComment("reopened", "Comments reopened", 1),
@@ -208,7 +211,7 @@ it("keeps Reply, Edit, and Delete drafts cancellable after a real comments-disab
 
     await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent)
       .toBe("The owner turned off new comments on this link."));
-    earlierPage.resolve(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [
+    resolveEarlierPage(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [
       plainComment("earlier", "Earlier admitted comment", 1),
     ] }));
     await vi.waitFor(() => expect(panel.textContent).toContain("Earlier admitted comment"));
