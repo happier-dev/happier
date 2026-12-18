@@ -12,6 +12,7 @@ import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
 import { resolveProviderContributionRegistryView } from './registry/contributions';
 import { resolveProviderConnectionForMachine } from './registry/resolve';
 import { createProviderInlineSuggestionQuery } from './inlineSuggestions';
+import { logger } from '@/ui/logger';
 
 const connectionId = 'pc_inline';
 const machineId = 'machine-a';
@@ -116,6 +117,20 @@ describe('inline suggestion admission', () => {
     // A new request gets the private answer and cannot borrow the public grant.
     expect(await f.query(request(), machineId)).toEqual({ status: 'error', errorCode: 'model_unavailable' });
     expect(dialed).toEqual([[publicAddress]]);
+  });
+
+  it('keeps a malformed Provider response out of the diagnostics log', async () => {
+    const f = fixture();
+    const marker = 'MARKER-COMPLETION-TEXT';
+    f.openHttp.mockImplementation(async () => ({ ...response(), read: (() => {
+      let consumed = false;
+      return async () => { if (consumed) return null; consumed = true; return Buffer.from(`${marker} echoed editor text`); };
+    })() }));
+    // Observation only: the real logger still runs.
+    const debug = vi.spyOn(logger, 'debug');
+    expect(await f.query(request(), machineId)).toEqual({ status: 'error', errorCode: 'request_failed' });
+    const logged = debug.mock.calls.flat().map(value => value instanceof Error ? `${value.message}\n${value.stack}` : JSON.stringify(value)).join('\n');
+    expect(logged).not.toContain('MARKER');
   });
 
   it('keeps a held answer usable across irrelevant connection changes and admits the next request afresh', async () => {

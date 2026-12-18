@@ -304,7 +304,8 @@ export function createProviderInlineSuggestionQuery(dependencies: ProviderInline
       } finally { if (credential?.ok) credential.lease.close(); }
     } catch (error) {
       if (signal?.aborted) return failure('cancelled');
-      logger.debug('[providers] Inline suggestion request failed', error);
+      // Parser and transport messages can quote Provider output or editor text; log only the class.
+      logger.debug('[providers] Inline suggestion request failed', { errorClass: error instanceof Error ? error.name : typeof error });
       return failure('request_failed');
     }
     finally { await registryLease?.release(); }
