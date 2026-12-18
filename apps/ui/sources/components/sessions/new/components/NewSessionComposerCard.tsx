@@ -70,7 +70,7 @@ export function NewSessionComposerCard(input: Readonly<{
         ? { ...input.panelProps, statusTrailingActions: undefined }
         : input.panelProps, [input.panelProps, renderComposerHeader]);
     const joiningMachine = React.useContext(HomeJoiningMachine);
-    const joiningMachineLabel = joiningMachine && (!props.targetServerId
+    const joiningMachineLabel = !props.selectedMachineId && joiningMachine && (!props.targetServerId
         || resolveServerProfileScopeIdForIdentifier(props.targetServerId) === joiningMachine.scope.scope.serverId)
         ? t('terminal.machineJoining') : null;
     const embedded = input.layout === 'embedded';
@@ -336,7 +336,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
                         showStatusPermissionMode={false}
-                        machineName={joiningMachineLabel ?? props.machineName}
+                        machineName={props.machineName ?? joiningMachineLabel ?? undefined}
                         machinePopover={props.machinePopover}
                         onMachineClick={undefined}
                         currentPath={props.selectedPath}

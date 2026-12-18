@@ -30,6 +30,8 @@ import { useSessionWorkflowRunChip } from '@/components/sessions/agents/launch/u
 import { useDiscussionWorkflowRun } from '@/components/discussions/useDiscussionWorkflowRun';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { SessionAgentsLaunchMenu } from '@/components/sessions/agents/launch/SessionAgentsLaunchMenu';
+import { HomeJoiningMachinePlacement, HomeJoiningMachineWatch } from '@/components/hub/composer/HomeJoiningMachinePlacement';
+import { beginHomeMachineArrival, settleHomeMachineArrival, useHomeMachineArrival } from '@/components/hub/homeArrival';
 import type { SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 
 const floatingTintSettings = {
@@ -268,6 +270,51 @@ describe('New workflow entry', () => {
         expect(Boolean(screen.findByTestId('new-session-composer-send'))).toBe(false);
         expect(screen.getTextContent()).toContain('Workstation');
         await screen.unmount();
+    });
+    it('keeps the selected Machine labelled while the admitted Machine joins', async () => {
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope) throw new Error('Expected the mounted Home Account');
+        const pending = { machineId: 'approved-b', scope };
+        const { serverId: sourceServerId, accountId: sourceAccountId } = scope.scope;
+        const before = getStorage().getState();
+        const controls = {
+            ...panelProps(),
+            selectedMachineId: 'selected-a',
+            machineName: 'Selected workstation',
+            machinePopover: { renderContent: null },
+            targetServerId: serverId,
+        };
+        function ComposerWithArrival() {
+            const arrival = useHomeMachineArrival();
+            return <HomeJoiningMachinePlacement pending={arrival} showControls={() => {}}>
+                {arrival ? <HomeJoiningMachineWatch pending={arrival} /> : null}
+                <NewSessionComposerCard panelProps={controls} layout="embedded" inputPresentation="controlsOnly"
+                    attachments={false} voiceAffordance="none" />
+            </HomeJoiningMachinePlacement>;
+        }
+        const screen = await renderScreen(<ComposerWithArrival />);
+        const arrival = await renderHook(useHomeMachineArrival);
+        async function register(id: string) {
+            await act(async () => {
+                getStorage().getState().applyMachines([createMachineFixture({ id, active: true, activeAt: Date.now() })],
+                    false, { sourceServerId, sourceAccountId });
+            });
+        }
+        try {
+            await act(async () => { beginHomeMachineArrival(pending); });
+            expect(screen.getTextContent()).toContain('Selected workstation');
+            await register('unrelated-c');
+            expect(arrival.getCurrent()?.machineId).toBe('approved-b');
+            expect(screen.getTextContent()).toContain('Selected workstation');
+            await register('approved-b');
+            await vi.waitFor(() => expect(arrival.getCurrent()).toBeNull());
+            expect(screen.getTextContent()).toContain('Selected workstation');
+        } finally {
+            await screen.unmount();
+            await arrival.unmount();
+            settleHomeMachineArrival(pending);
+            getStorage().setState(before);
+        }
     });
     it('does not observe Machine inventory while no unsettled Workflow project needs a Where label', async () => {
         const store = getStorage(), previous = store.getState();
