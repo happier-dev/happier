@@ -835,12 +835,12 @@ describe("isolated public viewer browser boundary", () => {
         expect(attachedElements(elements).find(element => element.tag === 'iframe')?.srcdoc).toContain('connect-src data:;');
     });
 
-    it('the served browser client renders missing content as unavailable', async () => {
+    it('the served browser client uses the shared unavailable copy for a first-open 404', async () => {
         const { elements, document } = createBrowserBoundary();
         const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response('{"error":"public_share_unavailable"}', { status: 404 }));
         runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
             addEventListener() {} });
-        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('revoked'));
+        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toBe('This link is no longer available.'));
         expect(elements.find(element => element.tag === 'h1')?.textContent).toBe('Shared content');
         expect(openedTexts(elements)).toEqual([]);
         expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error' });

@@ -10,7 +10,7 @@ import {
     type PublicShareReviewOpenV1,
 } from "@happier-dev/protocol/sharing/public-viewer";
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
-import { mountPublicShareReviewPanel } from './publicShareReviewPanel';
+import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY } from './publicShareReviewPanel';
 import { createMarkdownReviewAnchorsV1 } from './markdownReviewAnchors';
 import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
@@ -690,7 +690,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         title.textContent = "Shared content";
         const copy = {
             invalid_link: "This link is incomplete or its key is incorrect. Ask the owner for the full link.",
-            unavailable: "This link has expired, reached its viewing limit, or been revoked.",
+            unavailable: PUBLIC_SHARE_UNAVAILABLE_COPY,
             invalid_content: "This content could not be opened. Ask the owner for a new link.",
             consent_required: "Opening this link records a visit with the owner. Continue to view the shared content.",
             network_error: "The shared content could not be reached. Try again.",

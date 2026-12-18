@@ -98,6 +98,142 @@ it("lists who reacted by the names people signed with, and lets only the guest's
   }
 });
 
+const openReview = {
+  commentMode: "open" as const,
+  commentVisibility: "everyone" as const,
+  sealedDiscussionKey: null,
+  email: { mode: "hidden" as const },
+};
+
+function plainComment(id: string, text: string, createdAt: number) {
+  return {
+    id,
+    mine: true,
+    createdAt,
+    content: { t: "plain" as const, v: { v: 1, parts: [{ t: "text" as const, text }], publicReview: { name: "Guest" } } },
+  };
+}
+
+function createPanelClient(fetch: typeof globalThis.fetch) {
+  return createPublicShareReviewClient({
+    origin: "https://viewer.example.test",
+    lookupId: "link",
+    guestSecret: "g".repeat(43),
+    fragmentSecret: "",
+    consent: false,
+    encrypted: false,
+    review: openReview,
+    fetch,
+    randomBytes: length => new Uint8Array(length),
+  });
+}
+
+function clickButton(parent: ParentNode, label: string): void {
+  const button = [...parent.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent === label);
+  expect(button).toBeDefined();
+  button?.click();
+}
+
+function threadFor(panel: HTMLElement, text: string): HTMLElement {
+  const thread = [...panel.querySelectorAll<HTMLElement>("[data-comment-thread]")]
+    .find(candidate => candidate.textContent?.includes(text));
+  expect(thread).toBeDefined();
+  return thread!;
+}
+
+it("uses the same unavailable copy when a real next-action client receives public_share_unavailable", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, comments: [] }))
+    .mockResolvedValueOnce(Response.json({ error: "public_share_unavailable" }, { status: 404 }));
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-composer]")).not.toBeNull());
+
+    const text = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    const name = panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!;
+    text.value = "Will this survive?";
+    name.value = "Guest";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    panel.querySelector<HTMLFormElement>("[data-comments-composer]")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toBe("This link is no longer available."));
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps Reply, Edit, and Delete drafts cancellable after a real comments-disabled response without another write", async () => {
+  const earlierPage = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: 5, comments: [
+      plainComment("reply-root", "Reply source", 1),
+      plainComment("edit-root", "Edit source", 2),
+      plainComment("delete-root", "Delete source", 3),
+    ] }))
+    .mockReturnValueOnce(earlierPage.promise)
+    .mockResolvedValueOnce(Response.json({ error: "public_share_comments_disabled" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, comments: [
+      plainComment("reopened", "Comments reopened", 1),
+    ] }));
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment-thread]")).toHaveLength(3));
+
+    const name = panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!;
+    name.value = "Guest";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+
+    clickButton(threadFor(panel, "Reply source"), "Reply");
+    const reply = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+    reply.value = "Reply draft";
+    reply.dispatchEvent(new Event("input", { bubbles: true }));
+
+    clickButton(threadFor(panel, "Edit source"), "Edit");
+    const edit = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]')!;
+    edit.value = "Edit draft";
+    edit.dispatchEvent(new Event("input", { bubbles: true }));
+
+    clickButton(threadFor(panel, "Delete source"), "Delete");
+    clickButton(panel, "Load earlier comments");
+    const replySubmit = [...threadFor(panel, "Reply source").querySelectorAll<HTMLButtonElement>("button")]
+      .filter(button => button.textContent === "Reply").at(-1);
+    expect(replySubmit).toBeDefined();
+    replySubmit?.click();
+
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent)
+      .toBe("The owner turned off new comments on this link."));
+    earlierPage.resolve(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [
+      plainComment("earlier", "Earlier admitted comment", 1),
+    ] }));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Earlier admitted comment"));
+
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value).toBe("Reply draft");
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]')?.value).toBe("Edit draft");
+    expect(threadFor(panel, "Delete source").textContent).toContain("Delete this comment?");
+    expect([...panel.querySelectorAll<HTMLButtonElement>("button")].filter(button => button.textContent === "Cancel")).toHaveLength(3);
+    const buttonLabels = [...panel.querySelectorAll<HTMLButtonElement>("button")].map(button => button.textContent);
+    expect(buttonLabels).not.toContain("Reply");
+    expect(buttonLabels).not.toContain("Save");
+    expect(buttonLabels).not.toContain("Delete");
+
+    for (let index = 0; index < 3; index += 1) clickButton(panel, "Cancel");
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => {
+      expect(panel.textContent).toContain("Comments reopened");
+      expect(panel.querySelector("[data-comments-composer]")).not.toBeNull();
+    });
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "POST", "GET"]);
+  } finally {
+    controller.abort();
+  }
+});
+
 async function forceGcAndSettle(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {
     global.gc?.();

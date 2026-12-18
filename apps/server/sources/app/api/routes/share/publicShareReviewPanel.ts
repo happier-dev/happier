@@ -6,10 +6,11 @@ import { openPublicShareReactorList, readReactionGlyph } from './publicShareReac
 import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareGuestReactor, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPin } from './publicShareReviewClient';
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
+export const PUBLIC_SHARE_UNAVAILABLE_COPY = 'This link is no longer available.';
 const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
     comments_disabled: 'The owner turned off new comments on this link.',
     rate_limited: 'Too many requests. Wait a moment and try again.',
-    unavailable: 'This link is no longer available.',
+    unavailable: PUBLIC_SHARE_UNAVAILABLE_COPY,
     network_error: 'Happier could not be reached. Try again.',
     invalid: 'That did not work. Try again.',
 };
@@ -275,7 +276,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const area = element('textarea', { rows: '2', 'aria-label': 'Edit comment' });
             area.value = editing.text;
             onList(area, 'input', () => { editing = { id: comment.id, text: area.value }; });
-            const save = listButton('Save', () => {
+            const row = element('div', { 'data-comment-actions': '' });
+            if (canPost()) row.append(listButton('Save', () => {
                 const next = area.value.trim();
                 if (!next) return;
                 void act(async () => {
@@ -285,9 +287,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     editing = null;
                     return true;
                 });
-            }, { 'data-primary': '' });
-            const row = element('div', { 'data-comment-actions': '' });
-            row.append(save, listButton('Cancel', () => { editing = null; render(); }));
+            }, { 'data-primary': '' }));
+            row.append(listButton('Cancel', () => { editing = null; render(); }));
             node.append(area, row);
             return node;
         }
@@ -300,7 +301,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (reactions) node.append(reactions);
         if (deleting === comment.id) {
             const row = element('div', { 'data-comment-actions': '' });
-            row.append(element('span', {}, 'Delete this comment?'), listButton('Delete', () => {
+            row.append(element('span', {}, 'Delete this comment?'));
+            if (canPost()) row.append(listButton('Delete', () => {
                 void act(async () => {
                     const result = await client.remove(comment.id);
                     if (!result.ok) { fail(result.failure); return false; }
@@ -308,7 +310,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     deleting = null;
                     return true;
                 });
-            }, { 'data-danger': '' }), listButton('Cancel', () => { deleting = null; render(); }));
+            }, { 'data-danger': '' }));
+            row.append(listButton('Cancel', () => { deleting = null; render(); }));
             node.append(row);
         } else if (canPost()) {
             const row = element('div', { 'data-comment-actions': '' });
@@ -356,7 +359,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     area.value = replying.text;
                     onList(area, 'input', () => { replying = { id: root.id, text: area.value }; });
                     const row = element('div', { 'data-comment-actions': '' });
-                    row.append(listButton('Reply', () => {
+                    if (canPost()) row.append(listButton('Reply', () => {
                         const reply = area.value.trim();
                         if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
                         rememberName();
@@ -367,7 +370,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                             replying = null;
                             return true;
                         });
-                    }, { 'data-primary': '' }), listButton('Cancel', () => { replying = null; render(); }));
+                    }, { 'data-primary': '' }));
+                    row.append(listButton('Cancel', () => { replying = null; render(); }));
                     item.append(area, row);
                     queueMicrotask(() => { if (area.isConnected && document.activeElement !== area) area.focus(); });
                 }
@@ -395,11 +399,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         render();
     }
     async function load(beforeSeq?: number) {
+        const reviewAtRequest = review;
         const result = await client.list(beforeSeq);
         if (signal.aborted) return;
         if (!result.ok) fail(result.failure);
         else {
-            review = result.value.review;
+            // An earlier page can finish after a write has already learned that comments are off.
+            if (review === reviewAtRequest) review = result.value.review;
             const known = new Set(comments.map(comment => comment.id));
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
             nextBeforeSeq = result.value.nextBeforeSeq;
