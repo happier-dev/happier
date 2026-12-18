@@ -17,13 +17,15 @@ export type GuardConnectionMinute = Readonly<{ t: number; quiet: boolean | null;
 type TargetBase = Readonly<{ root: HappierProcessRoot;
   wayBack?: MachineGuardActivityEntryV1['wayBack'] }>;
 /** Facts are projected by the incumbent launch/Service/Session owners, never inferred from names. */
+export type IdlePlanningDemand = Readonly<{ now: number; afterMs: number }>;
 export type GuardTarget = TargetBase & (
   | Readonly<{ kind: 'browser'; label: string; ownerRef: unknown; idle: boolean | null; settledAt?: number }>
   | Readonly<{ kind: 'service'; label: string; ownerRef: unknown; scope?: 'project' | 'session'; workspacePath?: string;
     workspaceIdle?: boolean | null; attribution?: MachineGuardActivityEntryV1['attribution'];
     connectionMinutes?: readonly GuardConnectionMinute[];
     listeners: readonly Readonly<{ establishedConnections: number | null }>[] }>
-  | Readonly<{ kind: 'session'; label: string | null; tracked: TrackedSession; eligibility: SessionEligibility }>
+  | Readonly<{ kind: 'session'; label: string | null; tracked: TrackedSession; eligibility: SessionEligibility
+    | Readonly<{ eligible: false; reasons: readonly []; deferredUntil: number }> }>
 );
 export type GuardCandidate = Readonly<{ kind: GuardTarget['kind']; rung: GuardRung; step: 1 | 2 | 3;
   root: HappierProcessRoot; target: GuardTarget; footprintBytes: number; settledAt: number;
@@ -169,8 +171,15 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
   const { itemsByOwner } = indexInventoryByOwner(input.inventory);
   const policySignature = input.policy.afterMs;
   const items: IdleSessionDecision[] = [];
+  let nextAt: number | undefined;
   for (const target of input.targets) {
-    if (target.kind !== 'session' || !target.eligibility.eligible || target.root.owner.kind !== 'session'
+    if (target.kind !== 'session') continue;
+    if ('deferredUntil' in target.eligibility) {
+      // If the deadline passed during collection, wake immediately for full facts.
+      nextAt = Math.min(nextAt ?? Infinity, target.eligibility.deferredUntil);
+      continue;
+    }
+    if (!target.eligibility.eligible || target.root.owner.kind !== 'session'
       || target.root.owner.sessionId !== target.tracked.happySessionId) continue;
     const facts = custody.read(target);
     const ownerItems = itemsByOwner.get(target.tracked) ?? EMPTY_INVENTORY_ITEMS;
@@ -182,13 +191,13 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
     const stopAt = anchor + input.policy.afterMs;
     const signature = `${guardTargetRef(target)}:${anchor}:${policySignature}`;
     if (input.blocked?.get(target.tracked.happySessionId!)?.signature === signature) continue;
+    if (stopAt > input.now) nextAt = Math.min(nextAt ?? Infinity, stopAt);
     items.push({ candidate: { kind: 'session', root: target.root, target, settledAt,
       attribution: ownerItems[0]?.attribution ?? { kind: 'unknown' },
       ...(facts.footprintBytes === null ? {} : { footprintBytes: facts.footprintBytes }) }, anchor, stopAt, signature });
   }
   items.sort((a, b) => a.stopAt - b.stopAt || a.candidate.root.pid - b.candidate.root.pid);
-  const deadline = items.find(item => item.stopAt > input.now)?.stopAt;
-  return { items, ...(deadline === undefined ? {} : { nextAt: deadline }) };
+  return { items, ...(nextAt === undefined ? {} : { nextAt }) };
 }
 
 /** Read-only ref; any later Action re-admits its own exact target independently. */

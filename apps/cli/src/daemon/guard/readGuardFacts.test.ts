@@ -73,6 +73,16 @@ async function fixture() {
 }
 
 describe('Guard canonical owner fact projection', () => {
+  it.each([undefined, -1, 101])('refreshes settlement %s when absent, invalid or ahead of the planning clock', async settledAt => {
+    const f = await fixture();
+    const reader = createReadGuardFacts({ trackedSessions: () => [f.tracked], readBrowsers: () => [],
+      readServices: async () => f.services, readInventory: () => f.activity.read(), readSessionEligibility: f.eligibility });
+    const inventory: LiveWorkInventoryV1 = { coverage: 'complete', items: (['session', 'input', 'agents', 'attention'] as const)
+      .map(category => ({ ownerRef: f.tracked, category, state: 'settled', attribution: { kind: 'unknown' }, settledAt })) };
+    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: 100, afterMs: 120000 } });
+    expect(facts.targets.find(target => target.kind === 'session')?.eligibility).toMatchObject({ eligible: true });
+  });
+
   it('refreshes an incomplete idle observation even when a sibling runner supplies the missing category', async () => {
     const f = await fixture();
     const reader = createReadGuardFacts({ trackedSessions: () => [f.tracked], readBrowsers: () => [],
@@ -83,7 +93,7 @@ describe('Guard canonical owner fact projection', () => {
       { ownerRef: f.tracked, category: 'agents', state: 'settled', attribution: { kind: 'unknown' } },
       { ownerRef: { ...f.tracked }, category: 'attention', state: 'settled', attribution: { kind: 'unknown' } },
     ] };
-    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: 'idle-only' });
+    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: 100, afterMs: 120000 } });
     expect(facts.targets.find(target => target.kind === 'session')?.eligibility).toMatchObject({ eligible: true });
   });
 
@@ -413,7 +423,7 @@ describe('Guard canonical owner fact projection', () => {
       ({ ownerRef, category, state: 'active' as const, attribution: { kind: 'unknown' as const } })));
     const facts = await reader({
       ownership: { ...ownership, roots: countReads([...ownership.roots], () => { rootReads += 1; }) },
-      inventory: { ...inventory, items: countReads(activity, () => { activityReads++; }) }, scope: 'changed', demand: 'idle-only',
+      inventory: { ...inventory, items: countReads(activity, () => { activityReads++; }) }, scope: 'changed', demand: { now: 100, afterMs: 120000 },
     });
     expect(facts.targets).toHaveLength(sessionCount + serviceCount + browserCount);
     // Linear indexing: each collection is indexed once rather than rescanned quadratically.

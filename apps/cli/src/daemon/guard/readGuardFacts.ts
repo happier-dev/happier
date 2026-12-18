@@ -4,7 +4,7 @@ import type { ManagedServiceResourceTarget } from '@/plugins/runtime/invocation/
 import { readWorkspaceSessionIdle, type LiveWorkInventoryV1, type LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
 import type { TrackedSession } from '../types';
 import { readIdleSessionExclusion, type SessionEligibility } from './sessionEligibility';
-import { indexInventoryByOwner, readGuardSessionPss, type GuardFacts, type GuardOwnership, type GuardTarget, type ReadSessionPss } from './guardPlanner';
+import { indexInventoryByOwner, readGuardSessionPss, type GuardFacts, type IdlePlanningDemand, type GuardOwnership, type GuardTarget, type ReadSessionPss } from './guardPlanner';
 import { equalProcessStart, processOwnerKey, type HappierProcessRoot } from '../processes/ownership/types';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readTrackedSessionProcessIdentity } from '../processes/roots/listHappierProcessRoots';
@@ -23,7 +23,7 @@ export type ReadGuardFactsDependencies = Readonly<{
 /** Projects already-admitted owners without taking a second ownership census. */
 export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
   return async (input: Readonly<{ ownership: GuardOwnership; inventory: LiveWorkInventoryV1; signal?: AbortSignal;
-    scope?: LiveWorkReadScopeV1; demand?: 'idle-only' }>): Promise<GuardFacts> => {
+    scope?: LiveWorkReadScopeV1; demand?: IdlePlanningDemand }>): Promise<GuardFacts> => {
     const { ownership, inventory: initialInventory } = input;
     if (ownership.status !== 'ok') return { ownership, inventory: initialInventory, targets: [] };
     const nativeByPid = new Map<number, (typeof ownership.snapshot.rows)[number]>();
@@ -63,10 +63,10 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
         else browserRootsByPid.set(root.pid, [root]);
       }
     }
-    const idleItems = input.demand === 'idle-only' && sessionRoots.length ? indexInventoryByOwner(initialInventory).itemsByOwner : undefined;
+    const idleItems = input.demand && sessionRoots.length ? indexInventoryByOwner(initialInventory).itemsByOwner : undefined;
     const targets: GuardTarget[] = await Promise.all(sessionRoots.map(async ({ root, session, sessionId }) => ({
       kind: 'session' as const, root, tracked: session,
-      eligibility: (idleItems && readIdleSessionExclusion(idleItems.get(session)))
+      eligibility: (idleItems && input.demand && readIdleSessionExclusion(idleItems.get(session), input.demand))
         ?? await dependencies.readSessionEligibility(session, initialInventory, input.signal),
       label: readGuardSessionTitle(session.happySessionMetadataFromLocalWebhook),
       wayBack: [{ label: 'resume' as const, actionId: 'session.open' as const,

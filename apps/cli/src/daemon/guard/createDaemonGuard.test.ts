@@ -239,7 +239,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
                         processStartTimeMs: row.start.startTimeMs, censusRow: row, command: 'vite', processOwnership: 'self' as const }])) });
             } });
         // startDaemon's composition: the scope reaches both inventory reads.
-        const readFacts = async (owners: GuardFacts['ownership'], readSignal?: AbortSignal, scope?: 'changed', demand?: 'idle-only'): Promise<GuardFacts> => {
+        const readFacts = async (owners: GuardFacts['ownership'], readSignal?: AbortSignal, scope?: 'changed', demand?: Parameters<typeof projectFacts>[0]['demand']): Promise<GuardFacts> => {
             factsReads++;
             await factsReadBoundary?.();
             return projectService || idleSession
@@ -348,7 +348,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         expect(f.stops).toBe(0);
     });
 
-    it('skips Session transport only for idle planning already blocked by live work, preserving Pending for viewers, candidates and pressure', async () => {
+    it('defers idle transport until the shortened deadline, preserving Pending for viewers, due checks and pressure', async () => {
         const f = await setup(undefined, true, false, undefined, 'pending');
         const reads = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -359,11 +359,11 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
                 metadataLayoutVersion: 0, encryptionMode: 'plain', pendingCount: 1, pendingVersion: 1,
             }) } };
         });
-        const enable = async (memory: boolean) => {
+        const enable = async (memory: boolean, afterMs = 360000) => {
             const current = f.policy.read();
             if (current.status !== 'ready') throw new Error('Policy fixture unavailable');
             expect(await f.policy.set({ expectedRevision: current.revision, patch: { guard: {
-                idleSessions: { enabled: true, afterMs: 360000, warnBeforeMs: 300000 }, memoryGuard: { enabled: memory },
+                idleSessions: { enabled: true, afterMs, warnBeforeMs: 30000 }, memoryGuard: { enabled: memory },
             } } })).toMatchObject({ status: 'applied' });
             await f.drain();
         };
@@ -377,7 +377,13 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         reads.mockClear();
         f.working(false);
         await f.drain();
+        await vi.advanceTimersByTimeAsync(30000); await f.drain();
+        await enable(false, 120000);
+        await vi.advanceTimersByTimeAsync(89999); await f.drain();
+        expect(reads.mock.calls).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1); await f.drain();
         expect(reads.mock.calls.some(([url]) => url.includes('/v2/sessions/'))).toBe(true);
+        expect(f.stops).toBe(0);
         f.working(true);
         await f.drain();
         reads.mockClear();

@@ -1,3 +1,4 @@
+import type { IdlePlanningDemand } from './guardPlanner';
 import type { TrackedSession } from '../types';
 import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import { buildInactiveSessionResumeSpawnOptions, type BuildInactiveSessionResumeSpawnOptionsParams } from '../sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
@@ -48,11 +49,17 @@ function observedSessionActivity(items?: LiveWorkInventoryV1['items']): LiveWork
 }
 
 /** Idle planning may exclude a runner from activity alone, never admit one or explain it to a viewer. */
-export function readIdleSessionExclusion(items?: LiveWorkInventoryV1['items']) {
+export function readIdleSessionExclusion(items: LiveWorkInventoryV1['items'] | undefined, demand: IdlePlanningDemand) {
   const observed = observedSessionActivity(items);
   if (observed?.coverage !== 'complete') return undefined;
   const activity = readSessionLiveWorkEligibility(observed.items);
-  return activity.eligible ? undefined : activity;
+  if (!activity.eligible) {
+    return activity.reasons.some(reason => reason.kind !== 'activity_unknown') ? activity : undefined;
+  }
+  // Draft and keep-running anchors can only move the stop later. Never defer a due or untrusted observation.
+  const deferredUntil = activity.settledAt + demand.afterMs;
+  if (activity.settledAt > demand.now || !Number.isSafeInteger(deferredUntil) || deferredUntil <= demand.now) return undefined;
+  return { eligible: false, reasons: [], deferredUntil } as const;
 }
 
 export async function readCurrentSessionEligibility(input: Readonly<{
