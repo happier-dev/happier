@@ -132,8 +132,8 @@ export type AccountProfileActionResultById = {
             v: 1;
             state: 'published';
             layout: ActionDtoShape_479fde77ca70ac48;
-            snapshot: ActionDtoShape_918c26fba6dacb90;
             metadata: ActionDtoShape_21c9a730baef9264;
+            snapshot: ActionDtoShape_918c26fba6dacb90;
             handle: string;
             indexable: boolean;
             relativePeriod?: '30days' | '7days' | '90days' | 'all' | 'today' | 'year' | undefined;
