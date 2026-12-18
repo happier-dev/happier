@@ -14,9 +14,10 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 await initializeArtifactInventoryDemandHarness();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { StoreAssetPackInstalled } = await import('./StoreAssetPackInstalled');
-const { useInstalledAssetCopy } = await import('./catalog/storeAssetsInstalled');
+const { useInstalledAssetCopy, readInstalledAssetPacks } = await import('./catalog/storeAssetsInstalled');
 const { createArtifactActionsClient } = await import('@/components/artifacts/artifactActionsClient');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { getStorage } = await import('@/sync/domains/state/storageStore');
 
 const pack: RegistryAssetPackPayloadV1 = { kind: 'asset', itemType: 'sticker', version: '3',
     items: [{ id: 'shipped', label: 'Shipped', mediaType: 'image/png', contentBase64: 'AAAA' }] };
@@ -53,6 +54,30 @@ async function installedHome(options?: Parameters<typeof createArtifactInventory
     };
     return { fixture, artifacts, install, receive };
 }
+
+it('matches a listing from its copy header without reading another pack body already in memory', async () => {
+    const { fixture, install } = await installedHome();
+    install(copyA, 1, 'agent-reactions');
+    install(otherPack, 2, 'other-pack');
+    // Warm the same Account inventory the Expression picker or Design would already have hydrated.
+    expect(await readInstalledAssetPacks()).toHaveLength(2);
+    const store = getStorage();
+    const artifact = store.getState().artifacts[otherPack]!;
+    const body = artifact.body;
+    expect(body).toBe(JSON.stringify(pack));
+    let bodyReads = 0;
+    store.setState(state => ({ artifacts: { ...state.artifacts, [otherPack]: {
+        ...artifact,
+        get body() { bodyReads += 1; return body; },
+    } } }));
+    bodyReads = 0;
+    fixture.bodyReads.length = 0;
+
+    const screen = await renderScreen(<InstalledLine itemId="agent-reactions" title="Agent reactions" />);
+    await vi.waitFor(() => expect(screen.findByTestId('store.asset.installed')).not.toBeNull());
+    expect(bodyReads).toBe(0);
+    expect(fixture.bodyReads).toEqual([]);
+}, 120_000);
 
 it('says a listing is installed from its header alone, cancels, then uninstalls after one inline confirm', async () => {
     const { fixture, artifacts, install } = await installedHome();

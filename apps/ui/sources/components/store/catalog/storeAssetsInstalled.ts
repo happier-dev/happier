@@ -75,10 +75,11 @@ function selectAssetPackArtifacts(artifacts: Readonly<Record<string, DecryptedAr
 export function projectInstalledAssetRows(
     artifacts: readonly DecryptedArtifact[],
     scope: ServerAccountScope,
+    includePackBodies = true,
 ): readonly InstalledAssetRow[] {
     return artifacts.map((artifact) => {
         const header = projectInstalledAssetPackHeader(artifact);
-        const parsed = parseInstalledAssetPackArtifact(artifact);
+        const parsed = includePackBodies ? parseInstalledAssetPackArtifact(artifact) : null;
         return {
             kind: 'asset',
             key: serverAccountScopedResourceKey(scope, 'asset', artifact.id),
@@ -121,6 +122,7 @@ export function useInstalledAssets(
     input: StoreInstalledInput,
     demand: StoreDemand,
     admitted: InstalledScopeAdmission,
+    includePackBodies = true,
 ): InstalledAssetsResult {
     const currentScope = useAccountSettingsScope();
     const matchesScope = admitted.scope !== null && areAccountSettingsScopesEqual(admitted.scope, currentScope);
@@ -128,8 +130,8 @@ export function useInstalledAssets(
     const presented = demand.presented && appliesToScope && matchesScope;
     const native = useAssetPackArtifactInventory(presented);
     const rows = React.useMemo(
-        () => (presented && admitted.scope ? projectInstalledAssetRows(native.artifacts, admitted.scope) : EMPTY_ROWS),
-        [presented, admitted.scope, native.artifacts],
+        () => (presented && admitted.scope ? projectInstalledAssetRows(native.artifacts, admitted.scope, includePackBodies) : EMPTY_ROWS),
+        [presented, admitted.scope, native.artifacts, includePackBodies],
     );
     return React.useMemo(() => {
         if (!appliesToScope) return { appliesToScope, rows: EMPTY_ROWS, coverage: 'available' as const };
@@ -228,14 +230,14 @@ export async function readInstalledAssetPacks(
     return signal?.aborted || !lifetime.isCurrent() ? EMPTY_PACKS : read(getStorage().getState().artifacts);
 }
 
-/** The selected Account's installed asset rows while `enabled` is presented, from headers alone. */
-function useInstalledAssetHeaderRows(enabled: boolean) {
+/** The selected Account's installed asset rows while `enabled` is presented. */
+function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boolean) {
     const scope = useAccountSettingsScope();
     const input = React.useMemo<StoreInstalledInput>(() => ({ scope, machine: null, projectKey: null }), [scope]);
     const admitted = useInstalledScope(input);
     const presented = useLayoutPresentationActive() && enabled;
     const demand = React.useMemo<StoreDemand>(() => ({ presented }), [presented]);
-    return { installed: useInstalledAssets(input, demand, admitted), bodyScope: presented ? admitted.scope : null };
+    return { installed: useInstalledAssets(input, demand, admitted, includePackBodies), bodyScope: presented ? admitted.scope : null };
 }
 
 /**
@@ -244,7 +246,7 @@ function useInstalledAssetHeaderRows(enabled: boolean) {
  * or can remove: only an Artifact's owner can delete it.
  */
 export function useInstalledAssetCopies(presented: boolean): readonly InstalledAssetRow[] {
-    const { installed } = useInstalledAssetHeaderRows(presented);
+    const { installed } = usePresentedInstalledAssetRows(presented, false);
     return React.useMemo(() => installed.rows.filter(row => row.publication !== null
         && readArtifactAccessCapabilities(row.artifact.access).isOwner), [installed.rows]);
 }
@@ -276,7 +278,7 @@ export function useInstalledAssetCopy(publishedPackId: string | null, version?: 
  * loading missing `asset_pack.v1` bodies on demand only while `enabled` is true.
  */
 export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAssetPackEntry[] {
-    const { installed, bodyScope } = useInstalledAssetHeaderRows(enabled);
+    const { installed, bodyScope } = usePresentedInstalledAssetRows(enabled, true);
     const bodyDemand = React.useRef<{
         lifetime: ServerAccountScopeLifetime;
         signal: AbortSignal;
