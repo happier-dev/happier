@@ -285,6 +285,17 @@ export function createBundledRealtimeProviderRuntime(
     deadlineCause: HostedVoiceDeadlineCause;
     reservedSeconds?: number;
   }> | null = null;
+  // The Hosted lease the adapter published on its prepared session: its signed deadline and cause.
+  const readHostedLease = (safeMetadata: VoiceRealtimePreparedSession['safeMetadata']) => {
+    const metadata = safeMetadata && typeof safeMetadata === 'object' && !Array.isArray(safeMetadata)
+      ? safeMetadata as Readonly<Record<string, VoiceRealtimeJsonValue>>
+      : {};
+    return metadata.billingMode === 'happier' && typeof metadata.expiresAtMs === 'number' && Number.isFinite(metadata.expiresAtMs)
+      ? { expiresAtMs: metadata.expiresAtMs,
+          deadlineCause: hostedVoiceDeadlineCauseSchema.safeParse(metadata.deadlineCause).data ?? 'voice_lease_expired',
+          ...(typeof metadata.reservedSeconds === 'number' ? { reservedSeconds: metadata.reservedSeconds } : {}) }
+      : null;
+  };
   let hostedLeaseWarningTimer: ReturnType<typeof setTimeout> | null = null;
   let hostedLeaseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHostedLeaseNotices = (): void => {
@@ -710,6 +721,12 @@ export function createBundledRealtimeProviderRuntime(
             settledMuted,
           );
         }
+        // Microphone and audio setup can outlast a short final-credit lease. A lease that ended
+        // before the transport opened is a Start refusal carrying its signed cause.
+        const hostedLease = readHostedLease(input.session?.safeMetadata);
+        if (hostedLease && hostedLease.expiresAtMs <= Date.now()) {
+          return { kind: 'declined' as const, code: hostedLease.deadlineCause };
+        }
         if (usesHostPcmCapture && readRequest(input.request).textOnly !== true) {
           const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
           if (capabilities?.localSpeechDetector === 'web_vad' && resolveInterruptionPolicy(capabilities) === 'client_two_stage') {
@@ -936,17 +953,8 @@ export function createBundledRealtimeProviderRuntime(
       };
       const controlSessionId = runtime?.getOwnedControlSessionId();
       if (!controlSessionId) throw new Error('voice_execution_control_session_unavailable');
-      const safeMetadata = session.safeMetadata && typeof session.safeMetadata === 'object'
-        && !Array.isArray(session.safeMetadata)
-        ? session.safeMetadata as Readonly<Record<string, VoiceRealtimeJsonValue>>
-        : {};
-      activeHostedLease = safeMetadata.billingMode === 'happier'
-        && typeof safeMetadata.expiresAtMs === 'number'
-        && Number.isFinite(safeMetadata.expiresAtMs)
-        ? Object.freeze({ controlSessionId, expiresAtMs: safeMetadata.expiresAtMs,
-            deadlineCause: hostedVoiceDeadlineCauseSchema.safeParse(safeMetadata.deadlineCause).data ?? 'voice_lease_expired',
-            ...(typeof safeMetadata.reservedSeconds === 'number' ? { reservedSeconds: safeMetadata.reservedSeconds } : {}) })
-        : null;
+      const hostedLease = readHostedLease(session.safeMetadata);
+      activeHostedLease = hostedLease ? Object.freeze({ controlSessionId, ...hostedLease }) : null;
       let execution: VoiceProviderExecutionAuthority;
       if (config.execution.kind === 'direct_media') {
         execution = Object.freeze({ kind: 'direct_media' as const });

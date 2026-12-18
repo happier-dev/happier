@@ -60,6 +60,9 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
   const hasExpired = (admission: Admission) => admission.kind !== 'custom'
     && admission.auth.expiresAtMs <= Date.now() + (admission.kind === 'official' ? OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS : 0);
+  // A Hosted lease ends at its signed deadline; its cause names why (for example the final credit).
+  const expiredCode = (admission: Admission) => admission.kind === 'hosted'
+    ? admission.deadlineCause ?? 'voice_lease_expired' : 'voice_auth_expired';
 
   const preparedSession = (
     preparation: Readonly<{
@@ -117,7 +120,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           } else {
             preparedAuthByAttemptId.delete(attemptId);
           }
-          return { kind: 'declined', code: 'voice_auth_expired' };
+          return { kind: 'declined', code: admitted && hasExpired(admitted.admission) ? expiredCode(admitted.admission) : 'voice_auth_expired' };
         }
         const reconnectPreparation = Object.freeze({
           ...admitted,
@@ -191,7 +194,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }
       if (signal.aborted) return { kind: 'aborted' };
       if (hasExpired(preparedAdmission)) {
-        return { kind: 'declined', code: 'voice_auth_expired' };
+        return { kind: 'declined', code: expiredCode(preparedAdmission) };
       }
       const preparationId = ++nextPreparationId;
       preparedAuthByAttemptId.set(
@@ -258,9 +261,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }
       const { admission } = activePreparedAuth;
       if (hasExpired(admission)) {
-        throw Object.assign(new Error('voice_auth_expired'), {
-          code: 'voice_auth_expired',
-        });
+        const code = expiredCode(admission);
+        throw Object.assign(new Error(code), { code });
       }
       preparedAuthByAttemptId.set(attemptId, Object.freeze({
         ...activePreparedAuth,

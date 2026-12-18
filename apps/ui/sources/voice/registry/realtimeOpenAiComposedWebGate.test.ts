@@ -716,6 +716,51 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('refuses a final-credit Hosted lease that expires during microphone preparation with its signed cause', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    XaiVoiceWebSocket.instances.length = 0;
+    const now = Date.now;
+    let elapsedMs = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') {
+        return Response.json({ allowed: true, token: 'hosted-test-token', leaseId: 'hosted-final-lease',
+          bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 1_000, endpointUrl: 'wss://hosted.example.test/v1/realtime',
+          reservedSeconds: 1, deadlineCause: 'voice_balance_depleted', purpose: 'conversation' });
+      }
+      if (path === '/v1/voice/session/release') return Response.json({ ok: true });
+    });
+    // The person answers the microphone prompt after the final second of credit has run out.
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementationOnce(async () => {
+      elapsedMs += 1_001;
+      return browser.allocateCapture().stream;
+    });
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    try {
+      composed = await environment.createRuntime(browser);
+      const outcome = await composed.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' })
+        .then(() => ({ kind: 'settled' }), (error: unknown) => ({ kind: 'rejected', error }));
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
+      expect(browser.captures).toHaveLength(1);
+      expect(composed.adapter.getSnapshot()).toMatchObject({
+        errorCode: 'voice_balance_depleted', hostedQuotaRecovery: 'admission_refused',
+      });
+      expect(outcome).toEqual({ kind: 'settled' });
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/session/release')).toHaveLength(1);
+      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/session/complete');
+      expect(XaiVoiceWebSocket.instances).toHaveLength(0);
+    } finally {
+      await composed?.runtime.dispose();
+      composed?.hostLease.revoke();
+      clock.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['playback only', 'spoken overlap', 'unconfirmed overlap', 'acoustic false start'] as const)(
     'keeps Hosted playback and transport consistent during %s', async mode => {
       const context = new TestVoiceAudioContext();
@@ -2083,6 +2128,40 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         }
       },
     );
+
+    it('keeps official auth expiry during microphone preparation as voice_auth_expired', async () => {
+      const initialNow = 1_800_000_000_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(initialNow);
+      await environment.selectConnectedAccount('account-a');
+      const request = vi.fn(async (_packet: Parameters<OpenAiMintTransport>[0]) => Object.freeze({
+        status: 200,
+        finalUrl: 'https://api.openai.com/v1/realtime/client_secrets',
+        headers: Object.freeze({}),
+        body: new TextEncoder().encode(JSON.stringify(
+          createOpenAiClientAuthProviderResponse('ek_account-a', Math.floor((Date.now() + 60_000) / 1_000)),
+        )),
+      }));
+      const browser = installVoiceWebRtcBrowserBoundary();
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementationOnce(async () => {
+        nowSpy.mockReturnValue(initialNow + 59_500);
+        return browser.allocateCapture().stream;
+      });
+      const composed = await environment.createRuntime(browser, { respondToDaemonAccountOperation: request });
+      try {
+        await expect(composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' }))
+          .rejects.toMatchObject({ code: 'voice_auth_expired' });
+        expect(request).toHaveBeenCalledOnce();
+        expect(environment.providerFetch).not.toHaveBeenCalled();
+        const snapshot = composed.runtime.adapter.getSnapshot();
+        expect(snapshot).toMatchObject({ status: 'error', errorCode: 'voice_auth_expired' });
+        expect(snapshot).not.toHaveProperty('hostedQuotaRecovery');
+      } finally {
+        await composed.runtime.dispose();
+        composed.hostLease.revoke();
+        nowSpy.mockRestore();
+        browser.restore();
+      }
+    });
 
     it('fails typed before OpenAI signaling when admitted auth expires during offer creation and requires a new Start', async () => {
       const initialNow = 1_800_000_000_000;

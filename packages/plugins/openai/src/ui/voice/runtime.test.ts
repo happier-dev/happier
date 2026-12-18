@@ -234,6 +234,42 @@ describe('OpenAI Realtime runtime contribution', () => {
     }
   });
 
+  it('reports an expired Hosted lease with its signed deadline cause at connection and reconnect', async () => {
+    const hostedConversation = {
+      start: vi.fn(async () => ({
+        allowed: true, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce',
+        endpointUrl: 'wss://hosted.example.test/v1/realtime', expiresAtMs: Date.now() + 1_000,
+        reservedSeconds: 1, deadlineCause: 'voice_balance_depleted' as const,
+      })),
+      complete: vi.fn(),
+      abort: vi.fn(),
+    };
+    const register = vi.fn();
+    activateHappierHostedVoice({ voiceProviders: { register } });
+    const leaf: RealtimeVoiceProviderRuntime = register.mock.calls[0]![1];
+    const media = { createPcmConnection: vi.fn(), createWebRtcConnection: vi.fn() };
+    const signal = new AbortController().signal;
+    const prepare = (reason: 'initial' | 'reconnect') => leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web', providerConfig: VALID_CONFIG,
+      credentials: createCredentialAccess('prepare', null), hostedConversation, signal,
+    });
+    const now = Date.now;
+    let elapsedMs = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
+    try {
+      const prepared = await prepare('initial');
+      if (prepared.kind !== 'prepared') throw new Error('Hosted admission was not prepared');
+      elapsedMs += 1_001;
+      await expect(leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [],
+        execution: { kind: 'direct_media' } })).rejects.toMatchObject({ code: 'voice_balance_depleted' });
+      await expect(prepare('reconnect')).resolves.toEqual({ kind: 'declined', code: 'voice_balance_depleted' });
+      expect(media.createPcmConnection).not.toHaveBeenCalled();
+      expect(hostedConversation.start).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('refuses a custom URL when only vendor-pinned credential access is available', async () => {
     const { leaf } = registerPublicLeaf();
     const account = createAccountOperations('public-openai-or-codex-token');
