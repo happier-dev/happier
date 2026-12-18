@@ -466,27 +466,33 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('releases its quota demand while the mounted Plans screen is blurred', async () => {
+    it('refreshes an invalidated Plans quota only when the retained pane is presented again', async () => {
         respond = () => Response.json(freeOnCloud([]));
-        const page = (focused: boolean) => (
-            <DestinationInstanceContext.Provider value={{
-                tabId: 'plans', ref: { kind: 'settings', params: { pageId: 'plan' } }, pathname: '/settings/plan',
-                focused, visible: focused, isFocused: () => focused, stackOwned: true,
-            }}>
+        const page = (presented: boolean) => (
+            <DestinationInstanceHost
+                tabId="plans"
+                ref={{ kind: 'settings', params: { pageId: 'plan' } }}
+                pathname={SETTINGS_ROUTES.plan}
+                focused={false}
+                visible={presented}
+                stackOwned
+            >
                 <PlanSupporterScreen plans supporter={false} />
-            </DestinationInstanceContext.Provider>
+            </DestinationInstanceHost>
         );
         const screen = await renderScreen(page(true));
-        await vi.waitFor(() => expect(planReads).toBeGreaterThan(0));
-        await flush();
-        const readsWhileFocused = planReads;
-        await screen.update(page(false));
-        await act(async () => invalidateAccountPlan());
-        await flush();
-        expect(planReads).toBe(readsWhileFocused);
-        await screen.update(page(true));
-        await vi.waitFor(() => expect(planReads).toBeGreaterThan(readsWhileFocused));
-        await screen.unmount();
+        try {
+            await vi.waitFor(() => expect(planReads).toBe(1));
+            await screen.update(page(false));
+            await act(async () => invalidateAccountPlan());
+            await flush();
+            expect(planReads).toBe(1);
+
+            await screen.update(page(true));
+            await vi.waitFor(() => expect(planReads).toBe(2));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     const platformOS = Platform.OS;
