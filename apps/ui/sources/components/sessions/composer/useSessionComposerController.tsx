@@ -5006,8 +5006,13 @@ export function useSessionComposerController({
         router,
     });
 
+    const localLaunchStarting = React.useMemo(
+        () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message) && message.pendingLaunch?.state === 'starting'),
+        [pendingMessages],
+    );
     const runtimeDisplayState = resolveSessionViewRuntimeDisplayState({
         session,
+        localLaunchStarting,
         isSessionActive,
         isResumable: resumeEligibility === 'unknown' ? null : isResumable,
         isMachineReachable,
@@ -6038,12 +6043,6 @@ export function useSessionComposerController({
             [pendingMessages],
         );
         const mainPendingCount = mainQueuedMessages.length;
-        // While its launch is still starting, the Session is not a stopped one to resume: Resume would
-        // start a second runner for the same creation.
-        const launchStarting = React.useMemo(
-            () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message) && message.pendingLaunch?.state === 'starting'),
-            [pendingMessages],
-        );
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
         const launchOutcomeShown = React.useMemo(
             () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message)
@@ -6133,9 +6132,9 @@ export function useSessionComposerController({
             connectedServicesRestartState,
             restartingText: t('connectedServices.authSwitch.status.restarting'),
             switchFailedText: t('connectedServices.authSwitch.switchFailed'),
-            inactiveStatusText: launchStarting ? t('newSession.startingSession') : inactiveStatusText,
+            inactiveStatusText,
             endedReasonText: inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : null,
-            inactiveResumeAvailable: !launchStarting && !isSessionActive && isResumable && isMachineReachable
+            inactiveResumeAvailable: !inactiveUi.resumeBlockedWhileStarting && !isSessionActive && isResumable && isMachineReachable
                 && hasWriteAccess && canOpenSession && !sessionMachineAccessRemoved,
             inactiveStop: inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
                 session,
@@ -6194,7 +6193,7 @@ export function useSessionComposerController({
             sessionAccountLifetime,
             sessionRouteServerId,
             embedded,
-            launchStarting,
+            inactiveUi.resumeBlockedWhileStarting,
             launchOutcomeShown,
             isSessionActive,
             isResumable,

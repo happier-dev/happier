@@ -15,6 +15,7 @@ import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneSco
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { NotSourceControlRepositoryState, SourceControlSessionInactiveState, SourceControlStaleSnapshotNotice, SourceControlUnavailableState } from '@/components/workspaces/scm/states';
+import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionCheckoutReachability } from '@/components/sessions/model/useSessionCheckoutReachability';
 import { CheckoutUnreachableState } from '@/components/workspaces/reachability/checkoutReachability';
@@ -223,7 +224,18 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         sessionPath: ownerMetadata?.path ?? null,
         projectPath: project?.key?.rootPath ?? null,
     });
-    const { machineReachable, machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
+    const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
+    const inactiveUi = getInactiveSessionUiState({
+        isSessionActive: session?.active === true,
+        lifecycleState: session?.metadata?.lifecycleState,
+        lifecycleStateReason: session?.lifecycleStateReason,
+        metadataLifecycleStateReason: session?.metadata?.lifecycleStateReason,
+        isResumable: null,
+        isMachineOnline: machineReachability === 'unknown' ? null : machineReachable,
+    });
+    const startingLabel = inactiveUi.inactiveStatusTextKey === 'newSession.startingSession'
+        ? t(inactiveUi.inactiveStatusTextKey) : undefined;
+    const resumeGitSession = inactiveUi.resumeBlockedWhileStarting ? undefined : resumeSession ?? requestSessionResume;
     const checkoutReachability = useSessionCheckoutReachability(props.sessionId, props.serverId);
     const { blocked: branchWritesBlocked, sessionPaused } = useSessionBranchWritesBlocked(props.sessionId, props.serverId);
     const maxIntervalMs = React.useMemo(() => {
@@ -648,12 +660,12 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         />
     ) : null;
 
-    if (!effectiveScmSnapshot && scmSnapshotError) {
+    if (!effectiveScmSnapshot && scmSnapshotError && startingLabel === undefined) {
         if (sessionPaused) {
             return (
                 <SourceControlSessionInactiveState
                     machineReachable={machineReachable}
-                    onOpenSession={resumeSession ?? requestSessionResume}
+                    onOpenSession={resumeGitSession}
                 />
             );
         }
@@ -676,23 +688,23 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
 
     if (!effectiveScmSnapshot) {
         // The Session's machine isn't answering: the pane waits with it rather than loading without end.
-        if (checkoutReachability.unreachable) {
+        if (startingLabel === undefined && checkoutReachability.unreachable) {
             return <CheckoutUnreachableState reachability={checkoutReachability} testID="session-rightpanel-git-unreachable" />;
         }
         return (
-            <SurfaceStateCard testID="session-rightpanel-git-loading" kind="loading" title={t('common.loading')} />
+            <SurfaceStateCard testID="session-rightpanel-git-loading" kind="loading" title={startingLabel ?? t('common.loading')} />
         );
     }
 
     // `F-SCM-2`: from here on the content is real but possibly stale, so a refresh failure travels WITH it.
     // While the session is paused its machine cannot be asked, so the last-known rows stay at full strength
     // under ONE freshness line that says why, with Resume as the recovery.
-    const staleSnapshotNotice = sessionPaused ? (
+    const staleSnapshotNotice = sessionPaused || startingLabel !== undefined ? (
         <SurfaceFreshnessLine
             testID="session-rightpanel-git-paused"
             asOf={effectiveScmSnapshot.fetchedAt}
-            reason={t('sessionGitPane.paused.reason')}
-            action={{ label: t('sessionGitPane.paused.resume'), onPress: resumeSession ?? requestSessionResume }}
+            reason={startingLabel ?? t('sessionGitPane.paused.reason')}
+            action={resumeGitSession ? { label: t('sessionGitPane.paused.resume'), onPress: resumeGitSession } : undefined}
         />
     ) : (
         <SourceControlStaleSnapshotNotice

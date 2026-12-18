@@ -1,16 +1,21 @@
-import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, SessionLifecycleStateReasonSchema, type MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 export type InactiveSessionNoticeKind = 'none' | 'not-resumable' | 'machine-offline';
 
 export type InactiveSessionUiState = Readonly<{
     shouldShowInput: boolean;
-    inactiveStatusTextKey: 'session.inactiveResumable' | 'session.inactiveArchived' | 'session.inactiveMachineOffline' | 'session.inactiveNotResumable' | 'session.accessWithdrawn' | 'session.machineDeleted' | null;
+    inactiveStatusTextKey: 'session.inactiveResumable' | 'session.inactiveArchived' | 'session.inactiveMachineOffline' | 'session.inactiveNotResumable' | 'session.accessWithdrawn' | 'session.machineDeleted' | 'newSession.startingSession' | null;
+    resumeBlockedWhileStarting?: true;
     noticeKind: InactiveSessionNoticeKind;
 }>;
 
 export function getInactiveSessionUiState(opts: {
     isSessionActive: boolean;
+    lifecycleState?: unknown;
+    /** Earlier launch writers expose only the first message owned by the launch. */
+    localLaunchStarting?: boolean;
     lifecycleStateReason?: SessionLifecycleStateReason | MachineDeletedSessionLifecycleReason;
+    metadataLifecycleStateReason?: unknown;
     /** Null means the viewer has no owner facts; it is not an unsupported-context verdict. */
     isResumable: boolean | null;
     isMachineOnline: boolean | null;
@@ -28,14 +33,33 @@ export function getInactiveSessionUiState(opts: {
         return { shouldShowInput: true, inactiveStatusTextKey: null, noticeKind: 'none' };
     }
 
-    if (opts.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
+    const reason = opts.lifecycleStateReason
+        ?? (opts.metadataLifecycleStateReason === undefined
+            ? undefined : SessionLifecycleStateReasonSchema.safeParse(opts.metadataLifecycleStateReason).data);
+    if (reason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
         return { shouldShowInput: opts.allowInputWhileInactive === true || opts.isResumable === true,
             inactiveStatusTextKey: 'session.machineDeleted', noticeKind: 'none' };
     }
 
-    if (opts.lifecycleStateReason === 'machine_access_withdrawn') {
+    if (reason === 'machine_access_withdrawn') {
         return { shouldShowInput: opts.allowInputWhileInactive === true || opts.isResumable === true,
             inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' };
+    }
+
+    const starting = opts.lifecycleState === 'starting'
+        || (opts.lifecycleState === undefined && opts.localLaunchStarting === true);
+    if (starting) {
+        const shouldShowInput = opts.allowInputWhileInactive === true || opts.isResumable === true;
+        if (opts.isMachineOnline === false) {
+            return { shouldShowInput, inactiveStatusTextKey: 'session.inactiveMachineOffline',
+                noticeKind: 'machine-offline', resumeBlockedWhileStarting: true };
+        }
+        return {
+            shouldShowInput,
+            inactiveStatusTextKey: opts.isMachineOnline === true ? 'newSession.startingSession' : null,
+            noticeKind: 'none',
+            resumeBlockedWhileStarting: true,
+        };
     }
 
     if (opts.allowInputWhileInactive) {

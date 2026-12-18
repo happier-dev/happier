@@ -32,10 +32,10 @@ function createSnapshot(isRepo = true): ScmWorkingSnapshot {
     };
 }
 
-function seedSession(input: Readonly<{ machineOnline: boolean; path?: string; active?: boolean }>) {
+function seedSession(input: Readonly<{ machineOnline: boolean; path?: string; active?: boolean; lifecycleState?: string }>) {
     storage.getState().applySessions([createSessionFixture({
         id: 's1', serverId: runtime.serverId, active: input.active ?? false,
-        metadata: { machineId: 'm1', path: input.path ?? '/repo', host: 'test-machine' },
+        metadata: { machineId: 'm1', path: input.path ?? '/repo', host: 'test-machine', lifecycleState: input.lifecycleState },
     })]);
     storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: input.machineOnline, activeAt: Date.now() })], true, { sourceServerId: runtime.serverId });
     storage.getState().applySettingsLocal({ scmGitPaneLayout: 'tabs' });
@@ -49,6 +49,18 @@ async function render(children?: React.ReactNode) {
     return screen;
 }
 describe('SessionRightPanelGitView (inactive session resume)', () => {
+    it.each([false, true])('shows starting without offering a second launch (retained Git rows: %s)', async retained => {
+        const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
+        seedSession({ machineOnline: true, lifecycleState: 'starting' });
+        if (retained) storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshot(), runtime.serverId);
+        const screen = await renderScreen(<runtime.Wrapper>
+            <SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" />
+        </runtime.Wrapper>);
+        expect(screen.getTextContent()).toContain('newSession.startingSession');
+        expect(screen.findHostByTestId('session-rightpanel-git-paused-action')).toBeNull();
+        if (retained) expect(screen.findHostByTestId('session-rightpanel-git-surface:commit')).not.toBeNull();
+    });
+
     it('keeps last-known changes under a paused freshness line and resumes the exact Home', async () => {
         const resume = vi.fn(async () => true);
         const otherHomeResume = vi.fn(async () => true);

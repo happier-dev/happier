@@ -27,7 +27,7 @@ const importingFooter = resolveSessionViewExternalControlFooter({
     isHiddenSystemSessionSession: false,
 });
 
-function resolveNotice(overrides: Partial<RuntimeInput>) {
+function resolveRuntime(overrides: Partial<RuntimeInput>) {
     return resolveSessionViewRuntimeDisplayState({
         session: createSessionFixture({ id: `runtime-display-${Math.random()}`, active: false }),
         isSessionActive: false,
@@ -40,10 +40,30 @@ function resolveNotice(overrides: Partial<RuntimeInput>) {
         providerName: 'Muse',
         machineName: 'NLDW4',
         ...overrides,
-    }).bottomNotice;
+    });
+}
+
+function resolveNotice(overrides: Partial<RuntimeInput>) {
+    return resolveRuntime(overrides).bottomNotice;
 }
 
 describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
+    it('updates the displayed launch state when metadata changes before activity changes', () => {
+        const session = createSessionFixture({ id: 'launch-runtime-display', active: false,
+            metadata: { path: '/repo', host: 'host', lifecycleState: 'running' } });
+        const opening = resolveRuntime({ session, isResumable: true });
+        expect(opening.inactiveUi.inactiveStatusTextKey).toBe('session.inactiveResumable');
+        const startingSession = { ...session, metadata: { path: '/repo', host: 'host', lifecycleState: 'starting' } };
+        const starting = resolveRuntime({ session: startingSession, isResumable: true });
+        expect(starting.inactiveUi.inactiveStatusTextKey).toBe('newSession.startingSession');
+        expect(starting.bottomNotice).toBeNull();
+        const offline = resolveRuntime({ session: startingSession, isResumable: true,
+            isMachineReachable: false, machineReachability: 'unreachable' });
+        expect(offline.bottomNotice).toMatchObject({ title: t('session.machineOfflineNoticeTitle') });
+        expect(resolveRuntime({ session, isResumable: true }).inactiveUi.inactiveStatusTextKey)
+            .toBe('session.inactiveResumable');
+    });
+
     it('shows the shared access-withdrawal reason in the existing transcript notice', () => {
         const session = createSessionFixture({
             id: 'withdrawn-runtime-display', active: false,

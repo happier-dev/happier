@@ -1,5 +1,4 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { SessionLifecycleStateReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { getSessionLocalControlState } from '@/sync/domains/session/control/sessionLocalControl';
@@ -26,6 +25,7 @@ type Input = Readonly<{
     isMachineReachable: boolean;
     machineReachability: SessionMachineReachability;
     allowInputWhileInactive: boolean;
+    localLaunchStarting?: boolean;
     /** A non-terminal external import or takeover operation exists (its card owns the way forward). */
     externalOperationBlocksNewOperation: boolean;
     /** The external control row; the footer resolver renders it only while it offers a way forward. */
@@ -52,6 +52,7 @@ function buildCacheKey(input: Input): string {
         input.session.archivedAt != null ? 1 : 0,
         input.session.lifecycleStateReason ?? null,
         input.session.metadata?.lifecycleStateReason ?? null,
+        input.session.metadata?.lifecycleState ?? null,
         input.session.presence ?? '',
         input.session.agentState?.controlledByUser === true ? 1 : 0,
         input.session.agentState?.localControl ?? null,
@@ -60,6 +61,7 @@ function buildCacheKey(input: Input): string {
         input.isMachineReachable ? 1 : 0,
         input.machineReachability,
         input.allowInputWhileInactive ? 1 : 0,
+        input.localLaunchStarting === true,
         hasExternalWayForward(input) ? 1 : 0,
         input.providerName,
         input.machineName,
@@ -80,11 +82,12 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         historicalContentReadOnly: input.session.historicalContentReadOnly,
         presence: input.session.presence,
     });
-    const legacyReason = input.session.metadata?.lifecycleStateReason;
     const inactiveUi = getInactiveSessionUiState({
-        lifecycleStateReason: input.session.lifecycleStateReason
-            ?? (legacyReason === undefined ? undefined : SessionLifecycleStateReasonSchema.safeParse(legacyReason).data),
+        lifecycleStateReason: input.session.lifecycleStateReason,
+        metadataLifecycleStateReason: input.session.metadata?.lifecycleStateReason,
         isSessionActive: input.isSessionActive,
+        lifecycleState: input.session.metadata?.lifecycleState,
+        localLaunchStarting: input.localLaunchStarting,
         isResumable: input.isResumable,
         isMachineOnline: input.machineReachability === 'unknown' ? null : input.isMachineReachable,
         isArchived: input.session.archivedAt != null,

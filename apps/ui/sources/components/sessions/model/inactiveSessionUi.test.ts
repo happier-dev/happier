@@ -3,6 +3,31 @@ import { describe, expect, it } from 'vitest';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 
 describe('getInactiveSessionUiState', () => {
+    it.each([
+        ['starting', true, false, 'newSession.startingSession', 'none'],
+        ['starting', false, false, 'session.inactiveMachineOffline', 'machine-offline'],
+        ['starting', null, false, null, 'none'],
+        ['running', true, true, null, 'none'],
+        ['running', true, false, 'session.inactiveResumable', 'none'],
+    ] as const)('presents %s with Machine online=%s and active=%s', (
+        lifecycleState, isMachineOnline, isSessionActive, inactiveStatusTextKey, noticeKind,
+    ) => {
+        expect(getInactiveSessionUiState({ lifecycleState, isMachineOnline, isSessionActive, isResumable: true }))
+            .toMatchObject({ inactiveStatusTextKey, noticeKind });
+    });
+
+    it('uses the local first-message launch only while the older writer has published no lifecycle value', () => {
+        const options = { isSessionActive: false, isResumable: true, isMachineOnline: true, localLaunchStarting: true };
+        expect(getInactiveSessionUiState(options)).toMatchObject({
+            inactiveStatusTextKey: 'newSession.startingSession', resumeBlockedWhileStarting: true,
+        });
+        expect(getInactiveSessionUiState({ ...options, isMachineOnline: null })).toMatchObject({
+            inactiveStatusTextKey: null, resumeBlockedWhileStarting: true,
+        });
+        expect(getInactiveSessionUiState({ ...options, lifecycleState: 'running' }).inactiveStatusTextKey)
+            .toBe('session.inactiveResumable');
+    });
+
     it('explains access withdrawal instead of inviting an unavailable resume', () => {
         expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: true,
             isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
