@@ -840,19 +840,34 @@ describe('withDefaultActionExecuteContext', () => {
         }));
     });
 
+    async function waitForBlockingApprovalObservation(serverId: string, artifactId: string): Promise<() => number> {
+        const path = `/v1/artifacts/${artifactId}`;
+        const createdAt = harness.requests.findIndex(request => request.serverId === serverId
+            && request.path === '/v1/artifacts' && request.method === 'POST');
+        expect(createdAt).toBeGreaterThanOrEqual(0);
+        // The exact-id creation probe precedes POST. The waiter subscribes before its first read after POST.
+        const readCount = () => harness.requests.slice(createdAt + 1).filter(request => request.serverId === serverId
+            && request.path === path && request.method === 'GET').length;
+        await vi.waitFor(() => expect(readCount()).toBe(1));
+        return readCount;
+    }
+
     it('settles a blocking approval from its captured Home after an Artifact socket receipt', async () => {
         const serverId = await addHome();
         harness.answer(serverId, '/v2/account/settings', {
             body: { content: { t: 'plain', v: { actionsSettingsV1: { v: 1, actions: {
-                'action.spec.get': { approvalRequiredSurfaces: ['voice'] },
+                'action.spec.get': { approvalRequiredSurfaces: ['ui'] },
             } } } }, version: 2 },
         });
         const { createDefaultActionExecutor } = await loadExecutor();
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const abort = new AbortController();
         const outcome: { result?: unknown } = {};
-        const pending = createDefaultActionExecutor().execute('action.spec.get', { id: 'review.start' }, {
-            serverId, surface: 'voice', authority: 'present_user', signal: abort.signal, actionRequestId: 'blocking-observation-1',
+        const executor = createDefaultActionExecutor({
+            hostActionApprovalLifetime: { actionId: 'action.spec.get', signal: abort.signal, surface: 'ui' },
+        });
+        const pending = executor.execute('action.spec.get', { id: 'review.start' }, {
+            serverId, surface: 'ui', authority: 'account_automation', signal: abort.signal, actionRequestId: 'blocking-observation-1',
         }).then((result) => { outcome.result = result; return result; });
         try {
             await vi.waitFor(() => {
@@ -860,8 +875,8 @@ describe('withDefaultActionExecuteContext', () => {
                 expect(harness.artifacts(serverId).list()).toHaveLength(1);
             });
             const row = harness.artifacts(serverId).list()[0]!;
-            const path = `/v1/artifacts/${row.id}`;
-            await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
+            expect(storedApproval(serverId, row.id).request).toMatchObject({ approval: { flow: 'blocking' }, status: 'open' });
+            const readCount = await waitForBlockingApprovalObservation(serverId, row.id);
             const rejected = ApprovalRequestSchema.parse({
                 ...ApprovalRequestSchema.parse(storedApproval(serverId, row.id).request),
                 status: 'rejected', decision: { kind: 'reject', decidedAtMs: Date.now() },
@@ -875,11 +890,11 @@ describe('withDefaultActionExecuteContext', () => {
                     header: buildApprovalRequestArtifactHeaderV1(rejected), body: JSON.stringify(rejected),
                     expectedRevision: { headerVersion: row.headerVersion, bodyVersion } }));
             expect(written).toMatchObject({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
-            const readsBeforeWake = harness.requestsFor(path).length;
+            const readsBeforeWake = readCount();
             publishHomeAccountChange('unrelated-home', [row.id]);
             publishHomeAccountChange(serverId, ['unrelated-artifact']);
             await Promise.resolve();
-            expect(harness.requestsFor(path)).toHaveLength(readsBeforeWake);
+            expect(readCount()).toBe(readsBeforeWake);
             // Another device's durable receipt goes through the real socket
             // consumer; no caller-side notification repairs its wake path.
             await handleSocketUpdate({
@@ -899,7 +914,7 @@ describe('withDefaultActionExecuteContext', () => {
             await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
             publishHomeAccountChange(serverId);
             await Promise.resolve();
-            expect(harness.requestsFor(path)).toHaveLength(readsBeforeWake + 1);
+            expect(readCount()).toBe(readsBeforeWake + 1);
         } finally {
             abort.abort();
             await pending.catch(() => undefined);
@@ -910,15 +925,18 @@ describe('withDefaultActionExecuteContext', () => {
         const serverId = await addHome();
         harness.answer(serverId, '/v2/account/settings', {
             body: { content: { t: 'plain', v: { actionsSettingsV1: { v: 1, actions: {
-                'action.spec.get': { approvalRequiredSurfaces: ['voice'] },
+                'action.spec.get': { approvalRequiredSurfaces: ['ui'] },
             } } } }, version: 2 },
         });
         const { createDefaultActionExecutor } = await loadExecutor();
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const abort = new AbortController();
         const outcome: { result?: unknown } = {};
-        const pending = createDefaultActionExecutor().execute('action.spec.get', { id: 'review.start' }, {
-            serverId, surface: 'voice', authority: 'present_user', signal: abort.signal, actionRequestId: 'blocking-retirement-1',
+        const executor = createDefaultActionExecutor({
+            hostActionApprovalLifetime: { actionId: 'action.spec.get', signal: abort.signal, surface: 'ui' },
+        });
+        const pending = executor.execute('action.spec.get', { id: 'review.start' }, {
+            serverId, surface: 'ui', authority: 'account_automation', signal: abort.signal, actionRequestId: 'blocking-retirement-1',
         }).then((result) => { outcome.result = result; return result; });
         try {
             await vi.waitFor(() => {
@@ -926,20 +944,21 @@ describe('withDefaultActionExecuteContext', () => {
                 expect(harness.artifacts(serverId).list()).toHaveLength(1);
             });
             const row = harness.artifacts(serverId).list()[0]!;
-            const path = `/v1/artifacts/${row.id}`;
-            await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
+            expect(storedApproval(serverId, row.id).request).toMatchObject({ approval: { flow: 'blocking' }, status: 'open' });
+            const readCount = await waitForBlockingApprovalObservation(serverId, row.id);
+            const readsBeforeRetirement = readCount();
             await harness.switchAccount(serverId, 'replacement-account');
             await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
             publishHomeAccountChange(serverId, [row.id]);
             await Promise.resolve();
-            expect(harness.requestsFor(path)).toHaveLength(1);
+            expect(readCount()).toBe(readsBeforeRetirement);
         } finally {
             abort.abort();
             await pending.catch(() => undefined);
         }
     });
 
-    it('replays an approved Home-family mutation from the Inbox through the captured Home scope', async () => {
+    it('confirms a live provider secret replacement through its captured Home', async () => {
         const provider = {
             v: 1,
             owner: { kind: 'home' },
@@ -974,41 +993,40 @@ describe('withDefaultActionExecuteContext', () => {
         const replacePath = '/v1/identity/providers/secret/replace';
         harness.answer(serverId, replacePath, { body: provider });
         const input = { owner: { kind: 'home' }, id: 'provider-1', expectedRevision: 3, clientSecret: 'rotated-client-secret' };
-        const { createDefaultActionExecutor } = await loadExecutor();
-        const { createHomeDomainActionExecutorForScope } = await import('@/sync/api/home/homeDomainActions');
-        // The mounted provider editor owns its Home family port.
-        const mounted = createDefaultActionExecutor({
-            homeDomainAction: createHomeDomainActionExecutorForScope({ serverId, accountId: ACCOUNT_ID }),
+        const { scopedHomeActionExecutor } = await import('./scopedHomeActionExecutor');
+        const confirmation = createDeferred<boolean>();
+        const presented = createDeferred<void>();
+        // The provider editor uses the scoped front door and its captured Account port.
+        const execute = scopedHomeActionExecutor({ serverId, accountId: ACCOUNT_ID }, {
+            presentUserActionConfirmation: () => {
+                presented.resolve();
+                return confirmation.promise;
+            },
         });
-        const created = await mounted.execute('identity.providers.secret.replace', input, {
-            serverId,
+        const pending = execute('identity.providers.secret.replace', input, {
             surface: 'ui',
             authority: 'present_user',
             actionRequestId: 'provider-secret-request-1',
         });
-        expect(created).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-        const artifactId = createdArtifactId(created);
-        expect(harness.requestsFor(replacePath)).toHaveLength(0);
-
-        // Approval Detail / Inbox decides through a generic executor with no mounted port.
-        const inbox = createDefaultActionExecutor();
-        await expect(inbox.execute(
-            'approval.request.decide',
-            { artifactId, decision: 'approve' },
-            { serverId, surface: 'ui', authority: 'present_user' },
-        )).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
-
-        expect(harness.requestsFor(replacePath)).toHaveLength(1);
-        expect(harness.requestsFor(replacePath)[0]).toMatchObject({
+        try {
+            const first = await Promise.race([
+                presented.promise.then(() => ({ kind: 'confirmation' as const })),
+                pending.then(result => ({ kind: 'settled' as const, result })),
+            ]);
+            expect(first).toEqual({ kind: 'confirmation' });
+            expect(harness.requestsFor(replacePath)).toHaveLength(0);
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            confirmation.resolve(true);
+            await expect(pending).resolves.toMatchObject({ ok: true, result: { id: provider.id, revision: provider.revision } });
+        } finally {
+            confirmation.resolve(false);
+            await pending.catch(() => undefined);
+        }
+        expect(harness.requestsFor(replacePath)).toEqual([expect.objectContaining({
             serverId,
-            input: { id: 'provider-1', expectedRevision: 3, clientSecret: 'rotated-client-secret' },
-        });
-        const stored = storedApproval(serverId, artifactId);
-        expect(stored.request).toMatchObject({
-            status: 'executed',
-            actionArgs: { owner: { kind: 'home' }, id: 'provider-1', expectedRevision: 3 },
-        });
-        expect(stored.json).not.toContain('rotated-client-secret');
+            input,
+        })]);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
     it('replays an approved Session-access mutation from the Inbox through the captured Home scope', async () => {
@@ -1219,7 +1237,7 @@ describe('withDefaultActionExecuteContext', () => {
         const created = await mounted.execute('discussion.archive', input, {
             serverId,
             surface: 'ui',
-            authority: 'present_user',
+            authority: 'account_automation',
             actionRequestId: 'discussion-archive-request-1',
         });
         expect(created).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
@@ -1725,7 +1743,9 @@ describe('withDefaultActionExecuteContext', () => {
         // The detail reader requests accessProjectionVersion=1 only after this
         // Home enables Session sharing; the answer below is that current shape.
         const serverId = await addHome({ collaboration: true });
-        harness.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'machine-a', accountId: ACCOUNT_ID })] });
+        const machine = createPlainMachineRowFixture({ id: 'machine-a', accountId: ACCOUNT_ID });
+        harness.answer(serverId, '/v1/machines', { body: [machine] });
+        harness.answer(serverId, '/v1/machines/machine-a', { body: { machine } });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
         } });
