@@ -275,6 +275,45 @@ describe('managed workflow Run presentation', () => {
         expect(projectWorkflowRunFailure({ run: { ...run, id: 'another-run' }, invocation: failed.index, progress: failed.progress,
             structure, projection: projectWorkflowFlow(scene.definition), machineHomeDirectory: null })).toBeNull();
     });
+    it('retains the work and cause from Code steps in a failed Run', () => {
+        const reason = { code: 'code_step_failed', message: 'A required result was missing' };
+        const stepProgress = { completed: 2, total: 3 };
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', errorCode: reason.code, stepProgress });
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'code', id: 'prepare', name: 'Prepare', code: 'return {};' },
+            { kind: 'code', id: 'inspect', name: 'Inspect', code: 'return {};' },
+            { kind: 'code', id: 'stop', name: 'Stop', code: 'return {};' },
+        ] });
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'failed' });
+        const steps = definition.blocks.map((block, ordinal) => createWorkflowInvocationIndexFixture({
+            id: block.id, parentRecordId: root.id, memberOrdinal: String(ordinal), sequence: String(ordinal + 1),
+            lifecycle: block.id === 'stop' ? 'failed' : 'completed',
+        }));
+        const invocations = [root, ...steps];
+        // Signed Design D returned the terminal root's counts and the failed Code row's typed reason separately.
+        const progressByInvocationId = new Map(invocations.map(invocation => [invocation.id, WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            blockKind: invocation === root ? 'root' : 'code',
+            invocationPath: { blockId: invocation === root ? '$root' : invocation.id, scope: [] },
+            ...(invocation === root ? { stepProgress } : invocation.id === 'stop' ? { reason } : {}),
+        })]));
+        const structure = projectWorkflowInvocationStructure({ definition, invocations, progressByInvocationId });
+        const coverage = summarizeWorkflowInvocationCoverage(invocations, {
+            kindsByInvocationId: new Map([...structure].map(([id, entry]) => [id, entry.coverageKind])),
+            historyComplete: true, runState: run.state,
+        });
+        const invocation = selectWorkflowRunFailureInvocation({ invocations, structure, firstFailedInvocationId: root.id, runState: run.state });
+        const failure = projectWorkflowRunFailure({ run, invocation, structure, projection: projectWorkflowFlow(definition),
+            progress: invocation === null ? null : progressByInvocationId.get(invocation.id) ?? null, machineHomeDirectory: null });
+
+        expect.soft(coverage.observedLeafCounts).toMatchObject({ completed: stepProgress.completed, failed: 1 });
+        expect.soft(failure).toMatchObject({ invocationId: 'stop', step: { name: 'Stop' },
+            recovery: { failureCause: { kind: 'reported_failure', ...reason } } });
+        const failedStep = describeWorkflowRunFailedStep(failure?.step ?? null);
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: true,
+            failure: failedStep === null ? null : { step: failedStep.reference } }))
+            .toBe(t('workflows.run.failedStepSentence', { step: failedStep?.reference ?? 'Stop' }));
+    });
     it('keeps a structural failure unrecorded without blaming its completed child or current Machine (R4)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
         const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'failed' });

@@ -351,7 +351,7 @@ export type WorkflowInvocationCoverageKind = 'executable' | 'structural' | 'unkn
 export function classifyWorkflowInvocationCoverage(blockKind: string | null | undefined, isFrame = false): WorkflowInvocationCoverageKind {
     if (isFrame) return 'structural';
     if (blockKind === undefined || blockKind === null) return 'unknown';
-    return blockKind === 'step' || blockKind === 'action' || blockKind === 'wait' ? 'executable' : 'structural';
+    return blockKind === 'step' || blockKind === 'action' || blockKind === 'wait' || blockKind === 'code' ? 'executable' : 'structural';
 }
 
 /** Structural stop custody is not a request for the person to review a step. */
