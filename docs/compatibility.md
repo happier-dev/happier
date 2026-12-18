@@ -2885,6 +2885,8 @@ engine demand lets Daily and other engine/source charts skip model ranking.
 Coverage reports truncation for the rankings requested by the slice and keeps
 source, historical-range, missing-dimension, and token evidence. Model Flow
 selects its own model timeline and retains its requested model pricing frontier.
+The optional compact accounting calendar follows `includeActivity`. Daily's
+engine timeline and series retain their own coverage and pricing data.
 
 The 0.3 direct cut uses matching Protocol, Home, and UI builds. Earlier strict
 development readers reject the new field. The checked 0.2 predecessor

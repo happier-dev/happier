@@ -7,6 +7,7 @@ import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage
 import { prepareUsageAnalyticsProjection, prepareUsageAnalyticsProjectionSteps, projectUsageAnalytics, selectUsageMessageCounts, type UsageAnalyticsSnapshot } from './usageQueryService';
 import { projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
 import { projectUsageAnalyticsPopulation, projectUsageAnalyticsPopulationSteps } from './query/projectUsageAnalyticsPopulation';
+import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
 import { completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './query/projectUsageAnalyticsDemands';
 import { buildUsageResultProjection } from './query/buildUsageResultProjection';
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
@@ -858,6 +859,41 @@ describe('captured usage query projection', () => {
         const selected = await select(query, snapshot);
         expect(selected.summary?.rankedPricing?.['breakdowns:model']?.map(candidate => candidate.value.key))
             .toEqual(['a-parts', 'b-mixed']);
+    });
+
+    it('delivers one accounting calendar for mixed Activity and Daily timeline demand', async () => {
+        const dateRange = { startMs: 0, endMs: 86_400_000 };
+        const daily = UsageAnalyticsQueryRequestSchema.parse({ dateRange, includeSeries: true,
+            includeEngineTimeline: true, includeActivity: false });
+        const activity = UsageAnalyticsQueryRequestSchema.parse({ dateRange, includeSeries: false,
+            includeActivity: true, activityResolution: 'both' });
+        const snapshot: UsageAnalyticsSnapshot = {
+            rows: [row('mixed-demand', 17, { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } })],
+            legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined,
+        };
+        const queries = [daily, activity];
+        const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries, includeContributions: false,
+            contributionQueries: [], sessionQueries: [] });
+        const batch = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+            snapshots: new Map(queries.map(query => [getUsageAnalyticsQueryRequestKey(query), snapshot])),
+        }, queries, false, true, undefined, input);
+        const wire = UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(JSON.stringify(
+            collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, input, false)))));
+        const results = wire.results.map(result => {
+            if ('error' in result) throw new Error(result.error);
+            return result.value;
+        });
+        const dailyRaw = projectUsageAnalytics(snapshot, daily);
+        expect(results[0]?.series?.[0]?.tokens.total).toBe(17);
+        expect(results[0]?.engineTimeline?.[0]?.leaders[0]?.tokens.total).toBe(17);
+        expect(results[1]?.activity?.calendarDays?.[0]?.eventCount).toBe(1);
+        const activityCalendar = results[1]?.summary?.accountingCalendar;
+        expect(activityCalendar?.value.days).not.toHaveLength(0);
+        const copies = results.flatMap(result => result.summary?.accountingCalendar ? [result.summary.accountingCalendar] : []);
+        const bytes = Buffer.byteLength(JSON.stringify(activityCalendar ?? null));
+        expect({ copies: copies.length, bytes: copies.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value)), 0) })
+            .toEqual({ copies: 1, bytes });
+        expect(projectUsageAnalyticsSummary(dailyRaw, daily).summary?.accountingCalendar).toBeUndefined();
     });
 
     it('services native I/O during lazy Summary selection', async () => {

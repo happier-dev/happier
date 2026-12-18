@@ -1,5 +1,5 @@
 import { getUsageAnalyticsScopeKeyDimensions } from '@happier-dev/protocol/usage/usageFilterOptions';
-import { hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { hasUsageAccountingCalendarDemand, hasUsageEngineTimelineDemand, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { hasCompleteUsageCostEvidence } from '@happier-dev/protocol/usage/usageCost';
 import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
@@ -32,7 +32,7 @@ export function unionUsageAnalyticsProjectionDemands(queries: readonly UsageAnal
         topLimit: Math.max(...queries.map(query => query.topLimit)),
         includeSeries: queries.some(query => query.includeSeries),
         includeInsights: queries.some(query => query.includeInsights),
-        includeActivity: queries.some(query => query.includeActivity),
+        includeActivity: queries.some(hasUsageAccountingCalendarDemand),
         includeLeaders: queries.some(query => query.includeLeaders),
         includeModelTimeline: queries.some(query => query.includeModelTimeline),
         includeEngineTimeline: queries.some(hasUsageEngineTimelineDemand),
@@ -78,6 +78,6 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
                 compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(candidate.value.tokens).total, frontier) <= 0)];
         }));
         return { ...value, summary: { ...summary, pricing, rankedPricing,
-            accountingCalendar: query.includeActivity || hasUsageTimelineDemand(query) ? summary.accountingCalendar : undefined } };
+            accountingCalendar: hasUsageAccountingCalendarDemand(query) ? summary.accountingCalendar : undefined } };
     };
 }

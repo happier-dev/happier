@@ -319,6 +319,11 @@ export const UsageAnalyticsQueryRequestSchema = lazyZodSchema(() => z.strictObje
 }));
 export type UsageAnalyticsQueryRequest = z.infer<typeof UsageAnalyticsQueryRequestSchema>;
 
+/** Activity readers consume the calendar carried by compact accounting. */
+export function hasUsageAccountingCalendarDemand(query: Pick<UsageAnalyticsQueryRequest, 'includeActivity'>): boolean {
+  return query.includeActivity === true;
+}
+
 type UsageTimelineDemand = Pick<UsageAnalyticsQueryRequest, 'includeEngineTimeline' | 'includeModelTimeline'>;
 
 export function hasUsageEngineTimelineDemand(query: UsageTimelineDemand): boolean {

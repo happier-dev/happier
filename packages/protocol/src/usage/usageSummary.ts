@@ -1,5 +1,5 @@
 import { resolveUsageMeasuredTokens, compareUsageMeasurementsDescending } from './usageAggregation.js';
-import { getUsageAnalyticsQueryRequestKey, hasUsageTimelineDemand, type UsageAnalyticsContribution, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSummary,
+import { getUsageAnalyticsQueryRequestKey, hasUsageAccountingCalendarDemand, type UsageAnalyticsContribution, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSummary,
     type UsageObservationCost, type UsageAnalyticsBreakdownEntry, type UsagePricingPopulation, type UsageAnalyticsTimelineSource } from './usageAnalyticsContracts.js';
 import { readUsagePageCostProjectionBasis, resolveUsageCostBasis, resolveUsageContributionDimensionKey, serializeUsageCostBasis, usagePageCostProjectionBasis, type UsageCostMode } from './usageCostFacts.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceSchemas.js';
@@ -208,7 +208,7 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
     const period = endMs === undefined ? undefined : resolveUsageAccountingCalendarPeriod({ accounting: value,
         period: { startMs: query.dateRange ? query.dateRange.startMs : value.coverage?.range.startMs, endMs },
         timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, observationStartMs: observationRange?.startMs });
-    const calendar = (query.includeActivity || hasUsageTimelineDemand(query)) && period
+    const calendar = hasUsageAccountingCalendarDemand(query) && period
         ? projectUsageAgentAccountingCalendar({ accounting: value, period,
             timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, costMode: mode }).projection : undefined;
     if (calendar) yield;

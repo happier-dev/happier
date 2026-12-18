@@ -13,7 +13,7 @@ import { projectTeamCredentialQuotaReadResult } from '@happier-dev/protocol/conn
 import { parseBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { getUsageAnalyticsQueryRequestKey, hasUsageTimelineDemand, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, hasUsageAccountingCalendarDemand, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPluginUiResourceStore, isPluginUiResourceReadAuthorityLost, pluginUiResourceReferenceKey, type PluginUiResourceStore, type PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceProjection, PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { ResourceContent, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
@@ -1959,7 +1959,7 @@ export async function readUiUsageQueryBatch(
     requireCurrent(context, signal);
     const { queries } = normalizeUsageQueryBatchInput(input);
     const readsAccounting = queries.some(query => query.includeAccounting);
-    const calendarQueryKeys = new Set(queries.filter(query => query.includeAccounting && (query.includeActivity || hasUsageTimelineDemand(query)))
+    const calendarQueryKeys = new Set(queries.filter(query => query.includeAccounting && hasUsageAccountingCalendarDemand(query))
         .map(query => getUsageQueryKey(query)));
     getUsageQueryResourceStore(context);
     const accountOwner = accountStores.get(resolveUsageOwnerLifetime(context))!;
