@@ -575,6 +575,13 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             if (!selected.ok) return selected;
             machineId = selected.machineId;
         }
+        else if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1) {
+            const cancel = DeploymentActionInputSchemasV1[actionId].parse(input);
+            const selected = await readEnvironmentController(cancel, context);
+            if (!selected.ok) return selected;
+            if (selected.machineId === null) return storage(actionId, cancel, context);
+            machineId = selected.machineId;
+        }
         else {
             const authoredDataSizeMachineId = resolveKnownDeploymentDataSizeMachineId(actionId, effectInput, context);
             let controller: string | undefined;

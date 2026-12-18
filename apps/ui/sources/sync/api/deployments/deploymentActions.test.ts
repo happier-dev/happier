@@ -52,13 +52,17 @@ let serverId: string;
 const content = { contentArtifactId: 'content', contentHeaderVersion: 1, contentBodyVersion: 1 };
 const uiHost = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
 
+async function seedDeploymentTransportHome() {
+    serverId = await homes.addHome({ name: 'Deployment transport', serverUrl: 'https://deployment-transport.test',
+        serverIdentityId: 'srv_deployment_transport', accountId: 'owner', currentAccount: true, active: false });
+    account = await captureLazyActionAccountContext(serverId);
+}
+
 beforeEach(async () => {
     installDisconnectedServerSocketBoundary();
     installHomeGovernanceBoundaries(homes);
     await homes.reset();
-    serverId = await homes.addHome({ name: 'Deployment transport', serverUrl: 'https://deployment-transport.test',
-        serverIdentityId: 'srv_deployment_transport', accountId: 'owner', currentAccount: true, active: false });
-    account = await captureLazyActionAccountContext(serverId);
+    await seedDeploymentTransportHome();
 });
 afterEach(async () => { operationSocketBoundary?.dispose(); operationSocketBoundary = undefined;
     account?.dispose(); account = null; await homes.reset();
@@ -1191,29 +1195,51 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         expect(homes.requests.filter(request => request.serverId === focusedHome)).toHaveLength(0);
     });
 
-    it('records Stop for the exact receipt when the controller is absent before dispatch', async () => {
+    it.each([
+        { platform: 'web', assigned: false },
+        { platform: 'ios', assigned: false },
+        { platform: 'web', assigned: true },
+    ])('records Stop for the exact receipt when the controller is absent before dispatch ($platform, assigned: $assigned)', async ({ platform, assigned }) => {
+        requireAccount().dispose();
+        await homes.reset();
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        await seedDeploymentTransportHome();
         const detail = createDeploymentEnvironmentDetailV1();
+        const environment = assigned ? detail.environment : createDeploymentEnvironmentHeaderV1({
+            controllerMachineId: null, buildMachineId: undefined,
+        });
+        const targetLinks = assigned ? detail.targetLinks.map(item => item.targetLink) : [createDeploymentTargetLinkHeaderV1({
+            environmentId: environment.id, targetKind: 'vercel', machines: [], members: [],
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'targets-inspect-v1' } },
+        })];
         const input = { serverId, environmentId: detail.environment.id, deploymentId: 'receipt', expectedReceiptRevision: 3 };
         const result = { ok: true as const, environmentId: input.environmentId, revision: 4,
             deploymentId: input.deploymentId, deploymentRevision: 4, state: 'outcome_unknown' as const };
-        homes.answer(serverId, `GET /v1/deployments/environments/${input.environmentId}`, { body: {
-            ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+        const environmentPath = `/v1/deployments/environments/${input.environmentId}`;
+        let environmentReads = 0;
+        homes.answer(serverId, `GET ${environmentPath}`, { select: () => {
+            environmentReads++;
+            return { body: { ok: true, environment, targetLinks } };
         } });
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => null).json(),
         }) });
-        const path = `/v1/deployments/environments/${input.environmentId}/deployments/${input.deploymentId}/transitions`;
+        const path = `${environmentPath}/deployments/${input.deploymentId}/transitions`;
         homes.answer(serverId, `POST ${path}`, { select: body => {
             expect(DeploymentCancelTransitionInputV1Schema.parse(body)).toEqual({
                 ...input, serverId: requireAccount().serverIdentityId, kind: 'cancel',
             });
             return { body: result };
         } });
-        expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.cancel', input,
-            { actionRequestId: 'cancel-original' })).toEqual(result);
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const stopped = await createFrontDoorActionExecute()('deployments.cancel', input, {
+            ...uiHost, serverId, expectedAccountId: requireAccount().accountId, actionRequestId: 'cancel-original',
+        });
+        expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result });
+        expect(environmentReads).toBe(1);
         expect(homes.requestsFor('/v1/actions/deployments.cancel')).toHaveLength(0);
         expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
-        expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
+        expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(assigned ? 1 : 0);
         expect(homes.requestsFor(path)).toHaveLength(1);
     });
 
