@@ -108,16 +108,18 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
   timeoutMs?: number;
   request?: Parameters<typeof fetchAccountEncryptionCurrentness>[0]['request'];
   requestMode?: Parameters<typeof readAccountEncryptionModeOnce>[0]['request'];
+  authorizationHeaders?: Readonly<Record<string, string>>;
+  admittedCurrentness?: AccountEncryptionIdentity;
 }>) {
   const serverBaseUrl = params.serverBaseUrl.replace(/\/+$/, '');
   const credentials = params.credentials?.token === params.token ? params.credentials : undefined;
-  const currentness = await fetchAccountEncryptionCurrentness({ ...params, credentials, serverBaseUrl }).catch(error => {
-    if (params.signal?.aborted || !isAccountEncryptionCurrentnessRouteAbsent(error)) throw error;
+  const currentness = params.admittedCurrentness ?? await fetchAccountEncryptionCurrentness({ ...params, credentials, serverBaseUrl }).catch(error => {
+    if (params.authorizationHeaders || params.signal?.aborted || !isAccountEncryptionCurrentnessRouteAbsent(error)) throw error;
     return null;
   });
   if (currentness) {
     if (credentials?.encryption) return await resolveCliAccountContentStorageForIdentity({ ...params, credentials, currentness,
-      predecessorHistoryHome: { serverBaseUrl } });
+      predecessorHistoryHome: { serverBaseUrl, authorizationHeaders: params.authorizationHeaders } });
     return { mode: currentness.mode, material: null, readPredecessorHistory: undefined,
       admittedWritePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }) };
   }
@@ -157,7 +159,8 @@ function makePredecessorHistoryReader(input: Readonly<{
   const locator = encryption.type === 'dataKey' ? undefined : encryption.recoveryLocator;
   if (encryption.type !== 'dataKey' && !locator) return undefined;
   const authorizationHeaders = input.authorizationHeaders ?? { Authorization: `Bearer ${token}` };
-  const headers = new Headers(authorizationHeaders);
+  // The host carries requester metadata on Symbols alongside the HTTP proof.
+  const headers = new Headers(Object.entries(authorizationHeaders));
   if (headers.get('authorization') !== `Bearer ${token}` || EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.some(name => headers.has(name))) {
     return undefined;
   }

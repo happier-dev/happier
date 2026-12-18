@@ -23,7 +23,8 @@ function row<
   const TActionId extends PreNormalizedActionSpec['id'],
   const TInputSchema extends z.ZodMiniType,
   const TOutputSchema extends z.ZodMiniType,
->(spec: Parameters<typeof homeDomainActionRow<TActionId, TInputSchema, TOutputSchema>>[0]) {
+>(spec: Parameters<typeof homeDomainActionRow<TActionId, TInputSchema, TOutputSchema>>[0] &
+  Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput'>) {
   const declared = homeDomainActionRow(spec);
   // Keep this literal family's schema/authority projection exact. The shared
   // row's broad registry type also permits unrelated surface-schema overrides;
@@ -34,6 +35,7 @@ function row<
     cli: declared.cli, placements: declared.placements, inputHints: declared.inputHints,
     serverTransport: declared.serverTransport, inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
     requiredAuthority: declared.requiredAuthority, executionPlacement: declared.executionPlacement,
+    ...(spec.requesterAccountContentDemandForInput ? { requesterAccountContentDemandForInput: spec.requesterAccountContentDemandForInput } : {}),
     surfaces: { ui: true, voice: spec.id.startsWith('session.tags.'), agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: spec.id.replaceAll('.', '_'),
       ...(spec.id.startsWith('session.tags.') ? { voiceClientToolName: spec.id.replaceAll('.', '_') } : {}) } } as const;
@@ -49,11 +51,14 @@ function createSessionOrganizationResourceActionSpecs() {
   row({ id: 'session.folders.list', approval: {result: 'none'}, title: 'List Session folders', description: 'List every folder on the selected Home with its parent and Project scope.',
     safety: 'safe', sideEffectClass: 'read', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'folders', 'list'], inputSchema: listInput, outputSchema: lazyZodSchema(() => SessionSectionsListResultV1Schema) }),
   row({ id: 'session.folders.create', approval: {result: 'none'}, title: 'Create Session folder', description: 'Create a Section, a folder under a parent, or a root folder scoped to a Project.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'create'], inputSchema: lazyZodSchema(() => SessionSectionsCreateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'create'], requesterAccountContentDemandForInput: () => true,
+    inputSchema: lazyZodSchema(() => SessionSectionsCreateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
   row({ id: 'session.folders.update', approval: {result: 'none'}, title: 'Update Session folder', description: 'Change a folder name or icon, or move the folder to a new parent.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'update'], inputSchema: lazyZodSchema(() => SessionSectionsUpdateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'update'], requesterAccountContentDemandForInput: () => true,
+    inputSchema: lazyZodSchema(() => SessionSectionsUpdateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
   row({ id: 'session.folders.reorder', approval: {result: 'none'}, title: 'Reorder Session folder', description: 'Move a folder before a sibling. Use null to append among siblings.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'reorder'], inputSchema: lazyZodSchema(() => SessionSectionsReorderInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsReorderResultV1Schema) }),
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'reorder'], requesterAccountContentDemandForInput: () => true,
+    inputSchema: lazyZodSchema(() => SessionSectionsReorderInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsReorderResultV1Schema) }),
   row({ id: 'session.folders.delete', approval: {result: 'none'}, title: 'Remove Session folder', description: 'Remove the folder and move its direct child folders and assignments up one level.',
     inputHints: { fields: [{ path: 'folderId', title: 'Folder ID', prompt: 'Use session.folders.list on the selected Home to find the folder.', widget: 'text', required: true }] },
     safety: 'safe', sideEffectClass: 'external', method: 'DELETE', path: '/v2/session-organization/folders/:folderId', cliPath: ['session', 'folders', 'delete'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsDeleteResultV1Schema) }),
@@ -62,10 +67,14 @@ function createSessionOrganizationResourceActionSpecs() {
   row({ id: 'session.tags.list', approval: {result: 'required'}, title: 'List Session tags', description: 'Read the existing organization snapshot, including tag and folder identities and display envelopes.',
     safety: 'safe', sideEffectClass: 'read', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'tags', 'list'], inputSchema: listInput, outputSchema: SessionOrganizationSnapshotResponseSchema }),
   row({ id: 'session.tags.create', approval: {result: 'required'}, title: 'Create Session tag', description: 'Create a tag for labelling sessions.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/tags', cliPath: ['session', 'tags', 'create'], inputSchema: CreateOrUpdateSessionOrganizationTagRequestSchema, outputSchema: CreateOrUpdateSessionOrganizationTagResponseSchema }),
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/tags', cliPath: ['session', 'tags', 'create'],
+    requesterAccountContentDemandForInput: input => CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input).display?.t === 'plain',
+    inputSchema: CreateOrUpdateSessionOrganizationTagRequestSchema, outputSchema: CreateOrUpdateSessionOrganizationTagResponseSchema }),
   row({ id: 'session.tags.rename', approval: {result: 'required'}, title: 'Rename Session tag', description: 'Change a session tag\'s name. Retain its current key and order fields in the request.',
     inputHints: { description: 'Change a session tag\'s name.', fields: [] },
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/tags', cliPath: ['session', 'tags', 'rename'], inputSchema: tagRenameInput, outputSchema: CreateOrUpdateSessionOrganizationTagResponseSchema }),
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/tags', cliPath: ['session', 'tags', 'rename'],
+    requesterAccountContentDemandForInput: input => tagRenameInput.parse(input).display?.t === 'plain',
+    inputSchema: tagRenameInput, outputSchema: CreateOrUpdateSessionOrganizationTagResponseSchema }),
   row({ id: 'session.tags.delete', approval: {result: 'required'}, title: 'Delete Session tag', description: 'Delete an organization tag using the existing assignment disposition contract.',
     irreversible: true,
     preservePathFieldsInBody: true,

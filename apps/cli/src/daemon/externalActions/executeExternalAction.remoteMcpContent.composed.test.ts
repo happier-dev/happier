@@ -1,13 +1,19 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
+import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { ExternalActionDaemonDispatchRequestSchema, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -21,23 +27,29 @@ import { createRotatedE2eeAccount } from '../../../../server/sources/testkit/rot
 import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
+import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
 import { registerRemoteMcpRoutes } from '../../../../server/sources/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '../../../../server/sources/app/api/routes/mcp/remoteMcpTestWire';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
+import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { registerSessionOrganizationRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionOrganizationRoutes';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
 import { buildRpcMethodRoom } from '../../../../server/sources/app/api/socket/rpc/rpcMethodRoom';
-import { qualifyCurrentAccountStoredContentSocket } from '../../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
+import { currentAccountStoredContentCompatibilityHeaders, qualifyCurrentAccountStoredContentSocket } from '../../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { encryptWithDataKey } from '@/api/encryption';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { registerAccountHomeHttp, registerAccountArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { registerAccountArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import type { StoredCredentials } from '@/persistence';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { executeExternalAction } from './executeExternalAction';
@@ -54,8 +66,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
   const app = fastify();
-  app.setValidatorCompiler(validatorCompiler);
-  app.setSerializerCompiler(serializerCompiler);
+  enableSchemaValidation(app);
   const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
   enableAuthentication(typed);
   const io = new Server({ transports: ['websocket'] });
@@ -65,6 +76,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
   try {
     const account = await createRotatedE2eeAccount({ seed: 53 });
     const accountId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : account.accountId;
+    if (mode === 'e2ee') await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date(1) } });
     const machineId = randomUUID();
     const installationId = randomUUID();
     const installation = tweetnacl.sign.keyPair();
@@ -82,6 +94,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none',
     }) } });
     registerExternalActionRoutes(typed, { dispatch });
+    registerAccountEncryptionRoutes(typed);
+    registerAccountApiTokenManagementRoutes(typed);
+    registerAutomationActionIndexRoutes(typed);
+    registerSessionOrganizationRoutes(typed);
     const bearer = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const encryption = custody === 'plain' ? null : custody === 'dataKey'
       ? { type: 'dataKey' as const, machineKey: account.retiredContent.secretKey,
@@ -95,17 +111,28 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     const work = { v: 1, kind: 'design_work.v1', roots: ['page'], nodes: {
       page: { kind: 'screen', title: 'Social kit', children: [] } }, frames: {}, breakpoints: [] };
     // Artifact HTTP is a transport boundary; seed genuine owner-encrypted bytes.
-    const features = registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId, encryptionMode: mode,
-      actionHttpBodyAlreadyEnabled: true });
+    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } },
+      capabilities: { serverIdentity: { serverIdentityId } } });
     const artifacts = registerAccountArtifactRoutes(app, accountId, { encryptionMode: mode });
     const body = ArtifactBodyEnvelopeV1Schema.parse({ body: JSON.stringify(work) });
     artifacts.seed(artifactId,
       key.mode === 'plain' ? encodePlainArtifactStoredContent(header) : Buffer.from(encryptWithDataKey(header, key.dataKey)).toString('base64'),
       key.mode === 'plain' ? encodePlainArtifactStoredContent(body) : Buffer.from(encryptWithDataKey(body, key.dataKey)).toString('base64'),
       key.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : key.dataEncryptionKey);
+    const folderWrites: Array<{ hasBearer: boolean; hasExecutionProof: boolean }> = [];
+    const modeReads: typeof folderWrites = [];
+    const folderActionId = 'session.folders.create';
     const artifactRequests: Array<{ path: string; hasBearer: boolean; hasInstalledBearer: boolean; hasExecutionProof: boolean }> = [];
     // Observe after the real HTTP frame decoder restores the signed headers.
     app.addHook('preValidation', async request => {
+      if (request.method === 'POST' && request.url === '/v2/session-organization/folders') {
+        folderWrites.push({ hasBearer: request.headers.authorization !== undefined,
+          hasExecutionProof: typeof request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'string' });
+      }
+      if (request.method === 'GET' && request.url === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        modeReads.push({ hasBearer: request.headers.authorization !== undefined,
+          hasExecutionProof: typeof request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'string' });
+      }
       if (request.url.startsWith('/v1/artifacts/')) artifactRequests.push({ path: request.url,
         hasBearer: request.headers.authorization !== undefined,
         hasInstalledBearer: request.headers.authorization === `Bearer ${bearer}`,
@@ -151,7 +178,8 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => lease });
     const historyStatus = LocalHistoryStatusResultV1Schema.parse({ sources: [], keptDueAtMs: null });
     let historyReads = 0;
-    const patExecutor = createCliActionExecutorFromCredentials({ credentials: installed, readCredentials: async () => installed,
+    const makePatExecutor = (credentials: StoredCredentials) => createCliActionExecutorFromCredentials({
+      credentials, readCredentials: async () => credentials,
       serverId: serverIdentityId, serverIdentityId, serverApiUrl: address, machineId,
       externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
       pluginActionExecutionOwner: 'current_process', invokeContributedAction: invoke,
@@ -161,6 +189,9 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         historyReads += 1;
         return historyStatus;
       } } });
+    const patExecutor = makePatExecutor(installed);
+    const keylessPatExecutor = makePatExecutor({ token: bearer, encryption: null });
+    let sealReadStatus: number | undefined;
     const joined = new Promise<void>(resolve => io.once('connection', socket => {
       socket.data.clientType = 'machine-scoped'; socket.data.userId = accountId;
       socket.data.machineId = machineId; socket.data.verifiedMachineInstallationId = installationId;
@@ -175,6 +206,9 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
       dispatchCount += 1;
       const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
+      // The daemon can still open the outer request, but its Action executor has no installed content keys.
+      const signedFolderWriter = request.actionId === folderActionId && request.envelope.v === 2;
+      const selectedExecutor = signedFolderWriter ? keylessPatExecutor : patExecutor;
       const result = await runWithServerHttpBaseUrl(address, () => executeExternalAction({
         ...request, currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
         machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: request.principal.accountId,
@@ -190,8 +224,16 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           return own && { ...own, serverIdentityId, resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId };
         },
         resolveTarget: async () => ({ kind: 'machine', machineId }),
-        executor: patExecutor, resolvePatExecutor: () => patExecutor,
+        executor: selectedExecutor, resolvePatExecutor: () => selectedExecutor,
       }));
+      if (signedFolderWriter && request.executionAuthorization) {
+        const authorization = request.executionAuthorization;
+        const path = ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
+        const forbidden = await app.inject({ method: 'GET', url: path,
+          headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: folderActionId,
+            target: authorization.binding.target, installationId, method: 'GET', path, privateKey: installation.secretKey }) });
+        sealReadStatus = forbidden.statusCode;
+      }
       daemonResult = result;
       acknowledge(result.kind === 'response' ? { kind: 'response', body: new TextEncoder().encode(result.prepared.body) } : result);
     });
@@ -224,6 +266,86 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       return token.json().access_token as string;
     };
     const token = await oauthToken(accountId);
+    const createFolder = async (accessToken: string, name: string) => {
+      const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+        headers: { authorization: `Bearer ${accessToken}` }, payload: { jsonrpc: '2.0', id: 4, method: 'tools/call', params: {
+          name: 'action_execute', arguments: { actionId: folderActionId, machineId, input: { name } },
+        } } }));
+      expect(response.statusCode).toBe(200);
+      const result = response.json().result;
+      return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
+    };
+    const folderName = 'Private Release';
+    const writer = mode === 'plain' ? token : await oauthToken(accountId, ownConsent());
+    modeReads.length = 0;
+    const created = await createFolder(writer, folderName);
+    expect(created).toMatchObject({ isError: false, value: { folder: {
+      displayState: { status: 'available', value: { name: folderName } },
+    } } });
+    const readStoredFolders = async () => {
+      const stored = await app.inject({ method: 'GET', url: '/v2/session-organization?includeFolders=true',
+        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` } });
+      expect(stored.statusCode).toBe(200);
+      return stored.json().snapshot.folders;
+    };
+    expect(await readStoredFolders()).toEqual([expect.objectContaining({
+      folderId: created.value.folder.folderId, display: expect.objectContaining({ t: mode === 'plain' ? 'plain' : 'encrypted' }),
+    })]);
+    expect(folderWrites).toEqual([{ hasBearer: false, hasExecutionProof: true }]);
+    expect(modeReads).toContainEqual({ hasBearer: false, hasExecutionProof: true });
+    if (mode === 'e2ee') {
+      expect(await createFolder(token, 'No consent')).toMatchObject({ isError: true,
+        value: { errorCode: 'e2ee_machine_required' } });
+      expect(await db.sessionOrganizationFolder.count({ where: { accountId } })).toBe(1);
+      expect(folderWrites).toHaveLength(1);
+
+      const tokenId = randomUUID();
+      const contentPublicKey = Buffer.from(account.retiredContent.publicKey).toString('base64');
+      const wrappingSecret = randomBytes(32);
+      const access = await wrapApiTokenEncryptionAccessV2({
+        context: { serverIdentityId, accountId, tokenId, contentPublicKey,
+          accountXWingPublicKey: Buffer.from(account.currentRecipient.publicKey).toString('base64url') },
+        wrappingSecret, contentPrivateKey: account.retiredContent.secretKey, contentRoot: account.rotatedRoot, randomBytes,
+      });
+      const seal = await app.inject({ method: 'GET', url: ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1,
+        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` } });
+      expect(seal.statusCode, seal.body).toBe(200);
+      const recipient = await requireOwnAccountSealRecipientV1({ homeId: serverIdentityId,
+        signedXWingRecipient: AccountEncryptionCurrentnessResponseSchema.parse(seal.json()).signedXWingRecipient,
+        own: { accountId, xWingPublicKey: account.currentRecipient.publicKey } });
+      const dataKey = randomBytes(32);
+      const { recipientAccountId, ...keyEnvelope } = await sealAccountRecipientDataKey({ recipient,
+        purpose: 'private-label', dataKey, randomBytes });
+      const label = sealPrivateLabelV1({ mode, binding: { entity: 'account_api_token', field: 'label', id: tokenId },
+        value: 'Folder writer', dataKey, randomBytes, recipients: [{ accountId: recipientAccountId, envelope: keyEnvelope }] });
+      const pat = await auth.createApiToken({ accountId, tokenId, label, grant: API_TOKEN_FULL_GRANT_V1, encryption: { access } });
+      const actionId = folderActionId;
+      const apiFolderName = 'Signed Hotfixes';
+      const binding = { serverIdentityId, accountId, credentialId: tokenId, actionId, requestId: randomUUID(),
+        target: { kind: 'machine' as const, machineId } };
+      const material = { type: 'contentRoot' as const, contentRoot: account.rotatedRoot };
+      const envelope = sealExternalActionRequestV2({ binding,
+        input: { name: apiFolderName, parentId: created.value.folder.folderId }, material, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }),
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        apiTokenContentAccess: { contentPublicKey, wrappingSecret: wrappingSecret.toString('base64url') },
+      });
+      modeReads.length = 0;
+      const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+        headers: { authorization: `Bearer ${pat.token}` }, payload: envelope });
+      expect(response.statusCode, response.body).toBe(200);
+      const result = openExternalActionResponseV2({ envelope: response.json(), binding, material, request: envelope });
+      expect(result).toMatchObject({ ok: true, result: { folder: { parentId: created.value.folder.folderId,
+        displayState: { status: 'available', value: { name: apiFolderName } } } } });
+      expect(await readStoredFolders()).toEqual(expect.arrayContaining([expect.objectContaining({
+        parentFolderId: created.value.folder.folderId, display: expect.objectContaining({ t: 'encrypted' }),
+      })]));
+      expect(await db.sessionOrganizationFolder.count({ where: { accountId } })).toBe(2);
+      expect(folderWrites).toEqual(Array(2).fill({ hasBearer: false, hasExecutionProof: true }));
+      expect(modeReads).toContainEqual({ hasBearer: false, hasExecutionProof: true });
+      expect(modeReads.some(read => read.hasBearer)).toBe(false);
+      expect(sealReadStatus).toBe(401);
+    }
     const call = async (accessToken: string, id = artifactId, metadataOnly = false) => {
       openedArtifact = undefined;
       const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
@@ -314,7 +436,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     }
     const foreign = await createRotatedE2eeAccount({ seed: 55 });
     const beforeForeignCall = dispatchCount;
-    expect(await call(await oauthToken(foreign.accountId))).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
+    const foreignToken = await oauthToken(foreign.accountId);
+    expect(await call(foreignToken)).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
+    const beforeForeignWrite = folderWrites.length;
+    expect(await createFolder(foreignToken, 'Foreign Folder')).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
     expect(dispatchCount).toBe(beforeForeignCall);
     // Shared with them, this Machine refuses their assistant before any reader, with or without their consent.
     await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: foreign.accountId,
@@ -326,7 +451,11 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       const refused = await call(shared);
       expect(refused, String(Boolean(consent))).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
       expect(openedArtifact).toBeUndefined();
+      expect(await createFolder(shared, 'Shared Machine Folder')).toMatchObject({ isError: true,
+        value: { errorCode: 'target_not_local' } });
     }
+    expect(folderWrites).toHaveLength(beforeForeignWrite);
+    expect(await db.sessionOrganizationFolder.count({ where: { accountId: foreign.accountId } })).toBe(0);
     expect(artifactRequests.length).toBeGreaterThan(0);
     expect(artifactRequests.filter(request => request.hasBearer || !request.hasExecutionProof)).toEqual([]);
     expect(account.rotatedRoot).toEqual(retainedRoot);
@@ -344,4 +473,4 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     daemon?.disconnect(); await io.close(); await app.close();
     restoreHttp?.(); vi.unstubAllGlobals(); vi.restoreAllMocks(); await sqlite.close();
   }
-});
+}, 120_000);

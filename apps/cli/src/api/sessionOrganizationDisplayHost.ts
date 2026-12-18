@@ -16,6 +16,8 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
   serverHttpBaseUrl: string;
   isCurrent?: () => boolean | Promise<boolean>;
   signal?: AbortSignal;
+  authorizationHeaders?: Readonly<Record<string, string>>;
+  admittedCurrentness?: Parameters<typeof resolveCliAccountContentStorageWithPredecessorHome>[0]['admittedCurrentness'];
 }>) {
   const assertCurrent = async () => {
     if (params.signal?.aborted || (params.isCurrent && !await params.isCurrent())) {
@@ -25,7 +27,8 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
   await assertCurrent();
   const storage = await resolveCliAccountContentStorageWithPredecessorHome({
     token: params.token, credentials: params.credentials, serverBaseUrl: params.serverHttpBaseUrl,
-    signal: params.signal, timeoutMs: configuration.sessionControlHttpTimeoutMs,
+    signal: params.signal, authorizationHeaders: params.authorizationHeaders, admittedCurrentness: params.admittedCurrentness,
+    timeoutMs: configuration.sessionControlHttpTimeoutMs,
   });
   await assertCurrent();
   const prepare = (envelope: SessionOrganizationContentEnvelope | null) =>
@@ -36,6 +39,7 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
   return {
     assertCurrent,
     accountEncryptionMode: storage.mode,
+    credentials: params.credentials ?? { token: params.token, encryption: null },
     prepareFolderInput: (request: CreateOrUpdateSessionOrganizationFolderRequest): CreateOrUpdateSessionOrganizationFolderRequest =>
       ({ ...request, display: prepare(request.display) }),
     openFolder: async (folder: SessionOrganizationFolder): Promise<SessionSectionFolderV1> => {

@@ -3,7 +3,7 @@ import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsage
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -41,7 +41,7 @@ import { fingerprintAccountSettingsContentRoot, readCurrentAccountSettingsConten
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereServerOutputV1Schema } from '@happier-dev/protocol/auth/accountSessions';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, isReviewHumanActionIdV1, isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
@@ -51,7 +51,7 @@ import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/exec
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
-import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -102,6 +102,7 @@ import {
   type ExternalActionMachineRequestSigningKey,
 } from '@/api/externalActionExecutionAuthorization';
 import { captureSessionOrganizationDisplayHost } from '@/api/sessionOrganizationDisplayHost';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createProjectScopeKeyLookupV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1854,6 +1855,30 @@ export function createAccountServerActionDeps(input: Readonly<{
           sideEffectClass,
         });
       };
+      const captureOrganizationDisplay = async () => {
+        const authorization = actionContext.externalActionExecutionAuthorization;
+        const capture = { serverHttpBaseUrl, isCurrent: input.isCredentialCurrent, signal };
+        const needsContent = doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: actionInput,
+          target: actionContext.externalActionTarget });
+        if (needsContent && input.credentials && 'encryptionUnavailable' in input.credentials && input.credentials.encryptionUnavailable) {
+          throw createActionExecuteFailureError(input.credentials.encryptionUnavailable);
+        }
+        if (!authorization && !actionContext.externalActionCredential) {
+          return captureSessionOrganizationDisplayHost({ ...capture, token: input.token, credentials: input.credentials });
+        }
+        const authorizationHeaders = requireExternalActionHeaders(resolveRequestHeaders({ context: actionContext,
+          effectActionId: actionId, method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 }));
+        const custody = authorization && requireSignedRequesterAccountContentCredentials(authorization);
+        const requester = readRequesterAccountActionContext(authorization);
+        const token = custody?.ok ? custody.credentials.token : authorization?.token ?? '';
+        const display = await captureSessionOrganizationDisplayHost({ ...capture, token, authorizationHeaders,
+          credentials: custody?.ok ? custody.credentials : { token, encryption: null },
+          admittedCurrentness: requester?.accountEncryptionCurrentness });
+        if (custody && !custody.ok && needsContent && display.accountEncryptionMode === 'e2ee') {
+          throw createActionExecuteFailureError(custody);
+        }
+        return display;
+      };
       if (isSessionSectionActionIdV1(actionId)) {
         const sectionCreateFolderId = actionId === 'session.folders.create' && actionContext.actionRequestId
           ? `folder_${createHash('sha256').update(`session.folders.create\0${actionContext.actionRequestId}`).digest('hex').slice(0, 32)}`
@@ -1865,10 +1890,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         };
         // Capture Account mode/material once, only when this invocation needs it.
         let displayPromise: ReturnType<typeof captureSessionOrganizationDisplayHost> | undefined;
-        const getDisplay = () => displayPromise ??= captureSessionOrganizationDisplayHost({
-          token: input.token, credentials: input.credentials, serverHttpBaseUrl,
-          isCurrent: input.isCredentialCurrent, ...(signal ? { signal } : {}),
-        });
+        const getDisplay = () => displayPromise ??= captureOrganizationDisplay();
         const request = async <TSchema extends z.ZodMiniType>(method: string, path: string, schema: TSchema, body?: unknown): Promise<z.output<TSchema> | ActionExecuteFailure> => {
           const headers = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method, path,
             ...(body === undefined ? {} : { body }) });
@@ -1908,7 +1930,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           },
           readSessionProjects: async (sessionIds: readonly string[]) => {
             const display = await getDisplay();
-            const snapshots = await fetchSessionSnapshotsBatch({ token: credentials.token, serverUrl: serverHttpBaseUrl, sessionIds, signal,
+            const snapshots = await fetchSessionSnapshotsBatch({ token: display.credentials.token, serverUrl: serverHttpBaseUrl, sessionIds, signal,
               resolveAuthorizationHeaders: request => requireExternalActionHeaders(resolveRequestHeaders({
                 context: actionContext, effectActionId: actionId, ...request,
               })),
@@ -1917,7 +1939,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             return new Map([...snapshots].flatMap(([sessionId, snapshot]) => {
               if (snapshot.detail?.status !== 200) return [];
               const row = snapshot.detail.body.session;
-              const { metadata } = readSessionPresentationContent({ credentials,
+              const { metadata } = readSessionPresentationContent({ credentials: display.credentials,
                 accountEncryptionMode: display.accountEncryptionMode, rawSession: row });
               return [[sessionId, readSessionFolderProjectFactsV1({ serverId: serverIdentityId ?? serverId,
                 projectKey: row.projectKey, metadata })] as const];
@@ -1989,12 +2011,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       }
       // Assignment acknowledgements contain only ids, not private display
       // envelopes. Do not capture keys or project them as inventory snapshots.
-      const hasOrganizationDisplay = actionId === 'session.tags.list'
-        || actionId === 'session.tags.create' || actionId === 'session.tags.rename';
-      const organizationDisplay = hasOrganizationDisplay ? await captureSessionOrganizationDisplayHost({
-        token: input.token, credentials: input.credentials, serverHttpBaseUrl,
-        isCurrent: input.isCredentialCurrent, ...(signal ? { signal } : {}),
-      }) : null;
+      const organizationDisplay = isSessionOrganizationTagDisplayActionIdV1(actionId) ? await captureOrganizationDisplay() : null;
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
         : bindHomeDomainActionHttpRequestV1(actionId,
           organizationDisplay ? organizationDisplay.prepareInput(actionId, actionInput) : actionInput);

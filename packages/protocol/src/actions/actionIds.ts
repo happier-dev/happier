@@ -646,6 +646,11 @@ export function readSessionActionOriginalTargetFramingV1(actionId: string): 'cal
   return undefined;
 }
 
+/** Tag Actions that consume the shared Session Organization display codec. */
+export function isSessionOrganizationTagDisplayActionIdV1(actionId: string): boolean {
+    return actionId === 'session.tags.list' || actionId === 'session.tags.create' || actionId === 'session.tags.rename';
+}
+
 export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   plugin_collection_sharing: PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1,
   deployments: [...DEPLOYMENT_ACTION_IDS_V1, ...DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1, ...DEPLOYMENT_BROKER_CREDENTIAL_ACTION_IDS_V1],
