@@ -16,6 +16,7 @@ import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeployment
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 
 afterEach(() => {
@@ -170,6 +171,43 @@ describe('v2 PAT content custody', () => {
       const { authorization, release } = createTokenRoot({
         actionId: USAGE_COACH_APPLY_ACTION_ID,
         ...(limited ? { grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [USAGE_COACH_APPLY_ACTION_ID] } } } : {}),
+        source: { resolveAccountId: () => requesterAccountId, contentRoot, requestCiphertext: sealExternalActionTransportCiphertext({
+          material: { type: 'contentRoot', contentRoot },
+          framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          payload: input, randomBytes: tweetnacl.randomBytes,
+        }) },
+      });
+      vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } });
+      const consumesContent = doesExternalActionConsumeRequesterAccountContentV1({ actionId: authorization.binding.actionId,
+        target: authorization.binding.target, input });
+      const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined,
+        consumesContent ? undefined : { metadataOnly: true });
+      try {
+        expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(accepted);
+      } finally { custody?.dispose(); release(); }
+    });
+
+  it.each([
+    { intent: 'attach', requesterAccountId: accountId, accepted: true },
+    { intent: 'attach', requesterAccountId: 'other-account', accepted: false },
+    { intent: 'rename', requesterAccountId: accountId, accepted: false },
+  ] as const)('opens requester custody only when Source $intent consumes the matching Account’s content',
+    async ({ intent, requesterAccountId, accepted }) => {
+      const serverId = 'srv_home';
+      const input = { serverId, sourceId: 'source', expectedRevision: 1,
+        patch: intent === 'rename' ? { name: 'Renamed' } : { attachment: { kind: 'attach', attachment: {
+          purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup', serverId },
+          contentRevision: { headerVersion: 1, bodyVersion: 1 },
+        } } },
+      };
+      const contentRoot = new Uint8Array(32).fill(51);
+      const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
+      const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+        context: { serverIdentityId: serverId, accountId, tokenId, contentPublicKey, accountXWingPublicKey },
+        wrappingSecret, contentPrivateKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+      });
+      const { authorization, release } = createTokenRoot({
+        actionId: PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
         source: { resolveAccountId: () => requesterAccountId, contentRoot, requestCiphertext: sealExternalActionTransportCiphertext({
           material: { type: 'contentRoot', contentRoot },
           framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),

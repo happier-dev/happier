@@ -173,6 +173,10 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     } },
     description: 'Edit Source metadata or one exact context/dashboard attachment under the current Source revision. Artifact content and grants are independent.',
     safety: 'danger', sideEffectClass: 'write',
+    requesterAccountContentDemandForInput: (input: unknown) => {
+      const sourceUpdate = ProjectSourcesUpdateInputV1Schema.safeParse(input);
+      return sourceUpdate.success && sourceUpdate.data.patch.attachment?.kind === 'attach';
+    },
     bindings: { mcpToolName: 'projects_sources_update', voiceClientToolName: 'updateProjectSource' },
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'update'], visibility: 'canonical' }] },
     serverTransport: { method: 'PATCH', path: '/v1/projects/sources/:sourceId', preservePathFieldsInBody: true },

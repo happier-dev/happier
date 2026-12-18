@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { admitProjectSourceAttachmentV1, prepareProjectSourceUpdateV1 } from './projectSourceAttachmentAdmissionV1.js';
 import { ProjectSourcesReadOutputV1Schema } from './projectSourceV1.js';
 
@@ -56,6 +57,23 @@ describe('Source attachment Artifact admission', () => {
       await expect(admitProjectSourceAttachmentV1({ attachment, sourceServerId: 'home-a', readArtifact }))
         .resolves.toEqual({ ok: false, error: 'artifact_unavailable' });
     }
+  });
+
+  it('preserves the Artifact reader’s typed encryption refusal during Source update', async () => {
+    const refusal = {
+      ok: false as const,
+      errorCode: 'artifact_encryption_material_unavailable',
+      error: 'artifact_encryption_material_unavailable',
+    };
+    const attachment = { purpose: 'setup' as const, ref: { kind: 'doc' as const, artifactId: 'setup' },
+      contentRevision: { headerVersion: 1, bodyVersion: 1 } };
+
+    await expect(prepareProjectSourceUpdateV1({
+      input: { serverId: 'home', sourceId: 'source', expectedRevision: 1,
+        patch: { attachment: { kind: 'attach', attachment } } },
+      readSource: async () => { throw new Error('New setup publication already selects its only content'); },
+      readArtifact: async () => { throw createActionExecuteFailureError(refusal); },
+    })).resolves.toEqual(refusal);
   });
 
   it('admits dashboard and memory references independently without content or grant writes', async () => {

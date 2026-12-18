@@ -4,7 +4,7 @@ import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '../../widgets/widgetSurfaceArti
 import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePublicationPatchV1,
   type ProjectSourcesUpdateInputV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1, type ProjectDesignSystemAttachmentV1 } from './projectSourceV1.js';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
-import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
 
 export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
@@ -41,7 +41,7 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
   readArtifact(ref: SourceArtifactRefV1, options?: ProjectSourceArtifactReadOptionsV1): Promise<Readonly<{
     artifactId: string; header: unknown;
   }> | null>;
-}>): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: 'artifact_unavailable' | 'artifact_wrong_kind' }>> {
+}>): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: 'artifact_unavailable' | 'artifact_wrong_kind' }> | ActionExecuteFailure> {
   input.signal?.throwIfAborted();
   const parsed = SourceAttachmentV1Schema.safeParse(input.attachment);
   if (!parsed.success) return { ok: false, error: 'artifact_wrong_kind' };
@@ -56,9 +56,9 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
     if (!artifact || artifact.artifactId !== ref.artifactId) return { ok: false, error: 'artifact_unavailable' };
     return isProjectSourceAttachmentKindV1(attachment.purpose, ref.kind, artifact.header)
       ? { ok: true } : { ok: false, error: 'artifact_wrong_kind' };
-  } catch {
+  } catch (error) {
     input.signal?.throwIfAborted();
-    return { ok: false, error: 'artifact_unavailable' };
+    return parseActionExecuteFailure(error) ?? { ok: false, error: 'artifact_unavailable' };
   }
 }
 
