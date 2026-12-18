@@ -232,13 +232,14 @@ describe('account theme library migration', () => {
         savePendingAccountSettings(scope, pending, {
             edits: [], legacyProfileIds: { local: 'local' }, acknowledged: true,
         });
-        serverLibrary = [profile('local', 'Edited local')];
+        serverLibrary = [profile('local', 'Edited local'), profile('arrived')];
         storage.setState({ settingsScope: { serverId: 'other-home', accountId: 'another-account' } });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
 
         await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
             clearPendingSettings: persistPending });
 
+        expect(writes).toHaveLength(0);
         expect(loadLocalSettings().themeProfiles.profiles).toEqual([profile('local')]);
         expect(loadPendingAccountSettingsState(scope).themeProfileMigration).toMatchObject({
             acknowledged: true, legacyProfileIds: { local: 'local' },

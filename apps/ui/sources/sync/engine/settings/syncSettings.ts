@@ -529,12 +529,12 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         profiles: readonly ThemeProfileV1[]; legacyProfileIds: ReadonlyMap<string, string>;
     }>): Partial<Settings> {
         const stored = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
+        const currentIntent = stored?.themeProfileMigration;
         const currentPendingSettings = loadPendingSettingsForCapturedScope(stored);
         let nextPendingSettings = stripMigratedSessionOrganizationSettings(
             removeCommittedPendingSettings(currentPendingSettings, submittedPendingSettings) as Record<string, unknown>,
         ) as Partial<Settings>;
         if (settingsScope && theme) {
-            const currentIntent = stored?.themeProfileMigration;
             const remaining = rebaseThemeProfileMigrationEdits(
                 removeCommittedThemeProfileMigrationEdits(currentIntent?.edits ?? [], submittedThemeEdits), theme.legacyProfileIds,
             );
@@ -551,7 +551,12 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                 return nextPendingSettings;
             }
         }
-        clearPendingSettings(nextPendingSettings);
+        const checkpointProfiles = stored?.settings.themeProfiles;
+        if (currentIntent && isThemeProfileCleanupCheckpoint(currentIntent) && checkpointProfiles) {
+            clearPendingSettings({ ...nextPendingSettings, themeProfiles: checkpointProfiles }, currentIntent);
+        } else {
+            clearPendingSettings(nextPendingSettings);
+        }
         return nextPendingSettings;
     }
 
@@ -618,7 +623,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     }
 
     // Apply pending settings
-    if (Object.keys(pendingServerSettings).length > 0 || legacyThemeProfiles) {
+    if (Object.keys(pendingServerSettings).length > 0 || legacyThemeProfiles || submittedThemeIntent) {
         dbgSettings('syncSettings: pending detected; will POST', {
             endpoint: activeServerUrl,
             pendingKeys: Object.keys(pendingServerSettings).sort(),
@@ -747,13 +752,13 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
 
             throw new Error(`Failed to sync settings: ${data.error}`);
         }
-    } else if (Object.keys(pendingSettings).length > 0) {
+    } else if (Object.keys(pendingForScope).length > 0) {
         // Pending keys can include UI-local server-selection fields, which are intentionally local-only.
         // Drop them from pending storage to avoid unnecessary sync attempts.
-        clearCommittedPendingSettings(pendingSettings);
+        clearCommittedPendingSettings(pendingForScope);
         dbgSettings('syncSettings: cleared local-only pending settings keys', {
             endpoint: activeServerUrl,
-            pendingKeys: Object.keys(pendingSettings).sort(),
+            pendingKeys: Object.keys(pendingForScope).sort(),
         });
     }
 

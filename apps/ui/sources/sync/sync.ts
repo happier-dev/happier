@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
+import { isThemeProfileCleanupCheckpoint } from '@/theme/profiles/themeProfileMigrationEdits';
 import { shouldDelegatePendingActivationToDaemon } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -5671,7 +5672,7 @@ class Sync {
                     && !areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) return;
                 // The durable checkpoint can outlive this run or be retired by another tab.
                 const { themeProfiles: _themeProfiles, ...ordinaryPending } = nextPendingSettings;
-                this.pendingSettings = themeIntent?.acknowledged && themeIntent.edits.length === 0
+                this.pendingSettings = isThemeProfileCleanupCheckpoint(themeIntent)
                     ? ordinaryPending : nextPendingSettings;
             },
             onLegacySessionOrganizationImported: ({ pinnedSessionIds }) => {
