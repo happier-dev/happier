@@ -1586,6 +1586,12 @@ on the parent's tool call. Journal admission releases the Run's publication
 wait without awaiting Home acknowledgement; the same outbox retains delivery
 and recovery custody after native cleanup. An explicit `requireDelivery`
 admission still waits for Home, preserving ordered foreground observations.
+The host exposes the final Run state after its result is admitted. If local
+admission fails, the Run reports a custody failure and the provisional result
+is discarded. Previously observed provider output remains eligible for journal
+recovery. Retained child-completion cards use the same local custody boundary
+and release the child while their delivery to Home continues. Stop joins a
+finalization already acquiring custody and observes its settled result.
 This correction requires a fresh runner for loaded-runtime replay.
 
 Voice Run stop and Session disposal release acquired native runtimes before
@@ -5896,7 +5902,7 @@ turn when its caller has that identity. It does not create input or await every
 future turn of a long-lived Run. Run-terminal observation uses `execution.run.wait`
 and the completion barrier below, rather than interpreting send success as output.
 
-Terminal and combined terminal matches, including an initially terminal public snapshot, cross the host's completion barrier and then re-read the settled result. A terminal projection alone can precede transcript publication and retained completion custody, whose failure can change the Run's final status. The same observation deadline and cancellation cover the first snapshot, change reads, completion barrier and settled snapshot. Expiration uses the most recent completed snapshot without starting another read, and a terminal snapshot observed before expiry does not certify completion. Passive state snapshots remain immediate projections, and an attention-only observation does not treat terminal state as an attention match.
+Terminal and combined terminal matches, including an initially terminal public snapshot, cross the host's completion barrier and then re-read the settled result. The terminal Run result has local transcript custody before it becomes visible. Retained completion and controller settlement can still be in progress. The same observation deadline and cancellation cover the first snapshot, change reads, completion barrier and settled snapshot. Expiration uses the most recent completed snapshot without starting another read, and a terminal snapshot observed before expiry does not certify completion. Passive state snapshots remain immediate projections, and an attention-only observation does not treat terminal state as an attention match.
 
 In 0.3 development, Home reissues `execution.run.wait` after its target socket
 disconnects, waiting on the existing method-registration push. The replacement

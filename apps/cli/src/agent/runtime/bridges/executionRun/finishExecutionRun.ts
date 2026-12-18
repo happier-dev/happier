@@ -35,10 +35,6 @@ import { projectExecutionRunError } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
-// The same running state claims terminalization without exposing a terminal fact
-// before its required ReviewComment writes. This replaces the old early status claim.
-const terminalTransitionsInFlight = new WeakMap<Map<string, ExecutionRunState>, Set<string>>();
-
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
 
 function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefined {
@@ -112,18 +108,18 @@ export async function finishExecutionRun(args: Readonly<{
   reviewComments?: ReviewRunCommentService;
 }>): Promise<boolean> {
   const existing = args.runs.get(args.runId);
-  if (!existing) return false;
+  if (!existing || existing.status !== 'running' || args.terminalMarkerWritePromises.has(args.runId)) return false;
+  // The promise also claims finalization while the public state is still running.
+  const settlement = Promise.withResolvers<void>();
+  args.terminalMarkerWritePromises.set(args.runId, settlement.promise);
+  const currentController = args.controllers.get(args.runId);
+  if (currentController) currentController.terminalMarkerWritePromise = settlement.promise;
+  try {
   // The terminal result is stored, published and materialized from here, while the launch that
   // registered secrets may still be live. A profile already masked the content it decoded; the
   // host composes the summary, the only prose this writer masks; error messages come masked from the projector.
   const next = redactTerminalProse(args.next);
   const inputStructuredMeta = args.structuredMeta;
-  if (existing.status !== 'running') return false;
-  const claimed = terminalTransitionsInFlight.get(args.runs) ?? new Set<string>();
-  if (claimed.has(args.runId)) return false;
-  terminalTransitionsInFlight.set(args.runs, claimed);
-  claimed.add(args.runId);
-  try {
   const terminalEventId = randomUUID();
 
   // A retained result already published by the host was masked when it was stored.
@@ -200,14 +196,12 @@ export async function finishExecutionRun(args: Readonly<{
     try { await args.reviewComments?.settleRound(updated); }
     catch (error) { terminalizationError ??= error; }
   }
-  // Required comment and Review record writes precede terminal observation.
+  // Required comment, Review record and transcript writes precede terminal observation.
   if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
-  args.runs.set(args.runId, updated);
   const shouldPublishTranscriptMarker = profile && shouldPublishExecutionRunTranscriptMarker(profile, {
     sessionId: updated.sessionId, launchOrigin: updated.launch?.launchOrigin,
     intent: updated.intent, promoted: updated.promoted,
   });
-  args.budgetRegistry?.releaseExecutionRun(args.runId);
 
   const mergedMeta = (() => {
     const base = toolResult.meta ? { ...toolResult.meta } : {};
@@ -232,6 +226,7 @@ export async function finishExecutionRun(args: Readonly<{
           ...(toolResult.isError || updated.status === 'failed' ? { isError: true } : {}),
         },
         {
+          retainOnPersistenceFailure: false,
           ...(updated.intent === 'side_question' ? { localId: terminalEventId } : {}),
           ...(Object.keys(mergedMeta).length > 0 ? { meta: mergedMeta } : {}),
         },
@@ -262,6 +257,7 @@ export async function finishExecutionRun(args: Readonly<{
     }
   }
   args.runs.set(args.runId, updated);
+  args.budgetRegistry?.releaseExecutionRun(args.runId);
 
   const resultSizeBytes = readExecutionRunMarkerResultSizeBytes(toolResult.output);
 
@@ -300,7 +296,8 @@ export async function finishExecutionRun(args: Readonly<{
       : {}),
   } as const;
 
-  const markerWritePromise = args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {
+  // A parent completion is durable input, not merely daemon visibility.
+  await args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {
     const promoted = args.runs.get(args.runId)?.promoted === true;
     await retainExecutionRunState(promoted && !updated.promoted ? { ...updated, promoted } : updated,
       parentWorkerUpdate ? terminalEventId : undefined);
@@ -317,21 +314,13 @@ export async function finishExecutionRun(args: Readonly<{
     }
   });
 
-  const trackedMarkerWritePromise = markerWritePromise.finally(() => {
-    args.terminalMarkerWritePromises.delete(args.runId);
-  });
-  args.terminalMarkerWritePromises.set(args.runId, trackedMarkerWritePromise);
-  const ctrl = args.controllers.get(args.runId) ?? null;
-  if (ctrl) {
-    ctrl.terminalMarkerWritePromise = trackedMarkerWritePromise;
-  }
-
-  // A parent completion is durable input, not merely daemon visibility.
-  await trackedMarkerWritePromise;
-
   if (terminalizationError) throw terminalizationError;
   return true;
   } finally {
-    claimed.delete(args.runId);
+    args.terminalMarkerWritePromises.delete(args.runId);
+    if (args.runs.get(args.runId)?.status === 'running' && currentController?.terminalMarkerWritePromise === settlement.promise) {
+      currentController.terminalMarkerWritePromise = undefined;
+    }
+    settlement.resolve();
   }
 }

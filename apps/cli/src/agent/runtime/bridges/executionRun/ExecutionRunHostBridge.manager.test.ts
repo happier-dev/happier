@@ -4775,7 +4775,7 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
     await harness.manager.dispose();
   });
 
-  it.each(['replacement', 'exit'] as const)(
+  it.each(['replacement', 'exit', 'finalization'] as const)(
     'fails connected-services authorization when the exact run has a deferred %s',
     async (transition) => {
       let checkerEntered!: () => void;
@@ -4800,7 +4800,8 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
       };
       const internals = harness.manager as unknown as {
         runs: Map<string, NonNullable<ReturnType<ExecutionRunManager['get']>>>;
-        authorizeConnectedServicesProviderEffect(
+        controllers: Map<string, ExecutionRunController>;
+        authorizeRunProviderEffect(
           runId: string,
         ): Promise<{ ok: boolean; errorCode?: string }>;
       };
@@ -4815,22 +4816,31 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
       };
       internals.runs.set(harness.runId, runWithRegistration);
 
-      const authorization =
-        internals.authorizeConnectedServicesProviderEffect(harness.runId);
+      const controller = internals.controllers.get(harness.runId);
+      if (!controller) throw new Error('expected active execution run controller');
+      const finalization = Promise.withResolvers<void>();
+      const authorization = internals.authorizeRunProviderEffect(harness.runId);
       await entered;
       if (transition === 'replacement') {
         internals.runs.set(harness.runId, { ...runWithRegistration });
-      } else {
+      } else if (transition === 'exit') {
         internals.runs.delete(harness.runId);
+      } else {
+        controller.terminalMarkerWritePromise = finalization.promise;
       }
       releaseChecker();
 
-      await expect(authorization).resolves.toMatchObject({
-        ok: false,
-        errorCode:
-          'execution_run_connected_service_generation_refresh_required',
-      });
-      await harness.manager.dispose();
+      try {
+        await expect(authorization).resolves.toMatchObject({
+          ok: false,
+          errorCode: transition === 'finalization'
+            ? 'execution_run_not_allowed'
+            : 'execution_run_connected_service_generation_refresh_required',
+        });
+      } finally {
+        finalization.resolve();
+        await harness.manager.dispose();
+      }
     },
   );
 

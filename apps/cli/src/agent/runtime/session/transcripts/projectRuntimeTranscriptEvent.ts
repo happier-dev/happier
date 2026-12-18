@@ -583,6 +583,7 @@ export async function commitRequiredRuntimeTranscriptMessage(params: Readonly<{
   provenance: SessionTranscriptObservationProvenanceV1;
   eventKind: string;
   admission?: CommittedTranscriptAdmission;
+  awaitDelivery?: boolean;
   holderReplay?: HolderReplayCommit;
 }>): Promise<TranscriptMessageCommitResult> {
   assertRequiredTranscriptAdmission(params.admission, params.eventKind);
@@ -596,6 +597,7 @@ export async function commitRequiredRuntimeTranscriptMessage(params: Readonly<{
     provenance: params.provenance,
     ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
     ...(params.admission === undefined ? {} : { admission: params.admission }),
+    ...(params.awaitDelivery === undefined ? {} : { awaitDelivery: params.awaitDelivery }),
   };
   if (!params.session.enqueueAgentMessageCommitted) {
     throw new RuntimeTranscriptRequiredAdmissionError(

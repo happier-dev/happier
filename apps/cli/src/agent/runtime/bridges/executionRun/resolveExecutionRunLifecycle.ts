@@ -21,7 +21,7 @@ export function resolveExecutionRunLifecycle(
   if (operation === 'input' && run.status !== 'running') {
     return { projection: { v: 1, state: 'unavailable' }, unavailableReason: 'explicit_resume_required' };
   }
-  if (controller && run.status === 'running' && !controller.cancelled) {
+  if (controller && run.status === 'running' && !controller.cancelled && !controller.terminalMarkerWritePromise) {
     return { projection: { v: 1, state: 'current' } };
   }
   if (controller) {

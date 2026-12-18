@@ -39,7 +39,17 @@ export function assertCommittedTranscriptAdmission(
   throw new CommittedTranscriptAdmissionExpiredError();
 }
 
-export type CommittedTranscriptMessageOptions = Readonly<{
+export type CommittedTranscriptDeliveryOptions = Readonly<{
+  admission?: CommittedTranscriptAdmission;
+  /** Observe the existing outbox ACK without delaying local publication. */
+  observeCommitSignal?: AbortSignal;
+  /** Resolve after durable local custody even when Home delivery is still in flight. */
+  awaitDelivery?: boolean;
+  /** An unadmitted projection can become false if its owner settles on an admission error. */
+  retainOnPersistenceFailure?: false;
+}>;
+
+export type CommittedTranscriptMessageOptions = CommittedTranscriptDeliveryOptions & Readonly<{
   /** Selected runtime provenance; independent of the transcript transport codec. */
   toolNormalizationSource?: ToolNormalizationSourceV3;
   localId: string;
@@ -47,9 +57,6 @@ export type CommittedTranscriptMessageOptions = Readonly<{
   createdAt?: number;
   updatedAt?: number;
   provenance: SessionTranscriptObservationProvenanceV1;
-  admission?: CommittedTranscriptAdmission;
-  /** Observe the existing outbox ACK without delaying local publication. */
-  observeCommitSignal?: AbortSignal;
   /** What changed since this localId's last Home-acknowledged commit; Home still stores `body`. */
   append?: CommittedTranscriptAppend;
 }>;

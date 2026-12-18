@@ -67,7 +67,7 @@ import {
 import type { EphemeralSendOutcome } from './ephemeralSendOutcome';
 import {
     assertCommittedTranscriptAdmission,
-    type CommittedTranscriptAdmission,
+    type CommittedTranscriptDeliveryOptions,
     type CommittedTranscriptMessageOptions,
     type CommittedTranscriptUserMessageOptions,
     type CommittedTranscriptOriginal,
@@ -111,7 +111,7 @@ function readSessionMediaMetadata(meta: Readonly<Record<string, unknown>>): Read
     return undefined;
 }
 
-type EnqueueCommittedTranscriptMessageParams = Readonly<{
+type EnqueueCommittedTranscriptMessageParams = CommittedTranscriptDeliveryOptions & Readonly<{
     usageTimingV1?: UsageTimingBoundsV1 | null;
     message: PlainOrEncryptedPayload;
     toolOutputPart?: StrictSessionStoredMessageContentEnvelope;
@@ -124,9 +124,6 @@ type EnqueueCommittedTranscriptMessageParams = Readonly<{
     provenance: SessionTranscriptObservationProvenanceV1;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferencesV1;
     approvalRequestArtifactId?: string;
-    admission?: CommittedTranscriptAdmission;
-    observeCommitSignal?: AbortSignal;
-    awaitDelivery?: boolean;
     append?: Readonly<{ content: PlainOrEncryptedPayload; baseLength: number; baseUpdatedAt: number }>;
 }>;
 
@@ -685,6 +682,8 @@ export function createSessionClientTranscriptApi(
             ...(approvalRequestArtifactId === undefined ? {} : { approvalRequestArtifactId }),
             ...(opts.admission === undefined ? {} : { admission: opts.admission }),
             ...(opts.observeCommitSignal === undefined ? {} : { observeCommitSignal: opts.observeCommitSignal }),
+            ...(opts.awaitDelivery === undefined ? {} : { awaitDelivery: opts.awaitDelivery }),
+            ...(opts.retainOnPersistenceFailure === undefined ? {} : { retainOnPersistenceFailure: opts.retainOnPersistenceFailure }),
             ...(append ? { append } : {}),
         });
         if (result.delivered) {

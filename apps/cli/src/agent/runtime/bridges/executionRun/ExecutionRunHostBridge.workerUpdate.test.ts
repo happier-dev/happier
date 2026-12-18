@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdir, rename, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -9,6 +10,19 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { finishExecutionRun } from './finishExecutionRun';
+import { stopExecutionRun } from './executionRunStop';
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import { createTestExecutionRunHostRuntime } from './testkit/runtime';
+import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { createCommittedExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
+import { createRuntimeSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
+import { loadSessionClientDurableMutationOutbox, resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
+import { createTranscriptMessageAppendMutation, type SessionClientDurableMutationSocket } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
+import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 const filesystemBoundary = vi.hoisted(() => ({
@@ -90,6 +104,168 @@ async function retainTerminalRun(finalText: unknown = 'The requested change is i
   }
   return runs.get(run.runId)!;
 }
+
+async function createCompletionJournal(sessionId: string, socket: SessionClientDurableMutationSocket | null) {
+  const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'test', sessionId, flushOnReady: false,
+    getSocket: () => socket, requestReconnect: () => undefined });
+  await outbox.setSessionSyncPendingInputServerContract({ mode: 'session_sync_v2_pending_input_v1',
+    runtimeActivity: 'v2', pendingInput: 'v1', publisherAuthority: 'indeterminate', sessionConnectionEpoch: 1,
+    socket: {}, transcriptTransport: { mode: 'session_transcript_observation_v1' } });
+  const session = createApiSessionClientFixture();
+  // Keep the real session journal and vary only the transcript transport and file boundary.
+  session.enqueueAgentMessageCommitted = async (_provider, body, options) => outbox.enqueueTranscriptMessage(
+    createTranscriptMessageAppendMutation({ sessionId, localId: options.localId, content: JSON.stringify(body),
+      messageRole: body.type === 'event' ? 'event' : 'agent', createdAt: 1, provenance: options.provenance }),
+    { ...options },
+  );
+  return { session, outbox };
+}
+
+function createFinishingRun(sessionId: string, overrides: Partial<ExecutionRunState> = {}) {
+  const run: ExecutionRunState = { runId: 'finishing-run', callId: 'finishing-call', sidechainId: 'finishing-sidechain',
+    sessionId, depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+    instructions: 'Complete the work.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+    ioMode: 'request_response', status: 'running', startedAtMs: 1, ...overrides };
+  return { runId: run.runId, runs: new Map([[run.runId, run]]), next: { status: 'succeeded', finishedAtMs: 2 } as const,
+    toolResult: { output: { status: 'succeeded' } }, controllers: new Map<string, ExecutionRunController>(),
+    budgetRegistry: null, parentProvider: 'codex',
+    enqueueMarkerWrite: async (_runId: string, write: () => Promise<void>) => { await write(); },
+    terminalMarkerWritePromises: new Map<string, Promise<void>>() };
+}
+
+describe('Session-owned Run completion and transcript custody', () => {
+  it('lets Stop join the completion that is acquiring local transcript custody', async () => {
+    const bridge = await createBridge();
+    const fixture = createFinishingRun('stop-during-custody', { runClass: 'long_lived' });
+    const args = {
+      ...fixture,
+      runs: Reflect.get(bridge, 'runs') as Map<string, ExecutionRunState>,
+      controllers: Reflect.get(bridge, 'controllers') as Map<string, ExecutionRunController>,
+      terminalMarkerWritePromises: Reflect.get(bridge, 'terminalMarkerWritePromises') as Map<string, Promise<void>>,
+    };
+    args.runs.set(args.runId, fixture.runs.get(args.runId)!);
+    const { runtime } = createTestExecutionRunHostRuntime();
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'running-occurrence', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'native', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+      cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+      admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      terminalPromise: Promise.resolve(), resolveTerminal: () => {},
+    };
+    args.controllers.set(args.runId, controller);
+    const appending = Promise.withResolvers<void>();
+    const persisted = Promise.withResolvers<void>();
+    const settle = (next: Parameters<typeof finishExecutionRun>[0]['next'], output: Parameters<typeof finishExecutionRun>[0]['toolResult']) =>
+      finishExecutionRun({ ...args, next, toolResult: output, sendAcp: async () => {
+        appending.resolve();
+        await persisted.promise;
+      } });
+    const natural = settle(args.next, args.toolResult);
+    try {
+      await appending.promise;
+      expect.soft(args.runs.get(args.runId)?.status).toBe('running');
+      expect.soft(resolveExecutionRunLifecycle(args.runs.get(args.runId)!, controller).projection.state).toBe('recovering');
+      await expect(bridge.send(args.runId, { message: 'A new turn' })).resolves.toMatchObject({
+        ok: false, errorCode: 'execution_run_not_allowed',
+      });
+      const stopped = stopExecutionRun({ ...args, getNowMs: () => 3,
+        voiceAgentManager: new VoiceAgentManager({ createRuntime: () => { throw new Error('Unexpected Voice runtime'); } }),
+        finishRun: async (_runId, next, output) => { await settle(next, output); },
+      });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      persisted.resolve();
+      await expect(natural).resolves.toBe(true);
+      await expect(stopped).resolves.toEqual({ ok: true, status: 'succeeded', outcome: 'already_finished' });
+    } finally {
+      persisted.resolve();
+      await natural;
+      await runtime.dispose();
+    }
+  });
+
+  it('settles a refused final result once and recovers observed output without replaying that result', async () => {
+    const sessionId = 'terminal-custody';
+    const { session, outbox } = await createCompletionJournal(sessionId, null);
+    const path = resolveSessionClientDurableMutationOutboxPath(sessionId);
+    const args = createFinishingRun(sessionId);
+    const append = session.enqueueAgentMessageCommitted;
+    const appendProviderReply = (localId: string) => append('codex', { type: 'message', message: 'Observed native reply' }, {
+      localId, provenance: { kind: 'non_dependent', source: 'sidechain' },
+    });
+    let statusAtAppend: ExecutionRunState['status'] | undefined;
+    const publisher = createCommittedExecutionRunTranscriptPublisher({ readParentToolNormalizationSource: () => null,
+      enqueueAgentMessageCommitted: (...message) => {
+        statusAtAppend = args.runs.get(args.runId)?.status;
+        return append(...message);
+      } });
+    try {
+      await expect(appendProviderReply('known-good')).resolves.toMatchObject({ persisted: true });
+      // Move the existing test-only file aside through the real filesystem boundary.
+      await rename(path, `${path}.saved`);
+      await mkdir(path);
+      await expect(appendProviderReply('observed-during-failure')).rejects.toThrow();
+      await expect(finishExecutionRun({ ...args, sendAcp: publisher })).rejects.toMatchObject({
+        code: 'execution_run_transcript_custody_unavailable',
+      });
+      const state = args.runs.get(args.runId);
+      expect(state).toMatchObject({ status: 'failed', error: { code: 'execution_run_transcript_custody_unavailable' } });
+      expect.soft(statusAtAppend).toBe('running');
+      await rmdir(path);
+      await expect(appendProviderReply('recovery-trigger')).resolves.toMatchObject({ persisted: true });
+      const rows = await loadSessionClientDurableMutationOutbox(sessionId);
+      const ids = rows.flatMap(row => row.kind === 'transcript_message_append' ? [row.payload.localId] : []);
+      expect(ids).toEqual(['known-good', 'observed-during-failure', 'recovery-trigger']);
+    } finally {
+      await rmdir(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      });
+      await outbox.close();
+    }
+  });
+
+  it('settles the child after its exact WorkerUpdate is durable while Home acknowledgement is held', async () => {
+    const sessionId = 'worker-update-custody';
+    const home = createSessionTranscriptHomeStub();
+    const acknowledgement = Promise.withResolvers<void>();
+    const offered: string[] = [];
+    const { session, outbox } = await createCompletionJournal(sessionId, { connected: true, emit() {},
+      async emitWithAck(event, payload) {
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+          const localId = (payload as { localId: string }).localId;
+          offered.push(localId);
+          if (localId.startsWith('execution-run-worker-update:')) await acknowledgement.promise;
+        }
+        return home.answer(event, payload);
+      } });
+    const binding = createHostWorkerUpdatePublication({ getSession: () => session, agentId: 'codex' });
+    let publish: Parameters<typeof session.subscribeExecutionRunWorkerUpdates>[0] | undefined;
+    session.subscribeExecutionRunWorkerUpdates = listener => { publish = listener; return () => { publish = undefined; }; };
+    binding.bind(session);
+    let completion: Promise<boolean> | undefined;
+    try {
+      await expect(session.enqueueAgentMessageCommitted('codex', { type: 'message', message: 'Before completion' }, {
+        localId: 'known-good', provenance: { kind: 'non_dependent', source: 'external' },
+      })).resolves.toMatchObject({ delivered: true });
+      let finished = false;
+      completion = finishExecutionRun({ ...createFinishingRun(sessionId, { intent: 'side_question', notifyParentOnCompletion: true,
+        runReportPolicy: { preset: 'everything' } }), sendAcp: async () => { throw new Error('Unexpected public tool result'); },
+        onWorkerUpdateRetained: event => publish?.(event) }).then(result => { finished = true; return result; });
+      await vi.waitFor(() => expect(offered[1]).toMatch(/^execution-run-worker-update:/u));
+      const cardId = offered[1];
+      expect(await loadSessionClientDurableMutationOutbox(sessionId)).toEqual([
+        expect.objectContaining({ kind: 'transcript_message_append', payload: expect.objectContaining({ localId: cardId }) }),
+      ]);
+      await vi.waitFor(() => expect(finished).toBe(true));
+      acknowledgement.resolve();
+      await outbox.flush('flush');
+      expect(offered).toEqual(['known-good', cardId]);
+      expect(await loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
+    } finally {
+      acknowledgement.resolve();
+      try { await completion; } finally { binding.dispose(); await outbox.close(); }
+    }
+  });
+});
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
   it('retains the complete large result and its public byte-size metadata', async () => {

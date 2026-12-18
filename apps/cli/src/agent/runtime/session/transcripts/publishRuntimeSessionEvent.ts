@@ -28,6 +28,7 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
   updatedAt?: number;
   meta?: Record<string, unknown>;
   admission?: CommittedTranscriptAdmission;
+  awaitDelivery?: boolean;
 }>): Promise<Readonly<{ localId: string }>> {
   const { commitRequiredRuntimeTranscriptMessage } = await import('./projectRuntimeTranscriptEvent');
   const event = TranscriptRawAgentEventV1Schema.parse(params.event);
@@ -48,6 +49,7 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
     ...(params.updatedAt === undefined ? {} : { updatedAt: params.updatedAt }),
     ...(params.meta === undefined ? {} : { meta: params.meta }),
     ...(params.admission === undefined ? {} : { admission: params.admission }),
+    ...(params.awaitDelivery === undefined ? {} : { awaitDelivery: params.awaitDelivery }),
   });
   return Object.freeze({ localId });
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
-import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
+import type { CommittedTranscriptMessageOptions, TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -23,7 +23,7 @@ export function shouldPublishExecutionRunTranscriptMarker(
 export type ExecutionRunTranscriptPublisher = (
   provider: ACPProvider,
   body: ACPMessageData,
-  opts?: { localId?: string; meta?: Record<string, unknown>; toolNormalizationSource?: ToolNormalizationSourceV3 },
+  opts?: Partial<Pick<CommittedTranscriptMessageOptions, 'localId' | 'meta' | 'toolNormalizationSource' | 'retainOnPersistenceFailure'>>,
 ) => Promise<void>;
 
 /** Commits Run observations through their parent Session's existing custody boundary. */
@@ -51,6 +51,7 @@ export function createCommittedExecutionRunTranscriptPublisher(params: Readonly<
       localId,
       ...(toolNormalizationSource ? { toolNormalizationSource } : {}),
       ...(meta ? { meta } : {}),
+      ...(opts?.retainOnPersistenceFailure === undefined ? {} : { retainOnPersistenceFailure: opts.retainOnPersistenceFailure }),
       provenance: { kind: 'non_dependent', source: 'sidechain' },
     });
     if (!admission.persisted) throw createExecutionRunTranscriptCustodyError();

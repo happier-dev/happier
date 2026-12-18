@@ -6,6 +6,7 @@ import {
     assertCommittedTranscriptAdmission,
     CommittedTranscriptAdmissionExpiredError,
     type CommittedTranscriptAdmission,
+    type CommittedTranscriptDeliveryOptions,
     type CommittedTranscriptOriginal,
 } from '@/api/session/transcriptPort';
 import { isDeepStrictEqual } from 'node:util';
@@ -85,12 +86,7 @@ import {
     requireTranscriptMessageAppendProvenance,
 } from './sessionClientDurableMutationTypes';
 
-export type TranscriptMessageAdmissionOptions = Readonly<{
-    admission?: CommittedTranscriptAdmission;
-    observeCommitSignal?: AbortSignal;
-    /** Optional diagnostics may release the caller after durable local custody. */
-    awaitDelivery?: boolean;
-}>;
+export type TranscriptMessageAdmissionOptions = CommittedTranscriptDeliveryOptions;
 
 type TranscriptMessageCommittedObserver = (
     mutation: Readonly<Pick<TranscriptMessageAppendMutationV1, 'localId' | 'content' | 'messageRole' | 'sidechainId'>>
@@ -2830,6 +2826,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             onPersisted?: () => void;
             admission?: CommittedTranscriptAdmission;
             observeCommitSignal?: AbortSignal;
+            retainOnPersistenceFailure?: false;
             registeredFieldSettlementGroup?: RegisteredFieldSettlementGroup;
             rejectRegisteredFieldAdmission?: (error: unknown) => void;
         }> = {},
@@ -2931,12 +2928,9 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             if (error instanceof CommittedTranscriptAdmissionExpiredError) {
                 throw error;
             }
-            if (isTranscriptDeliveryMutation(admittedMutation)) {
-                // Transcript delivery mutations describe provider output that has
-                // already been observed. Retain the candidate in the canonical
-                // in-process journal so the existing flush path can persist it
-                // after storage recovers. Pre-effect admission mutations remain
-                // unpublished and therefore fail closed before delivery.
+            if (opts.retainOnPersistenceFailure !== false && isTranscriptDeliveryMutation(admittedMutation)) {
+                // Observations remain true after local storage rejects the write.
+                // Let the same journal persist them when storage recovers.
                 mutations = mergeLiveQueuedMutations(mutations, [admittedMutation]);
                 mutationsNeedPersistBeforeDelivery = true;
             }
@@ -3062,6 +3056,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     || opts?.admission?.requireDelivery === true,
                 ...(opts?.admission === undefined ? {} : { admission: opts.admission }),
                 ...(opts?.observeCommitSignal === undefined ? {} : { observeCommitSignal: opts.observeCommitSignal }),
+                ...(opts?.retainOnPersistenceFailure === undefined ? {} : { retainOnPersistenceFailure: opts.retainOnPersistenceFailure }),
             });
             return {
                 ...result,

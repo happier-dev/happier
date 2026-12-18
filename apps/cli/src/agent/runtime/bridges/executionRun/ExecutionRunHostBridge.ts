@@ -1089,7 +1089,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return profile.buildInitialInputContext?.({ start, structuredMeta: start.structuredMeta }) ?? '';
       },
       sessionRunContext: this.readRetainedRunSessionPromptContext(runId),
-      authorizeProviderEffect: () => this.authorizeConnectedServicesProviderEffect(runId),
+      authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
       structuredInputContext: {
         catalogs: {
           ...(referenceReads ?? (host.readReferenceAction ? { readReferenceAction: host.readReferenceAction } : {})),
@@ -1149,7 +1149,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             : projectExecutionRunError(publicationError, { runId });
         }
         const run = this.runs.get(runId);
-        if (!run || run.status !== 'running' || !isCurrent() || controller.turnInFlight) return;
+        if (!run || !isCurrent() || controller.turnInFlight
+          || resolveExecutionRunLifecycle(run, controller, 'input').projection.state !== 'current') return;
         // A refused intervention cannot settle a different, still-active native
         // turn. Idle retained Runs have no native turn-failed event to own this edge.
         controller.cancelled = true;
@@ -2880,7 +2881,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return borrowExecutionRunRuntimeTurn(controller.backend, controller.runtimeId, () => (
           this.controllers.get(retained.runId) === controller && controller.delegatedTurn === custody && !controller.cancelled
         ), async () => {
-          const authorized = await this.authorizeConnectedServicesProviderEffect(retained.runId);
+          const authorized = await this.authorizeRunProviderEffect(retained.runId);
           if (!authorized.ok) throw createExecutionRunCodedError(authorized.errorCode, authorized.error);
         });
       },
@@ -3318,32 +3319,34 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return this.boundedTimeoutMs;
   }
 
-  private async authorizeConnectedServicesProviderEffect(runId: string): Promise<
+  private async authorizeRunProviderEffect(runId: string): Promise<
     { ok: true } | { ok: false; errorCode: string; error: string }
   > {
     const run = this.runs.get(runId);
-    const registration = run?.launch?.connectedServicesRegistration;
+    const controller = this.controllers.get(runId) ?? null;
+    const canAcceptInput = (candidate: ExecutionRunState | undefined): boolean => Boolean(candidate
+      && resolveExecutionRunLifecycle(candidate, controller, 'input').projection.state === 'current');
+    const unavailable = () => ({ ok: false as const, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable for new input' });
+    if (!run || !canAcceptInput(run)) {
+      return unavailable();
+    }
+    const registration = run.launch?.connectedServicesRegistration;
     if (!registration) return { ok: true };
     const checker = this.checkConnectedServicesGenerationCurrent;
-    const controller = this.controllers.get(runId);
     if (checker) {
+      let generationCurrent = false;
       try {
-        if ((await checker({ runId, registration,
+        generationCurrent = (await checker({ runId, registration,
           ...(controller?.kind === 'backend' ? { signal: controller.backend.getRuntimeLifetimeSignal() } : {}),
-        })).current) {
-          const current = this.runs.get(runId);
-          if (
-            current === run
-            && current.status === 'running'
-            && current.launch?.connectedServicesRegistration === registration
-            && this.controllers.get(runId) === controller
-            && !controller?.cancelled
-          ) {
-            return { ok: true };
-          }
-        }
+        })).current;
       } catch {
         // Generation admission fails closed when daemon truth is unavailable.
+      }
+      const current = this.runs.get(runId);
+      if (current === run && current.launch?.connectedServicesRegistration === registration
+        && this.controllers.get(runId) === controller) {
+        if (!canAcceptInput(current)) return unavailable();
+        if (generationCurrent) return { ok: true };
       }
     }
     return {
@@ -3619,7 +3622,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           profileCatalog: resolution.profileCatalog,
           readNativeOfferedModel: resolution.readNativeOfferedModel,
           nativeModelRegistry: resolution.nativeModelRegistry,
-          authorizeProviderEffect: () => this.authorizeConnectedServicesProviderEffect(runId),
+          authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
           ...turnInteraction,
         });
         if (result.ok) {
@@ -3687,7 +3690,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ...(params.effectiveCallerPermissionMode !== undefined
             ? { effectiveCallerPermissionMode: params.effectiveCallerPermissionMode } : {}),
           authorizeProviderEffect: async () => {
-            const admission = await this.authorizeConnectedServicesProviderEffect(runId);
+            const admission = await this.authorizeRunProviderEffect(runId);
             if (!admission.ok) {
               throw createExecutionRunCodedError(
                 admission.errorCode ?? 'execution_run_connected_service_generation_refresh_required',
@@ -3766,7 +3769,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       writeActivityMarker: this.writeActivityMarker.bind(this),
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
       profileCatalog: this.readRunProfileCatalog(runId),
-      authorizeProviderEffect: () => this.authorizeConnectedServicesProviderEffect(runId),
+      authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
       ...turnInteraction,
     });
     if (result.ok) {
@@ -4181,7 +4184,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.boundedRecoveryInputs.delete(runId);
     await recoveryInput?.consumer?.dispose();
     const controller = this.controllers.get(runId);
-    if (controller?.kind === 'backend' && controller.delegatedTurn) {
+    if (controller?.kind === 'backend' && controller.delegatedTurn && !this.terminalMarkerWritePromises.has(runId)) {
       const custody = controller.delegatedTurn;
       controller.cancelled = true;
       const childId = await custody.admission;
@@ -4192,6 +4195,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runId,
       runs: this.runs,
       controllers: this.controllers,
+      terminalMarkerWritePromises: this.terminalMarkerWritePromises,
       voiceAgentManager: this.voiceAgentManager,
       getNowMs: this.getNowMs,
       finishRun: this.finishRun.bind(this),

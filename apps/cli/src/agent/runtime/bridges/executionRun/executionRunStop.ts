@@ -34,6 +34,7 @@ export async function stopExecutionRun(args: Readonly<{
   runId: string;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
+  terminalMarkerWritePromises?: ReadonlyMap<string, Promise<void>>;
   voiceAgentManager: VoiceAgentManager;
   getNowMs: () => number;
   finishRun: FinishExecutionRun;
@@ -41,24 +42,27 @@ export async function stopExecutionRun(args: Readonly<{
   onPublicStateUpdated?: (runId: string) => void;
   onStopped?: (run: ExecutionRunState) => Promise<void>;
 }>): Promise<ExecutionRunStopResult> {
-  const run = args.runs.get(args.runId);
   const ctrl = args.controllers.get(args.runId);
   const stopOwnedProcesses = (controller?: ExecutionRunController) => controller
     ? requestExecutionRunOwnedProcessStop({ runId: args.runId, controller, controllers: args.controllers })
     : undefined;
+  const waitingForHost = args.runs.get(args.runId)?.status === 'running'
+    && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed';
+  if (waitingForHost) {
+    // Completed input publication still owns the transcript until its host barrier drains.
+    await readExecutionRunControllerHostBarrier(ctrl)?.catch(() => undefined);
+  }
+  // Finalization can start while the completed input's host work drains.
+  const finalization = args.terminalMarkerWritePromises?.get(args.runId);
+  if (finalization) await finalization;
+  const run = args.runs.get(args.runId);
   if (!run) return readStoppedRunResult(run);
-  if (run.status !== 'running') return await verifyStoppedRunProcesses(readStoppedRunResult(run, 'already_finished'), stopOwnedProcesses(ctrl));
+  if (run.status !== 'running' || ((waitingForHost || finalization) && ctrl
+    && !isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers }))) {
+    return await verifyStoppedRunProcesses(readStoppedRunResult(run, 'already_finished'),
+      args.controllers.get(args.runId) === ctrl ? stopOwnedProcesses(ctrl) : undefined);
+  }
   if (ctrl) {
-    if (ctrl.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed') {
-      // Completed input publication still owns the transcript until the existing
-      // host barrier drains. The Stop cleanup below still handles barrier failure.
-      await readExecutionRunControllerHostBarrier(ctrl)?.catch(() => undefined);
-      if (!isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers })) {
-        const current = args.controllers.get(args.runId);
-        return await verifyStoppedRunProcesses(readStoppedRunResult(args.runs.get(args.runId), 'already_finished'),
-          current === ctrl ? stopOwnedProcesses(ctrl) : undefined);
-      }
-    }
     // Read the exact-input occurrence before cancellation revokes a retained
     // Run's live witness; it labels the cancelled turn retained below.
     const occurrenceId = projectExecutionRunInputTurns({

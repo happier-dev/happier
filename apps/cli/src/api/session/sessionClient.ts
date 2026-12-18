@@ -1698,10 +1698,12 @@ export class ApiSessionClient extends EventEmitter {
                         ...(params.approvalRequestArtifactId === undefined ? {} : { approvalRequestArtifactId: params.approvalRequestArtifactId }),
                         ...(params.append === undefined ? {} : { append: params.append }),
                     }),
-                    params.admission === undefined && params.observeCommitSignal === undefined && params.awaitDelivery === undefined ? undefined : {
-                        ...(params.admission ? { admission: params.admission } : {}),
-                        ...(params.observeCommitSignal ? { observeCommitSignal: params.observeCommitSignal } : {}),
-                        ...(params.awaitDelivery === undefined ? {} : { awaitDelivery: params.awaitDelivery }),
+                    params.admission === undefined && params.observeCommitSignal === undefined
+                        && params.awaitDelivery === undefined && params.retainOnPersistenceFailure === undefined ? undefined : {
+                        admission: params.admission,
+                        observeCommitSignal: params.observeCommitSignal,
+                        awaitDelivery: params.awaitDelivery,
+                        retainOnPersistenceFailure: params.retainOnPersistenceFailure,
                     },
                 ),
             enqueueCommittedVoiceAgentTranscriptTurn: (params) => {
