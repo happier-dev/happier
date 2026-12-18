@@ -2092,6 +2092,10 @@ describe('DocumentShareSheet', () => {
 
     it('offers a signed-in link for a design preview and says joined people keep access after it is turned off', async () => {
         host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
+        const guestLink = { id: 'guest-share', subject: { kind: 'artifact' as const, id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' as const };
+        host.publicShare = guestLink;
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_preview.v1" />);
         await settle();
         const toggle = () => screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
@@ -2105,6 +2109,8 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(host.signedInRequests.filter(request => request.method === 'DELETE')).toHaveLength(1);
         expect(host.signedInShare).toBeNull();
+        expect(host.publicRequests.filter(request => request.method === 'DELETE')).toEqual([]);
+        expect(host.publicShare).toEqual(guestLink);
         expect(screen.getTextContent()).toContain(t('shareSheet.documents.signedInLink.off'));
     });
 
@@ -2681,6 +2687,36 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('session-public-link-create')).toBeNull();
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
         expect(host.documentUpdates).toEqual([]);
+    });
+
+    it('can issue a signed-in link when the anonymous preview bytes are unavailable', async () => {
+        host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
+            body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
+        host.binaryHtml = true;
+        host.blobUnavailable = true;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="html" />);
+        const blobReads = () => host.artifactRequests.filter(request => request.method === 'GET'
+            && request.path.endsWith(`/blobs/${binaryBlobId()}`)).length;
+        try {
+            // Both list owners settle on initial open. Only anonymous sharing needs the saved HTML resource.
+            await vi.waitFor(() => {
+                expect(host.publicRequests.filter(request => request.method === 'GET')).toHaveLength(1);
+                expect(host.signedInRequests.filter(request => request.method === 'GET')).toHaveLength(1);
+                expect(blobReads()).toBeGreaterThan(0);
+            });
+            await settle();
+            expect(blobReads()).toBe(1);
+            const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link'
+                && typeof node.props.onValueChange === 'function');
+            await act(async () => { await toggle.props.onValueChange(true); });
+            await vi.waitFor(() => expect(host.signedInShare?.audience).toBe('signed_in'));
+            expect(host.signedInRequests.filter(request => request.method === 'POST')).toHaveLength(1);
+            expect(blobReads()).toBe(1);
+            expect(host.publicShare).toBeNull();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByTestId('session-public-link-retry')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-create')).toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('the Share confirmation restricts the link without invoking the saved-copy update Action', async () => {

@@ -1,10 +1,8 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { ShareSheet, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import {
@@ -58,39 +56,45 @@ const MANAGEABLE_DESTINATION = new Set<ArtifactSharedFolderV1['access']>([
 ]);
 
 /** Where the folder sits: the top level or another shared folder the person can add to. The server refuses cycles. */
-function SharedFolderParentSection(
+function useSharedFolderParentSection(
   props: Readonly<{
     scope: ServerAccountScope;
-    folder: ArtifactSharedFolderV1;
+    folder: ArtifactSharedFolderV1 | null;
     onMoved: (folder: ArtifactSharedFolderV1) => void;
   }>,
-): React.ReactElement | null {
+): SelectionListSectionDescriptor | undefined {
   const { scope, folder, onMoved } = props;
+  const { accountId, serverId } = scope;
+  const editable = folder !== null;
+  const projectKey = folder?.projectKey;
   const [folders, setFolders] = React.useState<
     readonly ArtifactSharedFolderV1[] | null
   >(null);
   const [busy, setBusy] = React.useState(false);
   const [issue, setIssue] = React.useState<ShareUiError | null>(null);
   React.useEffect(() => {
+    if (!editable) {
+      setFolders(null);
+      setBusy(false);
+      setIssue(null);
+      return;
+    }
     const controller = new AbortController();
     void listArtifactSharedFolders(
-      scope,
-      folder.projectKey ? { projectKey: folder.projectKey } : undefined,
+      { accountId, serverId },
+      projectKey ? { projectKey } : undefined,
       controller.signal,
     ).then((result) => {
       if (!controller.signal.aborted) setFolders(result.ok ? result.value : []);
     });
     return () => controller.abort();
-  }, [folder.projectKey, scope]);
-  const destinations = (folders ?? []).filter(
+  }, [accountId, editable, projectKey, serverId]);
+  if (!folder || !folders) return;
+  const destinations = folders.filter(
     (entry) =>
       entry.id !== folder.id && MANAGEABLE_DESTINATION.has(entry.access),
   );
-  if (
-    folders === null ||
-    (destinations.length === 0 && folder.parentId === null)
-  )
-    return null;
+  if (destinations.length === 0 && folder.parentId === null) return;
   const moveTo = async (parentId: string | null) => {
     if (busy || parentId === folder.parentId) return;
     setBusy(true);
@@ -117,40 +121,35 @@ function SharedFolderParentSection(
       setBusy(false);
     }
   };
-  return (
-    <ItemGroup
-      title={t('shareSheet.folders.inside')}
-      testID="shared-folder-share.parent"
-    >
-      <Item
-        testID="shared-folder-share.parent.top"
-        title={t('shareSheet.folders.topLevel')}
-        showChevron={false}
-        selected={folder.parentId === null}
-        disabled={busy}
-        onPress={() => void moveTo(null)}
-      />
-      {destinations.map((entry) => (
-        <Item
-          key={entry.id}
-          testID={`shared-folder-share.parent.${entry.id}`}
-          title={entry.name}
-          showChevron={false}
-          selected={folder.parentId === entry.id}
-          disabled={busy}
-          onPress={() => void moveTo(entry.id)}
-        />
-      ))}
-      {issue ? (
-        <SurfaceStateCard
-          kind="error"
-          size="line"
-          testID="shared-folder-share.parent.error"
-          title={issue.message}
-        />
-      ) : null}
-    </ItemGroup>
-  );
+  return {
+    kind: 'static',
+    id: 'shared-folder-share.parent',
+    title: t('shareSheet.folders.inside'),
+    options: [
+      {
+        id: 'folder-parent:top',
+        testID: 'shared-folder-share.parent.top',
+        label: t('shareSheet.folders.topLevel'),
+        selected: folder.parentId === null,
+        disabled: busy,
+        onSelect: () => void moveTo(null),
+      },
+      ...destinations.map((entry) => ({
+        id: `folder-parent:destination:${entry.id}`,
+        testID: `shared-folder-share.parent.${entry.id}`,
+        label: entry.name,
+        selected: folder.parentId === entry.id,
+        disabled: busy,
+        onSelect: () => void moveTo(entry.id),
+      })),
+      ...(issue ? [{
+        id: 'folder-parent:error',
+        label: issue.message,
+        disabled: true,
+        content: <SurfaceStateCard kind="error" size="line" testID="shared-folder-share.parent.error" title={issue.message} />,
+      }] : []),
+    ],
+  };
 }
 
 export type SharedFolderShareSheetProps = Readonly<{
@@ -168,7 +167,7 @@ export function SharedFolderShareSheet(
     scope: props.scope,
     folderId: props.folderId,
   });
-  const [adapter] = React.useState(createSharedFolderShareAdapter);
+  const [baseAdapter] = React.useState(createSharedFolderShareAdapter);
   const { replaceFolder } = share;
   const onFolderChanged = props.onFolderChanged;
   const moved = React.useCallback(
@@ -178,6 +177,14 @@ export function SharedFolderShareSheet(
     },
     [onFolderChanged, replaceFolder],
   );
+  const parentSection = useSharedFolderParentSection({
+    scope: props.scope,
+    folder: share.model.editable ? share.folder : null,
+    onMoved: moved,
+  });
+  const adapter: ShareSheetAdapter = parentSection
+    ? { ...baseAdapter, sections: () => ({ trailing: [parentSection] }) }
+    : baseAdapter;
   return (
     <>
       {share.issue ? (
@@ -219,13 +226,6 @@ export function SharedFolderShareSheet(
         onRequestClose={props.onRequestClose}
         testID="shared-folder-share"
       />
-      {share.folder && share.model.editable ? (
-        <SharedFolderParentSection
-          scope={props.scope}
-          folder={share.folder}
-          onMoved={moved}
-        />
-      ) : null}
     </>
   );
 }

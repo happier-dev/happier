@@ -81,8 +81,9 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const [gone, setGone] = React.useState(false);
     const [networkPolicy, setNetworkPolicy] = React.useState<ReturnType<typeof readArtifactPublicNetworkPolicyV1> | null>(null);
     const [environmentNames, setEnvironmentNames] = React.useState<readonly string[]>([]);
-    const workflow = artifactId !== null && input.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
-    const visual = artifactId !== null && (input.kind === 'html' || input.kind === 'widget-definition.v1');
+    const anonymousArtifact = audience === 'anonymous' && artifactId !== null;
+    const workflow = anonymousArtifact && input.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
+    const visual = anonymousArtifact && (input.kind === 'html' || input.kind === 'widget-definition.v1');
     const [execute] = React.useState(() => createFrontDoorActionExecute(undefined, {
         onPublicLinkIssued: (value) => { if (mounted.current && permitted.current) issued.current = value; },
         resolveReviewLinkMaterial: async ({ artifactId: requestedArtifactId, shareId }, signal) => {

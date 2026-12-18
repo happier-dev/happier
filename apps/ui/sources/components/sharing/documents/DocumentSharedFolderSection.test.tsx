@@ -8,7 +8,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -540,8 +540,19 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(writes).toHaveLength(2));
       expect(writes[1]!.body).toEqual({ principal: grant.principal, accessLevel: 'comment' });
       await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment'));
-      await vi.waitFor(() => expect(screen.findByTestId('shared-folder-share.parent.folder-2')).not.toBeNull());
-      await screen.pressByTestIdAsync('shared-folder-share.parent.folder-2');
+      const parentChoice = 'shared-folder-share.parent.folder-2';
+      const done = 'shared-folder-share:shared-folder-share-done';
+      await vi.waitFor(() => expect(screen.findHostByTestId(parentChoice)).not.toBeNull());
+      const peopleList = screen.findHostByTestId('shared-folder-share:list');
+      expect(peopleList && findAllHostTestInstances(peopleList, node =>
+        (node.props.testID ?? node.props['data-testid']) === parentChoice,
+      )).toHaveLength(1);
+      const controlOrder = findAllHostTestInstances(screen, node => {
+        const testId = node.props.testID ?? node.props['data-testid'];
+        return testId === parentChoice || testId === done;
+      }).map(node => node.props.testID ?? node.props['data-testid']);
+      expect(controlOrder).toEqual([parentChoice, done]);
+      await screen.pressByTestIdAsync(parentChoice);
       await vi.waitFor(() => expect(writes).toHaveLength(3));
       expect(writes[2]!.body).toEqual({ parentId: 'folder-2' });
     } finally {
