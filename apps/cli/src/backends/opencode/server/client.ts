@@ -1469,10 +1469,10 @@ async function createOpenCodeServerRuntimeClientUnderLock(
           throw new Error('OpenCode client disposed');
         }
         beforePostCheck?.();
+        onBeforePost?.();
       } catch (error) {
         throw markRejectedBeforePost(error);
       }
-      onBeforePost?.();
       // prompt_async is effectful. Once its POST is attempted, transport loss is ambiguous and
       // must surface to the canonical Pending owner; replaying it can duplicate provider work.
       await fetchJson<void>({

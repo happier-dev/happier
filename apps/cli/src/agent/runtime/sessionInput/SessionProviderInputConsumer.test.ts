@@ -1804,4 +1804,53 @@ describe('SessionProviderInputConsumer waitForNextInput', () => {
     await pumpPromise;
     expect(queue.size()).toBe(1);
   });
+
+  it('discards obsolete auth_failure from a superseded session and wakes immediately when rebind occurs during backoff', async () => {
+    const queue = new MessageQueue2<TestMode>(() => 'hash');
+    let resolveOldAuth!: (value: { type: 'auth_failure'; statusCode: 401 | 403 }) => void;
+    const oldMaterialize = vi.fn(() => new Promise<{ type: 'auth_failure'; statusCode: 401 | 403 }>((resolve) => {
+      resolveOldAuth = resolve;
+    }));
+    const newMaterialize = vi.fn(async () => {
+      queue.push('from-new-session', { id: 'default' });
+      return { type: 'materialized' as const, localId: 'local-new-auth-recovery', seq: 2, content: null };
+    });
+    const oldSession = {
+      materializeNextPendingMessageSafely: oldMaterialize,
+      // Immediately returns false to force waitForWakeSignal into retry backoff.
+      waitForPendingEligibilityUpdate: vi.fn(async () => false),
+    };
+    const newSession = {
+      materializeNextPendingMessageSafely: newMaterialize,
+      waitForPendingEligibilityUpdate: vi.fn((signal?: AbortSignal) => new Promise<boolean>((resolve) => {
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
+      })),
+    };
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      session: oldSession,
+      metadataWaitRetryBackoffMs: 60_000,
+    });
+
+    const pumpAbort = new AbortController();
+    const pumpPromise = consumer.pumpPendingWhileActive({
+      abortSignal: pumpAbort.signal,
+      logPrefix: '[test]',
+      reason: 'active-turn',
+    });
+
+    await vi.waitFor(() => {
+      expect(oldMaterialize).toHaveBeenCalledTimes(1);
+    });
+    // Rebind while oldMaterialize is pending AND waitForWakeSignal entered backoff after wait returned false.
+    consumer.rebindSession?.(newSession);
+    resolveOldAuth({ type: 'auth_failure', statusCode: 401 });
+
+    await vi.waitFor(() => {
+      expect(newMaterialize).toHaveBeenCalledTimes(1);
+    });
+    pumpAbort.abort();
+    await pumpPromise;
+    expect(queue.size()).toBe(1);
+  });
 });

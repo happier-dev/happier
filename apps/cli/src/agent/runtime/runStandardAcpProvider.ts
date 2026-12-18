@@ -453,10 +453,13 @@ export async function runStandardAcpProvider(
               onProviderPromptRejected,
             });
           } catch (error) {
-            if (error instanceof ProviderPromptSubmissionUnconfirmedError && localIds.length === 1) {
-              providerInputOutcomeObserver?.({
+            if (error instanceof ProviderPromptSubmissionUnconfirmedError && localIds.length === 1 && providerInputOutcomeObserver) {
+              providerInputOutcomeObserver({
                 kind: 'effect_may_have_occurred',
                 localId: localIds[0],
+              });
+              throw new ProviderPromptSubmissionUnconfirmedError(error.cause ?? error, {
+                reportedToOutcomeObserver: true,
               });
             }
             throw error;

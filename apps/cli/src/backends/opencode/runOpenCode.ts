@@ -331,11 +331,11 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       const openCodeSessionId = runtime.getSessionId();
       if (!openCodeSessionId) return;
 
-      // Do not block first prompt on metadata readiness; publish in the background.
+      // Do not block first prompt or resume metadata publication on capability ACKs; run independently.
       const startGeneration = capabilityLifecycleGeneration;
       const startAttemptId = ++capabilityPublishAttemptId;
-      void (async () => {
-        if (backendMode === 'server') {
+      if (backendMode === 'server') {
+        void (async () => {
           const capabilityRuntime = {
             supportsInFlightSteer: () => (
               typeof (runtime as { supportsInFlightSteer?: () => boolean }).supportsInFlightSteer === 'function'
@@ -387,8 +387,9 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
               publishOpenCodeSteerCapabilityWithRecovery(session, serverRuntime);
             }
           }
-        }
-
+        })();
+      }
+      void (async () => {
         // OpenCode resume depends on writing `opencodeSessionId` into Happy session metadata.
         // Ensure we have a decrypted metadata snapshot so the update doesn't silently no-op.
         const snapshot = await session.ensureMetadataSnapshot({ timeoutMs: 60_000 });

@@ -107,6 +107,7 @@ export type InFlightSteerDeliveryIdentity = Readonly<{
 export type InFlightSteerPromptOptions = InFlightSteerDeliveryIdentity & Readonly<{
   metadata?: unknown;
   expectedTurnToken?: unknown;
+  allowNativeCommandSteer?: boolean;
 }>;
 
 export function registerPermissionModeMessageQueueBinding(opts: {
@@ -380,6 +381,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               ? { metadata: providerMetadata }
               : {}),
             ...(claimedSteerTurnToken !== undefined ? { expectedTurnToken: claimedSteerTurnToken } : {}),
+            ...(steer.supportsNativeCommandInFlightSteer?.() === false ? { allowNativeCommandSteer: false } : {}),
           };
           const steerOptions = Object.keys(baseSteerOptions).length > 0 ? baseSteerOptions : undefined;
           didInvokeSteerText = true;
@@ -411,30 +413,28 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           if (error instanceof ProviderPromptSubmissionUnconfirmedError) {
             logger.infoFile('[permissionMode] In-flight provider input delivery outcome is uncertain', { error, localId: deliveryIdentity.localId });
-            if (isClaimedSteer) {
+            if (isClaimedSteer && !error.reportedToOutcomeObserver) {
               await blockPendingDelivery('delivery_outcome_uncertain');
             }
             return;
           }
           const isPreEffectRejection = !didInvokeSteerText || error instanceof ProviderPromptSubmissionRejectedBeforeEffectError;
-          const isStaleTurnMismatch = !turnTokenMatchesActive();
+          const canPublishBounceForThisTurn = () => (
+            isCurrentBinding(session, messageBindingGeneration) && turnTokenMatchesActive()
+          );
           if (isClaimedSteer) {
             logger.infoFile('[permissionMode] In-flight provider input was rejected', { error, localId: deliveryIdentity.localId });
             await blockPendingDelivery('steering_unavailable', isPreEffectRejection ? 'none' : undefined);
-            if (!isCurrentBinding(session, messageBindingGeneration)) return;
-            if (!isStaleTurnMismatch) {
-              publishSteerBounceUnavailable(session);
-            }
+            if (!canPublishBounceForThisTurn()) return;
+            publishSteerBounceUnavailable(session, canPublishBounceForThisTurn);
             return;
           }
           logger.infoFile('[permissionMode] In-flight provider input returned to the queue', { error, localId: deliveryIdentity.localId });
           pushToQueueBestEffort();
-          if (!isCurrentBinding(session, messageBindingGeneration)) return;
+          if (!canPublishBounceForThisTurn()) return;
           // Lane P (O-design Seam A corrective): a steer the runner accepted just BOUNCED to the
           // queue — tell the UI the window is unsafe so the demotion is not silent.
-          if (!isStaleTurnMismatch) {
-            publishSteerBounceUnavailable(session);
-          }
+          publishSteerBounceUnavailable(session, canPublishBounceForThisTurn);
         }
       });
       return steerSequence;
@@ -455,20 +455,28 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   return { bindSession };
 }
 
-function publishSteerBounceUnavailable(session: PermissionModeQueueSessionBinding): void {
+function publishSteerBounceUnavailable(
+  session: PermissionModeQueueSessionBinding,
+  shouldPublish?: () => boolean,
+): void {
   const updateAgentState = session.updateAgentState;
   if (typeof updateAgentState !== 'function') return;
   updateAgentStateBestEffort(
     { updateAgentState: updateAgentState.bind(session) },
-    (current) => ({
-      ...current,
-      capabilities: {
-        ...(current.capabilities && typeof current.capabilities === 'object' ? current.capabilities : {}),
-        inFlightSteerAvailable: false,
-        inFlightSteerUnavailableReason: 'unsafe_window',
-        inFlightSteerStateAt: Date.now(),
-      },
-    }),
+    (current) => {
+      if (shouldPublish && !shouldPublish()) {
+        return current;
+      }
+      return {
+        ...current,
+        capabilities: {
+          ...(current.capabilities && typeof current.capabilities === 'object' ? current.capabilities : {}),
+          inFlightSteerAvailable: false,
+          inFlightSteerUnavailableReason: 'unsafe_window',
+          inFlightSteerStateAt: Date.now(),
+        },
+      };
+    },
     '[permissionMode]',
     'in_flight_steer_bounce',
   );

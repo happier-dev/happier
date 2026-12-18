@@ -1612,6 +1612,7 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
       reason: 'steering_unavailable',
       providerEffect: 'none',
     });
+    expect(queue.size()).toBe(0);
     expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
 
     // Explicit steer_now -> queued locally as send for turn boundary, no bounce.
@@ -1622,14 +1623,34 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     await waitForSteerWork();
     expect(steerText).not.toHaveBeenCalled();
     expect(spyPush).toHaveBeenCalledTimes(1);
+    expect(queue.size()).toBe(1);
+    const queued = await queue.waitForMessagesAndGetAsString();
+    expect(queued).toMatchObject({
+      message: { text: '/review now', localId: 'local-cmd-now' },
+      userMessageLocalIds: ['local-cmd-now'],
+      pendingProviderAction: 'send',
+    });
     expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+
+    // Ordinary text passes allowNativeCommandSteer: false into steerText so runtime enforces the same gate.
+    emitUserMessage(
+      { content: { text: 'ordinary steer' }, localId: 'local-ordinary-1', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+    expect(steerText).toHaveBeenCalledWith('ordinary steer', expect.objectContaining({
+      localId: 'local-ordinary-1',
+      allowNativeCommandSteer: false,
+    }));
   });
 
   it('passes providerEffect=none and avoids bouncing the new turn when a steer rejects due to a stale turn token', async () => {
     const { queue } = createQueue();
     const { session, emitUserMessage } = createSessionHarness();
     let agentState: any = { capabilities: { inFlightSteerAvailable: true } };
+    let deferredStateUpdater: ((s: any) => any) | null = null;
     (session as any).updateAgentState = vi.fn((updater: (s: any) => any) => {
+      deferredStateUpdater = updater;
       agentState = updater(agentState);
     });
     const { ProviderPromptSubmissionRejectedBeforeEffectError } = await import('@/agent/runtime/providerPromptSubmission');
@@ -1637,11 +1658,15 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     const turn2 = { id: 'turn-2' };
     let activeTurn = turn1;
     const steerText = vi.fn(async () => {
-      activeTurn = turn2;
       throw new ProviderPromptSubmissionRejectedBeforeEffectError(
         'provider_unavailable_before_acceptance',
-        new Error('turn 1 ended'),
+        new Error('turn 1 rejected'),
       );
+    });
+    // Turn 2 starts while blockPendingMessageDelivery is awaiting: updater must not overwrite turn 2's available state.
+    session.blockPendingMessageDelivery.mockImplementationOnce(async () => {
+      activeTurn = turn2;
+      return true;
     });
 
     registerPermissionModeMessageQueueBinding({
@@ -1665,12 +1690,51 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     );
     await waitForSteerWork();
 
+    expect(steerText).toHaveBeenCalledWith('late steer from turn 1', expect.objectContaining({
+      localId: 'local-stale-reject',
+      expectedTurnToken: turn1,
+    }));
+    expect(activeTurn).toBe(turn2);
     expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
       localIds: ['local-stale-reject'],
       reason: 'steering_unavailable',
       providerEffect: 'none',
     });
     // Must not overwrite turn 2's available steer capability with false.
+    expect(deferredStateUpdater).toBeNull();
     expect(agentState.capabilities?.inFlightSteerAvailable).toBe(true);
+  });
+
+  it('skips duplicate uncertain block when ProviderPromptSubmissionUnconfirmedError was already reported to the outcome observer', async () => {
+    const { queue } = createQueue();
+    const { session, emitUserMessage } = createSessionHarness();
+    const { ProviderPromptSubmissionUnconfirmedError } = await import('@/agent/runtime/providerPromptSubmission');
+    const steerText = vi.fn(async () => {
+      throw new ProviderPromptSubmissionUnconfirmedError(new Error('500 error'), {
+        reportedToOutcomeObserver: true,
+      });
+    });
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => true,
+        steerText,
+      },
+    } as any);
+
+    emitUserMessage(
+      { content: { text: 'already reported uncertain' }, localId: 'local-reported-uncertain', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+
+    expect(steerText).toHaveBeenCalledTimes(1);
+    expect(session.blockPendingMessageDelivery).not.toHaveBeenCalled();
   });
 });

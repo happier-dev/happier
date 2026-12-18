@@ -584,6 +584,16 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       expect(onBeforePostAfterReject).not.toHaveBeenCalled();
       expect(isOpenCodeRejectedBeforePostError(checkErr)).toBe(true);
 
+      const onBeforePostErr = await client.sessionPromptAsync({
+        sessionId: 'ses_1',
+        parts: [{ type: 'text', text: 'arm failed' }],
+        delivery: 'steer',
+        onBeforePost: () => {
+          throw new Error('onBeforePost boom');
+        },
+      }).then(() => null, (err: unknown) => err);
+      expect(isOpenCodeRejectedBeforePostError(onBeforePostErr)).toBe(true);
+
       await client.dispose();
       const disposedErr = await client.sessionPromptAsync({
         sessionId: 'ses_1',

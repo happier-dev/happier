@@ -1,10 +1,12 @@
 export class ProviderPromptSubmissionUnconfirmedError extends Error {
   override readonly cause: unknown;
+  readonly reportedToOutcomeObserver: boolean;
 
-  constructor(cause?: unknown) {
+  constructor(cause?: unknown, opts?: Readonly<{ reportedToOutcomeObserver?: boolean }>) {
     super(cause instanceof Error ? cause.message : 'Provider prompt submission was unconfirmed');
     this.name = 'ProviderPromptSubmissionUnconfirmedError';
     this.cause = cause;
+    this.reportedToOutcomeObserver = opts?.reportedToOutcomeObserver === true;
   }
 }
 

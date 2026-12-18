@@ -15150,11 +15150,15 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         });
         await expect(promptPromise).resolves.toBeUndefined();
 
-        const committed = getCommittedTranscriptRows(session, { type: 'message' })
-          .map((row) => String(row.body.message ?? ''));
-        expect(committed.join('\n')).toContain('First reply complete.');
-        expect(committed.join('\n')).toContain('Second reply.');
-        expect(committed.join('\n')).not.toContain('First First');
+        const committedRows = getCommittedTranscriptRows(session, { type: 'message' });
+        const finalTextByStreamKey = new Map<string, string>();
+        for (const row of committedRows) {
+          const streamKey = typeof row.meta?.happierStreamKey === 'string'
+            ? row.meta.happierStreamKey
+            : String(row.localId ?? '');
+          finalTextByStreamKey.set(streamKey, String(row.body.message ?? ''));
+        }
+        expect([...finalTextByStreamKey.values()]).toEqual(['First reply complete.', 'Second reply.']);
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
@@ -15201,15 +15205,6 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
         expect(runtime.canSteerPrompt()).toBe(true);
 
-        // HTTP 408 Request Timeout must be classified as unconfirmed (not rejected-before-effect).
-        client.sessionPromptAsync.mockImplementationOnce((opts) => {
-          opts?.beforePostCheck?.();
-          opts?.onBeforePost?.();
-          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
-        });
-        await expect(runtime.steerPrompt('timed out steer', { localId: 'local-408-steer' }))
-          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
-
         // Steer identical text "continue" TWICE on the resumed session (no custom messageId),
         // including a live user message.updated SSE frame for the first steered message.
         await runtime.steerPrompt('continue', { localId: 'local-resume-u2' });
@@ -15221,8 +15216,21 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           },
         });
         await runtime.steerPrompt('continue', { localId: 'local-resume-u3' });
+        expect(readOpenCodePromptAsyncCall(client, 1).messageId).toBeUndefined();
         expect(readOpenCodePromptAsyncCall(client, 2).messageId).toBeUndefined();
-        expect(readOpenCodePromptAsyncCall(client, 3).messageId).toBeUndefined();
+
+        // HTTP 408 Request Timeout must be classified as unconfirmed (not rejected-before-effect) and
+        // close further unidentified steers on this turn to prevent ambiguous text correlation.
+        client.sessionPromptAsync.mockImplementationOnce((opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
+        });
+        await expect(runtime.steerPrompt('timed out steer', { localId: 'local-408-steer' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+        expect(runtime.canSteerPrompt()).toBe(false);
+        await expect(runtime.steerPrompt('continue', { localId: 'local-blocked-after-uncertain' }))
+          .rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
 
         client.sessionMessagesListRaw.mockResolvedValueOnce([
           { info: { id: 'msg_u1_res', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'continue' }] },
@@ -15344,7 +15352,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     await runtime.reset().catch(() => {});
   });
 
-  it('prefers matching confirmed steers over earlier identical-text uncertain steers and preserves confirmed steer floor during uncertain follow-ups', async () => {
+  it('preserves confirmed steer floor during uncertain follow-ups and blocks further unidentified steers while an uncertain steer is unresolved', async () => {
     const restoreEnv = withEnvForTest({
       HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
       HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
@@ -15365,8 +15373,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     let promptPromise: Promise<void> | null = null;
     try {
       try {
-        // Resumed session: uncertain "continue" (never reaches OpenCode) followed by confirmed "continue",
-        // followed by a second uncertain steer that never reaches OpenCode.
+        // Resumed session: confirmed steer 1 followed by uncertain steer 2 that never reaches OpenCode.
         client.sessionMessagesListRaw.mockResolvedValueOnce([]);
         await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
         runtime.beginTurn();
@@ -15377,14 +15384,6 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         void promptPromise.catch(() => undefined);
         await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
 
-        client.sessionPromptAsync.mockImplementationOnce((opts) => {
-          opts?.beforePostCheck?.();
-          opts?.onBeforePost?.();
-          return Promise.reject(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 500 Internal Server Error'));
-        });
-        await expect(runtime.steerPrompt('continue', { localId: 'local-floor-uncertain' }))
-          .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
-
         await runtime.steerPrompt('continue', { localId: 'local-floor-confirmed' });
 
         client.sessionPromptAsync.mockImplementationOnce((opts) => {
@@ -15394,6 +15393,8 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         });
         await expect(runtime.steerPrompt('extra uncertain', { localId: 'local-floor-uncertain-2' }))
           .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+        // Steering closes while the unidentified uncertain steer is unresolved, preventing ambiguous identical-text follow-ups.
+        expect(runtime.canSteerPrompt()).toBe(false);
 
         // Intermediate idle sees a0 and u1 (no a1 yet): must NOT prematurely settle on a0 because confirmed steer 1 has no reply yet.
         client.sessionMessagesListRaw.mockResolvedValueOnce([
@@ -15631,7 +15632,8 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           },
         });
 
-        // Uncertain steer "late" (408) that eventually lands after the confirmed steer "continue".
+        // Confirmed steer "continue" followed by an uncertain steer "late" (408) that eventually lands after it.
+        await runtime.steerPrompt('continue', { localId: 'local-tui-confirmed' });
         client.sessionPromptAsync.mockImplementationOnce((opts) => {
           opts?.beforePostCheck?.();
           opts?.onBeforePost?.();
@@ -15639,8 +15641,6 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         });
         await expect(runtime.steerPrompt('late', { localId: 'local-tui-uncertain' }))
           .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
-
-        await runtime.steerPrompt('continue', { localId: 'local-tui-confirmed' });
 
         client.sessionMessagesListRaw.mockResolvedValueOnce([
           { info: { id: 'msg_u0_t', sessionID: 'ses_1', role: 'user', time: { created: 100 } }, parts: [{ type: 'text', text: 'start' }] },
@@ -16086,6 +16086,111 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await runtime.cancel().catch(() => {});
         await turn1?.catch(() => undefined);
         await turn2?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('keeps steering unavailable after a failed permission reply until authoritative list clears it, and rejects native command steer when allowNativeCommandSteer=false', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
+    client.appCommands.mockResolvedValue([{ name: 'review' }]);
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'base', localId: 'local-perm-fail-u0' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        // Managed caller passes allowNativeCommandSteer=false: even if catalog newly recognizes /review, steerPrompt must reject pre-effect.
+        await expect(runtime.steerPrompt('/review main', {
+          localId: 'local-managed-cmd-reject',
+          allowNativeCommandSteer: false,
+        })).rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+        expect(client.sessionCommand).not.toHaveBeenCalled();
+
+        // Permission reply fails before reaching OpenCode AND authoritative refresh still lists it as pending -> steering must stay false!
+        client.permissionReply.mockRejectedValueOnce(new Error('network blip'));
+        client.permissionList.mockResolvedValueOnce([
+          { id: 'perm_stuck', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+        ]);
+        // Second attempt during refresh succeeds!
+        client.permissionReply.mockResolvedValueOnce(true);
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_stuck', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+          },
+        });
+
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(2);
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // Now fail permissionReply AND have permissionList reject too: steering must stay false until authoritative list shows empty.
+        client.permissionReply.mockRejectedValueOnce(new Error('network down'));
+        client.permissionList.mockRejectedValueOnce(new Error('still down'));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_still_blocked', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(3);
+        await flushTranscriptCommitMicrotasks();
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        // Once the connection recovers and OpenCode emits server.connected with an empty permission list,
+        // steering availability recovers automatically.
+        client.permissionList.mockResolvedValueOnce([]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'server.connected', properties: {} },
+        });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // Persistent permissionReply failure while permissionList still returns the request must NOT spin infinitely.
+        const repliesBeforePersistentFail = client.permissionReply.mock.calls.length;
+        client.permissionReply.mockRejectedValue(new Error('persistent 500'));
+        client.permissionList.mockResolvedValue([
+          { id: 'perm_persistent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+        ]);
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_persistent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(repliesBeforePersistentFail + 2);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(client.permissionReply.mock.calls.length).toBe(repliesBeforePersistentFail + 2);
+        expect(runtime.canSteerPrompt()).toBe(false);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
         await runtime.reset().catch(() => {});
       }
     } finally {
