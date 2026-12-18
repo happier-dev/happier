@@ -3,6 +3,7 @@ import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from 
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { configuration } from '@/configuration';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -509,6 +510,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                             sessionId: '',
                             mode: 'plain',
                             ctx: null,
+                            serverId: credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId,
                             serverHttpBaseUrl,
                             savedSecretOperationContext: operationContext,
                             isCredentialCurrent: () => operationContext.isCurrent(signal),

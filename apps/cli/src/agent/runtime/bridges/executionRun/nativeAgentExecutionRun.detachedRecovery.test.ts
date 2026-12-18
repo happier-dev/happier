@@ -350,7 +350,7 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
             scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
             mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
                 catalog: { v: 1, servers: [], bindings: [] } },
-            promptLibraryCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], rows: [{ revision: 1,
+            promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
                 record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'core-on', skillId: 'happier:happier',
                     target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
         const serverHttpBaseUrl = 'https://detached-run-requester.test';
@@ -477,7 +477,7 @@ it.each([
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
         scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
-        promptLibraryCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], rows: [{ revision: 1,
+        promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
             record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: 'library',
                 target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,

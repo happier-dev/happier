@@ -48,6 +48,7 @@ export class SessionCapabilityProjectPendingError extends Error {
 /** Real filesystem comparison and Account Project association at the machine boundary. */
 export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject: DirectoryCapabilitySessionProject }>): Promise<DirectoryCapabilityResult>;
 export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: never }>): DirectoryCapabilityResult;
+export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: DirectoryCapabilitySessionProject }>): DirectoryCapabilityResult | Promise<DirectoryCapabilityResult>;
 export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: DirectoryCapabilitySessionProject }>): DirectoryCapabilityResult | Promise<DirectoryCapabilityResult> {
   if (!params.sessionProject) return resolveForContext(params);
   return resolveForSession(params, params.sessionProject);

@@ -10,7 +10,7 @@ import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testki
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -429,10 +429,11 @@ it('preserves selected skill preparation failure separately from retired request
       : await homeRead(url, config));
     const transport = await createAttachedManagedRunControlTransport(fixture);
     try {
+      const capabilitySelection = SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['happier:happier'] } });
       const readSkills = (runId: string) => dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: transport.authority,
         createRequest: token => ({ v: 1, context: { token, sessionId: transport.authority.sessionId },
           operation: { kind: 'admitted_facts.read', demand: { kind: 'selected_skills', runId, agentId: 'claude',
-            directory: fixture.directory, capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['happier:happier'], forceExcludeSkillIds: [] } },
+            directory: fixture.directory, capabilitySelection,
           } },
         }),
       });
@@ -469,7 +470,9 @@ it('retires each attached selected MCP preparation by its private lease without 
     if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'selected_mcp') {
       throw new Error('Expected selected MCP facts');
     }
-    return response.result.facts;
+    const { preparationId } = response.result.facts;
+    if (typeof preparationId !== 'string') throw new Error('Expected selected MCP preparation ID');
+    return preparationId;
   };
   const release = async (runId: string, preparationId: string) => await fixture.dispatch({
     kind: 'admitted_facts.release', demand: { kind: 'selected_mcp', runId, preparationId },
@@ -478,20 +481,20 @@ it('retires each attached selected MCP preparation by its private lease without 
     const older = await read('attached-replaced', 'attached-occurrence-old');
     const sibling = await read('attached-sibling', 'attached-occurrence-sibling');
     const replacement = await read('attached-replaced', 'attached-occurrence-replacement');
-    expect(replacement.preparationId).not.toBe(older.preparationId);
+    expect(replacement).not.toBe(older);
 
-    await expect(release('attached-replaced', older.preparationId)).resolves.toMatchObject({
+    await expect(release('attached-replaced', older)).resolves.toMatchObject({
       ok: true, result: { kind: 'admitted_facts.released' },
     });
-    await expect(release('attached-replaced', older.preparationId)).resolves.toMatchObject({
+    await expect(release('attached-replaced', older)).resolves.toMatchObject({
       ok: false, error: { code: 'requester_admitted_facts_unavailable' },
     });
-    await expect(release('attached-sibling', sibling.preparationId)).resolves.toMatchObject({
+    await expect(release('attached-sibling', sibling)).resolves.toMatchObject({
       ok: true, result: { kind: 'admitted_facts.released' },
     });
     // The older binding may finish after its replacement. Its exact lease must
     // not take the replacement's daemon relay or registry lease with it.
-    await expect(release('attached-replaced', replacement.preparationId)).resolves.toMatchObject({
+    await expect(release('attached-replaced', replacement)).resolves.toMatchObject({
       ok: true, result: { kind: 'admitted_facts.released' },
     });
     // The parent retains its established cleanup chain for its own later

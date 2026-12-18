@@ -86,7 +86,8 @@ export async function readAdmittedSessionSkillBody(input: Readonly<{
   const { sessionId, bootstrap, demand, signal } = input;
   const { credentials, serverHttpBaseUrl, savedSecretOperationContext } = bootstrap;
   const { skillsRead } = createCliActionDeps({
-    token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null, serverHttpBaseUrl,
+    token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+    serverId: bootstrap.attribution.serverId, serverHttpBaseUrl,
     savedSecretOperationContext, isCredentialCurrent: () => bootstrap.isCurrent(signal),
     getCurrentSessionSkillItems: () => signal.aborted ? null : [demand.item],
   });

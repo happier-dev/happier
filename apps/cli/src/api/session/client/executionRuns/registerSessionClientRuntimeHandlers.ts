@@ -691,14 +691,15 @@ export function registerSessionClientRuntimeHandlers(
                     ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
                     ...(request.projectContext ? { projectContext: request.projectContext } : {}),
                 };
-                const readAdmittedMcp = usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty;
-                const admittedManagedMcp = readAdmittedMcp
-                    ? await readAdmittedFacts!({ kind: 'selected_mcp', ...admittedFactsDemand,
-                        ...(admittedMcpOccurrence ? { executionRunOccurrenceId: admittedMcpOccurrence.occurrenceId } : {}) }, request.signal)
-                    : undefined;
-                if (readAdmittedMcp && admittedManagedMcp?.kind !== 'selected_mcp') {
-                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
-                        message: 'Requester Session facts are unavailable' });
+                let admittedManagedMcp: Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }> | undefined;
+                if (readAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty) {
+                    const facts = await readAdmittedFacts({ kind: 'selected_mcp', ...admittedFactsDemand,
+                        ...(admittedMcpOccurrence ? { executionRunOccurrenceId: admittedMcpOccurrence.occurrenceId } : {}) }, request.signal);
+                    if (facts?.kind !== 'selected_mcp') {
+                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                            message: 'Requester Session facts are unavailable' });
+                    }
+                    admittedManagedMcp = facts;
                 }
                 const releaseAdmittedFacts = resolveRunAccountSettingsSnapshot.releaseAdmittedFacts;
                 let releaseAdmittedMcpPromise: Promise<void> | null = null;
@@ -720,14 +721,15 @@ export function registerSessionClientRuntimeHandlers(
                         message: 'Requester Session facts are unavailable' });
                 }
                 try {
-                const readAdmittedSkills = usesDaemonAdmittedFacts && !contributorRun && agentToolsDelivery !== 'unsupported';
-                const admittedSkills = readAdmittedSkills
-                    ? await readAdmittedFacts!({ kind: 'selected_skills', ...admittedFactsDemand,
-                        ...(admittedManagedMcp?.preparationId ? { mcpPreparationId: admittedManagedMcp.preparationId } : {}) }, request.signal)
-                    : undefined;
-                if (readAdmittedSkills && admittedSkills?.kind !== 'selected_skills') {
-                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
-                        message: 'Requester Session facts are unavailable' });
+                let admittedSkills: Extract<RunnerAdmittedFacts, { kind: 'selected_skills' }> | undefined;
+                if (readAdmittedFacts && !contributorRun && agentToolsDelivery !== 'unsupported') {
+                    const facts = await readAdmittedFacts({ kind: 'selected_skills', ...admittedFactsDemand,
+                        ...(admittedManagedMcp?.preparationId ? { mcpPreparationId: admittedManagedMcp.preparationId } : {}) }, request.signal);
+                    if (facts?.kind !== 'selected_skills') {
+                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                            message: 'Requester Session facts are unavailable' });
+                    }
+                    admittedSkills = facts;
                 }
                 const context = ownerCredentials && !managedMcpExplicitlyEmpty && readsRequesterAccount
                     ? await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(request.signal) : null;
@@ -757,7 +759,7 @@ export function registerSessionClientRuntimeHandlers(
                     enqueueSessionEventCommitted: (...args) => parentSessionForTools.enqueueSessionEventCommitted(...args),
                     getMetadataSnapshot: () => parentSessionForTools.getMetadataSnapshot(),
                     getBackendTarget: () => parentSessionForTools.getBackendTarget?.() ?? null,
-                    ...(admittedSkills?.kind === 'selected_skills' && readAdmittedFacts ? {
+                    ...(admittedSkills && readAdmittedFacts ? {
                         readAdmittedSkill: createAdmittedSkillReader({
                             sessionId: params.sessionId,
                             signal: request.signal,

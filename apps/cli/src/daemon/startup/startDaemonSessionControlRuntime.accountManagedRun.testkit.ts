@@ -18,6 +18,7 @@ import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/mach
 import { reloadConfiguration } from '@/configuration';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createRuntimeProviderSpawnAuthorizationAttempt, type ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
@@ -207,7 +208,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       // The attached-Run dispatcher is served by the Session host. Its process
       // boundary is outside this fixture; the real dispatcher below consumes
       // the same hosted-session marker that the host registrar publishes.
-      hostedSession: { end: async () => true, observed: new Promise<void>(() => {}) },
+      hostedSession: hostedSessionFixture({ observed: new Promise<void>(() => {}) }),
       spawnOptions: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: fixture.agentId } },
       runnerAgentInvocationContext: { cwd: fixture.happyHomeDir, environment: {}, providerBindingActive: false },
       runnerAgentBootstrapIdentity: { agentId: fixture.agentId, backendId: fixture.agentId } };

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
@@ -179,9 +180,9 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
   if (!agent?.catalogEntry) throw new Error('Missing bundled OpenCode catalog entry');
   const lifetime = new AbortController();
   const witness = { inputId: 'protected-input', turnId: 'protected-turn', userMessageSeq: null, userMessageSeqs: [] };
-  const capabilitySelection: NonNullable<Parameters<NonNullable<NativeAgentSessionInteractionHostBinding['composeRunToolBinding']>>[0]['capabilitySelection']> = {
+  const capabilitySelection = SessionCapabilitySelectionV1Schema.parse({
     mcp: { forceIncludeServerIds: [journalServerId] }, skills: { forceIncludeSkillIds: [skillId] },
-  };
+  });
   const requestFor = (candidateRunId: string, signal: AbortSignal, selection = capabilitySelection) => ({
     runId: candidateRunId,
     agentId,
@@ -243,9 +244,9 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
       const accountReadsAfterSelectedToolCall = skillReaders.length;
       await expect(readBody(relay, 'happier:workflows')).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
       const siblingLifetime = new AbortController();
-      const sibling = await host.composeRunToolBinding(requestFor('protected-sibling-run', siblingLifetime.signal, {
+      const sibling = await host.composeRunToolBinding(requestFor('protected-sibling-run', siblingLifetime.signal, SessionCapabilitySelectionV1Schema.parse({
         ...capabilitySelection, skills: { forceIncludeSkillIds: ['happier:hatch-pet'], forceExcludeSkillIds: [skillId, 'guest-parent'] },
-      }));
+      })));
       try {
         if (!sibling.sessionMcpContext) throw new Error('Expected sibling relay');
         await expect(readBody(sibling.sessionMcpContext, skillId)).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });

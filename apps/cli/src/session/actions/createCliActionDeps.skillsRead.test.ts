@@ -166,7 +166,7 @@ describe('CLI skills.read real dependencies', () => {
     await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
     const address = daemon.address(); if (!address || typeof address === 'string') throw new Error('Missing daemon fixture address');
     writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test' });
-    let currentItems: typeof sessionItems | null | undefined = sessionItems;
+    let currentItems: typeof sessionItems | null = sessionItems;
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: runId, mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
       getCurrentSessionMetadata: () => ({ machineId: 'skill-host', path: '/repo' }),
@@ -251,7 +251,7 @@ describe('CLI skills.read real dependencies', () => {
     expect(boundary.get.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/selected'))).toHaveLength(reads);
     // A targeted Session with no current plan is not a global-library read.
     const pluginReads = boundary.post.mock.calls.length;
-    currentItems = undefined;
+    currentItems = null;
     expect(await executor.execute('skills.read', { skillId: 'selected', sessionId: runId }, { surface: 'mcp' }))
       .toMatchObject({ ok: false, errorCode: 'not_found' });
     expect(boundary.get.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/selected'))).toHaveLength(reads);

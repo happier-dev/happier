@@ -4,7 +4,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -29,7 +29,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     executeSkillRead?: (input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     readPermission: Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission'];
 }>) {
-    const requiredDirectActionIds = input.executeSkillRead ? [SKILL_READ_ACTION_ID_V1] : undefined;
+    const requiredDirectActionIds: readonly ActionId[] | undefined = input.executeSkillRead ? [SKILL_READ_ACTION_ID_V1] : undefined;
     const bridge = createActionToolExecutorBridge({
         executor: createHappierActionIngressExecutor({
           readPermission: input.readPermission,
