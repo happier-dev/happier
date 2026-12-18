@@ -262,39 +262,36 @@ export function startAutomationReplyHandoffWorker(params: Readonly<{
                         knownNextDueAt = nextDueAt;
                         return;
                     }
-                    const MAX_CONCURRENT_HANDOFFS = 8;
                     const inFlight = new Set<Promise<void>>();
                     let firstError: unknown;
                     let hasError = false;
-                    while (!stopped) {
-                        if (inFlight.size >= MAX_CONCURRENT_HANDOFFS) {
-                            await Promise.race(inFlight);
-                            if (hasError || stopped) break;
-                            continue;
+                    try {
+                        while (!stopped && !hasError) {
+                            const claim = await claimNextAutomationReplyHandoff({
+                                now: new Date(),
+                                dueThrough,
+                            });
+                            if (!claim) break;
+                            // Finish a durable claim even if stop or another task's failure arrived during the claim.
+                            const task = dispatchAndSettleAutomationReplyHandoff({
+                                claim,
+                                now: () => new Date(),
+                                dispatch: params.dispatch,
+                            }).then(
+                                () => undefined,
+                                (error: unknown) => {
+                                    if (!hasError) {
+                                        hasError = true;
+                                        firstError = error;
+                                    }
+                                },
+                            ).finally(() => {
+                                inFlight.delete(task);
+                            });
+                            inFlight.add(task);
                         }
-                        const claim = await claimNextAutomationReplyHandoff({
-                            now: new Date(),
-                            dueThrough,
-                        });
-                        if (!claim) break;
-                        const task = dispatchAndSettleAutomationReplyHandoff({
-                            claim,
-                            now: () => new Date(),
-                            dispatch: params.dispatch,
-                        }).then(
-                            () => undefined,
-                            (error: unknown) => {
-                                if (!hasError) {
-                                    hasError = true;
-                                    firstError = error;
-                                }
-                            },
-                        ).finally(() => {
-                            inFlight.delete(task);
-                        });
-                        inFlight.add(task);
-                    }
-                    if (inFlight.size > 0) {
+                    } finally {
+                        // Each task captures its failure above, so draining preserves a thrown claim error.
                         await Promise.all(inFlight);
                     }
                     if (hasError) throw firstError;

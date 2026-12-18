@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AutomationReplyHandoffDispatchRequestV1Schema } from "@happier-dev/protocol/automations/event";
 
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -144,24 +145,20 @@ describe("W25-A Automation reply handoff SQL & concurrency cost contracts", () =
         }
     });
 
-    it("dispatches due channel reply handoffs concurrently instead of serially 1-by-1", async () => {
-        const count = 8;
+    it("dispatches every independent due reply handoff while earlier replies are still pending", async () => {
+        const count = 9;
         await seedRuns(count);
-        let activeDispatches = 0;
-        let peakConcurrentDispatches = 0;
-        let settledCount = 0;
-
+        const account = await db.account.findUniqueOrThrow({
+            where: { id: ACCOUNT_ID },
+            select: { seq: true },
+        });
+        const releaseReplies = Promise.withResolvers<void>();
+        const dispatchedRunIds: string[] = [];
         const worker = startAutomationReplyHandoffWorker({
-            dispatch: async () => {
-                activeDispatches += 1;
-                peakConcurrentDispatches = Math.max(peakConcurrentDispatches, activeDispatches);
-                await new Promise((resolve) => setTimeout(resolve, 40));
-                const account = await db.account.findUniqueOrThrow({
-                    where: { id: ACCOUNT_ID },
-                    select: { seq: true },
-                });
-                activeDispatches -= 1;
-                settledCount += 1;
+            dispatch: async (request) => {
+                const { handoff } = AutomationReplyHandoffDispatchRequestV1Schema.parse(request);
+                dispatchedRunIds.push(handoff.runId);
+                await releaseReplies.promise;
                 return {
                     kind: "settled",
                     settlement: { kind: "accepted" },
@@ -170,30 +167,18 @@ describe("W25-A Automation reply handoff SQL & concurrency cost contracts", () =
             },
         });
         try {
-            await new Promise<void>((resolve, reject) => {
-                const deadline = Date.now() + 10_000;
-                const check = async () => {
-                    const accepted = await db.automationRun.count({
-                        where: { accountId: ACCOUNT_ID, replyHandoffState: "accepted" },
-                    });
-                    if (accepted === count) {
-                        resolve();
-                        return;
-                    }
-                    if (Date.now() > deadline) {
-                        reject(new Error(`Timed out waiting for ${count} accepted handoffs (got ${accepted})`));
-                        return;
-                    }
-                    setTimeout(() => void check(), 20);
-                };
-                void check();
-            });
-            expect(settledCount).toBe(count);
-            // Before: serial while loop -> peakConcurrentDispatches === 1.
-            // After: bounded concurrent dispatch -> peakConcurrentDispatches >= 4.
-            expect(peakConcurrentDispatches).toBeGreaterThanOrEqual(4);
+            await vi.waitFor(() => expect(dispatchedRunIds).toHaveLength(count), { timeout: 10_000 });
+            expect(new Set(dispatchedRunIds).size).toBe(count);
+            expect(await db.automationRun.count({
+                where: { accountId: ACCOUNT_ID, replyHandoffState: "handingOff", replyHandoffAttempt: 1 },
+            })).toBe(count);
         } finally {
+            releaseReplies.resolve();
             await worker.stop();
         }
+
+        expect(await db.automationRun.count({
+            where: { accountId: ACCOUNT_ID, replyHandoffState: "accepted", replyHandoffAttempt: 1 },
+        })).toBe(count);
     });
 });
