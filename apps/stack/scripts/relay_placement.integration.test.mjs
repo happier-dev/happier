@@ -190,11 +190,12 @@ test('Home becomes ready while relay placement is pending and exposes its typed 
     assert.match(daemonLog, /^iroh_relay_urls=$/mu);
     const info = await runNode([launcher, 'stack', 'info', fixture.stackName, '--json'], { cwd: repoDir, env: launchEnv });
     assert.equal(commandJson(info, 'stack info').runtime.irohRelay.reason, runtime.irohRelay.reason);
-    const doctor = await runNode([join(repoDir, 'apps/stack/scripts/doctor.mjs'), '--json'], { cwd: repoDir, env: launchEnv });
+    const sourceBootstrap = ['--import', join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs')];
+    const doctor = await runNode([...sourceBootstrap, join(repoDir, 'apps/stack/scripts/doctor.mjs'), '--json'], { cwd: repoDir, env: launchEnv });
     assert.equal(commandJson(doctor, 'doctor').irohRelay.remediation, runtime.irohRelay.remediation);
     // The tools dispatcher selects this entry. Source fixtures invoke it
     // directly so an admitted test cannot republish shared workspace outputs.
-    const tools = await runNode([join(repoDir, 'apps/stack/scripts/iroh_relay.mjs'), 'status', '--json'], { cwd: repoDir, env: launchEnv });
+    const tools = await runNode([...sourceBootstrap, join(repoDir, 'apps/stack/scripts/iroh_relay.mjs'), 'status', '--json'], { cwd: repoDir, env: launchEnv });
     assert.equal(commandJson(tools, 'tools status').reason, 'relay_process_unavailable');
   } finally {
     await runNode([launcher, 'stack', 'stop', fixture.stackName, '--yes'], { cwd: repoDir, env: launchEnv });
