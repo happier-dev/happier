@@ -23,7 +23,7 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 it('opens the supplied draft, keeps edits through context hydration, and starts a fresh draft after handoff', async () => {
     const firstDraftId = '00000000-0000-4000-8000-000000000042';
     const context: NewSessionHostParams = { spawnServerId: 'page-home', machineId: 'page-machine' };
-    const seed = { ...context, draftId: firstDraftId };
+    const seed: NewSessionHostParams = { ...context, draftId: firstDraftId };
     const hook = await renderHook((params: NewSessionHostParams) => useNewSessionEmbeddedHostState(params), { initialProps: seed });
     expect(hook.getCurrent().host.params.draftId).toBe(firstDraftId);
     await act(async () => hook.getCurrent().host.setParams({ directory: '/authored', prompt: 'my prompt' }));
