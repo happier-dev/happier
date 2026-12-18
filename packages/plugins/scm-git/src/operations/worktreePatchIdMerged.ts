@@ -49,6 +49,99 @@ function commandSucceeded(result: ScmExecResult): boolean {
     return result.success && !result.timedOut && !result.outputLimitExceeded;
 }
 
+const PATCH_FLAGS = ['--no-color', '--no-ext-diff'];
+
+type ReadNames = (args: string[], read: (record: string) => void) => Promise<ScmExecResult>;
+
+function literalAnchor(path: string): string | undefined {
+    const decoded = Buffer.from(path, 'latin1').toString('utf8');
+    // Node's argv cannot express invalid UTF-8. Metadata still has the original bytes.
+    return Buffer.from(decoded, 'utf8').toString('latin1') === path ? toRepoRootLiteralPathspec(decoded) : undefined;
+}
+
+async function readCommitPaths(
+    readNames: ReadNames,
+    range: string,
+    anchors: readonly string[],
+    onCommit: (commit: string, paths: readonly string[]) => void,
+): Promise<boolean> {
+    let commit: string | undefined;
+    let paths: string[] = [];
+    const result = await readNames([
+        'log', '--no-follow', '--no-show-signature',
+        '--full-history', '--no-merges', '--no-renames', '--full-diff', '--name-only', '-z',
+        '--format=%x00%H', range, '--', ...anchors,
+    ], record => {
+        if (record === '') {
+            if (commit) onCommit(commit, paths);
+            commit = undefined;
+            paths = [];
+        } else if (commit === undefined) {
+            commit = record;
+        } else {
+            // Git adds one newline before the first filename of each commit.
+            paths.push(paths.length === 0 ? record.slice(1) : record);
+        }
+    });
+    if (!commandSucceeded(result)) return false;
+    if (commit) onCommit(commit, paths);
+    return true;
+}
+
+function pathSetKey(paths: readonly string[]): string {
+    return [...paths].sort().join('\0');
+}
+
+async function matchesRebasedCommits(
+    readNames: ReadNames,
+    readPatchIds: (commits: Iterable<string>) => Promise<ScmExecResult>,
+    branchRange: string,
+    baseRange: string,
+    cherryCandidates: ReadonlySet<string>,
+): Promise<boolean | undefined> {
+    const branchPaths = new Map<string, string>();
+    const anchors = new Set<string>();
+    let canFilterBase = true;
+    const readBranch = await readCommitPaths(readNames, branchRange, [], (commit, paths) => {
+        branchPaths.set(commit, pathSetKey(paths));
+        const anchor = paths.map(literalAnchor).find(path => path !== undefined);
+        if (anchor) anchors.add(anchor);
+        else canFilterBase = false;
+    });
+    if (!readBranch) return undefined;
+    // Cherry already proved patch equivalence, but not which base commits matched.
+    // Match patch ID and literal path set from the same commit on each side.
+    if (branchPaths.size !== cherryCandidates.size || [...cherryCandidates].some(commit => !branchPaths.has(commit))) return false;
+    const branchKeys = new Set(branchPaths.values());
+    const basePaths = new Map<string, string>();
+    const readBase = await readCommitPaths(readNames, baseRange, canFilterBase ? [...anchors] : [], (commit, paths) => {
+        const key = pathSetKey(paths);
+        if (branchKeys.has(key)) basePaths.set(commit, key);
+    });
+    if (!readBase) return undefined;
+    if (!basePaths.size) return false;
+
+    const result = await readPatchIds([...branchPaths.keys(), ...basePaths.keys()]);
+    if (!commandSucceeded(result)) return undefined;
+    const equivalent = new Map<string, Set<string>>();
+    const patchIds = new Map<string, string>();
+    for (const line of result.stdout.split(/\r?\n/u)) {
+        const patchId = parseSinglePatchId(line);
+        if (!patchId) continue;
+        const commit = line.trim().split(/\s+/u)[1] ?? '';
+        patchIds.set(commit, patchId);
+        const key = basePaths.get(commit);
+        if (key === undefined) continue;
+        const ids = equivalent.get(key) ?? new Set<string>();
+        ids.add(patchId);
+        equivalent.set(key, ids);
+    }
+    return [...branchPaths].every(([commit, key]) => {
+        const patchId = patchIds.get(commit);
+        return patchId !== undefined && equivalent.get(key)?.has(patchId) === true;
+    });
+}
+
 /**
  * Detects whether a branch that failed standard ancestry checks has nonetheless
  * landed in `baseRef` via squash-merge or rebase-merge (patch-id equivalence).
@@ -86,7 +179,12 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     const mergeBase = input.mergeBase ?? mergeBaseResult!.stdout.trim();
     if (!mergeBase) return UNMERGED_INCOMPLETE;
     // Without a complete cherry answer, only a later positive match is proof.
-    const unmerged = commandSucceeded(cherryResult) ? UNMERGED : UNMERGED_INCOMPLETE;
+    let unmerged = commandSucceeded(cherryResult) ? UNMERGED : UNMERGED_INCOMPLETE;
+    const branchRange = `${mergeBase}..${headRef}`;
+    const baseRange = `${mergeBase}..${input.baseRef}`;
+    const readPatchIds = (commits: Iterable<string>) => runGitPatchId({ ...commandOptions, args: [
+        'log', '--no-walk=unsorted', '--no-merges', '-p', ...PATCH_FLAGS, '--format=commit %H', '--stdin',
+    ], stdin: `${[...commits].join('\n')}\n` });
 
     // 1. Rebase-merge / cherry-pick equivalence: every commit on headRef since
     // merge-base has an equivalent patch-id on baseRef when every line starts with `- `.
@@ -105,65 +203,32 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
                 && !mergesResult.outputLimitExceeded
                 && mergesResult.stdout.trim().length === 0
             ) {
-                return MERGED_BY_PATCH_ID;
+                const matches = await matchesRebasedCommits(readNames, readPatchIds, branchRange, baseRange,
+                    new Set(cherryLines.map(line => line.slice(2))));
+                if (matches) return MERGED_BY_PATCH_ID;
+                if (matches === undefined) unmerged = UNMERGED_INCOMPLETE;
             }
         }
     }
 
     // Squashes must change the same literal paths, even when patch-id would
     // ignore whitespace in their names. Read patch text only after that check.
-    const branchRange = `${mergeBase}..${headRef}`;
     const branchFiles = new Set<string>();
     const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));
     if (!commandSucceeded(names)) return UNMERGED_INCOMPLETE;
     if (branchFiles.size === 0) return unmerged;
 
-    let anchor: string | undefined;
-    for (const path of branchFiles) {
-        const decoded = Buffer.from(path, 'latin1').toString('utf8');
-        if (Buffer.from(decoded, 'utf8').toString('latin1') === path) {
-            anchor = toRepoRootLiteralPathspec(decoded);
-            break;
-        }
-    }
-    // Node's argv cannot express invalid UTF-8. In that case keep the filename
-    // comparison byte-exact and walk only metadata without a pathspec.
+    const anchor = [...branchFiles].map(literalAnchor).find(path => path !== undefined);
     const candidates: string[] = [];
-    let commit: string | undefined;
-    let count = 0;
-    let matches = true;
-    const keepCandidate = () => {
-        if (commit && matches && count === branchFiles.size) candidates.push(commit);
-    };
-    const metadata = await readNames([
-        'log', '--no-follow', '--no-show-signature',
-        '--full-history', '--no-merges', '--no-renames', '--full-diff', '--name-only', '-z',
-        '--format=%x00%H', `${mergeBase}..${input.baseRef}`, '--', ...(anchor ? [anchor] : []),
-    ], record => {
-        if (record === '') {
-            keepCandidate();
-            commit = undefined;
-            count = 0;
-            matches = true;
-        } else if (commit === undefined) {
-            commit = record;
-        } else {
-            // Git adds one newline before the first filename of each commit.
-            const path = count === 0 ? record.slice(1) : record;
-            count += 1;
-            matches = matches && branchFiles.has(path);
-        }
+    const metadata = await readCommitPaths(readNames, baseRange, anchor ? [anchor] : [], (commit, paths) => {
+        if (paths.length === branchFiles.size && paths.every(path => branchFiles.has(path))) candidates.push(commit);
     });
-    if (!commandSucceeded(metadata)) return UNMERGED_INCOMPLETE;
-    keepCandidate();
+    if (!metadata) return UNMERGED_INCOMPLETE;
     if (candidates.length === 0) return unmerged;
 
-    const patchFlags = ['--no-color', '--no-ext-diff'];
     const [branchPatch, basePatches] = await Promise.all([
-        runGitPatchId({ ...commandOptions, args: ['diff', ...patchFlags, branchRange] }),
-        runGitPatchId({ ...commandOptions, args: [
-            'log', '--no-walk=unsorted', '--no-merges', '-p', ...patchFlags, '--format=commit %H', '--stdin',
-        ], stdin: `${candidates.join('\n')}\n` }),
+        runGitPatchId({ ...commandOptions, args: ['diff', ...PATCH_FLAGS, branchRange] }),
+        readPatchIds(candidates),
     ]);
     if (!commandSucceeded(branchPatch) || !commandSucceeded(basePatches)) return UNMERGED_INCOMPLETE;
     const branchPatchId = parseSinglePatchId(branchPatch.stdout);

@@ -63,6 +63,34 @@ describe('archived Session Git worktree cleanup', () => {
     await expect(access(f.path)).resolves.toBeUndefined();
   });
 
+  it.each(['same', 'swapped'] as const)('compares each archived commit to the same literal path: %s', async mode => {
+    const f = await fixture();
+    const paths = ['word space', 'wordspace'] as const;
+    for (const name of paths) await writeFile(join(f.repo, name), 'old\n');
+    git(f.repo, 'add', '.');
+    git(f.repo, 'commit', '-m', 'both files');
+    git(f.path, 'merge', '--ff-only', 'main');
+    const changes = ['first', 'second'] as const;
+    for (const [index, path] of paths.entries()) {
+      await writeFile(join(f.path, path), changes[index] + '\n');
+      git(f.path, 'commit', '-am', `Session change ${index}`);
+      const landedPath = mode === 'same' ? path : paths[1 - index]!;
+      await writeFile(join(f.repo, landedPath), changes[index] + '\n');
+      git(f.repo, 'commit', '-am', `Independent review change ${index}`);
+    }
+    git(f.repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+    // Both branches change the same set of paths and Git marks every patch as landed.
+    expect(git(f.path, 'cherry', 'origin/main').split('\n').map(line => line.slice(0, 1))).toEqual(['-', '-']);
+
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    if (mode === 'same') {
+      expect(result).toEqual({ status: 'removed' });
+    } else {
+      expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+      await expect(access(f.path)).resolves.toBeUndefined();
+    }
+  });
+
   it('retains a checkout after archive authority withdraws or ignored files appear at the final effect boundary', async () => {
     const f = await fixture();
     const denied = await runWithRealGitScmRuntime(() => removeArchivedClean({

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createGitBackend } from '../backend.js';
 import {
+    createRealGitScmBackendRuntimeServices,
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
 } from '../testkit/scmRuntime.test-support.js';
@@ -333,15 +334,12 @@ describe('git patch-id squash/rebase-merged detection', () => {
         git(repo, 'push', 'origin', 'main');
 
         const invokedArgs: string[][] = [];
+        const real = createRealGitScmBackendRuntimeServices();
         const [facts] = await runWithGitScmCommandRunner(async (input) => {
             invokedArgs.push(input.args);
-            const stdout = execFileSync(input.command, input.args, {
-                cwd: input.cwd,
-                input: input.stdin,
-                encoding: 'utf8',
-                stdio: ['pipe', 'pipe', 'pipe'],
-            });
-            return { success: true, stdout, stderr: '', exitCode: 0 };
+            return 'stdoutConsumer' in input
+                ? await real.runCommandStreaming!(input)
+                : await real.runCommand(input);
         }, () => readWorktreeStatusEnrichmentForPaths({ worktreePaths: [worktree] }));
 
         expect(facts).toMatchObject({
