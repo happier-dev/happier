@@ -355,7 +355,7 @@ export const ACTION_SPEC_FAMILY_ASYNC_IDS: readonly (readonly string[])[] = [
   ["session.vendor_plugin_catalog.list", "session.skill_catalog.list", "session.history.get", "session.input.result.get", "session.transcript.get", "session.events.get", "session.wait.idle"],
   ["session.permission.respond", "session.approval_reviewer.set", "session.attention.set", "session.permission.remote.pending.list", "session.permission.remote.respond", "session.user_action.remote.answer", "session.permission.remote.grants.list", "session.permission.remote.grants.revoke", "session.needs_you.raise", "session.user_action.answer", "session.control.switch", "session.mode.set", "session.config_option.set", "session.connected_services_auth.set", "session.target.primary.set", "session.target.tracked.set"],
   ["session.list", "session.activity.get", "session.messages.recent.get"],
-  ["ui.voice_global.reset", "pet.import", "pet.delete", "ui.pet.choose", "ui.voice_agent.teleport", "ui.current_context.read", "account.home_continuation.invoke", "ui.current_context.command.invoke"],
+  ["ui.voice_global.reset", "pet.import", "pet.delete", "ui.pet.choose", "ui.voice_agent.teleport", "ui.current_context.read", "account.home_continuation.invoke", "ui.current_context.command.invoke", "ui.current_context.reveal"],
   ["memory.search", "search.settings.get", "search.settings.set", "memory.status", "memory.clear_index", "search.conversations", "memory.get_window", "memory.ensure_up_to_date"],
   ["agents.acp.backends.installFromRegistry", "agents.acp.backends.get", "agents.acp.backends.upsert", "agents.acp.backends.delete"],
   ["prompt_doc.get", "prompt_doc.create"],

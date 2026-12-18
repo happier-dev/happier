@@ -19,10 +19,11 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import {
     CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1,
-    CurrentUiContextSnapshotV1Schema,
+    CurrentUiContextReadResultV1Schema,
 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type {
     CurrentUiCommandDescriptorV1,
+    CurrentUiContextReadResultV1,
     CurrentUiContextSnapshotV1,
     PluginUiResolvedSemanticCommandV1,
     PluginUiJsonValueV1,
@@ -94,7 +95,13 @@ export type CurrentUiContextPluginExecutionOriginCommand = Readonly<{
     apply(origin: PluginMachineExecutionOriginV1 | null): Readonly<{ status: 'applied' | 'unavailable' }>;
 }>;
 
-export type CurrentUiContextMountedCommand = PluginUiResolvedSemanticCommandV1 | CurrentUiContextHostCommand
+/** A mounted presentation effect has no command or underlying control activation. */
+export type CurrentUiContextRevealTarget = Readonly<{
+    kind: 'hostReveal';
+    reveal(): void;
+}>;
+
+export type CurrentUiContextMountedCommand = CurrentUiContextRevealTarget | PluginUiResolvedSemanticCommandV1 | CurrentUiContextHostCommand
     | CurrentUiContextAccountHomeContinuationCommand | CurrentUiContextVoiceDictationCommand | CurrentUiContextPluginExecutionOriginCommand;
 
 type CurrentUiContextSessionTitleSource = Parameters<typeof getSessionName>[0];
@@ -168,6 +175,7 @@ export type CurrentUiContextMountProjection = Readonly<{
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];
+    revealableTargets?: NonNullable<CurrentUiContextReadResultV1['revealableTargets']>;
 }>;
 
 export type CurrentUiContextCompositionInput = Readonly<{
@@ -259,9 +267,9 @@ export function readCurrentUiContextSettingsPage(input: Readonly<{
  * complete independently of their command count or serialized size.
  */
 function qualifyCurrentUiContextSnapshot(
-    snapshot: CurrentUiContextSnapshotV1,
-): CurrentUiContextSnapshotV1 {
-    if (CurrentUiContextSnapshotV1Schema.safeParse(snapshot).success) {
+    snapshot: CurrentUiContextReadResultV1,
+): CurrentUiContextReadResultV1 {
+    if (CurrentUiContextReadResultV1Schema.safeParse(snapshot).success) {
         return snapshot;
     }
 
@@ -276,11 +284,11 @@ function qualifyCurrentUiContextSnapshot(
         detail: CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1,
         commands: [],
     });
-    if (CurrentUiContextSnapshotV1Schema.safeParse(boundedSnapshot).success) {
+    if (CurrentUiContextReadResultV1Schema.safeParse(boundedSnapshot).success) {
         return boundedSnapshot;
     }
 
-    return Object.freeze(CurrentUiContextSnapshotV1Schema.parse({
+    return Object.freeze(CurrentUiContextReadResultV1Schema.parse({
         navigation: {
             area: 'app',
             screen: 'context.incomplete',
@@ -294,7 +302,7 @@ function qualifyCurrentUiContextSnapshot(
 export function composeCurrentUiContextSnapshotFromNavigation(
     navigation: CurrentUiNavigation,
     mountEnrichment?: CurrentUiContextMountProjection | null,
-): CurrentUiContextSnapshotV1 {
+): CurrentUiContextReadResultV1 {
     // Rebuild descriptors at the consumer boundary so a malformed or future
     // host-private record cannot smuggle semantic command payloads into the
     // provider-facing snapshot.
@@ -310,10 +318,15 @@ export function composeCurrentUiContextSnapshotFromNavigation(
         ...(mountEnrichment?.entity === undefined ? {} : { entity: mountEnrichment.entity }),
         ...(mountEnrichment?.detail === undefined ? {} : { detail: mountEnrichment.detail }),
         commands,
+        ...(mountEnrichment?.revealableTargets?.length ? {
+            revealableTargets: mountEnrichment.revealableTargets.map(({ id, title, description }) => ({
+                id, title, ...(description === undefined ? {} : { description }),
+            })),
+        } : {}),
     }));
 }
 
-function createRouteBaseline(route: ParameterFreeRouteProjection): CurrentUiContextSnapshotV1 {
+function createRouteBaseline(route: ParameterFreeRouteProjection): CurrentUiContextReadResultV1 {
     return composeCurrentUiContextSnapshotFromNavigation({
         // Route structure is a privacy-safe navigation pattern, not proof of a
         // current Session or machine domain owner. Those areas are enriched
@@ -360,7 +373,7 @@ function readPrivacyQualifiedMachineLabel(input: CurrentUiContextCompositionInpu
  */
 export function composeCurrentUiContextSnapshot(
     input: CurrentUiContextCompositionInput,
-): CurrentUiContextSnapshotV1 {
+): CurrentUiContextReadResultV1 {
     if (input.visibleModalKind) {
         return composeCurrentUiContextSnapshotFromNavigation({
             area: 'modal',

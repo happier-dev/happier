@@ -462,6 +462,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "remote_hosts_trusted_keys_list",
   "remote_hosts_tunnel_list",
   "reports_board_digest",
+  "reveal_current_ui_target",
   "review_apply",
   "review_engines_list",
   "review_explain_findings",

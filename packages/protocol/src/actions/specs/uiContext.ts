@@ -6,11 +6,17 @@ import { AccountPetDeleteRequestV1Schema, AccountPetDeleteResponseV1Schema } fro
 import { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
 import { AccountHomeContinuationInputV1Schema, AccountHomeContinuationResultV1Schema } from '../accountHomeContinuationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { CurrentUiContextSnapshotV1Schema } from '../../plugins/ui/currentUiContext.js';
+import { CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID } from '../actionIds.js';
+import { CurrentUiContextReadResultV1Schema } from '../../plugins/ui/currentUiContext.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { EmptyObjectSchema, OptionalSessionIdInputSchema } from './common.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
+
+export const CurrentUiContextReadInputSchema = lazyZodSchema(() => z.strictObject({
+  includeRevealTargets: z.optional(z.boolean()),
+}));
+export type CurrentUiContextReadInput = z.infer<typeof CurrentUiContextReadInputSchema>;
 
 /** Semantic effects stay behind the handle; mounted host commands may accept command-owned JSON input. */
 export const CurrentUiContextCommandInvokeInputSchema = lazyZodSchema(() => z.strictObject({
@@ -24,6 +30,11 @@ export const CurrentUiContextCommandInvokeOutputSchema = lazyZodSchema(() => z.s
   value: StrictJsonValueSchema,
 }));
 export type CurrentUiContextCommandInvokeOutput = z.infer<typeof CurrentUiContextCommandInvokeOutputSchema>;
+
+export const CurrentUiContextRevealInputSchema = lazyZodSchema(() => z.strictObject({
+  targetId: z.string().check(z.trim(), z.minLength(1)),
+}));
+export type CurrentUiContextRevealInput = z.infer<typeof CurrentUiContextRevealInputSchema>;
 
 function createUiContextActionSpecs() {
   return Object.freeze([
@@ -138,7 +149,7 @@ function createUiContextActionSpecs() {
     inputSchema: OptionalSessionIdInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'ui.current_context.read', executionPlacement: 'client', approval: {result: 'required'},
+    id: CURRENT_UI_CONTEXT_READ_ACTION_ID, executionPlacement: 'client', approval: {result: 'required'},
     title: 'Read current UI context',
     description: 'Read the current local UI navigation context and its complete opaque command inventory.',
     sideEffectClass: 'read',
@@ -160,11 +171,11 @@ function createUiContextActionSpecs() {
     },
     inputHints: {
       title: 'Read current UI context',
-      description: 'Returns only the current local navigation snapshot and opaque command descriptors.',
-      fields: [],
+      description: 'Returns the current navigation and opaque command descriptors. Request reveal targets when the answering App supports them.',
+      fields: [{ path: 'includeRevealTargets', title: 'Include reveal targets', widget: 'boolean' }],
     },
-    outputSchema: CurrentUiContextSnapshotV1Schema,
-    inputSchema: EmptyObjectSchema,
+    outputSchema: CurrentUiContextReadResultV1Schema,
+    inputSchema: CurrentUiContextReadInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'account.home_continuation.invoke', executionPlacement: 'client', approval: {result: 'required'},
@@ -212,6 +223,20 @@ function createUiContextActionSpecs() {
     },
     outputSchema: CurrentUiContextCommandInvokeOutputSchema,
     inputSchema: CurrentUiContextCommandInvokeInputSchema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, executionPlacement: 'client', approval: { result: 'required' },
+    title: 'Reveal current UI target',
+    description: 'Bring one visible control from the current UI context into view and highlight it.',
+    safety: 'safe',
+    sideEffectClass: 'write',
+    placements: [],
+    prompting: { voiceHotPath: true },
+    bindings: { voiceClientToolName: 'revealCurrentUiTarget', mcpToolName: 'reveal_current_ui_target' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: false, rpc: false },
+    inputHints: { fields: [{ path: 'targetId', title: 'Opaque reveal target id', widget: 'text', required: true }] },
+    inputSchema: CurrentUiContextRevealInputSchema,
+    outputSchema: lazyZodSchema(() => z.strictObject({ revealed: z.literal(true) })),
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

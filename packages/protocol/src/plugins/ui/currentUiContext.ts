@@ -106,6 +106,13 @@ export const CurrentUiContextSnapshotV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type CurrentUiContextSnapshotV1 = z.infer<typeof CurrentUiContextSnapshotV1Schema>;
 
+/** Result of reading the live App. Captured current-screen attachments use the snapshot above. */
+export const CurrentUiContextReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...CurrentUiContextSnapshotV1Schema.shape,
+  revealableTargets: z.optional(z.array(CurrentUiCommandDescriptorV1Schema)),
+}));
+export type CurrentUiContextReadResultV1 = z.infer<typeof CurrentUiContextReadResultV1Schema>;
+
 /** Standalone attachment declaration; document-local JSON references stay at this root. */
 export const CurrentUiContextSnapshotV1AttachmentSchema = lazyDefinition(() => Object.freeze({
   jsonSchema: normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(CurrentUiContextSnapshotV1Schema, { target: 'draft-7' })),

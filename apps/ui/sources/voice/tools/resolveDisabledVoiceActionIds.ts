@@ -1,19 +1,10 @@
 import { listVoiceActionBlockSpecs, listVoiceToolActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import type { Settings } from '@/sync/domains/settings/settings';
 import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
-
-const CURRENT_UI_CONTEXT_ACTION_IDS: ReadonlySet<ActionId> = new Set<ActionId>([
-  'ui.current_context.read',
-  'ui.current_context.command.invoke',
-]);
-
-export function isCurrentUiContextVoiceAction(actionId: ActionId): boolean {
-  return CURRENT_UI_CONTEXT_ACTION_IDS.has(actionId);
-}
 
 /**
  * Voice runtime, feature and privacy availability for catalogs and retained handlers.
@@ -29,7 +20,7 @@ export function isVoiceActionAvailableInState(
       return false;
     }
     const privacy = readVoicePrivacySettings(state.settings);
-    if (privacy.currentUiContextMode === 'off' && isCurrentUiContextVoiceAction(actionId)) {
+    if (privacy.currentUiContextMode === 'off' && isCurrentUiContextActionId(actionId)) {
       return false;
     }
     if (!privacy.shareDeviceInventory && isInventoryPrivacyAction(actionId)) {

@@ -1099,6 +1099,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "transcript.unfollow",
   "ui.command_palette.invoke",
   "ui.current_context.command.invoke",
+  "ui.current_context.reveal",
   "ui.find",
   "ui.pet.choose",
   "ui.prompts.picker.apply",
@@ -4418,6 +4419,7 @@ export type GeneratedActions = Readonly<{
         readonly invoke: (input: PublicActionInputById["ui.current_context.command.invoke"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.current_context.command.invoke">>;
       }> ;
       readonly read: (input: PublicActionInputById["ui.current_context.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.current_context.read">>;
+      readonly reveal: (input: PublicActionInputById["ui.current_context.reveal"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.current_context.reveal">>;
     }> ;
     readonly find: (input: PublicActionInputById["ui.find"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.find">>;
     readonly pet: Readonly<{
@@ -8146,6 +8148,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             invoke: (input: PublicActionInputById["ui.current_context.command.invoke"], options?: ActionExecutionOptions) => execute("ui.current_context.command.invoke", input, options),
           },
           read: (input: PublicActionInputById["ui.current_context.read"], options?: ActionExecutionOptions) => execute("ui.current_context.read", input, options),
+          reveal: (input: PublicActionInputById["ui.current_context.reveal"], options?: ActionExecutionOptions) => execute("ui.current_context.reveal", input, options),
         },
         find: (input: PublicActionInputById["ui.find"], options?: ActionExecutionOptions) => execute("ui.find", input, options),
         pet: {

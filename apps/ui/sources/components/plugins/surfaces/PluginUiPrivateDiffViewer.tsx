@@ -1,5 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useCurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useCurrentUiContextMountEligibility } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { CurrentUiContextRevealTarget } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { t, usePreferredLanguage } from '@/text';
 import type { HappierDiffViewerRequest } from '@happier-dev/plugin-ui/presentation';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
@@ -35,8 +42,20 @@ export function PluginUiPrivateDiffViewer(props: Extract<HappierDiffViewerReques
     // In a List row's disclosed body the List is the one vertical scroller and the diff windows against it (QB-81).
     const viewport = useInlineDiffViewportStyle(virtualized && !fill, resolveInlineDiffVirtualizedMaxHeight(windowHeight));
 
+    const eligible = useCurrentUiContextMountEligibility();
+    const hostRef = React.useRef<View>(null);
+    const scrollSourceRef = usePopoverScrollSourceRef();
+    const reducedMotion = useReducedMotionPreference();
+    usePreferredLanguage();
+    const revealTarget = React.useMemo<CurrentUiContextRevealTarget>(() => ({
+        kind: 'hostReveal',
+        reveal: () => revealInScrollSource(hostRef.current, scrollSourceRef, { reducedMotion }),
+    }), [props.filePath, scrollSourceRef, reducedMotion]);
+    useCurrentUiContextMountedCommand(eligible ? revealTarget : null, t('files.pane.page.changes'));
+
     return (
-        <View style={fill ? FILL_DIFF_STYLE : viewport ?? undefined}>
+        <View ref={hostRef} testID={props.testID === undefined ? undefined : `${props.testID}:reveal`}
+            style={fill ? FILL_DIFF_STYLE : viewport ?? undefined}>
             <DiffViewer
                 mode="unified"
                 unifiedDiff={props.unifiedDiff}

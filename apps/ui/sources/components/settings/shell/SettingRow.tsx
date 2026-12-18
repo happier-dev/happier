@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Animated, Platform, View } from 'react-native';
 import { useIsFocused, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useCurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { CurrentUiContextRevealTarget } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -100,13 +102,15 @@ export function useSettingReveal(
     /** On, or the id of the target to reveal: a new id reveals again while the page stays mounted. */
     active: boolean | string | null,
     delayMs: number,
+    revealRequest?: number,
 ) {
     const focused = useIsFocused();
     const reducedMotion = useReducedMotionPreference();
     const scrollSourceRef = usePopoverScrollSourceRef();
     const hostRef = React.useRef<View>(null);
     const highlightRef = React.useRef<Animated.Value | null>(null);
-    if (active && highlightRef.current === null) {
+    const lastRevealRequest = React.useRef(revealRequest);
+    if ((active || revealRequest !== lastRevealRequest.current) && highlightRef.current === null) {
         highlightRef.current = new Animated.Value(0);
     }
     const highlight = highlightRef.current ?? getSharedIdleHighlight();
@@ -114,10 +118,11 @@ export function useSettingReveal(
     React.useEffect(() => {
         // A retained page still owns its query while hidden. Reveal when search presents it,
         // rather than spending the scroll/pulse on its off-screen mounted tree.
-        if (!active || !focused) return;
+        if (!focused || (!active && revealRequest === lastRevealRequest.current)) return;
         const value = highlightRef.current ?? (highlightRef.current = new Animated.Value(0));
         const useNativeDriver = Platform.OS !== 'web';
         const timer = setTimeout(() => {
+            lastRevealRequest.current = revealRequest;
             // Land before pulsing: a long smooth scroll can outlast the entire highlight.
             revealInScrollSource(hostRef.current, scrollSourceRef, { reducedMotion });
             if (reducedMotion) {
@@ -137,9 +142,9 @@ export function useSettingReveal(
             value.stopAnimation();
             value.setValue(0);
         };
-    }, [active, focused, delayMs, reducedMotion, scrollSourceRef]);
+    }, [active, focused, delayMs, reducedMotion, scrollSourceRef, revealRequest]);
 
-    return { hostRef, highlight };
+    return { hostRef, highlight, focused };
 }
 
 /**
@@ -277,12 +282,18 @@ function SettingAnchorHost(props: Readonly<{
 }>) {
     const { setting, isTarget } = props;
     useRegisterRequestedAnchor(setting.anchor, isTarget);
-    const { hostRef, highlight } = useSettingReveal(isTarget, REVEAL_DELAY_MS);
-
+    usePreferredLanguage();
+    const [revealCount, setRevealCount] = React.useState(0);
+    const { hostRef, highlight, focused } = useSettingReveal(isTarget, REVEAL_DELAY_MS, revealCount);
+    const revealTarget = React.useMemo<CurrentUiContextRevealTarget>(() => ({
+        kind: 'hostReveal',
+        reveal: () => setRevealCount(count => count + 1),
+    }), [setting.anchor]);
+    useCurrentUiContextMountedCommand(focused ? revealTarget : null, setting.title ?? t(setting.titleKey));
     return (
         <View ref={hostRef} nativeID={`setting-${setting.anchor}`} style={styles.host}>
             {props.children}
-            {isTarget ? <RevealOverlay highlight={highlight} testID={`setting-reveal.${setting.anchor}`} /> : null}
+            {isTarget || revealCount > 0 ? <RevealOverlay highlight={highlight} testID={`setting-reveal.${setting.anchor}`} /> : null}
         </View>
     );
 }

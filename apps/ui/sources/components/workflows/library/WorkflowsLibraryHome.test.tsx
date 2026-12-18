@@ -895,6 +895,89 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('reveals the second failed Run in presented order without opening it', async () => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { isJsonObject } = await import('@happier-dev/protocol/json/strictJsonValue');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const runs = ['first', 'second'].map((id, index) => createWorkflowRunSummaryFixture({
+            id: `reveal-${id}`, ownerAccountId: 'account-a', origin: { kind: 'direct' }, state: 'failed',
+            createdAt: index === 0 ? '2026-09-10T10:00:00.000Z' : '2026-09-09T10:00:00.000Z',
+        }));
+        const metadataByRunId = {
+            [runs[0]!.id]: { kind: 'available', value: { title: 'First check' } },
+            [runs[1]!.id]: { kind: 'available', value: { title: 'Second check' } },
+        };
+        execute.mockImplementation(async (id: string) => {
+            if (id === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId } };
+            if (id === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (id === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const screen = await renderMountedCurrentUiContext(<WorkflowEventsFilterProvider><WorkflowRunsHome /></WorkflowEventsFilterProvider>, { withModalProvider: true });
+        try {
+            const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflow-runs:collection');
+            await vi.waitFor(() => expect(collection()?.props.model.keys).toContain(runs[1]!.id));
+            const action = createDefaultActionExecutor();
+            const scope = storage.getState().profileScope!;
+            const context = { surface: 'agent' as const, serverId: scope.serverId, expectedAccountId: scope.accountId };
+            const readContext = async () => {
+                const result = await action.execute('ui.current_context.read', { includeRevealTargets: true }, context);
+                expect(result).toMatchObject({ ok: true });
+                return result.ok && isJsonObject(result.result) ? result.result : null;
+            };
+            const runRevealTargets = (snapshot: Awaited<ReturnType<typeof readContext>>) => {
+                const targets = Array.isArray(snapshot?.revealableTargets) ? snapshot.revealableTargets : [];
+                return targets.filter(target => isJsonObject(target)
+                    && (target.title === 'First check' || target.title === 'Second check'));
+            };
+            const snapshot = await readContext();
+            const targets = runRevealTargets(snapshot);
+            expect(targets).toEqual([
+                expect.objectContaining({ title: 'First check', description: expect.stringMatching(/failed/i) }),
+                expect.objectContaining({ title: 'Second check', description: expect.stringMatching(/failed/i) }),
+            ]);
+            const target = targets[1];
+            if (!isJsonObject(target) || typeof target.id !== 'string') throw new Error('Missing second Run reveal target');
+            const targetId = target.id;
+            const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+            const first = runs[0]!;
+            await act(async () => {
+                storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                    { ...first, state: 'succeeded', revision: first.revision + 1 },
+                    { kind: 'available', value: { title: 'First check' } },
+                )], scope);
+            });
+            const nextTargets = runRevealTargets(await readContext());
+            expect(nextTargets).toEqual([
+                expect.objectContaining({ title: 'First check', description: expect.not.stringMatching(/failed/i) }),
+                expect.objectContaining({ title: 'Second check', description: expect.stringMatching(/failed/i), id: targetId }),
+            ]);
+            await act(async () => {
+                expect(await action.execute('ui.current_context.reveal', { targetId }, context)).toMatchObject({ ok: true });
+            });
+            expect(collection()?.props.model.focusKey).toBe(runs[1]!.id);
+            expect(collection()?.props.model.selectionStore.getSnapshot().count).toBe(0);
+            expect(routerPush).not.toHaveBeenCalled();
+            const opened = Array.isArray(snapshot?.commands) && snapshot.commands.find(value =>
+                isJsonObject(value) && value.title === 'Second check' && typeof value.description === 'string');
+            if (!isJsonObject(opened) || typeof opened.id !== 'string') throw new Error('Missing second Run open command');
+            const commandId = opened.id;
+            expect(commandId).not.toBe(targetId);
+            const search = screen.findAllByType(CompactSearchField).find(node => node.props.testID === 'workflow-runs:search');
+            expect(search).toBeDefined();
+            await act(async () => { search!.props.onChangeText('First check'); });
+            await vi.waitFor(() => expect(collection()?.props.model.keys).toEqual([runs[0]!.id]));
+            expect(await action.execute('ui.current_context.reveal', { targetId }, context)).toMatchObject({
+                ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable',
+            });
+            expect(await action.execute('ui.current_context.command.invoke', { commandId }, context)).toMatchObject({ ok: false });
+        } finally { await screen.unmount(); }
+    });
+
     it.each([['page', false], ['column', false], ['page', true], ['column', true]] as const)('bulk cancels Runs with each observed revision and names failures (%s, partial=%s)', async (surface, partial) => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { Alert } = await import('react-native');

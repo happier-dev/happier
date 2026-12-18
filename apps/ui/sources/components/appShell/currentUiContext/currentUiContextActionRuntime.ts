@@ -17,10 +17,11 @@ import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { executeCapturedScopeContributedAction } from './contributedActionInvocation';
-import type { CurrentUiContextCommandInvokeInput, CurrentUiContextCommandInvokeOutput } from '@happier-dev/protocol/actions/actionSpecs';
+import type { CurrentUiContextCommandInvokeInput, CurrentUiContextCommandInvokeOutput, CurrentUiContextReadInput } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
+import { CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
+
 import { readSideChatRendererId } from './sideChatCurrentUiRoute';
 
 /** Deliver an ordinary Action's typed settlement through its mounted command. */
@@ -119,7 +120,7 @@ export async function executeCurrentUiContextAction(
         | Parameters<NonNullable<ActionExecutorDeps['accountHomeContinuationAction']>>[0]
         | Parameters<NonNullable<ActionExecutorDeps['voiceConversationAction']>>[0],
     hostAction?: PluginSurfaceHostActionBinding,
-    currentUiPort?: CurrentUiContextVoiceToolPort,
+    currentUiPort?: CurrentUiContextVoiceToolPort | null,
 ): Promise<ActionExecuteResult> {
     const route = isCurrentUiContextActionId(request.actionId) ? request.context.sideChatUiRouteV1 : undefined;
     const rendererUnavailable = () => ({ ok: false as const, errorCode: 'client_not_available', error: 'client_not_available' });
@@ -130,7 +131,9 @@ export async function executeCurrentUiContextAction(
     const invocationSurface = surface.success
         ? surface.data === 'plugin' ? isVoiceDictationActionId(request.actionId) ? 'ui' : null : surface.data
         : null;
-    const port = currentUiPort ?? (invocationSurface ? mountedPortFactory?.(invocationSurface, hostAction) : null);
+    const port = currentUiPort === undefined && invocationSurface
+        ? mountedPortFactory?.(invocationSurface, hostAction)
+        : currentUiPort;
     if (!port || request.context.signal?.aborted) {
         if (route) return rendererUnavailable();
         if (request.actionId.startsWith('ui.voice_global.dictation.')) return { ok: true,
@@ -146,8 +149,9 @@ export async function executeCurrentUiContextAction(
     const requesterScope: ServerAccountScope | undefined = request.context.serverId && requesterAccountId
         ? { serverId: request.context.serverId, accountId: requesterAccountId }
         : undefined;
-    if (request.actionId === 'ui.current_context.read') {
-        const snapshot = port.readCurrentUiContext(route?.recordPin, requesterScope);
+    if (request.actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID) {
+        const input = request.input as CurrentUiContextReadInput;
+        const snapshot = port.readCurrentUiContext(route?.recordPin, requesterScope, input?.includeRevealTargets);
         if (snapshot !== null) return { ok: true, result: snapshot };
         if (route) return rendererUnavailable();
         return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable' };
@@ -155,6 +159,16 @@ export async function executeCurrentUiContextAction(
     if (request.actionId === 'account.home_continuation.invoke') {
         return port.invokeAccountHomeContinuation?.({ input: request.input, context: request.context })
             ?? { ok: false, errorCode: 'unsupported_action', error: 'current_account_continuation_unavailable' };
+    }
+    if (request.actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID) {
+        const { targetId } = request.input as Readonly<{ targetId: string }>;
+        const target = port.resolveCurrentUiCommand(targetId, route?.recordPin, requesterScope, 'reveal');
+        if (target?.command.kind !== 'hostReveal' || target.retirementSignal.aborted) {
+            if ((route || requesterScope) && port.readCurrentUiContext(route?.recordPin, requesterScope) === null) return rendererUnavailable();
+            return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
+        }
+        target.command.reveal();
+        return { ok: true, result: { revealed: true } };
     }
     // The ordinary Action executor has already admitted this strict input.
     const input = request.input as CurrentUiContextCommandInvokeInput;

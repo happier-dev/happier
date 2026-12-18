@@ -13,6 +13,7 @@ import {
   useIsFocused,
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
+import type { CurrentUiContextHostCommand, CurrentUiContextMountedEnrichment, CurrentUiContextRevealTarget } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -115,7 +116,7 @@ export const WorkflowRunsHome = React.memo(function WorkflowRunsHome(props: Read
     <>
       {/* A fixed slot ahead of the list: lending the chrome never moves the Collection among its siblings. */}
       {onChrome ? <WorkflowRunsPhoneChromeLender active={active} model={model} header={header} onChrome={onChrome} /> : null}
-      <WorkflowRunsPage model={model} head={phone ? undefined : (columnsMenu, now) => <>
+      <WorkflowRunsPage model={model} revealActive={focused && presented && active} head={phone ? undefined : (columnsMenu, now) => <>
         {titled ? (
           <PageHeader
             testID="workflow-runs:header"
@@ -197,6 +198,7 @@ const WorkflowRunsPhoneChromeLender = React.memo(function WorkflowRunsPhoneChrom
  */
 export function WorkflowRunsPage(props: Readonly<{
   model: WorkflowRunCollection;
+  revealActive: boolean;
   /**
    * The wide page's head; it places the table's View menu (Group by, then Columns) in its toolbar and the page's "Now"
    * under its header. Without a head (a phone, whose main-screen head owns the title, search and View) "Now" leads.
@@ -231,6 +233,37 @@ export function WorkflowRunsPage(props: Readonly<{
     openKey: null,
     onOpenChange: open,
   });
+  const { requestFocus } = collection.actions;
+  const { sections } = collection;
+  const commandHandlers = React.useRef({ requestFocus, open });
+  type CommandPair = readonly [CurrentUiContextRevealTarget, CurrentUiContextHostCommand];
+  const presentedCommands = React.useRef(new Map<string, CommandPair>());
+  const context = React.useMemo(() => {
+    const commandsByKey = new Map<string, CommandPair>();
+    const commands: CurrentUiContextMountedEnrichment['commands'] = props.revealActive
+      ? sections.flatMap(section => section.items.flatMap(row => {
+        const key = row.key;
+        const pair: CommandPair = presentedCommands.current.get(key) ?? [
+          { kind: 'hostReveal', reveal: () => commandHandlers.current.requestFocus(key) },
+          {
+            kind: 'hostLocal',
+            invoke: () => {
+              commandHandlers.current.open(key);
+              return { ok: true };
+            },
+          },
+        ];
+        commandsByKey.set(key, pair);
+        const description = row.status?.word ?? row.result ?? undefined;
+        return pair.map(command => ({ title: row.title, description, command }));
+      }))
+      : undefined;
+    return { commandsByKey, commands };
+  }, [props.revealActive, sections]);
+  React.useLayoutEffect(() => {
+    commandHandlers.current = { requestFocus, open };
+    presentedCommands.current = context.commandsByKey;
+  }, [requestFocus, open, context]);
   const anatomy =
     React.useMemo((): CollectionAnatomy<WorkflowRunCollectionRow> => {
       const formatTime = (at: number) => formatCachedDateTime(at, language, { timeStyle: 'short' });
@@ -376,7 +409,7 @@ export function WorkflowRunsPage(props: Readonly<{
     {/* The page's frame, not its scroll content: the bar floats over the page bottom while the runs scroll. */}
     <WorkflowCollectionSelection kind="workflowRun" store={collection.selectionStore!}
       spaceId={model.binding.selectedSpaceId}
-      rows={model.runs.rows} lifetime={model.runs.accountLifetime} />
+      rows={model.runs.rows} lifetime={model.runs.accountLifetime} commands={context.commands} />
     </View>
   );
 }

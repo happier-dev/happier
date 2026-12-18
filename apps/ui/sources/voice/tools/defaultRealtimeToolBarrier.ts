@@ -22,7 +22,7 @@ import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolP
 import { listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { decodeVoiceToolInput, resolveVoiceExecutionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
-import { isCurrentUiContextVoiceAction } from './resolveDisabledVoiceActionIds';
+import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
@@ -81,7 +81,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
       if (deps.exposure === 'current_ui_only') {
         const spec = listVoiceToolActionSpecs().find((candidate) => candidate.bindings?.voiceClientToolName === call.toolName);
-        if (!spec || !isCurrentUiContextVoiceAction(spec.id)) return rejected;
+        if (!spec || !isCurrentUiContextActionId(spec.id)) return rejected;
       }
       const input = decodeVoiceToolInput(call.toolName, call.arguments);
       return input.ok ? { status: 'allowed', call: { ...call, toolName: input.toolName, arguments: input.arguments } }

@@ -22,7 +22,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { projectActionSchemaForToolAdvertisement } from '@happier-dev/protocol/actions/actionSpecSections';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
 import { createRealtimeReadOnlyClientTools } from '@/realtime/realtimeClientTools';
@@ -115,7 +115,6 @@ import { createDefaultRealtimeToolBarrier } from '@/voice/tools/defaultRealtimeT
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import {
-  isCurrentUiContextVoiceAction,
   isVoiceActionAvailableInState,
   resolveEnabledVoiceToolActionSpecsFromState,
 } from '@/voice/tools/resolveDisabledVoiceActionIds';
@@ -667,7 +666,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       // realtime surface receives only the current-UI tools the Voice
       // disclosure policy above already authorized.
       const actionSpecs = exposure === 'current_ui_only'
-        ? enabledSpecs.filter((spec) => isCurrentUiContextVoiceAction(spec.id as ActionId))
+        ? enabledSpecs.filter((spec) => isCurrentUiContextActionId(spec.id))
         : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec)
           || spec.id === 'action.spec.search' || spec.id === 'action.spec.get');
       // A direct SDK callback has no response/call identity. It therefore

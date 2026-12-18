@@ -4,6 +4,7 @@ import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
@@ -26,7 +27,7 @@ type Props = Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     spaceId: string | null;
 }> & (Readonly<{ kind: 'workflowDefinition'; rows: readonly WorkflowLibraryDefinition[] }>
-    | Readonly<{ kind: 'workflowRun'; rows: readonly WorkflowRunRow[] }>);
+    | Readonly<{ kind: 'workflowRun'; rows: readonly WorkflowRunRow[]; commands?: CurrentUiContextMountedEnrichment['commands'] }>);
 
 export function workflowSelectionScopeKey(kind: Props['kind'], lifetime: ServerAccountScopeLifetime | null, spaceId: string | null) {
     return JSON.stringify([kind, lifetime?.scope.serverId, lifetime?.scope.accountId, spaceId]);
@@ -56,9 +57,11 @@ export function WorkflowCollectionSelection(props: Props) {
             id: row.id, label: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata), row.summary?.state), input: { runId: row.id, expectedRevision: row.revision }, available: row.summary?.availability.cancel === true,
             execute: () => executeOccurrenceRunAction('workflow.run.cancel', { runId: row.id, expectedRevision: row.revision }, props.lifetime),
         })), [props.kind, props.rows, props.lifetime, selection.selectedKeys]);
+    const commands = props.kind === 'workflowRun' ? props.commands : undefined;
     const enrichment = React.useMemo(() => focused && presented && scope && selection.scopeKey === scopeKey ? {
         selectedActionTargets: targets.map(target => ({ kind: props.kind, id: target.id, label: target.label, serverId: scope.serverId })),
-    } : null, [focused, presented, scope, scopeKey, selection.scopeKey, props.kind, targets]);
+        ...(commands?.length ? { recordScope: scope, commands } : {}),
+    } : null, [focused, presented, scope, scopeKey, selection.scopeKey, props.kind, targets, commands]);
     usePublishCurrentUiContext(enrichment);
     const run = async () => {
         const available = targets.filter(target => target.available);

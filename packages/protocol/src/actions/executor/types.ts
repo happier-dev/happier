@@ -2155,7 +2155,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<ActionExecuteResult>;
   /** The answering client's existing current-context owner; absent on headless hosts. */
   uiCurrentContextAction?: (args: Readonly<{
-    actionId: 'ui.current_context.read' | 'ui.current_context.command.invoke';
+    actionId: import('../actionIds.js').CurrentUiContextActionId;
     input: unknown;
     context: ActionExecutorContext;
   }>) => Promise<ActionExecuteResult>;

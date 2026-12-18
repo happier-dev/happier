@@ -61,12 +61,14 @@ export function bindCurrentUiContextVoiceToolPortToAdmission(
     const { observeAction: _observeAction, ...voicePort } = port;
     return Object.freeze({
         ...voicePort,
-        readCurrentUiContext: () => isCurrent() ? port.readCurrentUiContext() : null,
+        readCurrentUiContext: (...args: Parameters<CurrentUiContextVoiceToolPort['readCurrentUiContext']>) => (
+            isCurrent() ? port.readCurrentUiContext(...args) : null
+        ),
         ...(port.readCurrentSessionId ? {
             readCurrentSessionId: () => isCurrent() ? port.readCurrentSessionId!() : null,
         } : {}),
-        resolveCurrentUiCommand: (commandId) => isCurrent()
-            ? port.resolveCurrentUiCommand(commandId)
+        resolveCurrentUiCommand: (...args: Parameters<CurrentUiContextVoiceToolPort['resolveCurrentUiCommand']>) => isCurrent()
+            ? port.resolveCurrentUiCommand(...args)
             : null,
         subscribe: (listener) => {
             if (!isCurrent()) return () => {};

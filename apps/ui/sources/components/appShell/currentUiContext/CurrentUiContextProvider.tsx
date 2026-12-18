@@ -41,6 +41,7 @@ import {
     CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1,
 } from '@happier-dev/protocol/plugins/ui';
 import type {
+    CurrentUiContextReadResultV1,
     CurrentUiContextSnapshotV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -175,7 +176,7 @@ export type CurrentUiContextResolvedCommand = Readonly<{
  * target the provider's one current committed snapshot/record.
  */
 export type CurrentUiContextReader = Readonly<{
-    readCurrentUiContext: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextSnapshotV1 | null;
+    readCurrentUiContext: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope, includeRevealTargets?: boolean) => CurrentUiContextReadResultV1 | null;
     readCurrentRecordRef?: (recordScope?: ServerAccountScope) => CurrentUiContextRecordRef | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
@@ -184,7 +185,7 @@ export type CurrentUiContextReader = Readonly<{
     readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     /** The pinned (or current) mounted record's last agent edit; host-private, never serialized. */
     readAgentEdit?: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextAgentEdit | null;
-    resolveCurrentUiCommand: (commandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => CurrentUiContextResolvedCommand | null;
+    resolveCurrentUiCommand: (commandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope, purpose?: 'reveal') => CurrentUiContextResolvedCommand | null;
     subscribe: (listener: () => void) => () => void;
 }>;
 
@@ -360,9 +361,14 @@ function readSharedEffectKey(entry: MountedCommandEntry): string | undefined {
 /** Eligible presenters for the same qualified effect produce one descriptor. */
 function selectMountCommands(record: CurrentUiContextMountRecord, eligible: (entry: MountedCommandEntry, index: number) => boolean) {
     let effects: Set<string> | undefined;
-    return record.projection.commands.filter((_descriptor, index) => {
+    let revealableTargets: Array<CurrentUiContextMountProjection['commands'][number]> | undefined;
+    const commands = record.projection.commands.filter((descriptor, index) => {
         const entry = record.semanticCommands[index]!;
         if (!eligible(entry, index)) return false;
+        if (entry.command.kind === 'hostReveal') {
+            (revealableTargets ??= []).push(descriptor);
+            return false;
+        }
         const key = readSharedEffectKey(entry);
         if (key === undefined) return true;
         effects ??= new Set();
@@ -370,6 +376,7 @@ function selectMountCommands(record: CurrentUiContextMountRecord, eligible: (ent
         effects.add(key);
         return true;
     });
+    return { commands, revealableTargets };
 }
 
 /** The single composer admits only the actual foreground overlay's descriptors. Background pages stay withheld. */
@@ -381,25 +388,25 @@ function currentMountProjection(record: CurrentUiContextMountRecord | null, area
     if (area === 'modal' && modalId !== null && record.owner.modalId === modalId) {
         const ids = new Set(foreground.map(entry => entry.id));
         const authorCount = record.enrichment.commands?.length ?? 0;
-        return { ...record.projection, commands: selectMountCommands(record, (entry, index) => index < authorCount || ids.has(entry.id)) };
+        return { ...record.projection, ...selectMountCommands(record, (entry, index) => index < authorCount || ids.has(entry.id)) };
     }
     if (foreground.length) {
         const ids = new Set(foreground.map(entry => entry.id));
-        return { commands: selectMountCommands(record, entry => ids.has(entry.id)) };
+        return selectMountCommands(record, entry => ids.has(entry.id));
     }
     if (area === 'modal') return null;
     if (area === 'workspace') {
         // The focused workspace's own content is current; the page behind it and that page's host controls are not.
         const authorCount = record.owner.workspaceHosted ? record.enrichment.commands?.length ?? 0 : 0;
-        const commands = selectMountCommands(record, (entry, index) => index < authorCount || entry.workspaceHosted === true);
+        const inventory = selectMountCommands(record, (entry, index) => index < authorCount || entry.workspaceHosted === true);
         return record.owner.workspaceHosted === true
-            ? { ...record.projection, commands }
-            : commands.length ? { commands } : null;
+            ? { ...record.projection, ...inventory }
+            : inventory.commands.length || inventory.revealableTargets?.length ? inventory : null;
     }
-    if (record.semanticCommands.every(entry => entry.foreground === undefined && readSharedEffectKey(entry) === undefined)) {
+    if (record.semanticCommands.every(entry => entry.foreground === undefined && entry.command.kind !== 'hostReveal' && readSharedEffectKey(entry) === undefined)) {
         return record.projection;
     }
-    return { ...record.projection, commands: selectMountCommands(record, entry => entry.foreground === undefined) };
+    return { ...record.projection, ...selectMountCommands(record, entry => entry.foreground === undefined) };
 }
 
 /**
@@ -590,7 +597,7 @@ function CurrentUiContextProviderContent(props: Readonly<{
 
     const currentMountRecordRef = React.useRef<CurrentUiContextMountRecord | null>(null);
     const committedSnapshotRef = React.useRef<(CurrentUiContextLocation & Readonly<{
-        snapshot: CurrentUiContextSnapshotV1;
+        snapshot: CurrentUiContextReadResultV1;
         mountRecord: CurrentUiContextMountRecord | null;
     }>) | null>(null);
     const readerListenersRef = React.useRef(new Set<() => void>());
@@ -713,7 +720,8 @@ function CurrentUiContextProviderContent(props: Readonly<{
     const readCurrentUiContext = React.useCallback((
         pin?: CurrentUiContextRecordRef,
         requestedScope?: ServerAccountScope,
-    ): CurrentUiContextSnapshotV1 | null => {
+        includeRevealTargets = false,
+    ): CurrentUiContextReadResultV1 | null => {
         if (!providerCurrentRef.current || !readHostActivelyViewed()) return null;
         syncLocalCommands();
         const committed = committedSnapshotRef.current;
@@ -741,13 +749,15 @@ function CurrentUiContextProviderContent(props: Readonly<{
         // lookup must not clone and re-parse its entire inventory per id.
         // Imperative publish/clear changes the record before React commits;
         // those reads still project the current record below.
-        if (committed.mountRecord === currentMountRecordRef.current) return committedSnapshot;
-        const mountEnrichment = currentMountProjection(currentMountRecordRef.current,
-            committedSnapshot.navigation.area, committed.visibleModalId, committed.modalVisible);
-        return composeCurrentUiContextSnapshotFromNavigation(
-            committedSnapshot.navigation,
-            mountEnrichment,
-        );
+        const snapshot = committed.mountRecord === currentMountRecordRef.current
+            ? committedSnapshot
+            : composeCurrentUiContextSnapshotFromNavigation(committedSnapshot.navigation, currentMountProjection(
+                currentMountRecordRef.current, committedSnapshot.navigation.area, committed.visibleModalId, committed.modalVisible,
+            ));
+        if (includeRevealTargets || snapshot.revealableTargets === undefined) return snapshot;
+        // Current-screen attachments and ordinary reads share the original closed snapshot.
+        const { revealableTargets: _revealableTargets, ...ordinarySnapshot } = snapshot;
+        return Object.freeze(ordinarySnapshot);
     }, [readCurrentRecordRef, syncLocalCommands]);
 
     const readCurrentSessionRouteHydration = React.useCallback(() => {
@@ -790,12 +800,13 @@ function CurrentUiContextProviderContent(props: Readonly<{
             : null,
         readCurrentSessionAddress,
         readCurrentSessionRouteHydration,
-        resolveCurrentUiCommand: (rawCommandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope) => {
+        resolveCurrentUiCommand: (rawCommandId: string, recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope, purpose?: 'reveal') => {
             if (!readHostActivelyViewed()) return null;
             const commandId = rawCommandId.trim();
             if (!commandId) return null;
-            const currentSnapshot = readCurrentUiContext(recordPin, recordScope);
-            const descriptor = currentSnapshot?.commands.find((entry) => entry.id === commandId);
+            const currentSnapshot = readCurrentUiContext(recordPin, recordScope, purpose === 'reveal');
+            const descriptors = purpose === 'reveal' ? currentSnapshot?.revealableTargets : currentSnapshot?.commands;
+            const descriptor = descriptors?.find((entry) => entry.id === commandId);
             // A private record is never enough for effect authority: modal /
             // workspace precedence and the bounded fallback may withhold its
             // descriptors from the one current provider-facing snapshot.

@@ -583,6 +583,9 @@ const otherReviewCommentMutationActionIds = REVIEW_COMMENT_MUTATION_ACTION_IDS_V
 
 export const CURRENT_UI_CONTEXT_READ_ACTION_ID = 'ui.current_context.read' as const;
 export const CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID = 'ui.current_context.command.invoke' as const;
+export const CURRENT_UI_CONTEXT_REVEAL_ACTION_ID = 'ui.current_context.reveal' as const;
+export type CurrentUiContextActionId = typeof CURRENT_UI_CONTEXT_READ_ACTION_ID
+  | typeof CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID | typeof CURRENT_UI_CONTEXT_REVEAL_ACTION_ID;
 
 const CLIENT_COMMAND_AND_FILE_ACTION_IDS: readonly string[] = [
   ...SESSION_TERMINAL_ACTION_IDS,
@@ -595,9 +598,9 @@ export function isClientCommandOrFileActionId(actionId: string): boolean {
   return CLIENT_COMMAND_AND_FILE_ACTION_IDS.includes(actionId);
 }
 
-export function isCurrentUiContextActionId(actionId: string): actionId is
-  typeof CURRENT_UI_CONTEXT_READ_ACTION_ID | typeof CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID {
-  return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
+export function isCurrentUiContextActionId(actionId: string): actionId is CurrentUiContextActionId {
+  return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
+    || actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID;
 }
 
 export const SESSION_GOAL_ACTION_IDS_V1 = Object.freeze({
@@ -1065,6 +1068,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   current_ui_context: [
     CURRENT_UI_CONTEXT_READ_ACTION_ID,
     CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
+    CURRENT_UI_CONTEXT_REVEAL_ACTION_ID,
   ],
   account_home_continuation: ['account.home_continuation.invoke'],
   command_palette: ['ui.command_palette.list', 'ui.command_palette.invoke'],

@@ -477,7 +477,7 @@ export function createCurrentUiContextVoiceToolPort(
         if (!isCurrent()) return stale();
 
         // This parameterized command is consumed only by its typed origin Actions.
-        if (resolved.command.kind === 'pluginExecutionOrigin') return unavailable();
+        if (resolved.command.kind === 'pluginExecutionOrigin' || resolved.command.kind === 'hostReveal') return unavailable();
 
         if (resolved.command.kind === 'voiceDictation') {
             const command = resolved.command;

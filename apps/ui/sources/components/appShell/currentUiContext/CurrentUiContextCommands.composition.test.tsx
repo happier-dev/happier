@@ -2,6 +2,9 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { CurrentUiContextReadResultV1Schema, CurrentUiContextSnapshotV1AttachmentSchema, CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
@@ -125,6 +128,171 @@ afterEach(async () => {
 });
 
 describe('mounted current-context descendant commands', () => {
+    it('keeps strict CLI reads compatible when the foreground setting can be revealed and retires its target on unmount', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://setting-reveal.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ SettingRow }, { VOICE_CONVERSATIONS_SETTINGS }, { renderMountedCurrentUiContext }, { createDefaultActionExecutor }] = await Promise.all([
+            import('@/components/settings/shell/SettingRow'), import('@/voice/settings/voiceSettingsDeclarations'),
+            import('@/dev/testkit/harness/mountedCurrentUiContext'), import('@/sync/ops/actions/defaultActionExecutor'),
+        ]);
+        routeState.pathname = '/settings/voice/conversations';
+        routeState.segments = ['(app)', 'settings', 'voice', 'conversations'];
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue;
+        const screen = await renderMountedCurrentUiContext(
+            <><ObserveReader /><SettingRow setting={setting} onPress={() => changes.push(setting.anchor)} /></>,
+            { withModalProvider: true },
+        );
+        const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+        const receive = createUiClientActionReverseHandler({ serverId: server.id, accountId: 'account-a', isCurrent: () => true });
+        const readContext = (input: unknown) => receive(buildUiActionDispatchRequestV1({
+            actionId: CURRENT_UI_CONTEXT_READ_ACTION_ID, input,
+            context: { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'account-a' },
+        }), { signal: new AbortController().signal });
+        const ordinaryRead = await readContext({});
+        expect(ordinaryRead.execution).toMatchObject({ ok: true, result: { navigation: expect.any(Object), commands: expect.any(Array) } });
+        if (!ordinaryRead.execution.ok) throw new Error(ordinaryRead.execution.errorCode);
+        expect.soft(CurrentUiContextSnapshotV1Schema.safeParse(ordinaryRead.execution.result),
+            'Ordinary CLI read keeps the closed Current UI snapshot').toMatchObject({ success: true });
+        const capturedScreen = reader?.readCurrentUiContext();
+        expect.soft(CurrentUiContextSnapshotV1AttachmentSchema.safeParse(capturedScreen),
+            'Captured screen keeps the closed Current UI attachment').toMatchObject({ success: true });
+        expect(capturedScreen).toEqual(ordinaryRead.execution.result);
+        const executor = createDefaultActionExecutor();
+        const readRevealInput = async () => {
+            const { execution: read } = await readContext({ includeRevealTargets: true });
+            expect(read).toMatchObject({ ok: true });
+            const snapshot = read.ok && isJsonObject(read.result) ? read.result : null;
+            const targets = snapshot && Array.isArray(snapshot.revealableTargets) ? snapshot.revealableTargets : [];
+            const target = targets.find(candidate => isJsonObject(candidate) && candidate.title === t(setting.titleKey));
+            expect(target, 'The mounted setting should be discoverable as a reveal target').toMatchObject({ id: expect.any(String) });
+            if (!isJsonObject(target) || typeof target.id !== 'string') throw new Error('Missing mounted reveal target');
+            return { targetId: target.id };
+        };
+        const input = await readRevealInput();
+        expect(await executor.execute('ui.current_context.command.invoke', { commandId: input.targetId }, { surface: 'agent' }))
+            .toMatchObject({ ok: false });
+        let modalId = '';
+        await act(async () => { modalId = Modal.show({ component: () => <View /> }); });
+        try {
+            expect(await executor.execute('ui.current_context.reveal', input, { surface: 'agent' })).toMatchObject({ ok: false });
+            expect(screen.findAllByTestId(`setting-reveal.${setting.anchor}`)).toEqual([]);
+        } finally {
+            await act(async () => { Modal.hide(modalId); });
+        }
+        const currentInput = await readRevealInput();
+        await act(async () => {
+            expect(await executor.execute('ui.current_context.reveal', currentInput, { surface: 'agent' })).toMatchObject({ ok: true });
+        });
+        expect(screen.findAllByTestId(`setting-reveal.${setting.anchor}`).length).toBeGreaterThan(0);
+        expect(changes).toEqual([]);
+        await screen.update(<View />);
+        expect(await executor.execute('ui.current_context.reveal', currentInput, { surface: 'agent' })).toMatchObject({ ok: false });
+    });
+
+    it('settles the named and generic Voice reveal tools through the same mounted Settings target', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://voice-setting-reveal.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ SettingRow }, { VOICE_CONVERSATIONS_SETTINGS }, { renderMountedCurrentUiContext }, { createVoiceToolHandlers },
+            { useCurrentUiContextVoiceToolPort }, { VOICE_ACTION_EXECUTE_TOOL_NAME }, { CURRENT_UI_CONTEXT_REVEAL_ACTION_ID }, { getActionSpec }] = await Promise.all([
+            import('@/components/settings/shell/SettingRow'), import('@/voice/settings/voiceSettingsDeclarations'),
+            import('@/dev/testkit/harness/mountedCurrentUiContext'), import('@/voice/tools/handlers'),
+            import('./currentUiContextVoiceToolPort'), import('@/voice/tools/voiceActionExecution'),
+            import('@happier-dev/protocol/actions/actionIds'), import('@happier-dev/protocol/actions/actionSpecs'),
+        ]);
+        routeState.pathname = '/settings/voice/conversations';
+        routeState.segments = ['(app)', 'settings', 'voice', 'conversations'];
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue;
+        const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
+        function ObserveVoicePort() {
+            observed.port = useCurrentUiContextVoiceToolPort();
+            return null;
+        }
+        const screen = await renderMountedCurrentUiContext(
+            <><ObserveVoicePort /><SettingRow setting={setting} onPress={() => changes.push(setting.anchor)} /></>,
+            { withAppShellActions: true, withModalProvider: true },
+        );
+        const port = observed.port;
+        if (!port) throw new Error('Missing mounted Voice port');
+        const readTool = getActionSpec(CURRENT_UI_CONTEXT_READ_ACTION_ID).bindings?.voiceClientToolName;
+        const namedTool = getActionSpec(CURRENT_UI_CONTEXT_REVEAL_ACTION_ID).bindings?.voiceClientToolName;
+        if (!readTool || !namedTool) throw new Error('Missing named Voice Current UI tools');
+        const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: server.id, currentUiContext: port });
+        const voiceRead = CurrentUiContextReadResultV1Schema.safeParse(JSON.parse(await handlers[readTool]!({})));
+        expect(voiceRead, 'Named Voice read returns the extended Current UI result').toMatchObject({ success: true });
+        if (!voiceRead.success) throw new Error('Invalid named Voice Current UI read');
+        const target = voiceRead.data.revealableTargets?.find(candidate => candidate.title === t(setting.titleKey));
+        expect(target, 'Named Voice read exposes the mounted Settings reveal target').toMatchObject({ id: expect.any(String) });
+        if (!target) throw new Error('Missing mounted Settings reveal target in the named Voice read');
+        const genericRead = JSON.parse(await handlers[VOICE_ACTION_EXECUTE_TOOL_NAME]!({ actionId: CURRENT_UI_CONTEXT_READ_ACTION_ID, input: {} }));
+        expect(genericRead).toMatchObject({ ok: true, result: { revealableTargets: expect.arrayContaining([target]) } });
+        const input = { targetId: target.id };
+        const genericInput = { actionId: CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, input };
+        await act(async () => {
+            expect(JSON.parse(await handlers[namedTool]!(input, { turnOrigin: 'person' })))
+                .toMatchObject({ ok: true, revealed: true });
+            expect(JSON.parse(await handlers[VOICE_ACTION_EXECUTE_TOOL_NAME]!(genericInput, { turnOrigin: 'person' })))
+                .toMatchObject({ ok: true, result: { revealed: true } });
+        });
+        expect(screen.findAllByTestId(`setting-reveal.${setting.anchor}`).length).toBeGreaterThan(0);
+        expect(changes).toEqual([]);
+        await screen.update(<View />);
+        expect(JSON.parse(await handlers[VOICE_ACTION_EXECUTE_TOOL_NAME]!(genericInput, { turnOrigin: 'person' })))
+            .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    });
+
+    it('reveals the Changes viewer rendered by the native plugin presentation host', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://plugin-diff-reveal.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ createPluginUiPrivatePresentationHost }, { renderMountedCurrentUiContext }, { createDefaultActionExecutor }] = await Promise.all([
+            import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost'),
+            import('@/dev/testkit/harness/mountedCurrentUiContext'),
+            import('@/sync/ops/actions/defaultActionExecutor'),
+        ]);
+        const host = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'acme.reveal-test' });
+        const diff = host.renderDiffViewer({
+            unifiedDiff: '@@ -1 +1 @@\n-before\n+after',
+            filePath: 'private/review.ts',
+            testID: 'plugin-changes',
+        });
+        const scrollIntoView = vi.fn();
+        const render = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active} currentUiContextActive={active}>
+            {diff}
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderMountedCurrentUiContext(render(true), {
+            withModalProvider: true,
+            createNodeMock: element => element.props.testID === 'plugin-changes:reveal' ? { scrollIntoView } : null,
+        });
+        try {
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'agent' as const };
+            const read = await executor.execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, { includeRevealTargets: true }, context);
+            expect(read).toMatchObject({ ok: true });
+            const snapshot = read.ok && isJsonObject(read.result) ? read.result : null;
+            const target = Array.isArray(snapshot?.revealableTargets) && snapshot.revealableTargets.find(value =>
+                isJsonObject(value) && value.title === t('files.pane.page.changes'));
+            expect(target).toMatchObject({ id: expect.any(String) });
+            if (!isJsonObject(target) || typeof target.id !== 'string') throw new Error('Missing plugin Changes reveal target');
+            expect(await executor.execute('ui.current_context.command.invoke', { commandId: target.id }, context))
+                .toMatchObject({ ok: false });
+            expect(scrollIntoView).not.toHaveBeenCalled();
+            expect(await executor.execute('ui.current_context.reveal', { targetId: target.id }, context))
+                .toMatchObject({ ok: true, result: { revealed: true } });
+            expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+            await screen.update(render(false));
+            expect(await executor.execute('ui.current_context.reveal', { targetId: target.id }, context))
+                .toMatchObject({ ok: false });
+            expect(scrollIntoView).toHaveBeenCalledTimes(1);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['desktop', 'phone'] as const)('offers draft Revert to agents only from the active %s editor', async layout => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://draft-revert.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
