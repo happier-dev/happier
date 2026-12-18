@@ -1544,7 +1544,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path)
     && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
   if (recordedGeneratedInputsChanged(direct, other)
-    || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
+    || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:board|release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
   // Reuse a completed full dependency walk only for edits to existing
   // shared sources it never read. Added or removed paths can change resolution.
   if (previous.walk && changes.every(({ status }) => status === 'M')

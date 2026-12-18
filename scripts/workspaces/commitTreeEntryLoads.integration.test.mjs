@@ -1458,8 +1458,11 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
 
-test('a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
+for (const boardReplay of [false, true]) test(boardReplay
+  ? 'a bundled product render skips unrelated board scripts but follows imports and literal reads'
+  : 'a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
   const shared = 'packages/protocol/src/shared.ts';
+  const board = 'scripts/board/watchBoard.mjs';
   const cli = 'apps/cli/src/pluginTitle.ts';
   const design = 'packages/plugins/design/src/manifest.ts';
   const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
@@ -1477,6 +1480,8 @@ test('a bundled product render keeps full-only native outputs on retry after a c
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     ...Object.fromEntries(['design', 'reader', 'peer'].map(id =>
       ['packages/plugins/' + id + '/package.json', JSON.stringify({ name: '@happier-dev/plugins-' + id })])),
+    [board]: 'export const title = "initial";',
+    'scripts/board/banner.mjs': '',
     [shared]: 'export const value = 0;',
     'apps/cli/src/unrelated.ts': 'export const unrelated = 0;',
     'apps/cli/src/banner.ts': '',
@@ -1497,6 +1502,7 @@ test('a bundled product render keeps full-only native outputs on retry after a c
       const native = ${JSON.stringify(native)};
       if ((!selected.length || selected.length === 3) && title !== readFileSync(native, 'utf8')) writeFileSync(native, title);
       const file = ${JSON.stringify(output)};
+      writeFileSync(${JSON.stringify(log + '.banner')}, readFileSync('scripts/board/banner.mjs'));
       if (title !== readFileSync(file, 'utf8')) writeFileSync(file, title);
     `,
   });
@@ -1509,6 +1515,19 @@ test('a bundled product render keeps full-only native outputs on retry after a c
     });
   };
   const expected = title => new Map([output, native].map(file => [file, Buffer.from(title).toString('base64')]));
+  if (boardReplay) {
+    const initial = await render(shared, 'export const value = 1;');
+    const unrelated = await render(board, 'export const title = "unrelated";', initial);
+    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1,
+      'an unreferenced board edit must not repeat the bundled writer');
+    const linked = await render(cli, 'export { title } from "../../../scripts/board/watchBoard.mjs";', unrelated);
+    assert.deepEqual(new Map(linked.files), expected('unrelated'));
+    const changed = await render(board, 'export const title = "from board";', linked);
+    assert.deepEqual(new Map(changed.files), expected('from board'));
+    await render('scripts/board/banner.mjs', '// updated', changed);
+    assert.equal(fs.readFileSync(log + '.banner', 'utf8'), '// updated');
+    return;
+  }
   const initial = await render(shared, 'export const value = 1;');
   assert.deepEqual(initial.files, []);
   const first = await render('apps/cli/src/unrelated.ts', 'export const unrelated = 1;', initial);
