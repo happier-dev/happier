@@ -732,7 +732,7 @@ describe('Growth → Social → Posts', () => {
     await page.press(
       await page.getByRole('button', { name: 'Open Settings → Social' }),
     );
-    expect(calls).toEqual([['openSettings']]);
+    expect(calls.map(([intent]) => intent)).toEqual(['openSettings']);
   });
 
   it('shows published posts with their numbers and replies, one press from an agent reply', async () => {
