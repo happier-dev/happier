@@ -6,6 +6,7 @@ import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierSkeletonRows } from '../feedback/Skeleton.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { HappierText } from '../text/Text.js';
@@ -308,7 +309,12 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
               disabled={disabled}
               onPress={() => props.onChange(option.id)}
               onKeyDown={onKeyDown(index)}
-              style={[choiceRowStyles.option, singleLine ? choiceRowStyles.singleLine : null, disabled ? { opacity: CHOICE_ROW_DISABLED_OPACITY } : null]}
+              style={({ focused }) => [
+                choiceRowStyles.option,
+                singleLine ? choiceRowStyles.singleLine : null,
+                disabled ? { opacity: CHOICE_ROW_DISABLED_OPACITY } : null,
+                happierFocusRingStyle({ visible: focused, color: props.theme.colors.focus, placement: 'inset' }),
+              ]}
             >
               <HappierRadioMark selected={selected} theme={props.theme} style={{ marginTop: markOffset }} />
               <View style={choiceRowStyles.text}>
@@ -380,6 +386,7 @@ const choiceRowStyles = StyleSheet.create({
   option: {
     flexDirection: 'row',
     alignItems: 'flex-start',
+    borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx,
     gap: HAPPIER_CHOICE_ROW_METRICS.columnGapPx,
     paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
     paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
