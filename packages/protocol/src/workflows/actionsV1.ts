@@ -4,6 +4,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewNewRoundScopeV1Schema } from '../reviews/reviewNewRoundScopeV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
@@ -1001,7 +1002,7 @@ export const WorkflowActionInputSchemasV1: {
   readonly 'workflow.trigger.update': typeof WorkflowTriggerUpdateRequestV1Schema;
   readonly 'workflow.trigger.remove': typeof WorkflowTriggerRemoveRequestV1Schema;
   readonly 'workflow.trigger.run_now': typeof WorkflowTriggerRunNowRequestV1Schema;
-} = {
+} = lazyActionSpecRecord(() => ({
   'workflow.validate': WorkflowValidateRequestV1Schema,
   'workflow.run.start': WorkflowRunStartRequestV1Schema,
   'workflow.activity.list': WorkflowActivityListRequestV1Schema,
@@ -1038,7 +1039,7 @@ export const WorkflowActionInputSchemasV1: {
   'workflow.trigger.update': WorkflowTriggerUpdateRequestV1Schema,
   'workflow.trigger.remove': WorkflowTriggerRemoveRequestV1Schema,
   'workflow.trigger.run_now': WorkflowTriggerRunNowRequestV1Schema,
-};
+}));
 
 export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.validate': typeof WorkflowValidateResultV1Schema;
@@ -1077,7 +1078,7 @@ export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.trigger.update': typeof WorkflowTriggerWriteResultV1Schema;
   readonly 'workflow.trigger.remove': typeof WorkflowTriggerRemoveResultV1Schema;
   readonly 'workflow.trigger.run_now': typeof AutomationV3RunMutationResponseSchema;
-} = {
+} = lazyActionSpecRecord(() => ({
   'workflow.validate': WorkflowValidateResultV1Schema,
   'workflow.run.start': WorkflowRunStartResultV1Schema,
   'workflow.activity.list': WorkflowActivityListResultV1Schema,
@@ -1114,7 +1115,7 @@ export const WorkflowActionOutputSchemasV1: {
   'workflow.trigger.update': WorkflowTriggerWriteResultV1Schema,
   'workflow.trigger.remove': WorkflowTriggerRemoveResultV1Schema,
   'workflow.trigger.run_now': AutomationV3RunMutationResponseSchema,
-} as const satisfies Record<WorkflowActionIdV1, z.ZodMiniType>;
+} as const satisfies Record<WorkflowActionIdV1, z.ZodMiniType>));
 
 export type WorkflowValidateRequestV1 = z.infer<typeof WorkflowValidateRequestV1Schema>;
 export type WorkflowValidateResultV1 = z.infer<typeof WorkflowValidateResultV1Schema>;
