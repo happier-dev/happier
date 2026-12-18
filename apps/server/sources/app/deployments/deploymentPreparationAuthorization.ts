@@ -782,7 +782,9 @@ export async function isDeploymentPreparationMachineReadHttpPurposeInTx(tx: Tx,
 }
 
 function isNativeDeploymentPreparationRead(method: string, path: string): boolean {
-    return method === 'GET' || path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+    return method === 'GET'
+        || path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+        || path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`
         || path === '/v1/auth/api-tokens/encryption-access';
 }
 

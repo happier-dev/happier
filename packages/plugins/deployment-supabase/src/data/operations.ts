@@ -435,6 +435,7 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
         if (!object(response) || response.message !== 'ok') return failure('outcome_unknown');
         return { status: 'deleted', branchProjectRef: selected.branchRef };
       } catch (error) {
+        if (projectNotFound(error)) return { status: 'deleted', branchProjectRef: selected.branchRef };
         if (isPluginError(error) && error.code === 'outcome_unknown') {
           if (context.signal.aborted) return { status: 'outcome_unknown', branchProjectRef: selected.branchRef, ...unknownCause(error) };
           try {

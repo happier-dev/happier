@@ -593,6 +593,18 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('settles HTTP 404 on branch DELETE idempotently as deleted', async () => {
+    const h = await host(request => request.method === 'DELETE'
+      ? { message: 'Branch not found' }
+      : [{ id: 'branch-id', name: 'Preview', project_ref: 'preview-ref', parent_project_ref: 'parent-ref', persistent: false }],
+    undefined, request => request.method === 'DELETE' ? 404 : 200);
+    try {
+      expect(await h.kit.invokeAction('branches-delete', { ...linked, providerEnvironment: { kind: 'native', selection: { branchId: 'preview-ref' } } }))
+        .toMatchObject({ status: 'deleted', branchProjectRef: 'preview-ref' });
+      expect(h.requests.map(request => request.method)).toEqual(['GET', 'DELETE']);
+    } finally { await h.kit.dispose(); }
+  });
+
   it('reports the missing branch password prerequisite without resetting credentials', async () => {
     const h = await host(request => request.url.includes('/config/database/pooler')
       ? [{ db_host: 'pool.example', db_port: 6543, db_user: 'postgres.preview-ref', db_name: 'postgres', pool_mode: 'transaction' },

@@ -2216,6 +2216,16 @@ describe('reviewed create preparation authority', () => {
             expect(await purpose({ ...proof, path: `${proof.path}ments` })).toBeNull();
             expect(await purpose()).toEqual({ rootActionId: binding.actionId, effectActionId: 'deployments.deploy',
                 child: { environmentId: created.environmentId } });
+            const workspaceKey = { kind: 'workspace-ref', serverId, id: 'workspace-1' } as const;
+            expect(await purpose({ method: 'POST', path: '/v1/account/project-rows/read', reviewedChild,
+                body: { key: workspaceKey } })).toEqual({ rootActionId: binding.actionId, effectActionId: 'deployments.deploy',
+                child: { environmentId: created.environmentId } });
+            expect(await purpose({ method: 'POST', path: '/v1/account/project-rows/read', reviewedChild,
+                body: { key: { ...workspaceKey, serverId: 'other-home' } } })).toBeNull();
+            expect(await purpose({ method: 'POST', path: '/v1/account/project-rows/read', reviewedChild,
+                body: { key: workspaceKey, includeAuthoringSession: true } })).toBeNull();
+            expect(await purpose({ method: 'POST', path: '/v1/account/project-rows/read', reviewedChild,
+                body: { key: { kind: 'project-session-defaults', serverId, projectKey: 'private' } } })).toBeNull();
             for (const patch of [{ environmentId: f.original.id }, { requestKey: 'foreign' },
                 { contentBodyVersion: 2 }, { expectedTargetLinkRevision: 2 }]) {
                 expect(await purpose({ ...proof, body: { ...proof.body, ...patch } })).toBeNull();
