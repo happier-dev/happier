@@ -39,9 +39,9 @@ export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
   return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite);
 }
 
-/** Enroll a fresh E2EE journey Account through the production recovery path. */
-export async function createPqEnrolledTestAccount(baseUrl: string, homeId: string) {
-  const auth = await createTestAccountRecoveryAuth(baseUrl, await createTestAuth(baseUrl));
+/** Enroll an E2EE journey Account through the production recovery path. */
+export async function createPqEnrolledTestAccount(baseUrl: string, homeId: string, existingAccount?: TestAuth) {
+  const auth = await createTestAccountRecoveryAuth(baseUrl, existingAccount ?? await createTestAuth(baseUrl));
   // Issue the terminal credential before enrollment switches recovery proof suites.
   const terminal = await createTestTerminalAuth(baseUrl, auth);
   const accountId = readAccountIdFromToken(auth.token);

@@ -4,8 +4,9 @@ import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
 import { Agent as UndiciAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { installPasswordKdfWorkerBoundary } from '../../../../apps/ui/sources/dev/testkit/mocks/passwordKdfWorker';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
@@ -14,7 +15,10 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { createEphemeralTlsServerFixture, type EphemeralTlsServerFixture } from '../../src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { parseRecoveryKey, formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import tweetnacl from 'tweetnacl';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -111,18 +115,19 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         return finalized.data.token!;
     }
 
-    async function createExistingSession(token: string, mode: 'e2ee' | 'plain', accountMachineKey?: Uint8Array): Promise<string> {
+    async function createExistingSession(token: string, mode: 'e2ee' | 'plain', accountMachineKey?: Uint8Array,
+        endpoint = baseUrl, dataKey = tweetnacl.randomBytes(32)): Promise<string> {
         const metadata = JSON.stringify({ v: 1 });
         const dataEncryptionKey = mode === 'e2ee' && accountMachineKey
             ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
                 purpose: 'session',
                 suite: 'legacy',
-                dataKey: tweetnacl.randomBytes(32),
+                dataKey,
                 recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey,
                 randomBytes: (length) => tweetnacl.randomBytes(length),
             })).toString('base64')
             : null;
-        const created = await fetchJson<{ session?: { id?: string }; error?: string }>(`${baseUrl}/v1/sessions`, {
+        const created = await fetchJson<{ session?: { id?: string }; error?: string }>(`${endpoint}/v1/sessions`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...storedContentHeaders },
             body: JSON.stringify({
@@ -142,6 +147,14 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         return created.data.session!.id!;
     }
 
+    async function readVerificationMailToken(email: string): Promise<string> {
+        await vi.waitFor(() => expect(mail!.messages.some(value => value.includes(email))).toBe(true));
+        const message = mail!.messages.findLast(value => value.includes(email))!;
+        const token = message.replace(/=\r\n/g, '').match(/\/auth\/email\/verify\/([A-Za-z0-9_-]+)/)?.[1];
+        if (!token) throw new Error('Verification mail missing its link');
+        return token;
+    }
+
     async function provisionPasswordAccount(email: string, credentialTarget?: 'account_directory') {
         const request = await fetchJson<{ accepted?: boolean }>(`${baseUrl}/v1/auth/email/verify/request`, {
             method: 'POST',
@@ -149,10 +162,7 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
             body: JSON.stringify({ v: 1, email, purpose: 'account_service' }),
         });
         expect(request.status).toBe(200);
-        await vi.waitFor(() => expect(mail!.messages.some((message) => message.includes(email))).toBe(true));
-        const message = mail!.messages.findLast((value) => value.includes(email))!;
-        const bearer = message.replace(/=\r\n/g, '').match(/\/auth\/email\/verify\/([A-Za-z0-9_-]+)/)?.[1];
-        expect(bearer).toEqual(expect.any(String));
+        const bearer = await readVerificationMailToken(email);
         const password = 'Bridge password with spaces 42';
         const provisioned = await fetchJson<{ token?: string; accountId?: string; error?: string }>(`${baseUrl}/v1/auth/email/provision`, {
             method: 'POST',
@@ -480,4 +490,195 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         await savePlainSettings(homeToken);
         await enterFromFreshClient(created.token, sessionId);
     }, 180_000);
+
+    describe('independent Account Service and external Home recovery', () => {
+        const selectedHomeId = 'srv_externalRecoveryHome';
+        let homeIngress: HttpRequestRecordingProxy | undefined;
+        let selectedHome: StartedServer | undefined;
+        let scenario: Awaited<ReturnType<typeof prepareRecoveryScenario>>;
+        const abortController = new AbortController();
+
+        async function prepareRecoveryScenario(selectedHomeUrl: string) {
+            installPasswordKdfWorkerBoundary();
+            process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `external_recovery_link_${randomUUID()}`;
+            vi.resetModules();
+            const { accountDirectoryAuthClient, createVerifiedAccountServiceAuthority } = await import('../../../../apps/ui/sources/auth/accountDirectory/accountDirectoryAuthClient');
+            const { authenticateSelectedAccountServiceWithKey } = await import('../../../../apps/ui/sources/auth/accountDirectory/accountDirectoryKeyAuth');
+            const { prepareAccountRecoveryKeyRotation } = await import('../../../../apps/ui/sources/components/settings/account/prepareAccountRecoveryKeyRotation');
+            const { withPasswordRecoveryEnvelope } = await import('../../../../apps/ui/sources/auth/password/recoverPasswordEnvelopeSecret');
+            const { createServerFetchAtEndpoint } = await import('../../../../apps/ui/sources/sync/http/client');
+            const { requestAccountPasswordEnrollmentEmail, prepareE2eeAccountPasswordEnroll, enrollAccountPassword } = await import('../../../../apps/ui/sources/sync/api/auth/accountSecurity');
+            const { TokenStorage } = await import('../../../../apps/ui/sources/auth/storage/tokenStorage');
+            const { observeAuthenticatedServerFeaturesFresh } = await import('../../../../apps/ui/sources/sync/api/capabilities/serverFeaturesClient');
+            const { adoptHomeProfile } = await import('../../../../apps/ui/sources/sync/domains/server/serverProfiles');
+            const { provisionAuthenticatedHomeLink } = await import('../../../../apps/ui/sources/sync/ops/accountDirectory/provisionAuthenticatedHomeLink');
+            const { parseToken } = await import('../../../../apps/ui/sources/utils/auth/parseToken');
+            const requestFor = (endpointUrl: string, serverId: string, token?: string) =>
+                createServerFetchAtEndpoint({ endpointUrl, serverId, credentials: token ? { token } : null });
+            const discovered = await accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl: baseUrl, expectedServerIdentityId: homeIdentity });
+            if (discovered.kind !== 'supported_account_service') throw new Error(`Account Service discovery: ${discovered.kind}`);
+            const service = createVerifiedAccountServiceAuthority(discovered);
+
+            const { auth: directoryOwner } = await createPqEnrolledTestAccount(baseUrl, homeIdentity);
+            const directoryAccountId = parseToken(directoryOwner.token);
+            const email = `external-recovery-${randomUUID()}@example.test`;
+            const password = 'Independent Account Service password';
+            const directoryRequest = requestFor(baseUrl, homeIdentity, directoryOwner.token);
+            await requestAccountPasswordEnrollmentEmail(directoryRequest, { email });
+            const verificationToken = await readVerificationMailToken(email);
+            await enrollAccountPassword(directoryRequest, await prepareE2eeAccountPasswordEnroll(directoryRequest, {
+                accountId: directoryAccountId, email, normalizedNativeEmail: email, secret: directoryOwner.accountSigningSeed,
+                newPassword: password, expectedAudience: { origin: baseUrl, serverIdentityId: homeIdentity }, verificationToken,
+            }));
+            const serviceBackup = await withPasswordRecoveryEnvelope({ request: requestFor(baseUrl, homeIdentity), email, password }, async unlocked => {
+                const replacement = await prepareAccountRecoveryKeyRotation({
+                    request: directoryRequest, homeId: homeIdentity, homeOrigin: baseUrl, accountId: directoryAccountId,
+                    currentBackup: formatRecoveryKey(unlocked.secret, unlocked.locator),
+                    password: { authKey: unlocked.authKey, wrappingKey: unlocked.wrappingKey, kdf: unlocked.kdf },
+                });
+                expect(await replacement.commit()).toBe(true);
+                return replacement.backup;
+            });
+            const serviceKey = parseRecoveryKey(serviceBackup);
+            if (!serviceKey.ok || !serviceKey.locator) throw new Error('Expected the Account Service replacement key');
+            const localSignIn = await authenticateSelectedAccountServiceWithKey({ service, secret: serviceKey.bytes, locator: serviceKey.locator, signal: abortController.signal });
+            if (localSignIn.kind !== 'authenticated') throw new Error(`Account Service sign-in: ${localSignIn.kind}`);
+
+            const incumbentHome = await createTestAuth(selectedHomeUrl);
+            const oldDataKey = tweetnacl.randomBytes(32);
+            const sessionId = await createExistingSession(incumbentHome.token, 'e2ee', incumbentHome.accountMachineKey, selectedHomeUrl, oldDataKey);
+            const { auth: homeOwner } = await createPqEnrolledTestAccount(selectedHomeUrl, selectedHomeId, incumbentHome);
+            const selectedAccountId = parseToken(homeOwner.token);
+            expect(selectedAccountId).not.toBe(directoryAccountId);
+            const homeObservation = await observeAuthenticatedServerFeaturesFresh({
+                request: requestFor(selectedHomeUrl, selectedHomeId, homeOwner.token),
+            });
+            if (homeObservation.status !== 'ready' || !homeObservation.features.homeConnectionDescriptor) {
+                throw new Error('Authenticated Home could not publish its canonical descriptor');
+            }
+            const homeDescriptor = homeObservation.features.homeConnectionDescriptor;
+            expect(homeDescriptor.homeServerIdentityId).toBe(selectedHomeId);
+            expect(homeDescriptor.canonicalServerUrl).toBe(selectedHomeUrl);
+            const homeCredential = { token: homeOwner.token, secret: encodeBase64(homeOwner.accountSigningSeed, 'base64url') };
+            await adoptHomeProfile({ descriptor: homeDescriptor, source: 'manual', descriptorAuthority: 'current_connection_observation' });
+            await TokenStorage.setCredentialsForServerUrl(selectedHomeUrl, { serverId: selectedHomeId }, homeCredential);
+            expect(await provisionAuthenticatedHomeLink({ session: localSignIn.session, homeServerIdentityId: selectedHomeId,
+                issuerServerIdentityId: homeIdentity, capability: service.capability })).toMatchObject({ kind: 'linked' });
+
+            const homeReplacement = await prepareAccountRecoveryKeyRotation({
+                request: requestFor(selectedHomeUrl, selectedHomeId, homeOwner.token),
+                homeId: selectedHomeId, homeOrigin: selectedHomeUrl, accountId: selectedAccountId,
+                currentBackup: formatRecoveryKey(homeOwner.accountSigningSeed), password: null,
+            });
+            expect(await homeReplacement.commit()).toBe(true);
+            const homeKey = parseRecoveryKey(homeReplacement.backup);
+            if (!homeKey.ok || !homeKey.locator) throw new Error('Expected the selected Home replacement key');
+
+            return { selectedHomeUrl, service, serviceKey, homeKey, selectedAccountId, sessionId, oldDataKey, email, password };
+        }
+
+        beforeAll(async () => {
+            const homePort = await reserveAvailablePort();
+            homeIngress = await startHttpRequestRecordingProxy({
+                targetBaseUrl: `http://127.0.0.1:${homePort}`,
+                tls: { key: await readFile(tlsFixture!.privateKeyPath), cert: await readFile(tlsFixture!.leafCertificatePath) },
+            });
+            const selectedHomeUrl = homeIngress.baseUrl;
+            selectedHome = await startServerLight({
+                testDir: run.testDir('external-recovery-home'),
+                dbProvider: 'sqlite',
+                port: homePort,
+                extraEnv: {
+                    HAPPIER_SERVER_IDENTITY_ID: selectedHomeId,
+                    HAPPIER_CANONICAL_SERVER_URL: selectedHomeUrl,
+                    HAPPIER_PUBLIC_SERVER_URL: selectedHomeUrl,
+                    HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: '0',
+                    HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'external',
+                    HAPPIER_AUTH_SIGN_IN_SERVICE_URL: baseUrl,
+                    HAPPIER_AUTH_SIGN_IN_SERVICE_SERVER_IDENTITY_ID: homeIdentity,
+                },
+            });
+            scenario = await prepareRecoveryScenario(selectedHomeUrl);
+        }, 300_000);
+
+        afterAll(async () => {
+            abortController.abort();
+            await homeIngress?.stop();
+            await selectedHome?.stop();
+        });
+
+        it.for(['key', 'password'] as const)('reopens the selected external Home from %s sign-in', async (method, { onTestFailed, signal }) => {
+            const { selectedHomeUrl, service, serviceKey, homeKey, selectedAccountId, sessionId, oldDataKey, email, password } = scenario;
+            let checkpoint = 'open a fresh client';
+            installPasswordKdfWorkerBoundary();
+            onTestFailed(() => { console.error(`External Home recovery checkpoint: ${checkpoint}`); });
+            process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `external_recovery_${method}_${randomUUID()}`;
+            vi.resetModules();
+            const auth = await import('../../../../apps/ui/sources/auth/accountDirectory/accountDirectoryKeyAuth');
+            const postAuth = await import('../../../../apps/ui/sources/sync/ops/accountDirectory/completeAccountServicePostAuth');
+            const { AccountDirectoryRequestError, AccountDirectoryResponseError } = await import('../../../../apps/ui/sources/sync/api/accountDirectory/accountDirectoryClient');
+            const { TokenStorage: freshStorage } = await import('../../../../apps/ui/sources/auth/storage/tokenStorage');
+            expect(await freshStorage.getCredentialsForServerUrl(selectedHomeUrl, { serverId: selectedHomeId })).toBeNull();
+            ingress!.clear();
+            homeIngress!.clear();
+            checkpoint = 'sign in to Account Service';
+            const signedIn = method === 'key'
+                ? await auth.authenticateSelectedAccountServiceWithKey({ service, secret: serviceKey.bytes, locator: serviceKey.locator, signal })
+                : await auth.authenticateSelectedAccountServiceWithPassword({ service, email, password, signal });
+            if (signedIn.kind !== 'authenticated') throw new Error(`Fresh ${method} sign-in: ${signedIn.kind}`);
+            const input = { ...signedIn, signal, intent: { kind: 'enroll' as const, homeServerIdentityId: selectedHomeId } };
+            checkpoint = 'redeem the selected Home enrollment';
+            const paused = await postAuth.completeAccountServicePostAuth(input);
+            if (paused.kind === 'failure') {
+                const { status, reconciliation, error } = signedIn.session.snapshot;
+                const failure = error instanceof AccountDirectoryRequestError ? { status: error.status, code: error.code }
+                    : error instanceof AccountDirectoryResponseError ? { operation: error.operation }
+                    : error instanceof Error ? { name: error.name, frames: error.stack?.split('\n').slice(1, 5) } : null;
+                const safeRequests = (proxy: HttpRequestRecordingProxy) => proxy.entries().map(({ method, path, statusCode }) => ({
+                    method, pathname: new URL(path, proxy.baseUrl).pathname, statusCode,
+                }));
+                throw new Error(JSON.stringify({ kind: paused.kind, stage: paused.stage, code: paused.code, recovery: paused.recovery,
+                    homeCredentialCommitted: paused.homeCredentialCommitted, hasHomeTarget: !!paused.targetHomeServerIdentityId,
+                    status, reconciliation: reconciliation.kind, failure, directoryRequests: safeRequests(ingress!), homeRequests: safeRequests(homeIngress!) }));
+            }
+            expect(paused).toMatchObject({ kind: 'home_material_required', homeAccountId: selectedAccountId, homeServerIdentityId: selectedHomeId });
+            if (paused.kind !== 'home_material_required') throw new Error('Expected the selected Home key prompt');
+            checkpoint = 'refuse the Account Service key at the Home';
+            expect(await postAuth.supplyAccountServiceHomeMaterial(input, paused, { secret: serviceKey.bytes, locator: serviceKey.locator }))
+                .toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
+            checkpoint = 'read Home history and install Home credentials';
+            expect(await postAuth.supplyAccountServiceHomeMaterial(input, paused, { secret: homeKey.bytes, locator: homeKey.locator }))
+                .toEqual({ kind: 'home_enrolled', homeServerIdentityId: selectedHomeId });
+            expect(ingress!.entries().filter(call => call.path === ACCOUNT_RECOVERY_HISTORY_PATH_V1).map(call => call.statusCode)).toEqual([200]);
+            expect(homeIngress!.entries().filter(call => call.path === ACCOUNT_RECOVERY_HISTORY_PATH_V1).map(call => call.statusCode)).toEqual([200]);
+
+            checkpoint = 'reopen a Session created before rotation';
+            vi.resetModules();
+            const { parseToken } = await import('../../../../apps/ui/sources/utils/auth/parseToken');
+            const { TokenStorage: reopenedStorage } = await import('../../../../apps/ui/sources/auth/storage/tokenStorage');
+            const { resolveServerAccountRequestContext } = await import('../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext');
+            const { resolveScopedSessionCryptoContext } = await import('../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey');
+            const saved = await reopenedStorage.getCredentialsForServerUrl(selectedHomeUrl, { serverId: selectedHomeId });
+            if (!saved || !('legacyContentKey' in saved) || !saved.legacyContentKey) throw new Error('Reopened Home credential lacks historical content key');
+            expect(parseToken(saved.token)).toBe(selectedAccountId);
+            const context = await resolveServerAccountRequestContext({ serverId: selectedHomeId, signal });
+            if (context.scope !== 'scoped') throw new Error('No scoped reader for the selected Home');
+            try {
+                const { encryption, readTransport } = context;
+                if (!encryption || !readTransport) throw new Error('The saved Home credential has no E2EE reader');
+                expect(context.targetAccountId).toBe(selectedAccountId);
+                const opened = await resolveScopedSessionCryptoContext({
+                    sessionId, serverId: context.targetServerId, serverUrl: context.targetServerUrl,
+                    token: context.token, credentials: context.credentials, signal, readTransport, timeoutMs: context.timeoutMs,
+                    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, { ...scope, serverId: context.targetServerId }),
+                });
+                expect(opened.encryptionMode).toBe('e2ee');
+                if (opened.encryptionMode !== 'e2ee') throw new Error('The saved Home credential cannot reopen the older Session');
+                expect(Buffer.from(opened.sessionDataKey).equals(oldDataKey)).toBe(true);
+                expect(homeIngress!.entries().filter(call => call.path === ACCOUNT_RECOVERY_HISTORY_PATH_V1).map(call => call.statusCode)).toEqual([200, 200]);
+            } finally {
+                await context.release?.();
+            }
+        });
+    });
 });
