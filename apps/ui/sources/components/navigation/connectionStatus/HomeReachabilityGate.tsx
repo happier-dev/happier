@@ -279,7 +279,7 @@ function renderHomeAdmissionRecovery(props: Readonly<{
         case 'auth_failed': {
             return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
                 action={props.summary.action === 'restore' ? {
-                    testID: 'home-admission-restore', label: t('connect.restoreAccount'),
+                    testID: 'home-admission-restore', label: t('server.homes.signIn'),
                     onPress: () => {
                         // The cold shell has not mounted its navigator. Enter the
                         // existing public Home recovery route in this document's tab.

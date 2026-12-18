@@ -824,7 +824,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
         ? 'systemStatus.transport.irohCurrent'
         : 'systemStatus.transport.irohHistory';
     const primaryActionLabel = homeSummary.action === 'restore'
-        ? t('connect.restoreAccount')
+        ? t('server.homes.signIn')
         : t('common.retry');
     const menuSections = props.variant !== 'fullScreen';
     // The Home's live facts: on the Homes page's Connection details, and on the popover's
