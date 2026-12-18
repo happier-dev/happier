@@ -186,6 +186,7 @@ export function SelectionListTileFactButton(
 const styles = StyleSheet.create((theme) => ({
   tile: {
     position: 'relative',
+    flexGrow: 1,
     minHeight: SELECTION_LIST_TILE_MIN_HEIGHT_PX,
     borderRadius: theme.borderRadius.lg,
     overflow: 'hidden',

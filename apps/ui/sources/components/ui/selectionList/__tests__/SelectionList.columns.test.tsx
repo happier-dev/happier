@@ -93,6 +93,26 @@ function countColumnRows(screen: { root: { findAll: (p: (n: TestNode) => boolean
 }
 
 describe('SelectionList — columns variant', () => {
+    it('draws a tile section of a list of rows as tiles in columns, and leaves its other rows as rows', async () => {
+        const { SelectionList } = await import('../SelectionList');
+        const { SelectionListTile } = await import('../SelectionListTile');
+        const step: SelectionListStep = { id: 'root', sections: [
+            { kind: 'static', id: 'people', title: 'People', options: [{ id: 'ana', label: 'Ana' }, { id: 'bo', label: 'Bo' }] },
+            { kind: 'static', id: 'agents', title: 'Agents', optionPresentation: 'tile', options: [
+                { id: 'csv', label: 'CSV import' }, { id: 'pr', label: 'Review PR' }, { id: 'desk', label: 'Release desk' },
+            ] },
+        ] };
+        const screen = await renderScreen(<SelectionList {...defaultProps({ rootStep: step })} />);
+        await fireContainerLayout(screen.findByTestId('sl') as unknown as TestNode, 640);
+        const tiles = new Set(screen.findAllByType(SelectionListTile).map((node) => String(node.props.title)));
+        expect([...tiles]).toEqual(['CSV import', 'Review PR', 'Release desk']);
+        const tileRows = screen.root.findAll((node: TestNode) => typeof node.type === 'string'
+            && flattenRowStyle(node.props.style).flexDirection === 'row' && flattenRowStyle(node.props.style).alignItems === 'stretch');
+        expect(tileRows.length).toBeGreaterThan(0);
+        // The people stay rows: no tile is theirs.
+        expect(screen.findByTestId('sl:root:option:ana')).not.toBeNull();
+    });
+
     it('keeps a single column across layout changes when no columns are requested', async () => {
         const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(<SelectionList {...defaultProps()} />);

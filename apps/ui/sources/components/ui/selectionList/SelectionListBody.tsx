@@ -50,7 +50,8 @@ import {
 } from './buildSelectionListOptionA11yProps';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
 import { buildSelectionListGridRowModel } from './selectionListGridRowModel';
-import { SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
+import { SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListSectionGridContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
+import type { SelectionListSectionGrid } from './selectionListGridGeometry';
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
     flattenRenderPlanForVirtualizedList,
@@ -169,6 +170,8 @@ export type SelectionListBodyProps = Readonly<{
      * different presentation than the one on screen.
      */
     optionPresentation?: SelectionListOptionPresentation;
+    /** Which sections draw tiles (`resolveSelectionListSectionLayout`), decided by `SelectionList`. */
+    sectionGrid?: SelectionListSectionGrid;
     /** See `SelectionListProps.selectionMark`. */
     selectionMark?: 'check' | 'enter' | 'checkbox' | 'trailingCheckbox' | 'none';
     /** See `SelectionListProps.bodyHeader`. Ignored by the measure mirror. */
@@ -203,6 +206,7 @@ export function SelectionListBody(props: SelectionListBodyProps): React.ReactEle
     return (
         <SelectionListA11yPatternContext.Provider value={pattern}>
             <SelectionListOptionPresentationContext.Provider value={props.optionPresentation ?? 'row'}>
+            <SelectionListSectionGridContext.Provider value={props.sectionGrid}>
                 <SelectionListSelectedMarkContext.Provider
                     value={props.selectionMark === 'none'
                         // A card marks itself with its corner overlay; menu rows keep the row marks.
@@ -217,6 +221,7 @@ export function SelectionListBody(props: SelectionListBodyProps): React.ReactEle
                         </SelectionListMenuTitleOneLineContext.Provider>
                     </SelectionListSelectedFillContext.Provider>
                 </SelectionListSelectedMarkContext.Provider>
+            </SelectionListSectionGridContext.Provider>
             </SelectionListOptionPresentationContext.Provider>
         </SelectionListA11yPatternContext.Provider>
     );
@@ -261,7 +266,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
     const isMeasure = props.mode === 'measure';
     const emptyLine = resolveEmptyLine(props);
     const a11yPattern = props.a11yPattern;
-    const tiles = props.optionPresentation === 'tile';
+    const sectionGrid = props.sectionGrid;
     const optionPositions = React.useMemo(() => {
         const byId = new Map<string, number>();
         let position = 0;
@@ -290,9 +295,9 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
         return buildSelectionListGridRowModel(groupVirtualizedItemsIntoColumnRows(
             flattenRenderPlanForVirtualizedList(plan),
             columnCount,
-            tiles,
+            sectionGrid,
         ));
-    }, [a11yPattern, plan, columnCount, tiles]);
+    }, [a11yPattern, plan, columnCount, sectionGrid]);
     // FR3-1 / FR3-8 — in measure mode every identity / accessibility prop on
     // host elements the body owns is suppressed so the hidden measure mirror
     // never duplicates listbox / option ids in the live DOM. We still render
@@ -452,7 +457,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
         measureMode: isMeasure,
         a11yPattern,
         columnCount,
-        tiles,
+        sectionGrid,
         columnGapPx: props.columnGapPx,
         optionRowOffsetBySectionId: gridRowModel?.optionRowOffsetBySectionId,
         headerRowIndexBySectionId: gridRowModel?.headerRowIndexBySectionId,

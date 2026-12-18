@@ -66,6 +66,14 @@ const stylesheet = StyleSheet.create(() => ({
     cardColumn: {
         rowGap: SELECTION_LIST_CARD_ROW_GAP_PX,
     },
+    // Tiles stand in rows of equal height (lab qa-1216), so a two-line name lifts its whole row.
+    tileRows: {
+        rowGap: SELECTION_LIST_TILE_GAP_PX,
+    },
+    tileRow: {
+        flexDirection: 'row',
+        alignItems: 'stretch',
+    },
 }));
 
 export const selectionListColumnRowStyles = stylesheet;
@@ -144,6 +152,45 @@ export function SelectionListColumnRow(props: Readonly<{
     });
     const pattern = React.useContext(SelectionListA11yPatternContext);
     const columnCount = Math.max(1, Math.floor(props.columnCount));
+    const cellFrame = (cell: React.ReactNode, index: number, style: React.ComponentProps<typeof SelectionListScrollOffsetFrame>['style']) => {
+        const rowAria = props.rowIndex === undefined
+            ? null
+            : buildSelectionListRowA11yProps({ pattern, rowIndex: props.rowIndex + index });
+        return (
+            <SelectionListScrollOffsetFrame
+                key={`cell-${index}`}
+                style={style}
+                role={rowAria === null ? 'presentation' : rowAria.role}
+                {...(rowAria === null
+                    ? {}
+                    : { ariaProps: { 'aria-rowindex': rowAria['aria-rowindex'] } })}
+            >
+                {cell}
+            </SelectionListScrollOffsetFrame>
+        );
+    };
+    if (isTile) {
+        // A tile holds no open card that would grow its column, so tiles lay out in rows: each row as tall
+        // as its tallest tile, a short last row keeping the column width.
+        const rows = chunkIntoColumnBlocks(props.children.map((cell, index) => ({ cell, index })), columnCount)
+            .flatMap(block => Array.from({ length: Math.ceil(block.length / columnCount) },
+                (_, row) => block.slice(row * columnCount, row * columnCount + columnCount)));
+        return (
+            <SelectionListScrollOffsetFrame
+                style={[styles.tileRows, rowGapPx === undefined ? null : { marginTop: rowGapPx }]}
+                role={pattern === 'grid' ? undefined : 'presentation'}
+            >
+                {rows.map((cells, row) => (
+                    <View key={`row-${row}`} role="presentation" style={[styles.tileRow, { columnGap: gapPx }]}>
+                        {cells.map(({ cell, index }) => cellFrame(cell, index, styles.column))}
+                        {Array.from({ length: columnCount - cells.length }, (_, pad) => (
+                            <View key={`pad-${pad}`} role="presentation" style={styles.column} />
+                        ))}
+                    </View>
+                ))}
+            </SelectionListScrollOffsetFrame>
+        );
+    }
     return (
         <SelectionListScrollOffsetFrame
             style={[
@@ -159,24 +206,7 @@ export function SelectionListColumnRow(props: Readonly<{
                     role={pattern === 'grid' ? undefined : 'presentation'}
                     style={[styles.column, isCard ? styles.cardColumn : null]}
                 >
-                    {props.children.flatMap((cell, index) => {
-                        if (index % columnCount !== column) return [];
-                        const rowAria = props.rowIndex === undefined
-                            ? null
-                            : buildSelectionListRowA11yProps({ pattern, rowIndex: props.rowIndex + index });
-                        return [(
-                            <SelectionListScrollOffsetFrame
-                                key={`cell-${index}`}
-                                style={null}
-                                role={rowAria === null ? 'presentation' : rowAria.role}
-                                {...(rowAria === null
-                                    ? {}
-                                    : { ariaProps: { 'aria-rowindex': rowAria['aria-rowindex'] } })}
-                            >
-                                {cell}
-                            </SelectionListScrollOffsetFrame>
-                        )];
-                    })}
+                    {props.children.flatMap((cell, index) => index % columnCount !== column ? [] : [cellFrame(cell, index, null)])}
                 </View>
             ))}
         </SelectionListScrollOffsetFrame>

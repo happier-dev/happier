@@ -6,6 +6,7 @@ import type { DiscussionParticipantManagement } from '@/components/discussions/D
 import type { SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { HappierInputPickerPort } from '@happier-dev/plugin-ui/presentation';
+import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 
 vi.mock('socket.io-client', async (importOriginal) => (
   await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -23,6 +24,8 @@ const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testk
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { DiscussionParticipantsListResponseV1Schema } = await import('@happier-dev/protocol/discussions/participants');
 const { DiscussionInviteButton } = await import('@/components/discussions/DiscussionInviteSheet');
+const { DiscussionAgentsPanel } = await import('@/components/discussions/DiscussionParticipantsPopover');
+const { ListOptionPressable } = await import('@/components/ui/lists/listOptionSetPosition');
 const { createSessionListQuerySourceHarness } = await import('@/dev/testkit/harness/sessionListQuerySourceHarness');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { useInlineExecutableParticipantPicker } = await import('./useInlineExecutableParticipantPicker');
@@ -361,6 +364,9 @@ describe('inline executable participant selection', () => {
     await screen.pressByTestIdAsync('session-discussion-invite');
     await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-session-discussion-bot')).not.toBeNull());
     await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-session-unopened-bot')).not.toBeNull());
+    // The share sheet's one list draws its agents as the shared picker's tiles, under its one search.
+    const { SelectionListTile } = await import('@/components/ui/selectionList/SelectionListTile');
+    await vi.waitFor(() => expect(screen.findAllByType(SelectionListTile).length).toBeGreaterThan(0));
     await vi.waitFor(() => {
       expect(screen.getTextContent()).toContain('Display discussion-bot');
       expect(screen.getTextContent()).toContain('Display unopened-bot');
@@ -471,6 +477,51 @@ describe('inline executable participant selection', () => {
     expect(screen.findByTestId('executable-participant-picker-done')).toBeNull();
     await act(async () => screen.pressByTestId('second-opinion.reviewer:review-session'));
     await expect(result).resolves.toEqual({ kind: 'session', session: { serverId: accountLifetime.scope.serverId, sessionId: 'review-session' } });
+    await screen.unmount();
+  });
+
+  it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
+    const accountLifetime = await captureHome();
+    boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
+    let invited: readonly DiscussionInitialParticipantV1[] = [];
+    function Host() {
+      const [participants, setParticipants] = React.useState(invited);
+      invited = participants;
+      return <DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
+        draft={{ participants, onChange: setParticipants, accounts: new Map() }} />;
+    }
+    const screen = await renderScreen(<Host />);
+    await screen.pressByTestIdAsync('session-discussion-invite');
+    // The new Discussion's Invite chooses through the one shared Who picker, not a list of its own.
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+    const peer = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'second-opinion.reviewer:draft-peer');
+    await vi.waitFor(() => expect(peer()).toBeDefined());
+    await act(async () => peer()!.props.onPress());
+    expect(invited).toEqual([{ kind: 'session', sessionId: 'draft-peer' }]);
+    await vi.waitFor(() => expect(peer()!.props.accessibilityState?.checked).toBe(true));
+    await screen.unmount();
+  });
+
+  it('adds an agent from the shared agent tiles in a Discussion\'s Agents tab', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    boundary.setRows(home, ['tab-peer']);
+    const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion',
+      ownerAccountId: accountLifetime.scope.accountId, access: 'owner', grants: [], participants: [] });
+    const noEffect = async () => undefined;
+    const inviteExecutable = vi.fn(noEffect);
+    // Only the invitation boundary is observed; the roster's other management inputs are inert here.
+    const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,
+      setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
+      transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
+    const screen = await renderScreen(<DiscussionAgentsPanel accountLifetime={accountLifetime} serverId={home}
+      roster={roster} management={management} canManage />);
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+    const peer = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'second-opinion.reviewer:tab-peer');
+    await vi.waitFor(() => expect(peer()).toBeDefined());
+    await act(async () => peer()!.props.onPress());
+    expect(inviteExecutable.mock.calls[0]?.[0]).toEqual({ kind: 'session', session: { serverId: home, sessionId: 'tab-peer' } });
     await screen.unmount();
   });
 });

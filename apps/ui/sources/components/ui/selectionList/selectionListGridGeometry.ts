@@ -131,11 +131,41 @@ export function resolveSelectionListSectionColumnSpan(
         : 1;
 }
 
+/**
+ * Which sections of a list draw tiles. A list declaring `columns` lays every section out in them; a list of rows
+ * gets columns only for its tile sections (`SelectionListSection.optionPresentation`), its other rows standing in one.
+ */
+export type SelectionListSectionGrid = Readonly<{
+    /** The list's own `optionPresentation: 'tile'`: every section draws tiles. */
+    listTiles: boolean;
+    /** The list declares `columns`. */
+    listColumns: boolean;
+    tileSectionIds: ReadonlySet<string>;
+}>;
+
+const COLUMNS_LIST_GRID: SelectionListSectionGrid = { listTiles: false, listColumns: true, tileSectionIds: new Set() };
+
+/** One section's layout in the list's grid: whether it draws tiles, its columns and each cell's span. */
+export function resolveSelectionListSectionLayout(
+    sectionId: string,
+    options: ReadonlyArray<Readonly<{ id: string; command?: boolean }>>,
+    columnCount: number,
+    grid: SelectionListSectionGrid = COLUMNS_LIST_GRID,
+): Readonly<{ tiles: boolean; columnCount: number; columnSpan: number }> {
+    const tiles = grid.listTiles || grid.tileSectionIds.has(sectionId);
+    const singleColumn = (!grid.listColumns && !tiles) || isSelectionListSingleColumnSection(options, tiles);
+    return {
+        tiles,
+        columnCount: resolveSelectionListSectionColumnCount(options.length, columnCount, singleColumn, tiles),
+        columnSpan: resolveSelectionListSectionColumnSpan(options.length, columnCount, singleColumn, tiles),
+    };
+}
+
 export function buildSelectionListGridGeometry(params: Readonly<{
     groups: ReadonlyArray<SelectionListGridGeometryGroup>;
     columnCount: number;
-    /** The list draws tiles (`optionPresentation: 'tile'`). */
-    tiles?: boolean;
+    /** Which sections draw tiles (`resolveSelectionListSectionLayout`); absent, a `columns` list of rows. */
+    sections?: SelectionListSectionGrid;
 }>): SelectionListGridGeometry {
     const columnCount = normalizeColumnCount(params.columnCount);
     const cells: SelectionListGridCell[] = [];
@@ -143,12 +173,7 @@ export function buildSelectionListGridGeometry(params: Readonly<{
     let navIndex = 0;
     for (const group of params.groups) {
         if (group.options.length === 0) continue;
-        const groupColumnCount = resolveSelectionListSectionColumnCount(
-            group.options.length,
-            columnCount,
-            isSelectionListSingleColumnSection(group.options, params.tiles),
-            params.tiles,
-        );
+        const groupColumnCount = resolveSelectionListSectionLayout(group.id, group.options, columnCount, params.sections).columnCount;
         // A fresh group always starts a fresh visual row.
         let column = groupColumnCount;
         for (const option of group.options) {

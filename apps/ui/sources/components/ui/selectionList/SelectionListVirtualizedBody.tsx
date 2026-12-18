@@ -36,10 +36,7 @@ import {
 } from './SelectionListDynamicSectionRows';
 import { chunkIntoColumnBlocks, SelectionListColumnRow } from './SelectionListColumnRow';
 import { resolveSelectionListOptionDomId } from './resolveSelectionListOptionDomId';
-import {
-    resolveSelectionListSectionColumnCount,
-    resolveSelectionListSectionColumnSpan,
-} from './selectionListGridGeometry';
+import { resolveSelectionListSectionLayout, type SelectionListSectionGrid } from './selectionListGridGeometry';
 import { SelectionListVirtualizedOptionRow, SelectionListVirtualizedRowStateProvider } from './SelectionListVirtualizedRowState';
 import { SelectionListPaginationFooter } from './SelectionListPaginationFooter';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
@@ -50,7 +47,6 @@ import {
     type SelectionListGridRowModel,
 } from './selectionListGridRowModel';
 import { SelectionListSectionHeader } from './SelectionListSectionHeader';
-import { isSelectionListSingleColumnSection } from './selectionListSectionDisclosure';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import {
     collectVirtualizationEligibleSectionIds,
@@ -74,7 +70,7 @@ import type {
 } from './buildSelectionListOptionA11yProps';
 import { buildSelectionListSectionGroupA11yProps } from './buildSelectionListOptionA11yProps';
 import { useSelectionListVirtualizedFocusReveal } from './useSelectionListVirtualizedFocusReveal';
-import { SelectionListOptionPresentationContext } from './SelectionListOptionPresentationContext';
+import { SelectionListOptionPresentationContext, SelectionListSectionGridContext } from './SelectionListOptionPresentationContext';
 
 const styles = StyleSheet.create(() => ({
     body: {
@@ -423,8 +419,8 @@ export function retainVirtualizedItems(
 export function groupVirtualizedItemsIntoColumnRows(
     items: ReadonlyArray<SelectionListBodyVirtualizedItem>,
     columnCount: number,
-    /** The list draws tiles (`optionPresentation: 'tile'`); see `resolveSelectionListSectionColumnCount`. */
-    tiles = false,
+    /** Which sections draw tiles (`resolveSelectionListSectionLayout`). */
+    sectionGrid?: SelectionListSectionGrid,
 ): ReadonlyArray<SelectionListBodyVirtualizedItem> {
     if (!Number.isFinite(columnCount) || columnCount <= 1) return items;
     const count = Math.floor(columnCount);
@@ -433,9 +429,8 @@ export function groupVirtualizedItemsIntoColumnRows(
 
     const flushPending = (): void => {
         if (pending.length === 0) return;
-        const singleColumn = isSelectionListSingleColumnSection(pending.map((item) => item.option), tiles);
-        const sectionColumnCount = resolveSelectionListSectionColumnCount(pending.length, count, singleColumn, tiles);
-        const columnSpan = resolveSelectionListSectionColumnSpan(pending.length, count, singleColumn, tiles);
+        const { columnCount: sectionColumnCount, columnSpan } = resolveSelectionListSectionLayout(
+            pending[0].sectionId, pending.map((item) => item.option), count, sectionGrid);
         for (const cells of chunkIntoColumnBlocks(pending, sectionColumnCount)) {
             grouped.push({
                 kind: 'option-row',
@@ -475,6 +470,8 @@ type FlatRowRenderContext = Readonly<{
     measureMode?: boolean;
     /** Lane G — cells per visual row for `kind: 'option-row'` items. */
     columnCount?: number;
+    /** Which sections draw tiles (`resolveSelectionListSectionLayout`). */
+    sectionGrid?: SelectionListSectionGrid;
     /** Gutter between adjacent columns. Defaults to the shared list gutter. */
     columnGapPx?: number;
     /**
@@ -543,12 +540,16 @@ function renderVirtualizedListRow(
 
     const placement = ctx.gridRowModel?.optionRowPlacementByRowKey.get(item.rowKey);
 
+    // A tile section of a list of rows draws its options as tiles (`resolveSelectionListSectionLayout`).
+    const inSection = (node: React.ReactElement): React.ReactElement => ctx.sectionGrid?.tileSectionIds.has(item.sectionId)
+        ? <SelectionListOptionPresentationContext.Provider value="tile">{node}</SelectionListOptionPresentationContext.Provider>
+        : node;
     if (item.kind === 'option') {
-        return renderVirtualizedOptionCell(item, ctx, undefined, placement?.rowIndex);
+        return inSection(renderVirtualizedOptionCell(item, ctx, undefined, placement?.rowIndex));
     }
 
     if (item.kind === 'option-row') {
-        return (
+        return inSection(
             <SelectionListScrollIntoViewContext.Provider value={ctx.registerCellLayout ?? null}>
                 <SelectionListColumnRow
                     columnCount={item.columnCount}
@@ -787,7 +788,7 @@ function SelectionListPaneEdgeFades(props: Readonly<{ edges: React.ComponentProp
 }
 
 function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualizedProps): React.ReactElement {
-    const tiles = React.useContext(SelectionListOptionPresentationContext) === 'tile';
+    const sectionGrid = React.useContext(SelectionListSectionGridContext);
     const reducedMotion = useReducedMotionPreference();
     const columnCount = props.columnCount ?? 1;
     const columnGapPx = props.columnGapPx;
@@ -801,9 +802,9 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
         () => retainVirtualizedItems(publishedRef.current?.items, groupVirtualizedItemsIntoColumnRows(
             flattenRenderPlanForVirtualizedList(props.plan),
             columnCount,
-            tiles,
+            sectionGrid,
         )),
-        [props.plan, columnCount, tiles],
+        [props.plan, columnCount, sectionGrid],
     );
     // Row numbering exists only in `grid` mode. The same body-owned pattern
     // also decides whether flat section rows become listbox groups, so this
@@ -933,6 +934,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                 columnCount,
                 columnGapPx,
                 a11yPattern,
+                sectionGrid,
                 ...(gridRowModel === null ? {} : { gridRowModel }),
             }),
         [
@@ -945,6 +947,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
             columnCount,
             columnGapPx,
             gridRowModel,
+            sectionGrid,
         ],
     );
 

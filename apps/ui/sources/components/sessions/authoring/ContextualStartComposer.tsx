@@ -185,17 +185,40 @@ const WHO_KIND_LABEL_KEYS = {
  * The list's own rows: Show all, Add an agent, and a Session list's state line ("Loading sessions…", More). They stay
  * rows under the tiles, in one section of their own; a choice that only opens its fix stays a tile.
  */
-const isWhoListRow = (option: SelectionListOption) => option.id.startsWith('who:') || option.id.startsWith('sessions:');
+const isWhoCommand = (option: SelectionListOption) => option.id.startsWith('who:');
+const isWhoState = (option: SelectionListOption) => option.id.startsWith('sessions:');
+const isWhoListRow = (option: SelectionListOption) => isWhoCommand(option) || isWhoState(option);
 
+/** A section's own state rows (More, Loading sessions…) stay right under its tiles; Show all and Add an agent end the list. */
 function splitWhoCommands(sections: readonly SelectionListSectionDescriptor[]): SelectionListSectionDescriptor[] {
     const commands: SelectionListOption[] = [];
     const tiles = sections.flatMap((section): SelectionListSectionDescriptor[] => {
         if (section.kind !== 'static') return [section];
         const own = section.options.filter(option => !isWhoListRow(option));
-        commands.push(...section.options.filter(isWhoListRow));
-        return own.length > 0 || section.options.length === 0 ? [{ ...section, options: own }] : [];
+        const state = section.options.filter(isWhoState).map(option => ({ ...option, command: true }));
+        commands.push(...section.options.filter(isWhoCommand));
+        return [
+            ...(own.length > 0 || section.options.length === 0 ? [{ ...section, options: own }] : []),
+            ...(state.length > 0 ? [{ kind: 'static' as const, id: `${section.id}:state`, options: state }] : []),
+        ];
     });
     return commands.length > 0 ? [...tiles, { kind: 'static', id: 'who:commands', options: commands }] : tiles;
+}
+
+/** Under All the agent kinds read as one set of tiles (lab qa-1216): their choices flow into one grid, each naming its kind. */
+function mergeWhoTiles(sections: readonly SelectionListSectionDescriptor[]): SelectionListSectionDescriptor[] {
+    const merged = sections.flatMap(section => section.kind === 'static' ? section.options : []);
+    const dynamic = sections.filter(section => section.kind !== 'static');
+    return merged.length > 0 ? [{ kind: 'static', id: 'who:all', options: merged }, ...dynamic] : dynamic;
+}
+
+/**
+ * The Who tiles for a host that draws them inside its own list under its one search (a share sheet): each agent
+ * section's choices as tiles, and the list's own rows (Add an agent, a Session list's state) as rows after them.
+ */
+export function presentWhoSectionsAsTiles(sections: readonly SelectionListSectionDescriptor[]): SelectionListSectionDescriptor[] {
+    return splitWhoCommands(sections).map(section => section.kind === 'static' && section.options.some(option => option.command !== true)
+        ? { ...section, optionPresentation: 'tile' as const } : section);
 }
 
 /**
@@ -222,8 +245,13 @@ type ModelSelection = Extract<ExecutableParticipantSelectionV1, { kind: 'model' 
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope, choice = 'multiple' }: Readonly<{
     model: ContextualStartComposerModel;
+    /**
+     * `single`: the host keeps one choice (`selectedIds` holds at most one) and replaces it from each tile's
+     * `onSelect`. Tiles draw no box, and the list folds back to the chosen tile once a new one is taken.
+     */
+    choice?: 'multiple' | 'single';
     /** The host's stable step identity within its Details tab, when responsive presenters remount. */
     presentationKey?: string;
     whoCommandScope?: string;
@@ -355,8 +383,10 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         // A search reaches every row, so it never searches only the folded picks.
         const foldable = candidates.length > WHO_PREVIEW.total && whoQuery.trim() === '';
         if (expanded || !foldable) {
-            // Each row names its kind in its line, so the agent groups read as one list.
-            return { step: { ...model.rootStep, sections: splitWhoCommands([...allSections, ...addSection]) }, allSections, selectedIds, added };
+            // Each tile names its kind in its line, so the agent groups read as one grid (lab qa-1216 start-search).
+            const agentTiles = mergeWhoTiles([...addedSection, ...agentSections.map(decorateSection)]);
+            return { step: { ...model.rootStep, sections: splitWhoCommands([...agentTiles, ...peopleSections, ...addSection]) },
+                allSections, selectedIds, added };
         }
         // Lab flows `ask`: a short mixed list of top picks. Whatever is chosen (or open) leads, then the
         // owner's first new agents, Session and Bot, in the order the owner already ranks them.
@@ -422,21 +452,50 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     }, [display.allSections, display.selectedIds, model.rootStep]);
     const hasChosen = chosenStep.sections.length > 0 || display.added.length > 0;
     const choosingWho = whoEditing || !hasChosen;
+    const single = choice === 'single';
+    const chosenKey = [...display.selectedIds].join('\n');
+    const previousChosenKey = React.useRef(chosenKey);
+    // A single choice is made once: taking a new tile folds the list back to it.
+    React.useEffect(() => {
+        if (single && chosenKey !== '' && chosenKey !== previousChosenKey.current) setWhoEditing(false);
+        previousChosenKey.current = chosenKey;
+    }, [single, chosenKey]);
+    const listSelection = React.useMemo(() => single
+        ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
+        : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
     const toggleWhoEditing = () => setWhoEditing(value => !value);
     // Lab dpRev: the Who list always offers its search and, when it mixes kinds, one chip per kind beneath it.
-    const whoKinds = React.useMemo(() => {
+    const presentKinds = React.useMemo(() => {
         const present = new Set(source.sections.filter(entry => model.admissible.who.includes(entry.category)
             && (entry.section.kind !== 'static' || entry.section.options.length > 0)).map(entry => entry.category));
         return WHO_FILTER_KINDS.filter(kind => present.has(kind));
     }, [model.admissible.who, source.sections]);
+    // A search empties a kind without withdrawing it: its chip stays, at 0, so a chosen filter can always be left.
+    const [offeredKinds, setOfferedKinds] = React.useState(presentKinds);
+    React.useEffect(() => { if (whoQuery.trim() === '') setOfferedKinds(presentKinds); }, [presentKinds, whoQuery]);
+    const whoKinds = React.useMemo(() => whoQuery.trim() === '' ? presentKinds
+        : WHO_FILTER_KINDS.filter(kind => presentKinds.includes(kind) || offeredKinds.includes(kind)), [offeredKinds, presentKinds, whoQuery]);
     const choosingStep = React.useMemo<SelectionListStep>(() => source.search ? { ...display.step,
-        inputPlaceholder: t(whoKinds.includes('engine') ? 'session.collaboration.discussion.controls.whoSearchWithEngines'
+        inputPlaceholder: t(!whoKinds.includes('person') ? 'common.search' : whoKinds.includes('engine') ? 'session.collaboration.discussion.controls.whoSearchWithEngines'
             : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, source.search, whoKinds]);
+    // While a search is typed, each agent kind's chip says how many it found (lab qa-1216 start-search).
+    const whoMatchCounts = React.useMemo(() => {
+        if (whoQuery.trim() === '') return null;
+        const counts = new Map<string, number>();
+        for (const entry of source.sections) {
+            if (entry.section.kind !== 'static' || !model.admissible.who.includes(entry.category)) continue;
+            const found = entry.section.options.filter(option => !isWhoListRow(option)).length;
+            counts.set(entry.category, (counts.get(entry.category) ?? 0) + found);
+            counts.set('all', (counts.get('all') ?? 0) + found);
+        }
+        return counts;
+    }, [model.admissible.who, source.sections, whoQuery]);
     const whoFilters = React.useMemo<readonly SelectionListFilter[]>(() => whoKinds.length < 2 ? []
         : (['all', ...whoKinds] as const).map(kind => ({ id: `who:${kind}`, testID: `contextual-start-who-filter:${kind}`,
             label: t(WHO_FILTER_LABEL_KEYS[kind]), selected: whoFilter === kind, disabled: busy,
+            ...(whoMatchCounts && kind !== 'person' ? { count: String(whoMatchCounts.get(kind) ?? 0), reserveCount: true } : {}),
             onToggle: () => setWhoFilter(kind === 'all' || whoFilter === kind ? 'all' : kind) })),
-    [busy, whoFilter, whoKinds, setWhoFilter]);
+    [busy, whoFilter, whoKinds, setWhoFilter, whoMatchCounts]);
     const changing = openRecipe === 'change';
     // The recipe closes itself when it resolves; the mode follows it.
     React.useEffect(() => { if (editor === null) setRecipe(null); }, [editor]);
@@ -476,12 +535,12 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     inputValue={choosingWho ? source.search?.value : undefined}
                     onChangeInputValue={choosingWho ? source.search?.onChange : undefined}
                     inputAccessoryRow={choosingWho && whoFilters.length > 0
-                        ? <SelectionListFilterChips filters={whoFilters} placement="row" testID="contextual-start-who-filters" /> : undefined}
-                    selection={{ kind: 'multiple', selectedIds: display.selectedIds }}
+                        ? <SelectionListFilterChips filters={whoFilters} placement="row" edge="flush" testID="contextual-start-who-filters" /> : undefined}
+                    selection={listSelection}
                     onSelect={() => undefined} onRequestClose={() => { if (whoCommandScope) setWhoEditing(false); }}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
-                    optionsHostInlineControls selectionMark="trailingCheckbox" surface="none" disableTransitions
-                    optionPresentation="tile" columns={SELECTION_LIST_TILE_COLUMNS}
+                    optionsHostInlineControls selectionMark={single ? 'none' : 'trailingCheckbox'} surface="none" disableTransitions
+                    optionPresentation="tile" columns={SELECTION_LIST_TILE_COLUMNS} inputPlacement="field"
                 />
             </View>
             {/* Add and Change open the recipe here, under the list; it never covers the form. */}

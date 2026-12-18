@@ -45,7 +45,9 @@ import {
     buildSelectionListGridGeometry,
     resolveSelectionListGridArrowTarget,
     type SelectionListGridGeometry,
+    type SelectionListSectionGrid,
 } from './selectionListGridGeometry';
+import { SELECTION_LIST_TILE_COLUMNS } from './_constants';
 import { selectionListTestId } from './_shared';
 import type {
     SelectionListDynamicSection,
@@ -116,14 +118,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
     },
     bareSurface: { backgroundColor: 'transparent' },
-    /** `field`: the bordered field and the control beside it, on the rows' edge, above the rows. */
-    fieldRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
+    /** `field`: the bordered field and the control beside it on the rows' edge, its accessory row beneath, above the rows. */
+    fieldZone: {
         gap: theme.space.s8,
         paddingHorizontal: theme.space.s16,
         paddingBottom: theme.space.s8,
     },
+    fieldRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    /** Tiles stand on the list's own edge (no row inset), so the field over them does too. */
+    fieldZoneOnTiles: { paddingHorizontal: 0 },
     fieldSearchField: { flex: 1, minWidth: 0, marginBottom: 0 },
     /** The search as a bordered field on the rows' edge (`inputPlacement: 'field'`), rather than a band across its top. */
     bodySearchField: {
@@ -928,7 +931,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // fixed rail inside a capped popover, where the window width is unrelated
     // to the room a row actually gets. Before the first layout the width is
     // `undefined` and the resolver falls to one column.
-    const columns = props.columns;
+    // Sections that draw tiles in a list of rows (`SelectionListSection.optionPresentation`) give the list the
+    // tile columns; its other sections stay rows, in one column. One decision for layout, geometry and rows.
+    const tileSectionKey = renderPlan.filter((section) => section.optionPresentation === 'tile').map((section) => section.id).join('\n');
+    const sectionGrid = React.useMemo<SelectionListSectionGrid>(() => ({
+        listTiles: props.optionPresentation === 'tile',
+        listColumns: props.columns !== undefined,
+        tileSectionIds: new Set(tileSectionKey === '' ? [] : tileSectionKey.split('\n')),
+    }), [props.columns, props.optionPresentation, tileSectionKey]);
+    const columns = props.columns ?? (sectionGrid.tileSectionIds.size > 0 ? SELECTION_LIST_TILE_COLUMNS : undefined);
     // The COUNT is the state, not the width. A ResizeObserver reports a fresh
     // width for every sub-pixel change a browser makes, and storing the raw
     // number re-rendered the entire list each time even though the layout was
@@ -975,8 +986,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 })),
             });
         }
-        return buildSelectionListGridGeometry({ groups, columnCount, tiles: props.optionPresentation === 'tile' });
-    }, [renderPlan, columnCount, virtualizedOptionSource, props.optionPresentation]);
+        return buildSelectionListGridGeometry({ groups, columnCount, sections: sectionGrid });
+    }, [renderPlan, columnCount, virtualizedOptionSource, sectionGrid]);
 
     // Desired-column memory. A grid remembers the column the user is aiming at
     // so passing DOWN through a row whose matching cell is disabled does not
@@ -1476,6 +1487,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             columnCount={columnCount}
             columnGapPx={columns?.columnGapPx}
             declaresColumns={columns !== undefined}
+            sectionGrid={sectionGrid}
             optionPresentation={props.optionPresentation}
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}
@@ -1607,8 +1619,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             testID={selectionListTestId(resolvedTestId, 'headerFrame')}
             collapsable={false}
             onLayout={measureNativeHeight ? measuredPopoverHeight.onHeaderLayout : undefined}
-            style={searchRegionDivided ? styles.searchRegionDivider : seatInputAsField ? styles.fieldRow : undefined}
+            style={searchRegionDivided ? styles.searchRegionDivider : seatInputAsField
+                ? [styles.fieldZone, sectionGrid.listTiles && styles.fieldZoneOnTiles] : undefined}
         >
+            <View style={seatInputAsField ? styles.fieldRow : undefined}>
             <SelectionListSearchHeader
                 style={[
                     surface === 'none' ? styles.bareSurface : surfaceBackground,
@@ -1670,6 +1684,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 />
             ) : null}
             {seatInputAsField ? props.inputAside ?? null : null}
+            </View>
             {props.inputAccessoryRow ?? null}
         </View>
     ) : null;
@@ -1699,6 +1714,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             columnCount={columnCount}
             columnGapPx={columns?.columnGapPx}
             declaresColumns={columns !== undefined}
+            sectionGrid={sectionGrid}
             optionPresentation={props.optionPresentation}
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}

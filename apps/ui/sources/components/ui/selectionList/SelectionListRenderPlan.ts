@@ -48,6 +48,8 @@ export type SectionRenderPlan = Readonly<{
     action?: SelectionListSectionAction;
     options: ReadonlyArray<SelectionListOption>;
     virtualization?: SelectionListVirtualizationMode;
+    /** `tile`: this section draws tiles in a list of rows (`SelectionListSection.optionPresentation`). */
+    optionPresentation?: 'tile';
     /** When set, the section is in a non-success dynamic state. */
     dynamicState?: 'loading' | 'error' | 'empty' | 'notFound';
     /** True when rendering stale (last-success) options during a refetch/error. */
@@ -238,6 +240,7 @@ export function synthesizeSelectionListRenderPlan(
                 options: filtered.options,
                 virtualization: filtered.virtualization,
                 resultHint: filtered.resultHint,
+                ...(filtered.optionPresentation ? { optionPresentation: filtered.optionPresentation } : {}),
             });
             continue;
         }

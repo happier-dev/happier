@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { SelectionListOptionPresentation } from './_types';
+import type { SelectionListSectionGrid } from './selectionListGridGeometry';
 
 /**
  * Option presentation is a property of the whole list, not of one row, and it
@@ -22,6 +23,12 @@ import type { SelectionListOptionPresentation } from './_types';
  */
 export const SelectionListOptionPresentationContext =
     React.createContext<SelectionListOptionPresentation>('row');
+
+/**
+ * Which sections draw tiles (`resolveSelectionListSectionLayout`), decided once by `SelectionList` and published by
+ * `SelectionListBody` to the flat virtualized renderer; the mapped section renderers receive it on their render context.
+ */
+export const SelectionListSectionGridContext = React.createContext<SelectionListSectionGrid | undefined>(undefined);
 
 /**
  * How a row marks itself, published beside the presentation by `SelectionListBody`:

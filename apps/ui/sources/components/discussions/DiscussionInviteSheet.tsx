@@ -34,7 +34,9 @@ import {
   MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS,
   Popover,
 } from '@/components/ui/popover';
-import { SelectionList, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { ContextualStartComposerBody, presentWhoSectionsAsTiles, useContextualStartComposer, useContextualStartParticipantSource,
+  type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
@@ -533,8 +535,10 @@ function DiscussionInviteSheetWithAgents(
     onReadinessSessionChange: setReadinessSessionId,
     query: props.controller.model.directory.query,
   });
+  // The share sheet's one list draws its agents as the shared picker's tiles, under its one search (F17).
+  const agentTiles = React.useMemo(() => presentWhoSectionsAsTiles(agentSections), [agentSections]);
   const { accountLifetime: _lifetime, management: _management, roster: _roster, ...shared } = props;
-  return recipeEditor ?? <DiscussionInviteShareSheet {...shared} agentSections={agentSections} offersAgents={offersAgents} />;
+  return recipeEditor ?? <DiscussionInviteShareSheet {...shared} agentSections={agentTiles} offersAgents={offersAgents} />;
 }
 
 function DiscussionInviteShareSheet(
@@ -732,14 +736,18 @@ function participantKey(participant: DiscussionInitialParticipantV1): string {
   return participant.kind === 'account' ? `account:${participant.accountId}` : `session:${participant.sessionId}`;
 }
 
-/** The pre-create body: one multiple-choice list of people, then the viewer's Sessions; each row toggles. */
+/** Before create, the Invite chooses people and the viewer's Sessions; a model starts only once a Discussion exists. */
+const DRAFT_INVITE_ADMISSIBLE = {
+  who: ['session', 'bot', 'person'], machine: 'fixed', folder: 'fixed',
+} as const satisfies ContextualStartAdmissibleSet;
+const noDraftChange = () => undefined;
+
+/** The pre-create body: the one shared Who picker over people, then the viewer's Sessions; each tile toggles. */
 function DiscussionDraftInviteList(props: Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
   draft: DiscussionInviteDraft;
-  maxHeight: number;
 }>) {
   const { draft } = props;
-  const [readinessSessionId, setReadinessSessionId] = React.useState<string | null>(null);
   const latest = React.useRef(draft);
   latest.current = draft;
   const toggle = React.useCallback((participant: DiscussionInitialParticipantV1) => {
@@ -755,41 +763,21 @@ function DiscussionDraftInviteList(props: Readonly<{
     const answerPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : 'when_mentioned';
     toggle({ kind: 'session', sessionId: selection.session.sessionId, ...(facts?.bot ? { answerPolicy } : {}) });
   }, [toggle]);
-  const viewerAccountId = props.accountLifetime.scope.accountId;
+  const { serverId, accountId: viewerAccountId } = props.accountLifetime.scope;
   const people = React.useMemo(() => ({
     title: t('session.collaboration.discussion.participants.peopleGroup'),
     onChoose: toggle,
     chosen: draft.participants.flatMap(participant => participant.kind === 'account'
       ? [presentSharePrincipal({ ref: participant, profile: draft.accounts.get(participant.accountId)?.profile ?? null, viewerAccountId })] : []),
   }), [draft.accounts, draft.participants, toggle, viewerAccountId]);
-  const { sections, peopleSection } = useExecutableParticipantSections({
-    accountLifetime: props.accountLifetime,
-    enabled: true,
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'),
-    readinessSessionId,
-    onReadinessSessionChange: setReadinessSessionId,
-    onChoose,
-    people,
-  });
-  const selectedIds = React.useMemo(() => new Set(draft.participants.map(participantKey)), [draft.participants]);
-  const rootStep = React.useMemo(() => ({
-    id: 'root',
-    inputPlaceholder: t('session.collaboration.discussion.newPage.invitePlaceholder'),
-    sections: peopleSection ? [peopleSection, ...sections] : sections,
-  }), [peopleSection, sections]);
-  return (
-    <SelectionList
-      testID="discussion-new-invite-list"
-      rootStep={rootStep}
-      selection={{ kind: 'multiple', selectedIds }}
-      listAccessibilityLabel={t('session.collaboration.discussion.invite.button')}
-      onSelect={() => undefined}
-      onRequestClose={() => undefined}
-      disableTransitions
-      maxHeight={props.maxHeight}
-      heightBehavior="fixedToMaxHeight"
-    />
-  );
+  const selected = React.useMemo(() => draft.participants.flatMap((participant): ExecutableParticipantSelectionV1[] =>
+    participant.kind === 'session' ? [{ kind: 'session', session: { serverId, sessionId: participant.sessionId } }] : []),
+  [draft.participants, serverId]);
+  const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: true,
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people,
+    selected, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
+  const model = useContextualStartComposer({ ...source, question: undefined }, DRAFT_INVITE_ADMISSIBLE);
+  return <View testID="discussion-new-invite-list"><ContextualStartComposerBody model={model} /></View>;
 }
 
 /**
@@ -871,7 +859,8 @@ export const DiscussionInviteButton = React.memo(
               return (
               <FloatingOverlay
                 maxHeight={maxHeight}
-                scrollEnabled={false}
+                // The share sheet's list owns its scroll; the draft's tiles scroll with the surface.
+                scrollEnabled={Boolean(props.draft)}
                 surfaceChrome="theme"
                 // Which Discussion this adds to stays in view while the candidates scroll.
                 header={<View style={inviteStyles.header} onLayout={(event) => measureChrome('header', event.nativeEvent.layout.height)}>
@@ -893,7 +882,7 @@ export const DiscussionInviteButton = React.memo(
                   /></View> : undefined}
               >
                 {props.draft ? (
-                  <DiscussionDraftInviteList accountLifetime={props.accountLifetime} draft={props.draft} maxHeight={listMaxHeight} />
+                  <DiscussionDraftInviteList accountLifetime={props.accountLifetime} draft={props.draft} />
                 ) : (
                 <DiscussionInviteSheet
                   scope={props.scope}

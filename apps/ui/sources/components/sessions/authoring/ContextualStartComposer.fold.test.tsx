@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { TextInput, View } from 'react-native';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { renderScreen } from '@/dev/testkit';
 import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 import {
@@ -164,6 +165,35 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
+  it('in single-choice form draws no boxes, takes one tile and folds back to it until Change', async () => {
+    function SingleWho() {
+      const [chosen, setChosen] = React.useState('model:0');
+      const base = source({ models: 3, sessions: 1, bots: 0, selected: [chosen] });
+      const current: ContextualStartSource = { ...base, sections: base.sections.map((entry) => entry.section.kind === 'static'
+        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => ({
+          ...option, testID: `pick-${option.id}`, onSelect: () => setChosen(option.id) })) } }
+        : entry) };
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      return <ContextualStartComposerBody model={model} choice="single" />;
+    }
+    const screen = await renderScreen(<SingleWho />);
+    expect(screen.getTextContent()).toContain('model 0');
+    expect(screen.getTextContent()).not.toContain('model 2');
+    await screen.pressByTestIdAsync('contextual-start-change-who');
+    const boxes = screen.findAll((node) => typeof node.type === 'string'
+      && String(node.props.testID ?? '').includes(':option-checkbox:'));
+    expect(boxes).toHaveLength(0);
+    const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
+    expect(list().props.selection).toEqual({ kind: 'single', selectedId: 'model:0' });
+    await screen.pressByTestIdAsync('pick-model:2');
+    // The one choice replaces the last, and the list folds back to it.
+    expect(screen.getTextContent()).toContain('model 2');
+    expect(screen.getTextContent()).not.toContain('model 0');
+    expect(list().props.selection).toEqual({ kind: 'single', selectedId: 'model:2' });
+    expect(screen.findByTestId('contextual-start-change-who')).not.toBeNull();
+    await screen.unmount();
+  });
+
   it('keeps chosen agents collapsed above the question until Change is pressed', async () => {
     const screen = await renderScreen(<Composer source={source({ models: 3, sessions: 1, bots: 0, selected: ['model:1'] })} />);
     expect(screen.getTextContent()).toContain('model 1');
@@ -312,6 +342,37 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     const screen = await renderScreen(<Composer source={searched} />);
     expect(shownIds(screen)).toContain('session:5');
     expect(shownIds(screen)).not.toContain('who:show-all');
+    await screen.unmount();
+  });
+
+  it('flows a search\'s agent kinds into one grid and counts each kind\'s matches on its chip (lab qa-1216 start-search)', async () => {
+    const searched = { ...source({ models: 1, sessions: 2, bots: 1 }), search: { value: 'review', onChange: () => undefined } };
+    const screen = await renderScreen(<Composer source={searched} />);
+    const list = screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
+    const grids = (list.props.rootStep.sections as Array<{ id: string; options?: SelectionListOption[] }>)
+      .filter((section) => (section.options ?? []).some((option) => ['model:0', 'session:0', 'bot:0'].includes(option.id)));
+    expect(grids.map((grid) => grid.options!.map((option) => option.id))).toEqual([['model:0', 'session:0', 'session:1', 'bot:0']]);
+    const chips = screen.findAllByType(SelectionListFilterChips)
+      .find((node) => node.props.testID === 'contextual-start-who-filters')!.props.filters as Array<{ id: string; count?: string }>;
+    expect(Object.fromEntries(chips.map((chip) => [chip.id, chip.count]))).toMatchObject({
+      'who:all': '4', 'who:session': '2', 'who:bot': '1',
+    });
+    await screen.unmount();
+  });
+
+  it('keeps a kind\'s chip at 0 when a search finds none of it, so a chosen filter can still be left', async () => {
+    const offered = source({ models: 0, sessions: 2, bots: 2 });
+    const found = source({ models: 0, sessions: 1, bots: 0 });
+    const onChange = () => undefined;
+    const screen = await renderScreen(<Composer source={{ ...offered, search: { value: '', onChange } }} />);
+    await screen.pressByTestIdAsync('contextual-start-who-filter:bot');
+    await screen.update(<Composer source={{ ...found, search: { value: 'session', onChange } }} />);
+    expect(shownIds(screen)).toEqual([]);
+    const chips = screen.findAllByType(SelectionListFilterChips)
+      .find((node) => node.props.testID === 'contextual-start-who-filters')?.props.filters as Array<{ id: string; count?: string }> | undefined;
+    expect(chips?.find((chip) => chip.id === 'who:bot')?.count).toBe('0');
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
+    expect(shownIds(screen)).toContain('session:0');
     await screen.unmount();
   });
 });

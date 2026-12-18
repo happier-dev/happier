@@ -53,11 +53,7 @@ import {
   resolveSelectionListCardRowGapPx,
   SelectionListColumnRow,
 } from './SelectionListColumnRow';
-import {
-  resolveSelectionListSectionColumnCount,
-  resolveSelectionListSectionColumnSpan,
-} from './selectionListGridGeometry';
-import { isSelectionListSingleColumnSection } from './selectionListSectionDisclosure';
+import { resolveSelectionListSectionLayout, type SelectionListSectionGrid } from './selectionListGridGeometry';
 import {
   buildSelectionListGridCellWrapperA11yProps,
   buildSelectionListOptionA11yProps,
@@ -184,6 +180,8 @@ const cardStyles = StyleSheet.create((theme) => ({
 /** A tile's press target fills the tile above its fact control (`SelectionListTile`). */
 const tileStyles = StyleSheet.create(() => ({
   pressable: { flexGrow: 1 },
+  // A tile fills its cell, so tiles of one row share the tallest one's height (`SelectionListColumnRow`).
+  fill: { flexGrow: 1 },
 }));
 
 /**
@@ -219,8 +217,8 @@ export type RenderPlanRowsProps = Readonly<{
   columnCount?: number;
   /** Gutter between adjacent columns. Defaults to the shared list gutter. */
   columnGapPx?: number;
-  /** The list draws tiles (`optionPresentation: 'tile'`); see `resolveSelectionListSectionColumnCount`. */
-  tiles?: boolean;
+  /** Which sections draw tiles (`resolveSelectionListSectionLayout`). */
+  sectionGrid?: SelectionListSectionGrid;
   /**
    * Rows preceding this section's first option row, in BOTH numberings: the
    * `aria-rowindex` sequence (which counts this section's own header row) and
@@ -530,10 +528,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           cardFillStyle,
           cardRowGapPx === undefined ? null : { marginTop: cardRowGapPx },
         ]
-      : isTile && cardRowGapPx !== undefined ? [{ marginTop: cardRowGapPx }] : []),
+      : isTile ? [tileStyles.fill, cardRowGapPx === undefined ? null : { marginTop: cardRowGapPx }] : []),
   ];
   const cardWrapperProps =
-    isCard || isMenu || isSection || (isTile && cardRowGapPx !== undefined) || (treeIndentPx > 0 && props.option.content !== undefined)
+    isCard || isMenu || isSection || isTile || (treeIndentPx > 0 && props.option.content !== undefined)
       ? { style: wrapperStyle }
       : {};
   // In card mode the trailing accessory leaves the row's flow entirely and
@@ -984,7 +982,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       {innerCellAria === null ? (
         optionOwnedContent
       ) : (
-        <View {...(innerCellAria as unknown as Record<string, never>)} {...cellOptionProps}>
+        <View {...(innerCellAria as unknown as Record<string, never>)} {...cellOptionProps} style={isTile ? tileStyles.fill : undefined}>
           {optionOwnedContent}
         </View>
       )}
@@ -1009,7 +1007,11 @@ export function PlanSuccessRows(
 ): React.ReactElement {
   const options = props.plan.options;
   const reservesLeadingSlot = sectionReservesLeadingSlot(options);
-  const tiles = props.tiles === true;
+  // A tile section of a list of rows draws its options as tiles; the list's other sections keep their rows.
+  const sectionTiles = props.sectionGrid?.tileSectionIds.has(props.plan.id) === true;
+  const inSection = (rows: React.ReactElement): React.ReactElement => sectionTiles
+    ? <SelectionListOptionPresentationContext.Provider value="tile">{rows}</SelectionListOptionPresentationContext.Provider>
+    : rows;
   const renderOption = (
     option: SelectionListOption,
     index: number,
@@ -1046,7 +1048,7 @@ export function PlanSuccessRows(
     // wide index directly. `rowIndexOffset` is absent outside `grid` mode
     // (and in a bare harness), where no row index is emitted at all.
     const offset = props.rowOffset;
-    return (
+    return inSection(
       <>
         {options.map((option, index) =>
           renderOption(
@@ -1063,21 +1065,14 @@ export function PlanSuccessRows(
   // A section too short to fill a row spans the pane instead of leaving a
   // hole beside its only card. Decided by the geometry module so the ARIA
   // column indices and the arrow keys agree with what is painted.
-  const singleColumn = isSelectionListSingleColumnSection(options, tiles);
-  const sectionColumnCount = resolveSelectionListSectionColumnCount(
-    options.length,
+  const { columnCount: sectionColumnCount, columnSpan } = resolveSelectionListSectionLayout(
+    props.plan.id,
+    options,
     columnCount,
-    singleColumn,
-    tiles,
-  );
-  const columnSpan = resolveSelectionListSectionColumnSpan(
-    options.length,
-    columnCount,
-    singleColumn,
-    tiles,
+    props.sectionGrid,
   );
   const rowOffset = props.rowOffset;
-  return (
+  return inSection(
     <>
       {chunkIntoColumnBlocks(options, sectionColumnCount).map(
         (blockOptions, blockIndex, blocks) => {
@@ -1153,7 +1148,7 @@ export function PlanAnimatedSuccessRows(
         optionSetSize={props.optionSetSize}
         measureMode={props.measureMode}
         columnCount={props.columnCount}
-        tiles={props.tiles}
+        sectionGrid={props.sectionGrid}
         columnGapPx={props.columnGapPx}
         rowOffset={props.rowOffset}
       />

@@ -116,7 +116,7 @@ describe('buildSelectionListGridGeometry', () => {
                 { id: 'commands', options: [{ id: 'show-all', focusable: true, command: true }, { id: 'add', focusable: true, command: true }] },
             ],
             columnCount: 3,
-            tiles: true,
+            sections: { listTiles: true, listColumns: true, tileSectionIds: new Set() },
         });
         expect(geometry.cells.map((cell) => [cell.optionId, cell.row, cell.column])).toEqual([
             ['reviewer', 0, 0],
@@ -125,6 +125,21 @@ describe('buildSelectionListGridGeometry', () => {
             ['add', 2, 0],
         ]);
         expect(resolveSelectionListSectionColumnSpan(2, 3, false, true)).toBe(1);
+    });
+
+    it('lays out only the tile sections of a list of rows in columns, its rows standing in one column', () => {
+        const geometry = buildSelectionListGridGeometry({
+            groups: [allFocusable('people', ['ana', 'bo', 'cy']), allFocusable('agents', ['csv', 'pr'])],
+            columnCount: 3,
+            sections: { listTiles: false, listColumns: false, tileSectionIds: new Set(['agents']) },
+        });
+        expect(geometry.cells.map((cell) => [cell.optionId, cell.row, cell.column])).toEqual([
+            ['ana', 0, 0],
+            ['bo', 1, 0],
+            ['cy', 2, 0],
+            ['csv', 3, 0],
+            ['pr', 3, 1],
+        ]);
     });
 
     it('leaves a section that exactly fills a row at full column width', () => {

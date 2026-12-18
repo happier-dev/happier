@@ -364,6 +364,11 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
      */
     collapsible?: boolean;
     /**
+     * `tile`: this section's options draw as the shared picker's tiles, in columns, inside a list whose other
+     * sections stay rows (a share sheet's agents under its one search). Omit for the list's own presentation.
+     */
+    optionPresentation?: 'tile';
+    /**
      * Optional virtualization hint consumed by `SelectionListVirtualizedSection`.
      * Defaults to `'auto'`. See `SelectionListVirtualizationMode`.
      */

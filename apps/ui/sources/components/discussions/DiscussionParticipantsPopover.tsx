@@ -3,7 +3,7 @@ import type { DiscussionParticipantRoster } from './useDiscussionParticipantMana
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   DiscussionAnswerPolicyV1Schema,
@@ -42,7 +42,8 @@ import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { useExecutableParticipantSections } from './useExecutableParticipantSections';
+import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource,
+  type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import { isDiscussionParticipantMuted, setDiscussionParticipantMuted } from './discussionParticipantMute';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import { useActivityPersonalSessionMembership } from '@/activity/source/activityPersonalSessionMembership';
@@ -60,6 +61,12 @@ import {
 const AVATAR_PX = 28;
 const NO_MACHINES: readonly never[] = [];
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
+const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
+const noAgentChange = () => undefined;
+/** The Agents tab adds Sessions, Bots and new agents; people join through the participants sheet. */
+const AGENTS_TAB_ADMISSIBLE = {
+  who: ['newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
+} as const satisfies ContextualStartAdmissibleSet;
 
 export function resolveDiscussionOwnerTransferAvatar(
   actor: TranscriptAccountActor | null | undefined,
@@ -94,6 +101,8 @@ const styles = StyleSheet.create((theme) => ({
   footerEnd: { marginLeft: 'auto' },
   panel: { flex: 1, minHeight: 0, minWidth: 0 },
   panelBody: { flex: 1, minHeight: 0, minWidth: 0 },
+  agentsContent: { paddingBottom: theme.space.s12 },
+  agentsPicker: { paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 },
   resolutionBody: {
     ...Typography.variant('body'),
     color: theme.colors.text.secondary,
@@ -1166,39 +1175,36 @@ function DiscussionAgentsList(
 ) {
   const manager = props.canManage ? props.management : null;
   const current = useDiscussionRosterAgentSections(props);
-  const [readinessSessionId, setReadinessSessionId] = React.useState<string | null>(null);
   const inviteExecutable = manager?.inviteExecutable;
   const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1) => {
     void inviteExecutable?.(selection);
   }, [inviteExecutable]);
-  const { sections: candidates, recipeEditor } = useExecutableParticipantSections({
-    accountLifetime: props.accountLifetime,
-    roster: props.roster,
-    busy: manager?.operation.kind === 'working',
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'),
-    onChoose,
-    enabled: manager !== null,
-    readinessSessionId,
-    onReadinessSessionChange: setReadinessSessionId,
-  });
-  const rootStep = React.useMemo(() => ({
-    id: 'root',
-    sections: manager ? [...current, ...candidates] : current,
-  }), [candidates, current, manager]);
-  return recipeEditor ?? (
+  // Who answers here is the roster; who can be added is chosen in the one shared Who picker under it.
+  const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: manager !== null,
+    roster: props.roster, busy: manager?.operation.kind === 'working',
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose,
+    selected: NO_AGENT_SELECTIONS, onReplace: noAgentChange, question: '', onQuestionChange: noAgentChange,
+    showWhere: false, onProject: noAgentChange });
+  const picker = useContextualStartComposer({ ...source, question: undefined }, AGENTS_TAB_ADMISSIBLE);
+  const rootStep = React.useMemo(() => ({ id: 'root', sections: current }), [current]);
+  return (
     <View testID="discussion-agents-tab" style={styles.panel}>
-      <SelectionList
-        testID="discussion-agents-list"
-        rootStep={rootStep}
-        listAccessibilityLabel={t('session.collaboration.discussion.participants.agentsGroup')}
-        onSelect={() => undefined}
-        onRequestClose={() => undefined}
-        optionsHostInlineControls
-        selectionMark="none"
-        surface="none"
-        fillAvailableSpace
-        disableTransitions
-      />
+      <ScrollView style={styles.panelBody} contentContainerStyle={styles.agentsContent} keyboardShouldPersistTaps="handled">
+        <SelectionList
+          testID="discussion-agents-list"
+          rootStep={rootStep}
+          listAccessibilityLabel={t('session.collaboration.discussion.participants.agentsGroup')}
+          onSelect={() => undefined}
+          onRequestClose={() => undefined}
+          optionsHostInlineControls
+          selectionMark="none"
+          surface="none"
+          disableTransitions
+        />
+        {manager ? <View style={styles.agentsPicker}>
+          <ContextualStartComposerBody model={picker} whoLabel={t('session.collaboration.discussion.invite.button')} />
+        </View> : null}
+      </ScrollView>
       {props.management ? <DiscussionParticipantOperationLine management={props.management} serverId={props.serverId} /> : null}
     </View>
   );
