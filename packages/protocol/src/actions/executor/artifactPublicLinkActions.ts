@@ -97,7 +97,7 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
     homeId?: string | null; xWingPublicKey?: Uint8Array | null }>>;
   randomBytes: (length: number) => Uint8Array;
   openContent: (input: Readonly<{ read: ArtifactSignedInLinkJoinReadV1; dataKey: Uint8Array | null }>) => Promise<ArtifactSignedInLinkOpenedArtifactV1>;
-  onOpened: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
+  onOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
 }>) {
   return async (args: Readonly<{ input: unknown; signal?: AbortSignal }>) => {
     args.signal?.throwIfAborted();
@@ -141,7 +141,7 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
     if (committed.artifactId !== read.artifactId || committed.ownerAccountId !== read.authorAccountId) {
       throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
     }
-    await params.onOpened({ artifact, source, follow: true });
+    await params.onOpened?.({ artifact, source, follow: true });
     return ArtifactActionOutputSchemasV1['artifact.public_link.join'].parse({ ...source, follow: true });
   };
 }

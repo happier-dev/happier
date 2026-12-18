@@ -131,7 +131,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     // The share sheet and mounted review both read the document's links on the person's behalf.
     ...(id === 'artifact.public_link.list'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
-    ...(id === 'artifact.public_link.join' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(id === 'artifact.public_link.join' ? {
+      approvalPolicy: { uiConfirmation: 'direct' as const },
+      requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).openingSecret !== undefined,
+    } : {}),
     // A mounted Resource can borrow this read through its authenticated plugin caller.
     ...(id === 'artifact.get' ? {
       pluginCallerPolicy: { kind: 'caller' as const },

@@ -1827,8 +1827,10 @@ export function createAccountArtifactStore(params: Readonly<{
       return { grants, publicShares };
     },
     joinSignedInLink: (args: Readonly<{ input: unknown; signal?: AbortSignal }>,
-      callbacks: Pick<Parameters<typeof createCliArtifactSignedInLinkJoinAction>[0], 'consumeSecret' | 'onOpened'>) => createCliArtifactSignedInLinkJoinAction({
-        ...callbacks, request: request => requestPublicLink(request),
+      callbacks: Pick<Parameters<typeof createCliArtifactSignedInLinkJoinAction>[0], 'consumeSecret' | 'onOpened'> &
+        Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => createCliArtifactSignedInLinkJoinAction({
+        consumeSecret: callbacks.consumeSecret, onOpened: callbacks.onOpened,
+        request: request => requestPublicLink(request, callbacks.authorizationHeaders),
         resolveRecipient: async signal => {
           const mode = await params.getAccountEncryptionMode({ signal, usage: 'identity', throwOnTransportError: true });
           if (!contentAccountId || mode !== 'plain' && mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();

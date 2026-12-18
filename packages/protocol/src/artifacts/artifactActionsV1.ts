@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { projectConfirmedActionHttpRefusal } from '../actions/executor/actionFailureEnvelope.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -320,7 +321,11 @@ export const ArtifactActionInputSchemasV1 = {
     shareId: z.string().check(z.minLength(1)),
   })),
   'artifact.public_link.list': ArtifactPublicLinkListInputV1Schema,
-  'artifact.public_link.join': z.strictObject({ lookupId: z.string().check(z.minLength(1)) }),
+  'artifact.public_link.join': lazyZodSchema(() => z.strictObject({
+    lookupId: z.string().check(z.minLength(1)),
+    openingSecret: z.optional(SharedSavedSecretReferenceSelectionV1Schema)
+      .check(z.describe('Saved Secret reference and revision for opening the link from CLI or MCP.')),
+  })),
   'artifact.public_link.revoke': ArtifactPublicLinkRevokeInputV1Schema,
   'artifact.public_link.comments.list': lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
     ...cloudSelection,

@@ -6122,10 +6122,13 @@ Action refuses before requesting publication from Home. If Home creates the
 link and delivery then fails, the Action reports the created share and provides
 its identity for revocation in the Artifact’s Share sheet.
 
-`artifact.public_link.join` consumes a fragment from its transient host port,
-checks the returned recipient against the host's captured Account/key, and
-creates only the caller's ordinary view grant. Its result contains source
-identity and follow availability, without the fragment or opened content.
+`artifact.public_link.join` consumes a fragment from the App's transient host
+port. In 0.3 development, CLI and MCP callers supply the exact Saved Secret
+reference and revision as `openingSecret`. The host opens the reference through
+the admitted requester's Saved Secret custody. The fragment stays on that host.
+Both paths check the returned recipient against the joining Account and create
+its ordinary view grant. The Action returns the source identity and whether it
+can be followed. The Home join requests and the Action result carry no fragment.
 Instantiate creates its private accepted base and recipient owner metadata using
 ordinary resource owners. Named children run through the same host executor's
 reviewed-child port, including creation, Instructions, memory and skills. Session

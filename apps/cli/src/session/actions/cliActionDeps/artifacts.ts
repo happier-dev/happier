@@ -10,9 +10,13 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { createCliArtifactActions } from '../artifactActions';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -23,7 +27,7 @@ type RoleSettingsCustody = Readonly<{
 }>;
 
 export function createCliArtifactsActionDeps(
-  params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'serverHttpBaseUrl' | 'serverId'>,
+  params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'credentials' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId'>,
   { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
@@ -65,7 +69,8 @@ export function createCliArtifactsActionDeps(
       const signedPluginArtifact = authorization !== undefined && 'credentialId' in authorization.binding
         && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && authorization.binding.contributedActionId !== undefined
         && (args.actionId === 'artifact.get' || args.actionId === 'artifact.create' || args.actionId === 'artifact.update');
-      const requesterStore = setupDecision || foreignRequester || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+      const signedJoin = args.actionId === 'artifact.public_link.join' && authorization !== undefined;
+      const requesterStore = setupDecision || foreignRequester || signedJoin || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
         ? readRequesterDeploymentArtifactStore(authorization) : null;
       if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
       // A plain requester's signed reads need no Account material.
@@ -86,6 +91,44 @@ export function createCliArtifactsActionDeps(
       const { createCliArtifactActions } = await import("../artifactActions");
       const execute = createCliArtifactActions({ store, signedPluginArtifact, onPublicLinkIssued: params.onPublicLinkIssued,
         consumeArtifactSignedInLinkSecret: params.consumeArtifactSignedInLinkSecret,
+        consumeSavedArtifactSignedInLinkSecret: async (selection, signal) => {
+          const refuse = (errorCode: string) => createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });
+          if (!params.credentials || (args.context.externalActionCredential && !authorization))
+            throw refuse('client_required');
+          const { credentials, operation } = resolveRequesterSavedSecretActionCustody({ authorization,
+            credentials: params.credentials, operationContext: params.savedSecretOperationContext });
+          const requester = authorization?.binding.accountId ?? args.context.machineAdmission?.actorAccountId
+            ?? args.context.runtimeAccountId ?? homeAccountId;
+          if (!requester || readAccountIdFromToken(credentials.token) !== requester
+              || (!authorization && requester !== homeAccountId)) throw refuse('client_required');
+          const { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError,
+            withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+          try {
+            if (!operation) {
+              // A standalone CLI command has the admitted Account credential and no retained catalog.
+              const reference = parseSavedSecretRefV1(selection.ref);
+              if (authorization || reference.kind !== 'shared_resource') throw refuse('client_required');
+              if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw refuse('client_required');
+              const value = await withExactSavedSecretResourceForOperation({
+                credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), resourceId: reference.resourceId,
+                expectedRevision: selection.resourceRevision, signal, isCurrent: () => !signal?.aborted,
+              }, material => material.value);
+              if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw refuse('client_required');
+              return value;
+            }
+            const { materializer } = await readSavedSecretMaterializerForOperation({
+              expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), operationContext: operation,
+              references: [{ ref: selection.ref, revision: selection.resourceRevision }], signal,
+            });
+            const resolved = materializer.resolve(selection.ref);
+            if (resolved.status === 'ready') return resolved.value;
+            const { savedSecretOperationAdmissionReason } = await import('@/settings/secrets/savedSecretCatalog');
+            throw refuse(savedSecretOperationAdmissionReason(resolved.status));
+          } catch (error) {
+            if (error instanceof SavedSecretOperationAdmissionError) throw refuse(error.reason);
+            throw error;
+          }
+        },
         onArtifactSignedInLinkOpened: params.onArtifactSignedInLinkOpened,
         authorizationHeaders: (context, effectActionId) => async request => {
           const headers = resolveServerRequestHeaders(context, effectActionId, request);

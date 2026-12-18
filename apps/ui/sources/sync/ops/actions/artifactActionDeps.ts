@@ -592,9 +592,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         if (pendingIssuedArtifactId === artifactId) pendingIssuedArtifactId = null;
                     }
                 }
-                case 'artifact.public_link.join':
-                    return joinSignedInLink ? await joinSignedInLink({ input, signal })
+                case 'artifact.public_link.join': {
+                    const join = ArtifactActionInputSchemasV1[actionId].parse(input);
+                    return joinSignedInLink && !join.openingSecret ? await joinSignedInLink({ input: join, signal })
                         : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.public_link.join' };
+                }
                 case 'artifact.revisions.list': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     return await account.listArtifactRevisions(args, signal, context.artifactBinaryTransfer?.retained);

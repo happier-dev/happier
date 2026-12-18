@@ -30,6 +30,8 @@ export function createCliArtifactActions(params: Readonly<{
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
   resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
+  consumeSavedArtifactSignedInLinkSecret?: (selection: NonNullable<ArtifactActionInputV1<'artifact.public_link.join'>['openingSecret']>,
+    signal?: AbortSignal) => Promise<string>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
   signedPluginArtifact?: boolean;
@@ -95,11 +97,20 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.public_link.audit':
           return await params.store.publicLinks({ actionId: args.actionId, input: args.input, signal }, params.onPublicLinkIssued,
             effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
-        case 'artifact.public_link.join':
-          if (!params.consumeArtifactSignedInLinkSecret || !params.onArtifactSignedInLinkOpened)
+        case 'artifact.public_link.join': {
+          const { lookupId, openingSecret } = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const consumeSavedSecret = params.consumeSavedArtifactSignedInLinkSecret;
+          if (openingSecret && consumeSavedSecret) {
+            return await params.store.joinSignedInLink({ input: { lookupId }, signal }, {
+              consumeSecret: () => consumeSavedSecret(openingSecret, signal),
+              authorizationHeaders: resolveAuthorization?.(args.context, args.actionId),
+            });
+          }
+          if (openingSecret || !params.consumeArtifactSignedInLinkSecret || !params.onArtifactSignedInLinkOpened)
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-          return await params.store.joinSignedInLink({ input: args.input, signal }, {
+          return await params.store.joinSignedInLink({ input: { lookupId }, signal }, {
             consumeSecret: params.consumeArtifactSignedInLinkSecret, onOpened: params.onArtifactSignedInLinkOpened });
+        }
         case 'artifact.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           let content: ArtifactWriteContent;
