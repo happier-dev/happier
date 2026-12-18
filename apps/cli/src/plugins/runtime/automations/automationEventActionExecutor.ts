@@ -328,7 +328,9 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         if (!authorized) {
           delegatedPublisher = await resolveRequesterPluginEventPublication({
             context, caller, publisherCredentials: params.publisherCredentials ?? params.credentials,
-            revalidateCallerMaterialization, revalidateCallerOccurrence, signal,
+            revalidateCallerMaterialization: async reference => revalidateCallerMaterialization(reference),
+            revalidateCallerOccurrence: async reference => revalidateCallerOccurrence(reference),
+            signal,
           });
           if (!delegatedPublisher) return admissionFailure('automation_event_requester_unavailable');
         }

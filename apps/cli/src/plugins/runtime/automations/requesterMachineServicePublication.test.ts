@@ -20,6 +20,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecuti
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1,
     AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadResultV1Schema,
+    AutomationEventAdmitDefinitionSelectorV1Schema, AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema,
 } from '@happier-dev/protocol/automations/automationEventV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
@@ -266,8 +267,10 @@ it.each([
             continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } }
             : { results: [] };
     });
-    const selector = { automationId: 'requester-automation', triggerId: 'backup-trigger', triggerRevision: 1,
-        sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' };
+    const selector = AutomationEventAdmitDefinitionSelectorV1Schema.parse({
+        automationId: 'requester-automation', triggerId: 'backup-trigger', triggerRevision: 1,
+        sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+    });
     const eventRef = { pluginId: setup.pluginId, localId: eventId };
     app.post(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, async request => {
         expect(request.headers.authorization).toBe('Bearer custodian');
@@ -365,24 +368,24 @@ it.each([
             if (!admittedAuthorization) throw new Error('Plugin requester admission failed');
             await fixture.registry.activateContributionsOnDemand([{ pluginId: setup.pluginId, family: 'actions', localId: setup.localId }]);
             const registry = fixture.registry;
-            const materialization = registry.resolveCurrentPluginMaterializationRef(setup.pluginId);
+            const materialization = registry.resolveCurrentPluginMaterializationRef?.(setup.pluginId);
             const occurrenceId = registry.readPluginOccurrenceId(setup.pluginId);
             const sourceCustody = registry.readPluginSourceCustody?.(setup.pluginId);
             if (!materialization || !occurrenceId || !sourceCustody) throw new Error('Requester Event caller is unavailable');
             const execute = createCliActionDeps({ credentials: { token: 'custodian', encryption: null }, token: 'custodian',
-                sessionId: '', serverId: 'home', serverHttpBaseUrl: origin,
+                mode: 'plain', ctx: null, sessionId: '', serverId: 'home', serverHttpBaseUrl: origin,
                 resolveAuthenticatedAccountId: async () => 'custodian',
                 revalidatePluginActionCallerMaterialization: async candidate => {
-                    const current = registry.resolveCurrentPluginMaterializationRef(candidate.pluginId);
-                    return current !== null && arePluginMachineMaterializationRefsEqual(candidate, current);
+                    const current = registry.resolveCurrentPluginMaterializationRef?.(candidate.pluginId);
+                    return current != null && arePluginMachineMaterializationRefsEqual(candidate, current);
                 },
                 revalidatePluginActionCallerOccurrence: async candidate =>
-                    registry.isPluginOccurrenceCurrent(candidate.pluginId, candidate.occurrenceId),
+                    candidate.occurrenceId === occurrenceId && registry.isPluginOccurrenceCurrent(candidate.pluginId, occurrenceId),
                 resolveAutomationEventAdoptedDefinitionSet: () => null,
             }).automationEventAction!;
             const caller = { kind: 'plugin' as const, pluginId: setup.pluginId, contributionLocalId, materialization, occurrenceId, sourceCustody };
             const list = { actionId: 'automation.event.sources.list' as const, caller,
-                input: { transport: { kind: 'checkpointedPull' } } };
+                input: AutomationEventSourcesListInputV1Schema.parse({ transport: { kind: 'checkpointedPull' } }) };
             expect(await execute({ ...list, context: { externalActionExecutionAuthorization: authorization } }))
                 .toMatchObject({ ok: false, errorCode: 'automation_event_requester_unavailable' });
             const context = { externalActionExecutionAuthorization: admittedAuthorization };
@@ -393,9 +396,11 @@ it.each([
             const fact = projectMachineServiceObservation({ kind: 'backup', serverId: 'home', machineId: 'machine',
                 environmentId: 'environment', operationId: 'observed-finding', state: 'succeeded', errorCode: null, occurredAt }, occurredAt);
             if (!fact) throw new Error('Missing fixture Event evidence');
-            await expect(execute({ actionId: 'automation.event.admit', caller, context, input: {
+            const admissionInput = AutomationEventAdmitInputV1Schema.parse({
                 ...projectNativeEventObservationAdmissionInput(fact), sourceInstanceId: 'requester-backup-source', definitions: [selector],
-            } })).resolves.toEqual({ results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }] });
+            });
+            await expect(execute({ actionId: 'automation.event.admit', caller, context, input: admissionInput }))
+                .resolves.toEqual({ results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }] });
         } else if (!requester) {
             throw new Error('Requester admission failed');
         } else if (receiver) {
