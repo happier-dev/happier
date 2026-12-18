@@ -22,11 +22,11 @@ export type HappierShareSheetProps = Readonly<{
   presentation: 'full' | 'compact' | 'inline';
   phone?: boolean;
   handoffs?: readonly (HappierShareAction & Readonly<{ leading?: ReactNode }>)[];
-  /** Closes the sheet. Closing is never the primary act, so it is drawn quiet beside the handoffs. */
+  /** Closes the sheet with a quiet action. */
   done?: HappierShareAction;
   /** The sheet's one commit (a reviewed Share), drawn filled in place of `done`. */
   primary?: HappierShareAction;
-  /** The footer's one consequence line beside Done ("Their agents use it through your machine"). */
+  /** The footer's one consequence line ("Their agents use it through your machine"). */
   note?: string;
   Button?: ComponentType<HappierShareSheetButtonProps>;
   host?: HappierShareHost;
@@ -51,19 +51,23 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
   const host = useHappierShareHost(props.host);
   const Button = props.Button ?? DefaultButton;
   const { Text } = host;
-  const stackPhoneFooter = Boolean(props.phone && (props.primary || props.note || (props.handoffs?.length ?? 0) > 1));
+  const handoffCount = props.handoffs?.length ?? 0;
+  const hasLead = Boolean(props.note || handoffCount);
+  const actionCount = handoffCount + Number(Boolean(props.primary || props.done));
+  const stackPhoneFooter = props.phone && (Boolean(props.note || props.primary) || actionCount > 1);
+  const actionStyle = stackPhoneFooter ? styles.phoneAction : styles.action;
   return <View testID={props.testID} style={props.presentation === 'full' ? styles.full : styles.compact}>
     {props.children}
-    {props.presentation === 'full' && (props.handoffs?.length || props.done || props.primary || props.note) ? <View style={[
-      styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneFooter : null,
+    {props.presentation === 'full' && (hasLead || props.done || props.primary) ? <View style={[
+      styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneStack : null,
     ]}>
-      <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneHandoffs : null]}>
+      {hasLead || !stackPhoneFooter ? <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneStack : null]}>
         {props.note ? <View style={styles.footerNote}><Text tone="secondary" variant="meta">{props.note}</Text></View> : null}
         {props.handoffs?.map((action, index) => <Button key={action.testID ?? index} {...action} emphasis="secondary"
-          style={stackPhoneFooter ? styles.phoneAction : styles.action} />)}
-      </View>
-      {props.primary ? <Button {...props.primary} emphasis="primary" style={stackPhoneFooter ? styles.phoneDone : styles.action} />
-        : props.done ? <Button {...props.done} emphasis="secondary" style={stackPhoneFooter ? styles.phoneDone : styles.action} /> : null}
+          style={actionStyle} />)}
+      </View> : null}
+      {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
+        : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
     </View> : null}
   </View>;
 }
@@ -117,12 +121,10 @@ const styles = StyleSheet.create({
     gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   // Done keeps the trailing edge: a long note or several hand-offs wrap inside this side, never push Done to a line of its own.
   handoffs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
-  // A wrapping column sizes its line to the widest child, which would stop Done short of the edge.
   footerNote: { flexShrink: 1, minWidth: 0 },
-  action: { flexGrow: 0 }, phoneFooter: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
-  phoneHandoffs: { alignSelf: 'stretch', justifyContent: 'space-between', flexWrap: 'nowrap' },
-  // Hand-offs keep their own width on a phone, so a longer label stays on one line beside a short one.
-  phoneAction: { flexShrink: 1, minWidth: 0 }, phoneDone: { alignSelf: 'stretch' },
+  action: { flexGrow: 0 },
+  phoneStack: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
+  phoneAction: { alignSelf: 'stretch' },
   summary: { marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, marginTop: HAPPIER_PAGE_METRICS.groupHeadingGapPx,
     marginBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx, paddingHorizontal: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
     paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
