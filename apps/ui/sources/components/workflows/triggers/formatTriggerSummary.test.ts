@@ -310,9 +310,9 @@ describe('formatTriggerSetSentence', () => {
         const trigger = { kind: 'sessionLifecycle' as const, events: ['userActionRequired' as const], filter };
         expect(readSessionAttentionKindFilter(filter)).toEqual({ kind: 'kinds', kinds: ['decision', 'blocked'] });
         const summary = formatTriggerSummary(trigger);
-        expect(summary).toContain('Asks a question');
-        expect(summary).toContain('Is blocked');
-        expect(summary).not.toContain('Requests permission');
+        expect(summary).toContain('workflows.triggers.kind.attentionDecision');
+        expect(summary).toContain('workflows.triggers.kind.attentionBlocked');
+        expect(summary).not.toContain('workflows.triggers.kind.attentionApproval');
         expect(summary).not.toBe(formatTriggerSummary({ ...trigger, filter: undefined }));
         expect(formatTriggerSummary({ ...trigger, policy: { kind: 'everyMatch' } }, {
             sessionLifecycle: { sourceName: 'Original source' },
@@ -338,17 +338,17 @@ describe('formatTriggerSetSentence', () => {
         expect(formatTriggerSummary({
             ...base,
             filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] },
-        })).toBe('workflows.triggers.kind.needsYou · Asks a question');
+        })).toBe('workflows.triggers.kind.needsYou · workflows.triggers.kind.attentionDecision');
 
         expect(formatTriggerSummary({
             ...base,
             filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'approval' }] },
-        })).toBe('workflows.triggers.kind.needsYou · Requests permission');
+        })).toBe('workflows.triggers.kind.needsYou · workflows.triggers.kind.attentionApproval');
 
         expect(formatTriggerSummary({
             ...base,
             filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] },
-        })).toBe('workflows.triggers.kind.needsYou · Is blocked');
+        })).toBe('workflows.triggers.kind.needsYou · workflows.triggers.kind.attentionBlocked');
 
         // Full sessionLifecycle context includes the attentionKind label between event and policy.
         expect(formatTriggerSummary({
@@ -356,7 +356,7 @@ describe('formatTriggerSetSentence', () => {
             policy: { kind: 'everyMatch' },
             filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] },
         }, { sessionLifecycle: { sourceName: 'Backend Session' } })).toBe(
-            'automations.pluralEditor.lifecycleEvent.userActionRequired · Is blocked · automations.pluralEditor.lifecyclePolicy.everyMatch · Backend Session',
+            'automations.pluralEditor.lifecycleEvent.userActionRequired · workflows.triggers.kind.attentionBlocked · automations.pluralEditor.lifecyclePolicy.everyMatch · Backend Session',
         );
         expect(formatTriggerSummary({
             ...base,

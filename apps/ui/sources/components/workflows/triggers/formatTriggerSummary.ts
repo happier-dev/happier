@@ -136,12 +136,16 @@ export type TriggerSummarySource =
     }>
     | Pick<AutomationRunLifecycleTrigger, 'kind' | 'condition'>;
 
-export const SESSION_ATTENTION_KIND_LABELS: Readonly<Record<'any' | AutomationSessionLifecycleAttentionKind, string>> = {
-    any: 'Any',
-    decision: 'Asks a question',
-    approval: 'Requests permission',
-    blocked: 'Is blocked',
-};
+const SESSION_ATTENTION_KIND_LABEL_KEYS = {
+    any: 'sessionsList.filtersAttentionAny',
+    decision: 'workflows.triggers.kind.attentionDecision',
+    approval: 'workflows.triggers.kind.attentionApproval',
+    blocked: 'workflows.triggers.kind.attentionBlocked',
+} as const satisfies Readonly<Record<'any' | AutomationSessionLifecycleAttentionKind, string>>;
+
+export function formatSessionAttentionKindLabel(kind: 'any' | AutomationSessionLifecycleAttentionKind): string {
+    return t(SESSION_ATTENTION_KIND_LABEL_KEYS[kind]);
+}
 
 export const SESSION_ATTENTION_KIND_FILTER_POINTER = '/attentionKind';
 
@@ -454,7 +458,7 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
             const attention = trigger.events.includes('userActionRequired')
                 ? readSessionAttentionKindFilter(trigger.filter) : null;
             const attentionLabel = attention?.kind === 'kinds'
-                ? attention.kinds.map(kind => SESSION_ATTENTION_KIND_LABELS[kind]).join(` ${t('common.or')} `)
+                ? attention.kinds.map(kind => formatSessionAttentionKindLabel(kind)).join(` ${t('common.or')} `)
                 : attention?.kind === 'custom' ? t('settingsPlugins.eventAutomationComposer.addFilterClause') : null;
             if (!context?.sessionLifecycle || !policy) {
                 const base = t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
