@@ -6,13 +6,15 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 
 import type { SessionBoardHostActionBinding } from './sessionBoardHostActions';
 
 type Execute = (
     actionId: ActionId,
     input: unknown,
-    context: Readonly<{ serverId: string; defaultSessionId: string; surface: 'ui'; agentAuthoredContent: true }>,
+    context: Readonly<{ serverId: string; defaultSessionId: string; surface: 'ui'; agentAuthoredContent: true;
+        callerSurface?: 'foreign_session_html' }>,
 ) => Promise<ActionExecuteResult>;
 
 /**
@@ -31,7 +33,11 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
         return createFrontDoorActionExecute()(actionId, actionInput, context);
     }), [input.execute]);
     const [pendingItemIds, setPendingItemIds] = React.useState<ReadonlySet<string>>(() => new Set());
+    // A Board in a Session someone else owns holds someone else's buttons: the viewer's policy for that audience decides.
+    const owned = useSessionOwnedByViewer(input.sessionId, input.serverId);
     const latest = React.useRef(input);
+    const ownedRef = React.useRef(owned);
+    ownedRef.current = owned;
     latest.current = input;
 
     return React.useCallback((itemId: string): SessionBoardHostActionBinding => {
@@ -51,6 +57,7 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
                     surface: 'ui',
                     // The document chose this Action and its input; the click alone cannot answer an approval.
                     agentAuthoredContent: true,
+                    ...(ownedRef.current ? {} : { callerSurface: 'foreign_session_html' as const }),
                 }).then((result) => {
                     if (result.ok) return;
                     publishPresentationNotice({

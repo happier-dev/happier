@@ -4,7 +4,8 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { useStorage } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
-import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerId, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import type { StorageState } from '@/sync/store/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
@@ -349,4 +350,37 @@ export function useSessionViewShellSessionSeq(sessionId: string): number {
 /** The Session's turn status, for the leaf that reads it; the shell Session does not carry it live. */
 export function useSessionViewLatestTurnStatus(sessionId: string): Session['latestTurnStatus'] | null {
     return useStorage((state) => state.sessions[sessionId]?.latestTurnStatus ?? null, { sessions: [sessionId] });
+}
+
+const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
+
+/**
+ * Whether the viewing Account owns this Session, by its Session access projection. Content in a Session the viewer
+ * does not own is someone else's (`foreign_session_html`). Missing or unknown ownership reads as not owned.
+ */
+export function useSessionOwnedByViewer(sessionId: string | null, serverId: string | null | undefined): boolean {
+    const scope = React.useMemo(() => {
+        if (sessionId === null) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
+        const homeKeys = new Set<string>();
+        if (serverId) {
+            homeKeys.add(serverId);
+            const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
+            if (canonical) homeKeys.add(canonical);
+            for (const profile of listServerProfiles()) {
+                if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
+                    homeKeys.add(profile.id);
+                    if (profile.serverIdentityId) homeKeys.add(profile.serverIdentityId);
+                    for (const legacyId of profile.legacyServerIds ?? []) {
+                        if (legacyId) homeKeys.add(legacyId);
+                    }
+                }
+            }
+        }
+        return {
+            sessions: [normalizeSessionId(sessionId)],
+            ...(homeKeys.size > 0 ? { sessionListRowsByServerId: [...homeKeys] } : {}),
+        };
+    }, [sessionId, serverId]);
+    return useStorage(state => sessionId !== null
+        && selectSessionViewShellSessionForRouteState(state, sessionId, serverId)?.access?.role === 'owner', scope);
 }

@@ -768,7 +768,8 @@ those already-admitted consequence facts through the existing approval-policy
 hook; changing a declaration does not erase them.
 
 In unreleased 0.3 source, `foreign_session_html` is the policy audience for
-authored HTML that someone other than the viewer wrote or can change: HTML in a
+Board buttons in a Session the viewer does not own and for authored HTML that
+someone other than the viewer wrote or can change. This includes HTML in a
 Session the viewer does not own; HTML widgets on a surface whose Account is not
 the viewer, or on the Board or companion of a Session the viewer does not own,
 whatever the widget's target; and, for every viewer including the owner, HTML
@@ -797,10 +798,12 @@ The shared Actions policy defaults this audience to Off, returning
 `action_disabled` without creating an approval. Own-Session HTML and HTML on
 the viewer's own surfaces that nobody else can edit keep their ordinary policy,
 except that no document an agent wrote can answer an approval or permission
-request (see "Documents an agent wrote never answer for the person"). A Session's own
-Board items are not reclassified by Session sharing: an edit recipient of a
-Session can already prompt its owner's agent, which acts with the owner's
-authority. The existing per-target Settings control and
+request (see "Documents an agent wrote never answer for the person"). For the
+Session owner, Board buttons keep the ordinary policy even when others can
+edit the Session. When a button in someone else's Session names a plugin Action,
+the viewer's setting for that exact Action applies. The generic `action.invoke`
+setting applies to buttons that name no plugin Action. The existing per-target
+Settings control and
 `actions.policy.set` let the person choose Allowed, Ask first or Off for host
 and contributed Actions; all normal target and authority admission still applies.
 There is no Project override or browser-click requirement.

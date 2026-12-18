@@ -1,6 +1,3 @@
-import { listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
-const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 import * as React from 'react';
 
 import { resolvePluginUiCallerHostedHtmlMountMethodsV1 } from '@happier-dev/protocol/plugins/ui';
@@ -8,8 +5,8 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { selectSessionViewShellSessionForRouteState, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
-import { storage, useStorage } from '@/sync/domains/state/storage';
+import { useSessionOwnedByViewer, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { storage } from '@/sync/domains/state/storage';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
@@ -57,30 +54,7 @@ export function useSessionCallerHostedHtmlRuntime(
     const sessionOwnedRef = React.useRef(session?.access?.role === 'owner');
     sessionOwnedRef.current = session?.access?.role === 'owner';
     const contentSessionId = contentOwner?.kind === 'session' ? contentOwner.sessionId : null;
-    const contentSessionScope = React.useMemo(() => {
-        if (contentSessionId === null) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
-        const homeKeys = new Set<string>();
-        if (serverId) {
-            homeKeys.add(serverId);
-            const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
-            if (canonical) homeKeys.add(canonical);
-            for (const profile of listServerProfiles()) {
-                if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
-                    homeKeys.add(profile.id);
-                    if (profile.serverIdentityId) homeKeys.add(profile.serverIdentityId);
-                    for (const legacyId of profile.legacyServerIds ?? []) {
-                        if (legacyId) homeKeys.add(legacyId);
-                    }
-                }
-            }
-        }
-        return {
-            sessions: [normalizeSessionId(contentSessionId)],
-            ...(homeKeys.size > 0 ? { sessionListRowsByServerId: [...homeKeys] } : {}),
-        };
-    }, [contentSessionId, serverId]);
-    const contentSessionOwned = useStorage(state => contentSessionId !== null
-        && selectSessionViewShellSessionForRouteState(state, contentSessionId, serverId)?.access?.role === 'owner', contentSessionScope);
+    const contentSessionOwned = useSessionOwnedByViewer(contentSessionId, serverId);
     // Someone else owns or can write the containing surface: a surface or definition others can edit, another
     // Account's surface, or a Session the viewer does not own. Missing ownership fails closed, as it does for the target Session.
     const contentForeign = contentOwner?.othersCanWrite === true

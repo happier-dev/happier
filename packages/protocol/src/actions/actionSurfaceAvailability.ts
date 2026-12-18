@@ -89,6 +89,8 @@ export type ActionSurfaceAvailabilityContext = Readonly<{
   /** Host-selected children retain settings policy without external exposure. */
   hostInternal?: boolean;
   placement?: ActionUiPlacement | null;
+  /** The settings row that decides this call when it is not the Action's own id (a foreign press's plugin Action). */
+  settingsActionId?: ActionSettingsActionId;
 }>;
 
 export function isActionEnabledWithSessionMemory(actionId: string, sessionMemoryEnabled?: boolean): boolean {
@@ -190,7 +192,7 @@ export function resolveActionSurfaceAvailability(params: Readonly<{
 }> & ActionSurfaceAvailabilityContext): ActionSurfaceAvailability {
   const actionId = String(params.actionId);
   const builtInActionId = ACTION_ID_SET.has(actionId) ? (actionId as ActionId) : null;
-  const settingsActionId = builtInActionId ?? normalizeActionSettingsActionId(actionId);
+  const settingsActionId = params.settingsActionId ?? builtInActionId ?? normalizeActionSettingsActionId(actionId);
   if (!settingsActionId) return unknownAvailability(actionId, params.surface);
 
   let spec = params.definition;

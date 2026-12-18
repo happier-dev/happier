@@ -1258,8 +1258,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       : getContributedActionDefinition(id, ctx)?.sessionTarget;
   };
 
+  // A press in content someone else can change names the plugin Action it runs: that Action's own "HTML others can
+  // change" row decides, as the person saved it. The generic carrier row decides only a press that names no plugin Action.
+  const readForeignAudiencePolicyActionId = (id: string, input: unknown, ctx: ActionExecutorContext): QualifiedPluginActionId | undefined => {
+    if (id !== ACTION_INVOKE_ACTION_ID_V1 || ctx.callerSurface !== 'foreign_session_html') return undefined;
+    const action = readRecord(readRecord(input).action);
+    if (typeof action.pluginId !== 'string' || typeof action.localId !== 'string') return undefined;
+    try { return formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId }); }
+    catch { return undefined; }
+  };
+
   function resolveAvailabilityForContext(spec: ActionSpec | ActionDefinitionSummaryV1, ctx: ActionExecutorContext,
-    hostInternal = false, purpose?: 'catalog_search', readSettings = readHostActionsSettings): ActionSurfaceAvailability | null {
+    hostInternal = false, purpose?: 'catalog_search', readSettings = readHostActionsSettings,
+    settingsActionId?: QualifiedPluginActionId): ActionSurfaceAvailability | null {
     ctx = actionPolicyContext(spec.id, ctx);
     const surface = parseActionSurfaceKey(ctx.surface);
     if (!surface) return null;
@@ -1267,8 +1278,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       actionId: spec.id,
       definition: spec,
       surface,
-      settings: readAvailabilitySettings(spec.id, ctx, readSettings),
+      settings: readAvailabilitySettings(settingsActionId ?? spec.id, ctx, readSettings),
       callerSurface: ctx.callerSurface,
+      ...(settingsActionId ? { settingsActionId } : {}),
       isActionEnabled: (id) => policyAllowsAction(id, ctx),
       // Voice can find the Action, then receive the bound Session's refusal
       // from an exact lookup or invocation and explain it to the person.
@@ -3241,7 +3253,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const liveEnvironmentScope = existingAdmission?.approvalScope?.kind === 'environment' || spec.approvalScope === 'environment';
     const availability = options?.sessionTargetLeaf || existingAdmission && !liveEnvironmentScope || hostInternal
-      ? null : resolveAvailabilityForContext(spec, ctx, false, undefined, readInvocationSettings);
+      ? null : resolveAvailabilityForContext(spec, ctx, false, undefined, readInvocationSettings,
+        readForeignAudiencePolicyActionId(actionId, input, ctx));
     const isApprovalAction = isApprovalActionId(actionId);
     // A host-selected child is a semantic effect of its admitted parent, not
     // another external ingress. Keep the original context for requester and
@@ -4580,8 +4593,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const context = actionPolicyContext(actionId, childReviewRequired
         ? { ...executionContext, bypassApprovals: false } : admittedReviewedChild
         ? { ...executionContext, bypassApprovals: true } : executionContext);
+      const foreignAudiencePolicyActionId = readForeignAudiencePolicyActionId(actionId, admittedInput, context);
       return resolveActionApprovalRouting({
         actionId,
+        ...(foreignAudiencePolicyActionId ? { profileActionId: foreignAudiencePolicyActionId } : {}),
         spec,
         input: admittedInput,
         context,
