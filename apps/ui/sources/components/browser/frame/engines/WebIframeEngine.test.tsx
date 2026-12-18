@@ -18,6 +18,15 @@ import { buildCooperativeNavigationRuntimeScript, buildInjectedBrowserDiagnostic
 
 type TestWindow = Window & typeof globalThis;
 
+const appTheme = vi.hoisted(() => ({ dark: false }));
+vi.mock('react-native-unistyles', async () => {
+    const runtime = await (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock();
+    return { ...runtime, useUnistyles() {
+        const values = runtime.useUnistyles();
+        return { ...values, theme: { ...values.theme, dark: appTheme.dark } };
+    } };
+});
+
 function installTestWindow(): TestWindow {
     const target = new EventTarget() as TestWindow;
     vi.stubGlobal('window', target);
@@ -93,6 +102,19 @@ function diagnosticBatch(overrides: Record<string, unknown> = {}): Record<string
 }
 
 describe('WebIframeEngine diagnostics wiring', () => {
+    it.each(['dark', 'light'] as const)('gives a hosted document the %s app scheme before its first paint', async scheme => {
+        const host = installTestWindow();
+        Object.defineProperty(host, 'location', { value: new URL('https://app.example.test/') });
+        appTheme.dark = scheme === 'dark';
+        try {
+            const screen = await renderScreen(<WebIframeEngine title="Design" html="<p>Loading design work…</p>"
+                sandbox="allow-scripts" testID="design-loading-frame" />);
+            try {
+                expect(screen.findByType('iframe').props.style.colorScheme).toBe(scheme);
+            } finally { await screen.unmount(); }
+        } finally { appTheme.dark = false; }
+    });
+
     it('isolates authored documents in an opaque URL frame with browser-only HTML delivery', async () => {
         const host = installTestWindow();
         Object.defineProperty(host, 'location', { value: new URL('https://app.example.test/') });

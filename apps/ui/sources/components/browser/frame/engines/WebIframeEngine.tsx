@@ -42,17 +42,7 @@ const iframeStyle: React.CSSProperties = {
     height: '100%',
     width: '100%',
 };
-/**
- * A hosted document declares `color-scheme: light dark` (`buildArtifactHtmlDocumentV1`), so its scheme is the
- * viewer's. Its frame (and the navigation shell between) declares the same, so the two always agree and the
- * browser keeps the page transparent over its card instead of painting an opaque canvas behind it.
- */
-const hostedDocumentIframeStyle: React.CSSProperties = { ...iframeStyle, colorScheme: 'light dark' };
-/**
- * A web page's frame carries the app's scheme, as a browser tab carries the browser's: a page that supports it
- * draws dark, and a page without a scheme (most local previews) gets its own opaque white canvas instead of
- * showing black text through to the dark card behind it.
- */
+// The frame carries the app's chosen scheme before either a URL or a hosted document paints.
 const pageIframeStyleLight: React.CSSProperties = { ...iframeStyle, colorScheme: 'light' };
 const pageIframeStyleDark: React.CSSProperties = { ...iframeStyle, colorScheme: 'dark' };
 
@@ -924,7 +914,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),
                 sandbox: hostedDocument ? hostedSandbox : props.sandbox,
                 src: hostedDocument ? sandboxUrl : cooperativeNavigation?.url ?? navigationUrl,
-                style: props.html === undefined ? (theme.dark ? pageIframeStyleDark : pageIframeStyleLight) : hostedDocumentIframeStyle,
+                style: theme.dark ? pageIframeStyleDark : pageIframeStyleLight,
                 title: props.title,
             })}
         </View>
