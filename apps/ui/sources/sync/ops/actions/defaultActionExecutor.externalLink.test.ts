@@ -169,7 +169,7 @@ describe('external links through answering-client Action composition', () => {
       };
       setPolicy({ v: 1, actions: { 'links.openExternal': { disabledSurfaces: ['plugin'] } },
         approvalWaivedSurfaces: { 'links.openExternal': ['ui'] } });
-      expect(await api.handleRequest(request)).toMatchObject({ code: 'unavailable' });
+      expect(await api.handleRequest(request)).toMatchObject({ code: 'action_disabled' });
       expect(opened).not.toHaveBeenCalled();
 
       setPolicy({ v: 1 });
