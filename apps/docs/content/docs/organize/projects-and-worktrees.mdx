@@ -222,6 +222,10 @@ while the log pane is open, or pause it to read the lines already loaded. With
 Local capture enabled for the service's checkout, the pane also shows
 OpenTelemetry logs captured for that worktree.
 
+The **Logs** tab in **Dev servers** also shows native output. Choose a service
+to read that run's output alongside any OpenTelemetry logs captured for the
+worktree.
+
 When Local capture supplies the collector endpoint, its default service name uses
 the Project and Worktree IDs and adds the service name when available. Any
 `OTEL_SERVICE_NAME` you set for the workload takes precedence.
@@ -261,10 +265,11 @@ for its masked detail. If it belongs to a captured request, choose **Inspect
 request** to see any likely N+1 findings for that request.
 
 In 0.3 development builds, a finding can trigger an automation when the Machine's
-own Account starts the service and the selected database allows agent reads at
-Start. If you start a service as a guest on someone else's Machine, you can still
-inspect your findings in Workbench. If you change the database's agent access,
-restart the service for the change to apply to finding automations.
+own Account started the service and the selected database allows agent reads.
+Happier checks that access on the first qualifying finding for the database and
+keeps the decision for that service run. Restart the service to apply changes to
+agent access after that check. If you start a service as a guest on someone else's
+Machine, you can still inspect your findings in Workbench.
 
 An agent reading Worktree capture must select a database. The database's agent
 access level determines whether the agent can read its captured queries.
