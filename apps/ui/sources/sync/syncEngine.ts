@@ -1712,6 +1712,7 @@ class Sync {
     private pendingSettingsDirty = false;
     private sessionMaterializedMaxSeqById: Record<string, number> = {};
     private deferredTranscriptState: DeferredTranscriptState = createDeferredTranscriptState();
+    private readonly activeDeferredRepairs = new WeakMap<Readonly<Record<string, number>>, () => boolean>();
     private deferredSessionStateHydrationState: DeferredSessionStateHydrationState = createDeferredSessionStateHydrationState();
     private notifiedReadySeqByAddressKey: Record<string, number> = {};
     private sessionMaterializedMaxSeqFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -14713,6 +14714,7 @@ class Sync {
           staleMinSeq: number | null,
           authoritativeUpdateMessageIds: ReadonlySet<string>,
           messageSeqs?: Readonly<Record<string, number>>,
+          shouldStartPage?: (isCurrent: () => boolean) => boolean,
       ): Promise<ReadonlySet<string>> {
           let resolvedMessageIds: ReadonlySet<string> = new Set<string>();
           if (typeof staleMinSeq !== 'number' || !Number.isFinite(staleMinSeq) || staleMinSeq <= 0) {
@@ -14740,6 +14742,7 @@ class Sync {
                       serverId: pageServerId,
                       sessionEncryptionMode,
                       targets,
+                      shouldStartPage,
                       pageSize: SESSION_MESSAGES_PAGE_SIZE,
                       isMessageMaterialized: (id, localId) => {
                           const reducerState = storage.getState().sessionMessages[sessionId]?.reducerState;
@@ -14770,34 +14773,41 @@ class Sync {
       private repairStaleTranscriptIfNeeded(sessionId: string): void {
           if (!hasStaleTranscriptMarkers(this.deferredTranscriptState, sessionId)) return;
           // Both reopen and a late live hint repair exact rows in place, preserving older pages.
-          fireAndForget(this.repairDeferredStaleTranscriptRegion(
-              sessionId,
-              readStaleTranscriptMinSeq(this.deferredTranscriptState, sessionId),
-              new Set(readStaleTranscriptMessageIds(this.deferredTranscriptState, sessionId)),
-              readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId),
-          ), { tag: 'Sync.repairStaleTranscriptIfNeeded' });
+          fireAndForget(this.repairDeferredStaleTranscriptRegion(sessionId), { tag: 'Sync.repairStaleTranscriptIfNeeded' });
       }
 
-      private async repairDeferredStaleTranscriptRegion(
-          sessionId: string,
-          staleMinSeq: number | null,
-          authoritativeUpdateMessageIds: ReadonlySet<string>,
-          messageSeqs?: Readonly<Record<string, number>>,
-      ): Promise<void> {
-          const expectedMessageSeqs = readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId);
-          const resolvedMessageIds = await this.refetchStaleTranscriptRegion(
-              sessionId,
-              staleMinSeq,
-              authoritativeUpdateMessageIds,
-              messageSeqs,
-          );
-          if (resolvedMessageIds.size === 0) return;
-          this.deferredTranscriptState = clearResolvedStaleTranscriptMessageIds(
-              this.deferredTranscriptState,
-              sessionId,
-              resolvedMessageIds,
-              expectedMessageSeqs,
-          );
+      private async repairDeferredStaleTranscriptRegion(sessionId: string): Promise<void> {
+          // A new edit replaces this snapshot even at the same sequence. Only a page
+          // that still owns its Home, Account and exact Session reader can serve a reopen.
+          const state = this.deferredTranscriptState;
+          const snapshot = readStaleTranscriptMessageSeqs(state, sessionId);
+          let currentPage: (() => boolean) | undefined;
+          let resolved: ReadonlySet<string> | undefined;
+          try {
+              resolved = await this.refetchStaleTranscriptRegion(
+                  sessionId,
+                  readStaleTranscriptMinSeq(state, sessionId),
+                  new Set(readStaleTranscriptMessageIds(state, sessionId)),
+                  snapshot,
+                  isCurrent => {
+                      // Secondary Home authority acquisition can yield before the first page.
+                      if (currentPage) return currentPage();
+                      if (this.activeDeferredRepairs.get(snapshot)?.()) return false;
+                      currentPage = isCurrent;
+                      this.activeDeferredRepairs.set(snapshot, isCurrent);
+                      return true;
+                  },
+              );
+          } finally {
+              if (currentPage && this.activeDeferredRepairs.get(snapshot) === currentPage) {
+                  this.activeDeferredRepairs.delete(snapshot);
+                  if (resolved?.size) {
+                      this.deferredTranscriptState = clearResolvedStaleTranscriptMessageIds(
+                          this.deferredTranscriptState, sessionId, resolved, snapshot,
+                      );
+                  }
+              }
+          }
       }
 
       private async repairSessionTranscriptRevision(

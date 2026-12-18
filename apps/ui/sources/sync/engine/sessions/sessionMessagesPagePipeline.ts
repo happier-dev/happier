@@ -432,6 +432,7 @@ export async function runSessionMessagesPagePipeline(params: {
     getSessionEncryption: (sessionId: string) => SessionMessagesEncryption | null;
     isSessionKnown?: (sessionId: string) => boolean;
     shouldContinue?: () => boolean;
+    shouldStartPage?: (isCurrent: () => boolean) => boolean;
     /** Sparse repair admits named rows and already-materialized neighbors, never unseen spill rows. */
     messageIds?: ReadonlySet<string>;
     isMessageMaterialized?: (messageId: string, localId: string | null) => boolean;
@@ -459,6 +460,7 @@ export async function runSessionMessagesPagePipeline(params: {
     }
     const isCurrent = () => params.isCurrent?.() !== false && params.isSessionKnown?.(params.sessionId) !== false
         && resolveSessionMessagesEncryption(params) === encryption;
+    if (params.shouldStartPage?.(isCurrent) === false) return skippedSupersededResult(params.page.direction);
 
     const data = params.prefetchedPage ?? await fetchSessionMessagesPageWithTelemetry({
         sessionId: params.sessionId,

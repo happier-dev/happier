@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { Encryption } from './encryption/encryption';
 
 // C6/D2a (stale-reopen targeted refetch): when a session becomes visible with stale-message
 // markers (rows edited while hidden), onSessionVisible must refetch only the stale region and
@@ -101,14 +103,14 @@ import {
 import { markSessionSurfaceHidden, markSessionSurfaceVisible } from './domains/session/sessionSurfaceVisibility';
 
 type SyncStaleReopenTestAccess = {
-    encryption: { getSessionEncryption: (sessionId: string) => null };
+    encryption: Pick<Encryption, 'getSessionEncryption'>;
     activeServerSessionIds: Set<string>;
     hasFetchedSessionsSnapshotForActiveServer: boolean;
     isForeground: boolean;
     sessionMaterializedMaxSeqById: Record<string, number>;
     sessionReceivedMessages: Map<string, Map<string, number>>;
     deferredTranscriptState: DeferredTranscriptState;
-    repairDeferredStaleTranscriptRegion: (sessionId: string, minSeq: number, messageIds: ReadonlySet<string>, messageSeqs?: Readonly<Record<string, number>>) => Promise<void>;
+    repairDeferredStaleTranscriptRegion: (sessionId: string) => Promise<void>;
     repairSessionTranscriptRevision: (repair: { sessionId: string; minSeq: number; messageIds: string[]; messageSeqs?: Readonly<Record<string, number>> }) => Promise<void>;
     markSessionTranscriptStale: (sessionId: string, marker: DeferredTranscriptMarker) => void;
 };
@@ -254,13 +256,23 @@ function plainTranscriptApiMessage(id: string, seq: number, text: string, update
     };
 }
 
+async function encryptedTranscriptPage(encryption: Encryption, seq: number, text: string, updatedAt: number) {
+    const reader = encryption.getSessionEncryption(SESSION_ID);
+    if (!reader) throw new Error('Missing encrypted Session fixture');
+    const row = plainTranscriptApiMessage(`mm${seq}`, seq, text, updatedAt);
+    const c = await reader.encryptRawRecord(row.content.v);
+    return new Response(JSON.stringify({
+        messages: [{ ...row, content: { t: 'encrypted', c } }], nextAfterSeq: null,
+    }), { headers: { 'Content-Type': 'application/json' } });
+}
+
 function messagesRequestPaths(): string[] {
     return requestMock.mock.calls
         .map((call) => String(call[0]))
         .filter((path) => path.includes('/messages'));
 }
 
-async function seedLoadedHistorySession(historyLength = 20, withStreamSegment = false): Promise<{ sync: typeof import('./sync').sync }> {
+async function seedLoadedHistorySession(historyLength = 20, withStreamSegment = false, encryption?: Encryption): Promise<{ sync: typeof import('./sync').sync }> {
     const { sync } = await import('./syncEngine');
     const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
     sync.disconnectServer();
@@ -274,11 +286,11 @@ async function seedLoadedHistorySession(historyLength = 20, withStreamSegment = 
             v: 1, segmentKind: 'assistant', segmentLocalId: 'segment15', segmentState: 'streaming', updatedAtMs: 15,
         } },
     };
-    storage.getState().applySessions([createSession(SESSION_ID, historyLength)]);
+    storage.getState().applySessions([{ ...createSession(SESSION_ID, historyLength), encryptionMode: encryption ? 'e2ee' : 'plain' }]);
     storage.getState().applyMessages(SESSION_ID, history);
     storage.getState().applyMessagesLoaded(SESSION_ID);
 
-    syncForTest.encryption = { getSessionEncryption: () => null };
+    syncForTest.encryption = encryption ?? { getSessionEncryption: () => null };
     syncForTest.activeServerSessionIds = new Set<string>([SESSION_ID]);
     syncForTest.hasFetchedSessionsSnapshotForActiveServer = true;
     syncForTest.isForeground = true;
@@ -463,7 +475,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
                 : emptyMessagesResponse(),
         ));
 
-        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID, 15, new Set(['mm15']));
+        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
 
         expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual([]);
         expect(messagesRequestPaths()).toHaveLength(1);
@@ -481,7 +493,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             nextAfterSeq: null,
         }))));
 
-        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID, 15, new Set(['mm15', 'mm17']), { mm15: 15, mm17: 17 });
+        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
 
         expect(messagesRequestPaths()).toHaveLength(1);
         expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual(['mm17']);
@@ -490,7 +502,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         requestMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({
             messages: [plainTranscriptApiMessage('mm17', 17, 'repaired 17', 47)], nextAfterSeq: null,
         }))));
-        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID, 17, new Set(['mm17']), { mm17: 17 });
+        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
         expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual([]);
         expect(readStoredTranscriptText('mm17')).toBe('repaired 17');
     });
@@ -510,15 +522,13 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             })));
         });
         try {
-            await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID, 15, new Set(['mm15', 'mm15000']), {
-                mm15: 15, mm15000: 15_000,
-            });
+            await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
             expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual(['mm15000']);
             expect(readStoredTranscriptText('mm15')).toBe('repaired 15');
             requestMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({
                 messages: [plainTranscriptApiMessage('mm15000', 15_000, 'repaired 15000')], nextAfterSeq: null,
             }))));
-            await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID, 15_000, new Set(['mm15000']), { mm15000: 15_000 });
+            await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
             expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual([]);
         } finally {
             errorSpy.mockRestore();
@@ -541,7 +551,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             }], nextAfterSeq: null,
         }))));
 
-        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID, 15, new Set(['completed-task']));
+        await syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
 
         expect(storage.getState().sessions[SESSION_ID].thinking).toBe(true);
         expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toHaveLength(20);
@@ -581,7 +591,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toEqual([]);
     });
 
-    it.each(['success', 'failure'] as const)('keeps catch-up active until a hidden-edit repair settles with %s without a redundant tail probe', async (outcome) => {
+    it.each(['success', 'failure'] as const)('reopening joins the pending hidden-edit repair until %s without a redundant tail probe', async (outcome) => {
         const { sync } = await seedLoadedHistorySession();
         const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
         const oldRow = readStoredSessionMessages(storage.getState(), SESSION_ID)
@@ -592,44 +602,149 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             updateType: 'message-updated', seq: 15, messageId: 'mm15',
         });
 
-        let settleRepair: () => void = () => { throw new Error('Repair request was not issued'); };
-        requestMock.mockImplementation((path: string) => {
-            if (!String(path).includes('afterSeq=14')) return Promise.resolve(emptyMessagesResponse());
-            return new Promise<Response>((resolve, reject) => {
-                settleRepair = () => {
-                    if (outcome === 'failure') {
-                        reject(new Error('Hidden-edit repair unavailable'));
-                        return;
-                    }
-                    resolve(new Response(JSON.stringify({
-                        messages: [plainTranscriptApiMessage('mm15', 15, 'edited while hidden', 30)],
-                        nextAfterSeq: null,
-                    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-                };
-            });
+        const repair = createDeferred<void>();
+        requestMock.mockImplementation(async (path: string) => {
+            if (!String(path).includes('afterSeq=14')) return emptyMessagesResponse();
+            await repair.promise;
+            if (outcome === 'failure') throw new Error('Hidden-edit repair unavailable');
+            return new Response(JSON.stringify({
+                messages: [plainTranscriptApiMessage('mm15', 15, 'edited while hidden', 30)],
+                nextAfterSeq: null,
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
 
         try {
             sync.onSessionVisible(SESSION_ID);
             await sync.refreshSessionMessages(SESSION_ID);
             await expect.poll(() => messagesRequestPaths().filter((path) => path.includes('afterSeq=14')).length).toBe(1);
+            // Return to the same retained history before the first repair has applied.
+            markSessionSurfaceHidden(SESSION_ID);
+            markSessionSurfaceVisible(SESSION_ID);
+            sync.onSessionVisible(SESSION_ID);
+            await sync.refreshSessionMessages(SESSION_ID);
             expect(messagesRequestPaths().some((path) => path.includes('afterSeq=20'))).toBe(false);
             // Exact hidden-update repair stays pending without an extra tail read.
             expect(storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(true);
             expect(storage.getState().sessionMessages[SESSION_ID].isLoaded).toBe(true);
             expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toContain(oldRow);
 
-            settleRepair();
+            repair.resolve();
             await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
             const rows = readStoredSessionMessages(storage.getState(), SESSION_ID);
             expect(rows).toHaveLength(20);
             expect(rows.find((message) => message.realID === 'mm1')).toBe(oldRow);
             expect(readStoredTranscriptText('mm15')).toBe(outcome === 'success' ? 'edited while hidden' : 'mm15');
+            expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID))
+                .toEqual(outcome === 'success' ? [] : ['mm15']);
+            expect(messagesRequestPaths().filter((path) => path.includes('afterSeq=14'))).toHaveLength(1);
         } finally {
-            settleRepair();
+            repair.resolve();
             await new Promise((resolve) => setTimeout(resolve, 0));
             markSessionSurfaceHidden(SESSION_ID);
         }
+    });
+
+    it('reopens an unchanged hidden edit with the replacement Session reader while the retired read is pending', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(1));
+        await encryption.initializeSessions(new Map([[SESSION_ID, new Uint8Array(32).fill(2)]]));
+        const original = await encryptedTranscriptPage(encryption, 15, 'retired edit', 30);
+        const account = encryption.getCurrentEncryptionGenerationScope();
+        const { sync } = await seedLoadedHistorySession(20, false, encryption);
+        const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
+        syncForTest.markSessionTranscriptStale(SESSION_ID, { updateType: 'message-updated', seq: 15, messageId: 'mm15' });
+        const held = createDeferred<Response>();
+        let replacement: Response | undefined;
+        requestMock.mockImplementation(async (path: string) => {
+            if (!String(path).includes('afterSeq=14')) return emptyMessagesResponse();
+            return replacement ?? held.promise;
+        });
+        const repairs = () => messagesRequestPaths().filter(path => path.includes('afterSeq=14')).length;
+        try {
+            markSessionSurfaceVisible(SESSION_ID);
+            sync.onSessionVisible(SESSION_ID);
+            await expect.poll(repairs).toBe(1);
+            markSessionSurfaceHidden(SESSION_ID);
+            await encryption.initializeSessions(new Map([[SESSION_ID, new Uint8Array(32).fill(3)]]));
+            replacement = await encryptedTranscriptPage(encryption, 15, 'latest edit', 40);
+            expect(encryption.getCurrentEncryptionGenerationScope()).toEqual(account);
+            markSessionSurfaceVisible(SESSION_ID);
+            sync.onSessionVisible(SESSION_ID);
+            await expect.poll(repairs).toBe(2);
+            await expect.poll(() => readStoredTranscriptText('mm15')).toBe('latest edit');
+            held.resolve(original);
+            await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
+            expect(readStoredTranscriptText('mm15')).toBe('latest edit');
+            expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual([]);
+        } finally {
+            held.resolve(original);
+            await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
+            markSessionSurfaceHidden(SESSION_ID);
+        }
+    });
+
+    it('lets the replacement reader clear both sparse edits when the retired repair finishes partially first', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(1));
+        await encryption.initializeSessions(new Map([[SESSION_ID, new Uint8Array(32).fill(2)]]));
+        const { sync } = await seedLoadedHistorySession(20, false, encryption);
+        const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
+        for (const seq of [15, 15_000]) syncForTest.markSessionTranscriptStale(SESSION_ID, {
+            updateType: 'message-updated', seq, messageId: `mm${seq}`,
+        });
+        const retiredPage = await encryptedTranscriptPage(encryption, 15_000, 'old second', 15_001);
+        const heldSecond = createDeferred<Response>();
+        const heldFirst = createDeferred<Response>();
+        requestMock.mockImplementationOnce(() => encryptedTranscriptPage(encryption, 15, 'old first', 30))
+            .mockImplementationOnce(() => heldSecond.promise)
+            .mockImplementationOnce(() => heldFirst.promise)
+            .mockImplementationOnce(() => encryptedTranscriptPage(encryption, 15_000, 'new second', 15_002));
+        const retired = syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
+        try {
+            await expect.poll(() => messagesRequestPaths().length).toBe(2);
+            expect(readStoredTranscriptText('mm15')).toBe('old first');
+            await encryption.initializeSessions(new Map([[SESSION_ID, new Uint8Array(32).fill(3)]]));
+            const replacement = syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID);
+            await expect.poll(() => messagesRequestPaths().length).toBe(3);
+            heldSecond.resolve(retiredPage);
+            await retired;
+            heldFirst.resolve(await encryptedTranscriptPage(encryption, 15, 'new first', 40));
+            await replacement;
+            expect(readStoredTranscriptText('mm15')).toBe('new first');
+            expect(readStoredTranscriptText('mm15000')).toBe('new second');
+            expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toEqual([]);
+        } finally {
+            heldSecond.resolve(retiredPage);
+            heldFirst.resolve(emptyMessagesResponse());
+            await retired;
+        }
+    });
+
+    it('joins concurrent stale repairs that both await secondary Home authority before the first page starts', async () => {
+        const { getActiveServerSnapshot, upsertServerProfile } = await import('./domains/server/serverProfiles');
+        const { sync } = await seedLoadedHistorySession();
+        const home = await upsertServerProfile({ serverUrl: 'https://other.example', name: 'Other' });
+        expect(home.id).not.toBe(getActiveServerSnapshot().serverId);
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId: home.id }]);
+        const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
+        syncForTest.markSessionTranscriptStale(SESSION_ID, { updateType: 'message-updated', seq: 15, messageId: 'mm15' });
+        const firstPage = createDeferred<void>();
+        requestMock.mockImplementation(async (path: string) => {
+            if (!String(path).includes('afterSeq=14')) return emptyMessagesResponse();
+            if (messagesRequestPaths().length === 1) await firstPage.promise;
+            return new Response(JSON.stringify({
+                messages: [plainTranscriptApiMessage('mm15', 15, 'secondary edit', 40)], nextAfterSeq: null,
+            }), { headers: { 'Content-Type': 'application/json' } });
+        });
+        const repairs = [syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID),
+            syncForTest.repairDeferredStaleTranscriptRegion(SESSION_ID)];
+        try {
+            await Promise.race(repairs);
+        } finally {
+            firstPage.resolve();
+            await Promise.all(repairs);
+        }
+        expect(readStoredTranscriptText('mm15')).toBe('secondary edit');
+        expect(messagesRequestPaths()).toHaveLength(1);
+        expect(new URL(messagesRequestPaths()[0]!).origin).toBe('https://other.example');
     });
 
     it('reads the loaded transcript tail once when reopening with a newly announced sequence', async () => {
@@ -988,7 +1103,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         }
     });
 
-    it('repairs a second hidden edit received while an older same-row repair is in flight', async () => {
+    it.each(['before', 'after'] as const)('repairs a second hidden edit when reopening %s the older same-row repair settles', async (reopen) => {
         const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
         const appliedServer = getActiveServerSnapshot();
         storage.getState().activateProfileScope({ serverId: appliedServer.serverId, accountId: 'account-a' });
@@ -1035,13 +1150,20 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
             await deliverHiddenEdit(40, 'second hidden edit');
             expect(readStoredTranscriptText('mm15')).toBe('mm15');
-            releaseOldRepair(responseForEdit('first hidden edit', 30));
-            await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
+            if (reopen === 'after') {
+                releaseOldRepair(responseForEdit('first hidden edit', 30));
+                await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
+            }
 
             markSessionSurfaceVisible(SESSION_ID, appliedServer.serverId);
             sync.onSessionVisible(SESSION_ID);
             await sync.refreshSessionMessages(SESSION_ID);
             await expect.poll(() => readStoredTranscriptText('mm15')).toBe('second hidden edit');
+            if (reopen === 'before') {
+                releaseOldRepair(responseForEdit('first hidden edit', 30));
+                await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
+                expect(readStoredTranscriptText('mm15')).toBe('second hidden edit');
+            }
             expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toHaveLength(20);
         } finally {
             releaseOldRepair(responseForEdit('first hidden edit', 30));
