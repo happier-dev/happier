@@ -26855,6 +26855,9 @@ const enLocalModels = {
   showAllModels: 'Show all',
   removeConfirmTitle: ({ name }: { name: string }) => `Remove ${name}?`,
   removeConfirmBody: 'You can download it again later from Local models.',
+  destination: 'Location',
+  modelFiles: 'Model files (estimate)',
+  sizeUnknown: 'Size unknown',
   speechModelsLinkSubtitle: 'Manage downloaded speech models on your machines and this device.',
 };
 

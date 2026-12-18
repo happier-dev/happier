@@ -36,7 +36,7 @@ type ServerScopedMachineSelectorProps<TMachine extends ServerScopedMachinePresen
     }>;
     /** Lets the owning domain suppress opaque ids and add safe disambiguation. */
     resolveMachinePresentation?: (machine: TMachine) => Readonly<{
-        title: string;
+        title?: string;
         subtitle?: string;
     }>;
     /** Exact row identity for domains whose choice is finer than machine id. */

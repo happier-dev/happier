@@ -26,6 +26,7 @@ import {
 import { createVoiceModelCancellationCommand } from '@/voice/settings/voiceModelCancellation';
 import { useCurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
+import type { VoiceModelPackConfirmationPresentation } from '@/voice/settings/voiceDeviceModelPackOperation';
 import { t } from '@/text';
 import {
     DaemonVoiceInferenceClient,
@@ -83,8 +84,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
 }>): Readonly<{
     state: DaemonVoiceModelCatalogState;
     refresh: () => Promise<void>;
-    install: (packId: string) => Promise<void>;
-    remove: (packId: string) => Promise<void>;
+    install: (packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => Promise<void>;
+    remove: (packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => Promise<void>;
     cancel: () => void;
 }> {
     const providedClient = params?.client;
@@ -301,7 +302,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         }
     }, [account, enabled, machineScope, refreshCatalog, observation]);
 
-    const mutate = React.useCallback((packId: string, operation: 'install' | 'remove') =>
+    const mutate = React.useCallback((packId: string, operation: 'install' | 'remove', confirmation?: VoiceModelPackConfirmationPresentation) =>
         runAction(packId, operation, async (id, isCurrent, signal) => {
             if (!isCurrent()) return;
             if (isLocalModels && !machineScope) return;
@@ -313,7 +314,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 anchor: setting.anchor,
                 input: { kind: 'model_pack', packId: id, ...(machineScope ? { machineId: machineScope.machineId } : {}) },
             }, { signal, executorOptions: { voiceModelPackPresentation: {
-                isCurrent, onError: error => { failure.error = error; },
+                isCurrent, confirmation, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
             const refusal = readDaemonVoiceModelCatalogActionFailure(outcome);
@@ -321,8 +322,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 setActionState(current => ({ ...current, actionError: { packId: id, operation, ...refusal } }));
             }
         }), [actions.execute, machineScope, isLocalModels, runAction]);
-    const install = React.useCallback((packId: string) => mutate(packId, 'install'), [mutate]);
-    const remove = React.useCallback((packId: string) => mutate(packId, 'remove'), [mutate]);
+    const install = React.useCallback((packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => mutate(packId, 'install', confirmation), [mutate]);
+    const remove = React.useCallback((packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => mutate(packId, 'remove', confirmation), [mutate]);
 
     const cancel = React.useCallback(() => {
         activeActionAbortControllerRef.current?.abort();

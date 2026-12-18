@@ -74,7 +74,7 @@ export type SettingOperationResult = Readonly<{
 export type SettingsMutationServices = Readonly<{
     /** Native model transfer presentation belongs to this mounted invocation, never Action input. */
     voiceModelPackPresentation?: Pick<import('@/voice/settings/voiceDeviceModelPackOperation').VoiceDeviceModelPackOperationInput,
-        'onDownloadStarted' | 'onProgress' | 'onUpdateChecked'> & Readonly<{
+        'onDownloadStarted' | 'onProgress' | 'onUpdateChecked' | 'confirmation'> & Readonly<{
             isCurrent(): boolean;
             /** Keep native recovery/error presentation local without serializing installer errors. */
             onError?(error: unknown): void;

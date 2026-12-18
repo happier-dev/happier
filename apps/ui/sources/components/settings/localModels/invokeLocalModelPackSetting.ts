@@ -30,7 +30,8 @@ export async function invokeLocalModelPackSetting(
         if (!machineId) {
             const entry = getModelPackCatalogEntry(packId);
             if (!entry || !isDeviceCatalogEntry(entry)) return { status: 'unavailable', reason: 'model_pack_unavailable' };
-            return await invokeVoiceDeviceModelPackOperation({ operation, packId, role: entry.kind, signal, isCurrent });
+            return await invokeVoiceDeviceModelPackOperation({ operation, packId, role: entry.kind, signal, isCurrent,
+                confirmation: presentation?.confirmation });
         }
         if (!accountScope) return { status: 'unavailable', reason: 'setting_not_bound' };
         const active = captureActiveServerAccountScopeLifetime();
@@ -55,7 +56,8 @@ export async function invokeLocalModelPackSetting(
         const kind = statusByPackId.get(packId)?.kind ?? getModelPackCatalogEntry(packId)?.kind;
         const row = kind ? buildModelCatalogRowsForKind(kind, statusByPackId, null, false, null)
             .find(candidate => candidate.packId === packId) : null;
-        return row ? await invokeDaemonModelPackOperation({ operation, row, client, observation, scope, signal, isCurrent })
+        return row ? await invokeDaemonModelPackOperation({ operation, row, client, observation, scope, signal, isCurrent,
+            confirmation: presentation?.confirmation })
             : { status: 'unavailable', reason: 'model_pack_unavailable' };
     } catch (error) {
         presentation?.onError?.(error);

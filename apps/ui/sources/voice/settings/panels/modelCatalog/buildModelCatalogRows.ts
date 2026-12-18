@@ -178,12 +178,17 @@ export function buildModelCatalogRowsForKind(
     const runtimeSupported = entry.publicationAvailable
       && status?.runtimeSupported === true
       && (entry.runtimeFamily === null || status.runtimeFamily === entry.runtimeFamily);
+    // A daemon can refuse execution until the person accepts this exact external
+    // pack's terms. That review is an admission path, not runtime capability:
+    // keep the row actionable without reporting the pack as runtime-supported.
+    const licenseConsentRequired = status?.licenseReview?.accepted === false;
     const installedByDaemon = status?.installState === 'installed';
     const explicitlySelected = explicitSelectedPackId === entry.packId;
     if (
       !statusUnavailable
       && (!entry.publicationAvailable || status !== undefined)
       && !runtimeSupported
+      && !licenseConsentRequired
       && !installedByDaemon
       && !explicitlySelected
     ) {
@@ -195,7 +200,7 @@ export function buildModelCatalogRowsForKind(
         ? { state: 'unsupported' as ModelCatalogRowState, progress: null }
       : !status
         ? { state: 'unknown' as ModelCatalogRowState, progress: null }
-        : !runtimeSupported
+        : !runtimeSupported && !licenseConsentRequired
           ? { state: 'unsupported' as ModelCatalogRowState, progress: null }
           : resolveRowState(status);
     const actionFailed = !statusUnavailable && actionError?.packId === entry.packId;

@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formatHappierDataBytes, HappierProgress } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataBytes, HappierProgress, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/currentRouteLocation';
-import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { MachineAdministrationTargetSelector, type MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { describeMachineDiskExact } from '@/components/machines/summary/machineSummaryStripModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -19,6 +19,11 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
+import {
+    machineAdministrationTargetsEqual,
+    resolveMachineAdministrationTargetLabel,
+} from '@/sync/domains/machines/administration/targetSelection';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
@@ -81,14 +86,16 @@ function readSingleParam(value: unknown): string | null {
  * confirmation and mutation admission all belong to the shared model-pack catalog owners; this view only lays them out.
  */
 export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsView() {
-    const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels, {
-        explicitSelection: 'lastKnown',
-    });
     const routeFilter = useCurrentRouteParamsSelector((params) => readSingleParam(params?.filter));
     const routeTarget = useCurrentRouteParamsSelector((params) => readSingleParam(params?.target));
     const [filterCleared, setFilterCleared] = React.useState(false);
     const [chipOpen, setChipOpen] = React.useState(false);
     const [targetScope, setTargetScope] = React.useState<'machine' | 'device'>(routeTarget === 'device' ? 'device' : 'machine');
+    const handleMachineChoice = React.useCallback(() => setTargetScope('machine'), []);
+    const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels, {
+        explicitSelection: 'lastKnown',
+        onTargetCommitted: handleMachineChoice,
+    });
     const presented = useLayoutPresentationActive();
 
     const speechOnly = routeFilter === 'speech' && !filterCleared;
@@ -110,6 +117,29 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const activeCatalog = usingDevice ? deviceCatalog : daemonCatalog;
     const hasTarget = usingDevice || target !== null;
     const targetOnline = usingDevice || online;
+    const destination = React.useMemo(() => {
+        if (usingDevice) return t('localModels.thisDevice');
+        const labels = resolveMachineAdministrationTargetLabel({
+            target: target?.target ?? selection.selectedTarget,
+            candidates: selection.candidates,
+        });
+        return labels ? joinHappierFacts(labels.machine, labels.server) : null;
+    }, [selection.candidates, selection.selectedTarget, target?.target, usingDevice]);
+    const confirmation = React.useCallback((model: LocalModelRow) => {
+        if (destination === null) return undefined;
+        return {
+            destination,
+            displayName: model.row.displayName,
+            downloadBytes: model.sizeBytes,
+            removalBytes: model.removalBytes,
+        };
+    }, [destination]);
+    const installModel = React.useCallback((model: LocalModelRow) => (
+        activeCatalog.install(model.row.packId, confirmation(model))
+    ), [activeCatalog, confirmation]);
+    const removeModel = React.useCallback((model: LocalModelRow) => (
+        activeCatalog.remove(model.row.packId, confirmation(model))
+    ), [activeCatalog, confirmation]);
 
     const groups = React.useMemo(() => {
         const built = buildLocalModelRows({
@@ -132,10 +162,38 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
         </Text>
     ) : undefined;
 
-    const handleChipOpenChange = React.useCallback((open: boolean) => {
-        setChipOpen(open);
-        if (open) setTargetScope('machine');
-    }, []);
+    // Opening the chooser projects snapshots already held by the two active catalog owners.
+    // The catalog hooks continue to follow only demand from the chosen shelf.
+    const machineModelBytes = React.useMemo(() => {
+        if (!chipOpen || inventoryAsOf === undefined) return null;
+        return usingDevice
+            ? buildLocalModelRows({ statuses: daemonCatalog.state.statuses }).installedBytes
+            : groups.installedBytes;
+    }, [chipOpen, daemonCatalog.state.statuses, groups.installedBytes, inventoryAsOf, usingDevice]);
+    const deviceModelBytes = React.useMemo(() => {
+        if (!chipOpen || deviceCatalog.state.statuses.length === 0) return null;
+        return usingDevice
+            ? groups.installedBytes
+            : buildLocalModelRows({ statuses: deviceCatalog.state.statuses }).installedBytes;
+    }, [chipOpen, deviceCatalog.state.statuses, groups.installedBytes, usingDevice]);
+    const resolveCandidatePresentation = React.useCallback<NonNullable<MachineAdministrationTargetSelectorProps['resolveCandidatePresentation']>>(candidate => {
+        if (machineModelBytes === null || !selection.selectedTarget
+            || !machineAdministrationTargetsEqual(candidate.target, selection.selectedTarget)) return {};
+        return { subtitle: t('localModels.installedUsed', { size: formatSize(machineModelBytes) }) };
+    }, [machineModelBytes, selection.selectedTarget]);
+    const deviceChoice = chipOpen && deviceCatalog.supported ? (
+        <Item
+            testID="local-models-target.picker-device"
+            icon={<Icon name="device-mobile" />}
+            title={t('localModels.thisDevice')}
+            subtitle={deviceModelBytes === null ? undefined : t('localModels.installedUsed', { size: formatSize(deviceModelBytes) })}
+            selected={usingDevice}
+            onPress={() => {
+                setTargetScope('device');
+                setChipOpen(false);
+            }}
+        />
+    ) : null;
 
     const headerActions = (
         <View style={styles.headerActions}>
@@ -155,8 +213,9 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                 groupTitle={t('localModels.showModelsOn')}
                 selectionPolicy="lastKnown"
                 chipOpen={chipOpen}
-                onChipOpenChange={handleChipOpenChange}
-                chipPickerFooter={targetOwnerNote}
+                onChipOpenChange={setChipOpen}
+                resolveCandidatePresentation={resolveCandidatePresentation}
+                chipPickerFooter={<>{deviceChoice}{targetOwnerNote}</>}
             />
         </View>
     );
@@ -191,8 +250,8 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                                 operable={false}
                                 actionInFlight={false}
                                 actionsDisabled
-                                onInstall={activeCatalog.install}
-                                onRemove={activeCatalog.remove}
+                                onInstall={installModel}
+                                onRemove={removeModel}
                                 onCancel={activeCatalog.cancel}
                             />
                         ))}
@@ -211,8 +270,8 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             operable={groups.operable}
             actionInFlight={activeCatalog.state.actionPackId === model.row.packId}
             actionsDisabled={actionsDisabled}
-            onInstall={activeCatalog.install}
-            onRemove={activeCatalog.remove}
+            onInstall={installModel}
+            onRemove={removeModel}
             onCancel={activeCatalog.cancel}
         />
     );
@@ -349,18 +408,20 @@ function LocalModelItem(props: Readonly<{
     operable: boolean;
     actionInFlight: boolean;
     actionsDisabled: boolean;
-    onInstall: (packId: string) => Promise<void>;
-    onRemove: (packId: string) => Promise<void>;
+    onInstall: (model: LocalModelRow) => Promise<void>;
+    onRemove: (model: LocalModelRow) => Promise<void>;
     onCancel: () => void;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const progressTheme = usePluginUiTheme(theme);
-    const { row, task, sizeBytes, downloadedBytes, totalBytes, licenseId } = props.model;
+    const { row, task, sizeBytes, downloadedBytes, totalBytes, licenseLabel, licenseUrl } = props.model;
     const testID = `local-model-${row.packId}`;
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
-    const installLabel = t(row.state === 'error' ? 'common.retry' : 'localModels.download');
-    const use = [taskLabel(task), licenseId].filter(Boolean).join(' · ');
+    const installLabel = row.state === 'error' ? t('common.retry')
+        : size === null ? t('localModels.download')
+            : t('settingsVoice.local.models.downloadSize', { size });
+    const use = [taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
     const subtitle = [props.compact && size && !downloading ? `${use} · ${size}` : use,
         row.state === 'error' ? row.lastError : null].filter(Boolean).join('\n');
 
@@ -400,20 +461,28 @@ function LocalModelItem(props: Readonly<{
             title={installLabel}
             accessibilityLabel={`${installLabel}: ${row.displayName}`}
             disabled={props.actionsDisabled}
-            onPress={() => fireAndForget(props.onInstall(row.packId), { tag: 'LocalModelItem.install' })}
+            onPress={() => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' })}
         />
     ) : row.canRemove ? (
         <ItemRowActions
             title={t('localModels.more', { name: row.displayName })}
             overflowOnly
             overflowTriggerTestID={`${testID}-more`}
-            actions={[{
-                id: 'remove',
-                title: t('common.remove'),
-                icon: 'trash',
-                disabled: props.actionsDisabled,
-                onPress: () => fireAndForget(props.onRemove(row.packId), { tag: 'LocalModelItem.remove' }),
-            }]}
+            actions={[
+                ...(licenseLabel && licenseUrl ? [{
+                    id: 'view-license',
+                    title: licenseLabel,
+                    icon: 'arrow-square-out' as const,
+                    onPress: () => fireAndForget(openExternalUrlWithFeedback(licenseUrl), { tag: 'LocalModelItem.license' }),
+                }] : []),
+                {
+                    id: 'remove',
+                    title: t('common.remove'),
+                    icon: 'trash',
+                    disabled: props.actionsDisabled,
+                    onPress: () => fireAndForget(props.onRemove(props.model), { tag: 'LocalModelItem.remove' }),
+                },
+            ]}
         />
     ) : undefined;
 

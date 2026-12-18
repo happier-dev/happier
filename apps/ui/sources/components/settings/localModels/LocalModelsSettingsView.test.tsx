@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act, type ReactTestRenderer } from 'react-test-renderer';
-import { Dimensions } from 'react-native';
+import { Alert, Dimensions, Linking } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import {
@@ -10,20 +10,28 @@ import {
 } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     DaemonVoiceInferenceModelStatusSchema,
+    DaemonVoiceInferenceModelLicenseAcceptRequestSchema,
     DaemonVoiceInferenceModelsInstallResponseSchema,
     DaemonVoiceInferenceModelsStatusRequestSchema,
     type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
-import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, reportPopoverContentLayout } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { ModalProvider } from '@/modal';
+
+// The test renderer supplies no native viewport for the windowed Machine roster.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -83,18 +91,27 @@ async function restore(machineB: Readonly<{ online: boolean }> = { online: true 
             voice: { executionMachine: { mode: 'fixed', machineId: 'machine-a' } } },
         machines: [
             createMachineFixture({ id: 'machine-a', activeAt: Date.now() }),
-            createMachineFixture({ id: 'machine-b', active: machineB.online, activeAt: machineB.online ? Date.now() : 1 }),
+            createMachineFixture({ id: 'machine-b', active: machineB.online, activeAt: machineB.online ? Date.now() : 1,
+                metadata: createMachineMetadataFixture({ displayName: 'Rendering Studio' }) }),
         ],
         features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
     });
     for (const machineId of ['machine-a', 'machine-b']) {
-        const machine = createPlainMachineRowFixture({ id: machineId, accountId: scope.accountId });
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: scope.accountId,
+            ...(machineId === 'machine-b' ? { machine: createMachineFixture({ id: machineId,
+                metadata: createMachineMetadataFixture({ displayName: 'Rendering Studio' }) }) } : {}),
+        });
         account.home.answer(scope.serverId, `/v1/machines/${machineId}`, { body: { machine } });
     }
     return scope;
 }
 
 const byTestId = (tree: ReactTestRenderer, testID: string) => tree.root.findAll(node => node.props.testID === testID);
+const dialogText = (tree: ReactTestRenderer) => {
+    const dialog = tree.root.findAll(node => typeof node.type === 'string' && node.props.role === 'dialog').at(-1);
+    return dialog?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
+        .map(node => node.props.children).join('\n') ?? '';
+};
 async function mount() {
     const { tree } = await renderScreen(<LocalModelsSettingsView />);
     await settle();
@@ -128,13 +145,172 @@ describe('LocalModelsSettingsView', () => {
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
     });
 
-    it('shows zero model storage only after the selected Machine returns an empty inventory', async () => {
+    it('reviews a licence-blocked pack on the selected Machine before accepting and downloading it', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
-        const tree = await mount();
+        const pluginId = 'example.model-packs';
+        const localPackId = 'studio-cutout';
+        const packId = `${pluginId}/${localPackId}`;
+        const review = {
+            pluginId, packId: localPackId, pluginVersion: '1.2.3', packVersion: '2.0.1',
+            licenseId: 'STUDIO-1', licenseTitle: 'Studio terms',
+            licenseText: 'Exact terms for this version and artifact.',
+            licenseTextDigest: 'a'.repeat(64), licenseSourceUrl: 'https://example.test/studio-license',
+            artifactBinding: { kind: 'sourceIntegrity' as const, integrity: `sha256:${'b'.repeat(64)}` },
+        };
+        const blocked = status(BIREFNET_LITE_MODEL_PACK_ID, {
+            packId, model: 'Studio Cutout', pluginIdentity: { pluginId, packId: localPackId },
+            runtimeSupported: false, licenseReview: { ...review, accepted: false },
+        });
+        const installed = DaemonVoiceInferenceModelStatusSchema.parse({
+            ...blocked, runtimeSupported: true, installState: 'installed', licenseReview: { ...review, accepted: true },
+        });
+        const unsupported = status(BIREFNET_LITE_MODEL_PACK_ID, {
+            packId: `${pluginId}/unsupported`, model: 'Unsupported Cutout',
+            pluginIdentity: { pluginId, packId: 'unsupported' }, runtimeSupported: false,
+        });
+        reply([blocked, unsupported]);
+        const answerInventory = respond;
+        const writes: string[] = [];
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.license.accept')) {
+                expect(request.method).toBe('machine-b:daemon.inference.models.license.accept');
+                const { licenseTitle: _title, licenseText: _text, ...exactBinding } = review;
+                expect(DaemonVoiceInferenceModelLicenseAcceptRequestSchema.parse(request.params))
+                    .toEqual({ ...exactBinding, qualifiedPackId: packId });
+                writes.push('accept');
+                return { ok: true, model: { ...installed, installState: 'not_installed' } };
+            }
+            if (request.method.endsWith('.models.install')) {
+                expect(request.method).toBe('machine-b:daemon.inference.models.install');
+                expect(request.params).toMatchObject({ packId });
+                writes.push('install');
+                return { ok: true, model: installed };
+            }
+            return answerInventory(request, context);
+        };
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        const download = `local-model-${packId}-download`;
+        expect(screen.findHostByTestId(`local-model-${unsupported.packId}`)).toBeNull();
+        expect(screen.findHostByTestId(`local-model-${unsupported.packId}-download`)).toBeNull();
+        expect(screen.findHostByTestId(download)).not.toBeNull();
+        await screen.pressByTestIdAsync(download);
+        await vi.waitFor(() => {
+            expect(dialogText(screen.tree)).toContain('Rendering Studio');
+            expect(dialogText(screen.tree)).toContain(review.licenseText);
+            expect(dialogText(screen.tree)).toContain(t('settingsVoice.local.models.downloadSizeUnknown'));
+            expect(screen.findHostByTestId('web-modal-cancel')).not.toBeNull();
+        });
+        expect(writes).toEqual([]);
+        await screen.pressByTestIdAsync('web-modal-cancel');
+        await settle();
+        expect(writes).toEqual([]);
+
+        await screen.pressByTestIdAsync(download);
+        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await vi.waitFor(() => expect(writes).toEqual(['accept', 'install']));
+        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+    });
+
+    it('confirms the model footprint and leaves the exact Machine untouched if removal is cancelled', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const pack = getModelPackCatalogEntry(packId)!;
+        if (!('manifest' in pack)) throw new Error('Expected the pinned model manifest');
+        const manifestBytes = pack.manifest.files.reduce((total, file) => total + file.sizeBytes, 0);
+        reply([status(packId, { installState: 'installed', version: pack.manifest.version })]);
+        const answerInventory = respond;
+        const removals: string[] = [];
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.remove')) {
+                expect(request.params).toMatchObject({ packId });
+                removals.push(request.method);
+                return { ok: true };
+            }
+            return answerInventory(request, context);
+        };
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        const reviewRemoval = async () => {
+            await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+            await screen.pressByTestIdAsync('remove');
+            await settle();
+            expect(screen.findHostByTestId('web-modal-cancel')).not.toBeNull();
+            expect(dialogText(screen.tree)).toContain('Rendering Studio');
+            expect(dialogText(screen.tree)).toContain(formatHappierDataBytes(manifestBytes, { kind: 'storage' }));
+        };
+        await reviewRemoval();
+        await screen.pressByTestIdAsync('web-modal-cancel');
+        await settle();
+        expect(removals).toEqual([]);
+        await reviewRemoval();
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await vi.waitFor(() => expect(removals).toEqual(['machine-b:daemon.inference.models.remove']));
+    });
+
+    it('does not estimate daemon removal when its installed version is not the pinned manifest', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const pack = getModelPackCatalogEntry(packId)!;
+        if (!('manifest' in pack)) throw new Error('Expected the pinned model manifest');
+        const manifestBytes = pack.manifest.files.reduce((total, file) => total + file.sizeBytes, 0);
+        reply([status(packId, { installState: 'installed', version: `${pack.manifest.version}-other` })]);
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+
+        await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+        await screen.pressByTestIdAsync('remove');
+        await settle();
+        expect(dialogText(screen.tree)).toContain('Rendering Studio');
+        expect(dialogText(screen.tree)).toContain(t('localModels.sizeUnknown'));
+        expect(dialogText(screen.tree)).not.toContain(formatHappierDataBytes(manifestBytes, { kind: 'storage' }));
+        await screen.pressByTestIdAsync('web-modal-cancel');
+    });
+
+    it('opens the installed pack licence only when the Account allows external links', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+        if (!pack || !('license' in pack) || !pack.license?.url) throw new Error('Expected a published licence URL');
+        reply([status(pack.packId, { installState: 'installed' })]);
+        const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+            const screen = await renderScreen(<LocalModelsSettingsView />);
+            await settle();
+            await screen.pressByTestIdAsync(`local-model-${pack.packId}-more`);
+            expect(byTestId(screen.tree, 'view-license')).not.toHaveLength(0);
+            await screen.pressByTestIdAsync('view-license');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith(pack.license?.url));
+
+            await account.home.setActionPolicy(serverId, 'links.openExternal', 'ui', 'off');
+            await screen.pressByTestIdAsync(`local-model-${pack.packId}-more`);
+            await screen.pressByTestIdAsync('view-license');
+            await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(
+                expect.any(String), t('actionConfirmations.turnedOffMessage'), expect.any(Array),
+            ));
+            expect(open).toHaveBeenCalledTimes(1);
+            expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+        } finally {
+            open.mockRestore();
+            alert.mockRestore();
+        }
+    });
+
+    it('shows the Installed shelf and zero model storage after the selected Machine returns an empty inventory', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
         const storageTotal = t('localModels.installedUsed', { size: formatHappierDataBytes(0, { kind: 'storage' }) });
-        expect(tree.root.findAll(node => typeof node.type === 'string' && node.props.children === storageTotal).length)
-            .toBeGreaterThan(0);
+        expect(screen.findHostByTestId('local-models-installed-empty')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('localModels.installedEmptyTitle'));
+        expect(screen.getTextContent()).toContain(t('localModels.installedTitle'));
+        expect(screen.getTextContent()).toContain(storageTotal);
     });
 
     it('explains device and Machine ownership when the phone target picker opens', async () => {
@@ -150,6 +326,52 @@ describe('LocalModelsSettingsView', () => {
         });
     });
 
+    it('keeps the selected Home’s observed total when the Machine goes offline without reading another inventory', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+        const scope = await restore();
+        const peerUrl = 'https://local-models-chooser-peer.test';
+        const peerAccountId = 'local-models-chooser-peer';
+        const peerMachineName = 'Unobserved workstation';
+        const peerMachine = createMachineFixture({ id: 'machine-b', activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ displayName: peerMachineName }) });
+        const peerServerId = await account.addHome({ name: 'Another Home', serverUrl: peerUrl, accountId: peerAccountId,
+            serverIdentityId: 'srv_local_models_chooser_peer', active: false, machines: [peerMachine],
+            features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
+        });
+        account.home.answer(peerServerId, '/v1/machines/machine-b', { body: {
+            machine: createPlainMachineRowFixture({ id: peerMachine.id, accountId: peerAccountId, machine: peerMachine }),
+        } });
+        await account.selectMachine(scope.serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })]);
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
+        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!;
+        const total = t('localModels.installedUsed', { size: formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }) });
+        const rows = () => {
+            const options = screen.tree.root.findAll(node => typeof node.type === 'string'
+                && node.props.testID === 'local-models-target.picker-option:machine-b');
+            expect(options).toHaveLength(2);
+            const text = (option: typeof options[number], value: string) => option.findAll(node =>
+                typeof node.props.children === 'string' && node.props.children.includes(value)).length > 0;
+            const peer = options.find(option => text(option, peerMachineName));
+            const selected = options.find(option => text(option, 'Rendering Studio'));
+            expect(peer).toBeDefined();
+            expect(selected).toBeDefined();
+            expect(selected && text(selected, total)).toBe(true);
+            expect(peer && text(peer, total)).toBe(false);
+        };
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-list')).not.toBeNull());
+        rows();
+
+        await act(async () => recordMachineRequestFailed({ serverId: scope.serverId, accountId: scope.accountId, machineId: 'machine-b' }));
+        await settle();
+        expect(screen.findHostByTestId('local-models-offline')).not.toBeNull();
+        rows();
+        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+    });
+
     it('downloads on the chosen Machine, shows its progress, and cancels that download', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
@@ -158,19 +380,30 @@ describe('LocalModelsSettingsView', () => {
         const tree = await mount();
 
         const download = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`)[0]!;
-        await act(async () => {
-            download.props.onPress();
-            await vi.waitFor(() => expect(installSignals).toHaveLength(1));
-        });
-        expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
-            .toEqual(['machine-b:daemon.inference.models.install']);
-        const cancel = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-cancel`)[0]!;
-        await act(async () => { cancel.props.onPress(); });
-        await settle();
-        expect(installSignals[0]!.aborted).toBe(true);
-        install.resolve(DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true,
-            model: status(BIREFNET_GENERAL_MODEL_PACK_ID, { installState: 'installed' }) }));
-        await settle();
+        const pack = getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!;
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm');
+        try {
+            expect(download.props.title).toBe(t('settingsVoice.local.models.downloadSize', {
+                size: formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }),
+            }));
+            await act(async () => {
+                download.props.onPress();
+                await vi.waitFor(() => expect(installSignals).toHaveLength(1));
+            });
+            expect(confirm).not.toHaveBeenCalled();
+            expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
+                .toEqual(['machine-b:daemon.inference.models.install']);
+            const cancel = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-cancel`)[0]!;
+            await act(async () => { cancel.props.onPress(); });
+            await settle();
+            expect(installSignals[0]!.aborted).toBe(true);
+            install.resolve(DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true,
+                model: status(BIREFNET_GENERAL_MODEL_PACK_ID, { installState: 'installed' }) }));
+            await settle();
+        } finally {
+            confirm.mockRestore();
+        }
     });
 
     it('retries a failed download on the same Machine from its accessible control', async () => {

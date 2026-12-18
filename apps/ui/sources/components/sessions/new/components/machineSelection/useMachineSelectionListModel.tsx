@@ -1467,7 +1467,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     presentationOptionIds.add(`${group.serverId}::${machine.id}`);
                     // Any shared machine splits this Home's rows into groups named by owner.
                     const status = machineStatusParts(machine, scopeForServer(group.serverId),
-                        availability.reason ?? (presentation ? presentation.subtitle : machineSubtitle(machine)),
+                        availability.reason ?? presentation?.subtitle ?? (presentation?.title === undefined ? machineSubtitle(machine) : undefined),
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], machine.isShared === true,
                         outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
                     return retainMachineRowOption(previousRowOptions, nextRowOptions, `${group.serverId}::${machine.id}`, [

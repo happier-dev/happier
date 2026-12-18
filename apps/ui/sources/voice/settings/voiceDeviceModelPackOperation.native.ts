@@ -1,4 +1,5 @@
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -10,6 +11,8 @@ import { isKokoroRuntimeSupported } from '@/voice/kokoro/runtime/kokoroSupport';
 import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { confirmDiscardPartialDownload, readPartialDownloadBytes } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import type { VoiceDeviceModelPackOperationInput } from './voiceDeviceModelPackOperation';
+
+const formatSize = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
 
 /** Uses the incumbent installer and runtime invalidation for the caller's lifetime. */
 export async function invokeVoiceDeviceModelPackOperation(input: VoiceDeviceModelPackOperationInput): Promise<SettingOperationResult> {
@@ -25,8 +28,20 @@ export async function invokeVoiceDeviceModelPackOperation(input: VoiceDeviceMode
         const summary = await getModelPackInstallSummary({ packId: input.packId });
         if (!await isCurrent()) return { status: 'cancelled' };
         const partialBytes = readPartialDownloadBytes(summary);
+        const removalBytes = summary.manifest?.files.reduce((total, file) => total + file.sizeBytes, 0) ?? null;
         const confirmed = partialBytes > 0
             ? await confirmDiscardPartialDownload(partialBytes)
+            : input.confirmation
+            ? await Modal.confirm(t('localModels.removeConfirmTitle', { name: input.confirmation.displayName }),
+                t('localModels.removeConfirmBody'), {
+                    confirmText: t('common.remove'), destructive: true,
+                    signal: input.signal,
+                    facts: [
+                        { label: t('localModels.destination'), value: input.confirmation.destination },
+                        { label: t('localModels.modelFiles'), value: removalBytes === null
+                            ? t('localModels.sizeUnknown') : formatSize(removalBytes) },
+                    ],
+                })
             : input.role === 'stt_sherpa'
             ? await Modal.confirm(t('settingsVoice.local.localNeuralStt.removeModelFiles.confirmTitle'),
                 t('settingsVoice.local.localNeuralStt.removeModelFiles.confirmBody'), { confirmText: t('common.remove'), destructive: true })

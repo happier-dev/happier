@@ -5,7 +5,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 import { invokeVoiceDeviceModelPackOperation } from './voiceDeviceModelPackOperation.native';
 import * as React from 'react';
-import { createDeferred, renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { useLocalNeuralModelPackState } from './panels/localTts/useLocalNeuralModelPackState.native';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -158,6 +158,55 @@ describe('native device model operations through the real installer', () => {
             }
         } finally {
             read.mockRestore();
+        }
+    });
+
+    it('confirms This device and the installed generic manifest bytes once before removal', async () => {
+        const installedManifest = {
+            ...manifest,
+            files: [
+                { ...manifest.files[0]!, sizeBytes: 2 },
+                { path: 'labels.txt', url: 'https://example.test/labels.txt', sizeBytes: 3,
+                    sha256: 'a'.repeat(64) },
+            ],
+        };
+        const modelFilesBytes = installedManifest.files.reduce((total, file) => total + file.sizeBytes, 0);
+        const labelsUri = `${filesystem.root}/${packId}/labels.txt`;
+        const metadataUri = `${filesystem.root}/${packId}/pack.json`;
+        filesystem.files.set(modelUri(), new Uint8Array([1, 2]));
+        filesystem.files.set(labelsUri, new Uint8Array([3, 4, 5]));
+        filesystem.files.set(metadataUri, new TextEncoder().encode(JSON.stringify({ manifest: installedManifest })));
+        const { Modal, ModalProvider } = await import('@/modal');
+        const screen = await renderScreen(React.createElement(React.Fragment), { wrapper: ModalProvider });
+        const confirm = vi.spyOn(Modal, 'confirm');
+        const removal = () => invokeVoiceDeviceModelPackOperation({ ...input, operation: 'remove', confirmation: {
+            destination: t('localModels.thisDevice'), displayName: 'Generic device model', downloadBytes: null, removalBytes: null,
+        } });
+        try {
+            const first = removal();
+            await flushHookEffects();
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(screen.findHostByTestId('web-modal-cancel')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('localModels.thisDevice'));
+            expect(screen.getTextContent()).toContain(formatHappierDataBytes(modelFilesBytes, { kind: 'storage' }));
+            await screen.pressByTestIdAsync('web-modal-cancel');
+            await expect(first).resolves.toEqual({ status: 'cancelled' });
+            expect(filesystem.files.get(modelUri())).toEqual(new Uint8Array([1, 2]));
+            expect(filesystem.files.get(labelsUri)).toEqual(new Uint8Array([3, 4, 5]));
+            expect(filesystem.files.has(metadataUri)).toBe(true);
+            expect(nativeDialogs.alert).not.toHaveBeenCalled();
+
+            const second = removal();
+            await flushHookEffects();
+            expect(confirm).toHaveBeenCalledTimes(2);
+            expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
+            await screen.pressByTestIdAsync('web-modal-confirm');
+            await expect(second).resolves.toEqual({ status: 'completed' });
+            expect(filesystem.files.has(modelUri())).toBe(false);
+            expect(filesystem.files.has(labelsUri)).toBe(false);
+            expect(filesystem.files.has(metadataUri)).toBe(false);
+        } finally {
+            confirm.mockRestore();
         }
     });
 

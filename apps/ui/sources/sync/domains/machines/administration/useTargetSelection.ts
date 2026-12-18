@@ -137,6 +137,8 @@ export type MachineAdministrationTargetSelectionOptions = Readonly<{
     accountScope?: ServerAccountScope;
     /** Explicit navigation intent. Unknown targets stay selected and unavailable until admitted. */
     initialTarget?: MachineAdministrationTargetV1 | null;
+    /** Let the mounted caller advance only after the setting owner accepts the choice. */
+    onTargetCommitted?: () => void;
     /** Defer detailed inventory and execution while the consuming surface is idle. */
     enabled?: boolean;
     /**
@@ -340,6 +342,12 @@ export function useMachineAdministrationTargetSelection(
         rememberMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey, targetState.target);
     }, [allowSoleCandidate, expectedSettingsScope, selectionKey, storedTarget, targetState]);
 
+    const onTargetCommitted = options.onTargetCommitted;
+    const commitTarget = React.useCallback(() => {
+        releaseInitialTarget();
+        onTargetCommitted?.();
+    }, [onTargetCommitted, releaseInitialTarget]);
+
     const selectTarget = React.useCallback((target: MachineAdministrationTargetV1) => {
         const candidate = candidates.find((item) => (
             item.target.serverIdentityId === target.serverIdentityId
@@ -349,10 +357,10 @@ export function useMachineAdministrationTargetSelection(
         const current = storage.getState();
         if (!expectedSettingsScope || !areAccountSettingsScopesEqual(expectedSettingsScope, current.settingsScope)) return;
         const operation = writeSetting({ anchor: 'machines.administrationTarget', key: selectionKey }, candidate.target)
-            .then(result => { if (result.ok) releaseInitialTarget(); });
+            .then(result => { if (result.ok) commitTarget(); });
         fireAndForget(operation, { tag: 'administration.target.select' });
         return operation;
-    }, [candidates, expectedSettingsScope, explicitSelection, releaseInitialTarget, selectionKey, writeSetting]);
+    }, [candidates, commitTarget, expectedSettingsScope, explicitSelection, selectionKey, writeSetting]);
 
     const clearTarget = React.useCallback(() => {
         const current = storage.getState();
@@ -392,15 +400,15 @@ export function useMachineAdministrationTargetSelection(
                 explicitSelection,
                 allowSoleCandidate: options.allowSoleCandidate,
                 initialTarget: options.initialTarget,
-                onTargetCommitted: releaseInitialTarget,
+                onTargetCommitted: commitTarget,
             })
             : undefined
     ), [
         accountScope,
+        commitTarget,
         explicitSelection,
         options.allowSoleCandidate,
         options.initialTarget,
-        releaseInitialTarget,
         rowsMode,
         selectionKey,
     ]);
@@ -453,23 +461,7 @@ export function useOpenTargetSelectionChoices(
         ...(source?.explicitSelection !== undefined ? { explicitSelection: source.explicitSelection } : {}),
         ...(source?.allowSoleCandidate !== undefined ? { allowSoleCandidate: source.allowSoleCandidate } : {}),
         ...(source?.initialTarget !== undefined ? { initialTarget: source.initialTarget } : {}),
+        onTargetCommitted: source?.onTargetCommitted,
     });
-    const onTargetCommitted = source?.onTargetCommitted;
-    const selectFromChoices = opened.selectTarget;
-    const selectTarget = React.useCallback((target: MachineAdministrationTargetV1) => {
-        const result = selectFromChoices(target) as unknown;
-        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-            void (result as PromiseLike<unknown>).then(() => onTargetCommitted?.());
-        } else {
-            onTargetCommitted?.();
-        }
-    }, [onTargetCommitted, selectFromChoices]);
-    return React.useMemo(() => (
-        source === undefined
-            ? selection
-            : {
-                ...opened,
-                selectTarget,
-            }
-    ), [opened, selectTarget, selection, source]);
+    return source === undefined ? selection : opened;
 }

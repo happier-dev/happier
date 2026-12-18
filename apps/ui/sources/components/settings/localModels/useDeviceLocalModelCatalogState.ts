@@ -15,6 +15,7 @@ import { getOptionalNativeModelPackInstaller } from '@/voice/modelPacks/installe
 import { isModelPackCancellation } from '@/voice/modelPacks/installer/network';
 import { readDaemonVoiceModelCatalogActionFailure, readDaemonVoiceModelCatalogErrorCode, readDaemonVoiceModelCatalogFailure } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 import type { DaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
+import type { VoiceModelPackConfirmationPresentation } from '@/voice/settings/voiceDeviceModelPackOperation';
 import { describeModelPackInstallError } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 
 import { isDeviceCatalogEntry } from './invokeLocalModelPackSetting';
@@ -24,8 +25,8 @@ export type DeviceLocalModelCatalogController = Readonly<{
     supported: boolean;
     state: DaemonVoiceModelCatalogState;
     refresh: () => Promise<void>;
-    install: (packId: string) => Promise<void>;
-    remove: (packId: string) => Promise<void>;
+    install: (packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => Promise<void>;
+    remove: (packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => Promise<void>;
     cancel: () => void;
 }>;
 
@@ -118,7 +119,8 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
         };
     }, [enabled, refresh]);
 
-    const mutate = React.useCallback(async (operation: 'install' | 'remove', rawPackId: string) => {
+    const mutate = React.useCallback(async (operation: 'install' | 'remove', rawPackId: string,
+        confirmation?: VoiceModelPackConfirmationPresentation) => {
         if (!enabled) return;
         const packId = resolveCanonicalModelPackId(rawPackId);
         mutation.current?.abort();
@@ -133,7 +135,7 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
                 anchor: LOCAL_MODELS_SETTINGS.settings[operation === 'install' ? 'installModel' : 'removeModel'].anchor,
                 input: { kind: 'model_pack', packId },
             }, { signal: controller.signal, executorOptions: { voiceModelPackPresentation: {
-                isCurrent, onError: error => { failure.error = error; },
+                isCurrent, confirmation, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
             const refusal = readDaemonVoiceModelCatalogActionFailure(outcome);
@@ -152,8 +154,8 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
     }, [actions.execute, enabled]);
 
     const cancel = React.useCallback(() => mutation.current?.abort(), []);
-    const install = React.useCallback((packId: string) => mutate('install', packId), [mutate]);
-    const remove = React.useCallback((packId: string) => mutate('remove', packId), [mutate]);
+    const install = React.useCallback((packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => mutate('install', packId, confirmation), [mutate]);
+    const remove = React.useCallback((packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => mutate('remove', packId, confirmation), [mutate]);
     const state = React.useMemo<DaemonVoiceModelCatalogState>(() => ({
         statuses, errorCode, loading, actionPackId, actionError,
     }), [actionError, actionPackId, errorCode, loading, statuses]);

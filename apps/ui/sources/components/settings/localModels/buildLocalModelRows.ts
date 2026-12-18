@@ -14,11 +14,14 @@ export type LocalModelRow = Readonly<{
     task: ModelPackTask;
     /** Catalog download bytes, or null while the catalog has not published them. */
     sizeBytes: number | null;
+    /** Installed transformers manifest bytes, only while its exact catalog version is present. */
+    removalBytes: number | null;
     /** Bytes received so far while downloading, when the daemon reports them. */
     downloadedBytes: number | null;
     /** Total bytes reported for the current download. */
     totalBytes: number | null;
-    licenseId: string | null;
+    licenseLabel: string | null;
+    licenseUrl?: string;
 }>;
 
 export type LocalModelGroups = Readonly<{
@@ -74,12 +77,18 @@ export function buildLocalModelRows(params: Readonly<{
             if (!task) continue;
             const entry = getModelPackCatalogEntry(row.packId);
             const license = entry?.license;
+            const removalBytes = entry?.kind === 'transformers_onnx'
+                && status?.version === entry.manifest.version
+                ? entry.manifest.files.reduce((total, file) => total + file.sizeBytes, 0)
+                : null;
             const model: LocalModelRow = {
                 row, task,
                 sizeBytes: entry?.sizeBytes ?? null,
+                removalBytes,
                 downloadedBytes: row.state === 'downloading' ? status?.progress?.bytesDownloaded ?? null : null,
                 totalBytes: row.state === 'downloading' ? status?.progress?.totalBytes ?? null : null,
-                licenseId: license?.id ?? null,
+                licenseLabel: license?.title ?? null,
+                ...(license?.url ? { licenseUrl: license.url } : {}),
             };
             if (status?.installState === 'installed') {
                 installed.push(model);

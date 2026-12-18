@@ -1,16 +1,25 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { isPublishedModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, reportPopoverContentLayout } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { t } from '@/text';
 import * as backgroundTasks from '@/utils/system/fireAndForget';
+
+// The test renderer supplies no native viewport for the windowed Machine roster.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -39,6 +48,7 @@ vi.mock('expo-file-system/legacy', () => ({
 
 const account = createProviderSettingsAccountHarness();
 const requests = installSessionActionRpcBoundary(async (request) => {
+    if (request.method === 'offline-machine:machines.vitals.get') return { ok: false, errorCode: 'not_connected' };
     throw new Error(`Unexpected daemon RPC when managing This device: ${request.method}`);
 });
 
@@ -96,7 +106,7 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         expect(requests).toEqual([]);
     });
 
-    it('manages native This device models even when no Machine is online, with zero daemon RPCs', async () => {
+    it('manages native This device models even when no Machine is online, with zero model RPCs', async () => {
         const installedPack = devicePacks[0]!;
         const availablePack = devicePacks[1] ?? devicePacks[0]!;
         const manifest = (entry: typeof installedPack) => ({
@@ -126,7 +136,7 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
             return fetch(input, init);
         });
 
-        await account.restore({
+        const { serverId } = await account.restore({
             serverIdentityId: 'srv_device_local_models',
             settings: {
                 experiments: true,
@@ -137,12 +147,16 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
             features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
         });
 
+        await account.selectMachine(serverId, 'offline-machine', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         const read = vi.spyOn(filesystem.fs.File.prototype, 'text');
         const screen = await renderScreen(<LocalModelsSettingsView />);
         await settle();
 
         // Zero reads before switching to This device
         expect(read).not.toHaveBeenCalled();
+
+        // The incumbent Machine shelf may request its resource summary once.
+        const modelRequests = () => requests.filter(request => request.method !== 'offline-machine:machines.vitals.get');
 
         // Switch to This device
         const deviceButton = screen.findByTestId('local-models-target-device');
@@ -152,9 +166,24 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         });
         await settle();
 
-        expect(requests).toEqual([]);
+        expect(modelRequests()).toEqual([]);
         expect(read.mock.contexts.filter(file => file.uri.endsWith('/pack.json'))).toHaveLength(0);
         expect(screen.findByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
+        // Opening the chooser keeps the device observation and shows its last reported inventory.
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        const total = t('localModels.installedUsed', {
+            size: formatHappierDataBytes(installedPack.sizeBytes!, { kind: 'storage' }),
+        });
+        await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-list')).not.toBeNull());
+        const deviceChoice = screen.findHostByTestId('local-models-target.picker-device');
+        expect(deviceChoice).not.toBeNull();
+        expect(deviceChoice?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes(total)).length)
+            .toBeGreaterThan(0);
+        expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
+        expect(read.mock.contexts.filter(file => file.uri.endsWith('/pack.json'))).toHaveLength(0);
+        await screen.pressByTestIdAsync('local-models-target.picker-device');
+        await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-list')).toBeNull());
+
         if (availablePack.packId !== installedPack.packId) {
             const downloadBtn = screen.findByTestId(`local-model-${availablePack.packId}-download`);
             expect(downloadBtn).not.toBeNull();
@@ -165,7 +194,17 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
             await act(async () => { await install; });
             expect(filesystem.files.has(`${filesystem.root}/${availablePack.packId}/model.onnx`)).toBe(true);
         }
-        expect(requests).toEqual([]);
+        expect(modelRequests()).toEqual([]);
+        await act(async () => { await account.home.setActionPolicy(serverId, 'settings.set', 'ui', 'off'); });
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-list')).not.toBeNull());
+        expect(screen.findHostByTestId('local-models-target.picker-option:offline-machine')).not.toBeNull();
+        await screen.pressByTestIdAsync('local-models-target.picker-option:offline-machine');
+        await settle();
+        expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
+        expect(modelRequests()).toEqual([]);
+
         // Voice execution Machine stays untouched
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'offline-machine' });
     });

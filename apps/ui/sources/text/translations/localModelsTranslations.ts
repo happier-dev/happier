@@ -44,6 +44,9 @@ export const localModelsTranslations = {
     showAllModels: 'Mostra-ho tot',
     removeConfirmTitle: ({ name }: Name) => `Vols eliminar ${name}?`,
     removeConfirmBody: 'El pots tornar a descarregar més endavant des de Models locals.',
+    destination: 'Ubicació',
+    modelFiles: 'Fitxers de model (estimació)',
+    sizeUnknown: 'Mida desconeguda',
     speechModelsLinkSubtitle: 'Gestiona els models de veu descarregats a les teves màquines i en aquest dispositiu.',
   },
   de: {
@@ -79,6 +82,9 @@ export const localModelsTranslations = {
     showAllModels: 'Alle anzeigen',
     removeConfirmTitle: ({ name }: Name) => `${name} entfernen?`,
     removeConfirmBody: 'Du kannst es später unter Lokale Modelle erneut herunterladen.',
+    destination: 'Speicherort',
+    modelFiles: 'Modelldateien (Schätzung)',
+    sizeUnknown: 'Größe unbekannt',
     speechModelsLinkSubtitle: 'Heruntergeladene Sprachmodelle auf deinen Maschinen und diesem Gerät verwalten.',
   },
   es: {
@@ -114,6 +120,9 @@ export const localModelsTranslations = {
     showAllModels: 'Mostrar todos',
     removeConfirmTitle: ({ name }: Name) => `¿Eliminar ${name}?`,
     removeConfirmBody: 'Puedes volver a descargarlo más adelante desde Modelos locales.',
+    destination: 'Ubicación',
+    modelFiles: 'Archivos del modelo (estimación)',
+    sizeUnknown: 'Tamaño desconocido',
     speechModelsLinkSubtitle: 'Administra los modelos de voz descargados en tus máquinas y en este dispositivo.',
   },
   fr: {
@@ -149,6 +158,9 @@ export const localModelsTranslations = {
     showAllModels: 'Tout afficher',
     removeConfirmTitle: ({ name }: Name) => `Supprimer ${name} ?`,
     removeConfirmBody: 'Vous pourrez le retélécharger plus tard depuis Modèles locaux.',
+    destination: 'Emplacement',
+    modelFiles: 'Fichiers du modèle (estimation)',
+    sizeUnknown: 'Taille inconnue',
     speechModelsLinkSubtitle: 'Gérer les modèles vocaux téléchargés sur vos machines et cet appareil.',
   },
   it: {
@@ -184,6 +196,9 @@ export const localModelsTranslations = {
     showAllModels: 'Mostra tutti',
     removeConfirmTitle: ({ name }: Name) => `Rimuovere ${name}?`,
     removeConfirmBody: 'Puoi scaricarlo di nuovo più tardi da Modelli locali.',
+    destination: 'Posizione',
+    modelFiles: 'File del modello (stima)',
+    sizeUnknown: 'Dimensione sconosciuta',
     speechModelsLinkSubtitle: 'Gestisci i modelli vocali scaricati sulle tue macchine e su questo dispositivo.',
   },
   ja: {
@@ -219,6 +234,9 @@ export const localModelsTranslations = {
     showAllModels: 'すべて表示',
     removeConfirmTitle: ({ name }: Name) => `${name} を削除しますか？`,
     removeConfirmBody: '後でローカルモデルから再ダウンロードできます。',
+    destination: '場所',
+    modelFiles: 'モデルファイル（推定）',
+    sizeUnknown: 'サイズ不明',
     speechModelsLinkSubtitle: 'マシンやこのデバイスにダウンロードされた音声モデルを管理します。',
   },
   pl: {
@@ -254,6 +272,9 @@ export const localModelsTranslations = {
     showAllModels: 'Pokaż wszystkie',
     removeConfirmTitle: ({ name }: Name) => `Usunąć ${name}?`,
     removeConfirmBody: 'Możesz pobrać go ponownie później w sekcji Modele lokalne.',
+    destination: 'Lokalizacja',
+    modelFiles: 'Pliki modelu (szacunkowo)',
+    sizeUnknown: 'Nieznany rozmiar',
     speechModelsLinkSubtitle: 'Zarządzaj pobranymi modelami mowy na swoich maszynach i na tym urządzeniu.',
   },
   pt: {
@@ -289,6 +310,9 @@ export const localModelsTranslations = {
     showAllModels: 'Mostrar todos',
     removeConfirmTitle: ({ name }: Name) => `Remover ${name}?`,
     removeConfirmBody: 'Você pode baixá-lo novamente depois em Modelos locais.',
+    destination: 'Localização',
+    modelFiles: 'Ficheiros do modelo (estimativa)',
+    sizeUnknown: 'Tamanho desconhecido',
     speechModelsLinkSubtitle: 'Gerencie modelos de voz baixados nas suas máquinas e neste dispositivo.',
   },
   ru: {
@@ -324,6 +348,9 @@ export const localModelsTranslations = {
     showAllModels: 'Показать все',
     removeConfirmTitle: ({ name }: Name) => `Удалить ${name}?`,
     removeConfirmBody: 'Её можно скачать снова позже в разделе «Локальные модели».',
+    destination: 'Расположение',
+    modelFiles: 'Файлы модели (оценка)',
+    sizeUnknown: 'Размер неизвестен',
     speechModelsLinkSubtitle: 'Управляйте загруженными речевыми моделями на ваших машинах и этом устройстве.',
   },
   'zh-Hans': {
@@ -359,6 +386,9 @@ export const localModelsTranslations = {
     showAllModels: '显示全部',
     removeConfirmTitle: ({ name }: Name) => `要移除 ${name} 吗？`,
     removeConfirmBody: '你可以稍后在“本地模型”中重新下载。',
+    destination: '位置',
+    modelFiles: '模型文件（估算）',
+    sizeUnknown: '大小未知',
     speechModelsLinkSubtitle: '管理你的机器和此设备上已下载的语音模型。',
   },
   'zh-Hant': {
@@ -394,6 +424,9 @@ export const localModelsTranslations = {
     showAllModels: '顯示全部',
     removeConfirmTitle: ({ name }: Name) => `要移除 ${name} 嗎？`,
     removeConfirmBody: '你可以稍後在「本機模型」中重新下載。',
+    destination: '位置',
+    modelFiles: '模型檔案（估算）',
+    sizeUnknown: '大小未知',
     speechModelsLinkSubtitle: '管理你的機器和此裝置上已下載的語音模型。',
   },
 } satisfies Record<string, Copy>;

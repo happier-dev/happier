@@ -7,7 +7,7 @@ import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/accoun
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { NewSessionMachineSelectionContent as NewSessionMachineSelectionContentImpl } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
-import type { MachineSelectionAvailability } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
+import type { MachineSelectionAvailability, MachineSelectionPresentation } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 
 const LazyNewSessionMachineSelectionContent = retryableLazy(() =>
     import('@/components/sessions/new/components/NewSessionMachineSelectionContent').then((module) => ({
@@ -91,11 +91,8 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
         /** Omit from picker choices; a retained selection keeps its reason. */
         hidden?: boolean;
     }> | undefined;
-    /** Safe domain presentation when opaque Machine ids must not be disclosed. */
-    resolveCandidatePresentation?: (candidate: MachineAdministrationCandidateV1) => Readonly<{
-        title: string;
-        subtitle?: string;
-    }>;
+    /** Add already-observed facts or present a safe title when opaque ids must not be shown. */
+    resolveCandidatePresentation?: (candidate: MachineAdministrationCandidateV1) => MachineSelectionPresentation;
     /**
      * Which candidates the picker offers as choices. `live` (default) admits only a live online machine;
      * `lastKnown` also admits a machine whose presence is last known, for a draft choice whose execution is
@@ -680,9 +677,10 @@ function MachineTargetChipList(props: Readonly<{
         [activeSelection, props.onSelect],
     );
     const resolveMachineAvailability = React.useCallback(
-        (machine: MachineAdministrationPickerMachine): MachineSelectionAvailability => (
-            resolveCandidateAvailability?.(machine.candidate) ?? resolvePickerAvailability(machine, selectionPolicy)
-        ),
+        (machine: MachineAdministrationPickerMachine): MachineSelectionAvailability => {
+            const availability = resolveCandidateAvailability?.(machine.candidate) ?? resolvePickerAvailability(machine, selectionPolicy);
+            return { selectable: availability.selectable, detail: availability.detail || undefined };
+        },
         [resolveCandidateAvailability, selectionPolicy],
     );
     const resolveMachinePresentation = React.useMemo(() => (resolveCandidatePresentation
