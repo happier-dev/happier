@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BillingCheckoutOpenResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -163,13 +164,14 @@ export function OfferSheet(props: OfferSheetProps) {
                 setError(formatPlanCheckoutActionError(result.errorCode));
                 return;
             }
-            if (result.result.storePurchaseCompleted) setConfirmedFirstSupport(!joinedAtStart);
-            else if (joinedAtStart && result.result.checkoutId === undefined) {
+            const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            if (opened.storePurchaseCompleted) setConfirmedFirstSupport(!joinedAtStart);
+            else if (joinedAtStart && opened.checkoutId === undefined) {
                 onClose();
                 return;
             } else pendingCheckout.current = {
-                checkoutId: result.result.checkoutId,
-                acceptsSupporterCode: result.result.checkoutId === undefined && !joinedAtStart,
+                checkoutId: opened.checkoutId,
+                acceptsSupporterCode: opened.checkoutId === undefined && !joinedAtStart,
                 joinedAtStart,
                 scope,
             };

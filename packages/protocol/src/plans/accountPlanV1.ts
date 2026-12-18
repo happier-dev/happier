@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { voicePackExpirySchema } from '../voice/hostedVoice.js';
+import { hostedVoiceBalanceSchema, voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { SupporterCodeStatusV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
@@ -139,6 +139,12 @@ export type BillingRefreshInputV1 = z.infer<typeof BillingRefreshInputV1Schema>;
 export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
   ok: z.literal(true),
   checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),
+}));
+/** What the refresh Action answers: the Home's refresh, with what the app then learned. */
+export const BillingRefreshActionResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...BillingRefreshResultV1Schema.shape,
+  supporterCodeStatus: z.optional(SupporterCodeStatusV1Schema),
+  voiceBalance: z.optional(hostedVoiceBalanceSchema),
 }));
 
 /**

@@ -1,4 +1,5 @@
 import { BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BillingRefreshActionResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -33,11 +34,11 @@ export async function checkCheckoutReceipt(
             const failure = planCheckoutActionFailure(result.errorCode);
             return { status: 'failed', message: failure === 'failed' ? t('planSurface.checkFailed') : formatPlanCheckoutError(failure) };
         }
-        const receipt = result.result.checkoutReceipt;
+        const { checkoutReceipt: receipt, supporterCodeStatus } = BillingRefreshActionResultV1Schema.parse(result.result);
         if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
         if (checkout?.acceptsSupporterCode) {
-            if (result.result.supporterCodeStatus === 'applied') return { status: 'settled' };
-            if (result.result.supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };
+            if (supporterCodeStatus === 'applied') return { status: 'settled' };
+            if (supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };
         }
         return { status: checkout && receipt?.status === 'settled' ? 'settled' : 'pending' };
     } catch {
