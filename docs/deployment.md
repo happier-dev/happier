@@ -5551,8 +5551,12 @@ In 0.3 development, presented Environment collections, Overview and full
 receipt pages share one current health observation for each admitted Environment
 and runtime target. The observation uses the existing Machine Services Resources
 and fetches current edge evidence for edge-backed Environments. Pending edge
-reads leave the previous aggregate in place when one exists. Settled evidence
-continues through the same Production health policy.
+reads leave the previous aggregate in place when one exists. A saved Domain
+check publishes the public result and each private member result as they arrive.
+If a private request is still open when that check runs again, the observer
+cancels it and reports unknown coverage. An unfinished request leaves the
+Production failure count unchanged. Settled evidence continues through the same
+Production health policy.
 
 Collection rows and `detail.healthAggregate` receive the observation's same
 aggregate. The detail `healthFeed` also exposes Service state, nullable

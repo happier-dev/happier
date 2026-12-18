@@ -15,6 +15,8 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, resolveSe
 import { Resolver } from 'node:dns/promises';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
+import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -627,14 +629,47 @@ describe('saved source finite native producer binding', () => {
         expect(request).not.toHaveBeenCalled();
     });
 
-    it.each(['public healthy', 'public transport refused', 'legacy private binding missing'] as const)(
+    it.each(['public healthy', 'public transport refused', 'legacy private binding missing', 'private header stall', 'private header stall across finite Action completion', 'private header stall across Environment withdrawal'] as const)(
         'keeps member coverage explicit for a saved Domain with %s', async mode => {
         const home = await createDeploymentSocketHome();
         const lifetime = new AbortController();
         const currentDomain = createCurrentDomainEdgeObservation();
         const credentials = { token: home.token, encryption: null };
+        const privateListeners: Awaited<ReturnType<typeof listenPrivate>>[] = [];
+        const releasePublic = Promise.withResolvers<void>();
+        let nextEnvironmentStarted = false;
+        const releaseEnvironment = Promise.withResolvers<void>();
+        let holdNextEnvironment = false;
+        let stalledConnected = false;
+        let stalledDisconnected = false;
+        const withdrawn = mode === 'private header stall across Environment withdrawal';
+        const finite = withdrawn || mode === 'private header stall across finite Action completion';
+        const releaseStalledResponse = Promise.withResolvers<void>();
+        const stalledMemberSettled = Promise.withResolvers<void>();
+        let stalled = finite || mode === 'private header stall';
+        async function listenPrivate(holdHeaders: boolean) {
+            const server = createHttpServer((_request, reply) => {
+                if (holdHeaders && stalled) {
+                    reply.once('close', () => { stalledDisconnected = true; });
+                    stalledConnected = true;
+                    if (withdrawn) void releaseStalledResponse.promise.then(() => reply.writeHead(204).end());
+                    return;
+                }
+                reply.writeHead(204).end();
+            });
+            await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Expected a private HTTP listener');
+            const fixture = { port: address.port, async close() {
+                server.closeAllConnections();
+                await new Promise<void>(resolve => server.close(() => resolve()));
+            } };
+            privateListeners.push(fixture);
+            return fixture;
+        }
         let notices: ReturnType<typeof attachDeploymentServiceHealthNotices> | undefined;
         try {
+            const realOrigins = stalled ? [await listenPrivate(false), await listenPrivate(true)] : undefined;
             await db.machine.create({ data: {
                 id: 'member-b', accountId: home.accountId, installationId: 'installation-b', active: true,
                 dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -643,7 +678,8 @@ describe('saved source finite native producer binding', () => {
                     homeDir: '/home/member-b', happyHomeDir: '/home/member-b/.happier',
                 }),
             } });
-            const environment = createDeploymentEnvironmentHeaderV1({ serverId: home.serverId, owner: {
+            const environment = createDeploymentEnvironmentHeaderV1({ serverId: home.serverId,
+                ...(realOrigins ? { protection: 'production' } : {}), owner: {
                 kind: 'account', accountId: home.accountId }, createdByAccountId: home.accountId,
                 controllerMachineId: home.machineId, ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } });
             const members = [
@@ -668,8 +704,8 @@ describe('saved source finite native producer binding', () => {
                     nativeServer: placement.nativeServer, dockerEngineId,
                     binding: { interfaceName: 'overlay0', sourceRanges: ['100.64.0.0/10'], exposure: {
                         requirementId: 'caddy-origin', exposure: 'privateNetwork', providerId: 'tailnet',
-                        networkIdentity: 'shared-overlay', hostAddress: index === 0 ? '100.70.0.2' : '100.70.0.3',
-                        hostPort: 9481, protocol: 'tcp',
+                        networkIdentity: 'shared-overlay', hostAddress: realOrigins ? '127.0.0.1' : index === 0 ? '100.70.0.2' : '100.70.0.3',
+                        hostPort: realOrigins?.[index]?.port ?? 9481, protocol: 'tcp',
                     } },
                 })) });
             const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'environment', environmentId: environment.id },
@@ -687,7 +723,13 @@ describe('saved source finite native producer binding', () => {
                 handles: [], health: aggregate, readHealthAlertSource: async () => ({ kind: 'unconfigured' }) });
             await notices.settled();
             const execute = vi.fn(async (id: string) => {
-                if (id === 'deployments.environments.get') return { ok: true, environment, targetLinks: [targetLink] };
+                if (id === 'deployments.environments.get') {
+                    if (holdNextEnvironment) {
+                        nextEnvironmentStarted = true;
+                        await releaseEnvironment.promise;
+                    }
+                    return { ok: true, environment, targetLinks: [targetLink] };
+                }
                 if (id === 'deployments.domains.get') return { ok: true, environmentId: environment.id, revision: environment.revision, domain };
                 throw new Error('Unexpected Home request ' + id);
             });
@@ -700,6 +742,7 @@ describe('saved source finite native producer binding', () => {
                     throw new PluginError({ code: 'plugin_fetch_destination_denied', retryable: false });
                 }
                 expect(url.pathname).toBe('/ready');
+                if (realOrigins) await releasePublic.promise;
                 return { status: 204, finalUrl: request.url, headers: {},
                     chunks: (async function* () {})(), dispose: async () => {} };
             });
@@ -709,14 +752,91 @@ describe('saved source finite native producer binding', () => {
                 const marked = new Headers(request.headers).get('x-happier-fallback') === '1';
                 return { status: request.hostAddress === '100.70.0.3' && marked ? 503 : 204, headers: {} };
             });
-            const service = createSavedHealthChecksHost({ serverId: home.serverId, homeServerIdentityId: home.serverId,
+            const healthHost = createSavedHealthChecksHost({ serverId: home.serverId, homeServerIdentityId: home.serverId,
                 resolveAdoptedDefinitionSet: () => f.owner, readObserver: () => observer, now: () => 2000,
                 openDomainArtifact: async () => ({ artifactId: content.contentArtifactId, body,
                     header: { kind: 'deployment-domain.v1' }, revision: { headerVersion: 1, bodyVersion: 1 } }),
-                readPrivateOrigin, onDomainResult: value => currentDomain.publish(value),
-            }).bind(f.seed, { actions: { execute } as unknown as ActionsService,
-                http: { requestStream } as Pick<HttpService, 'requestStream'> as HttpService });
+                readPrivateOrigin: realOrigins ? undefined : readPrivateOrigin,
+                onDomainResult: value => {
+                    currentDomain.publish(value);
+                    if (value.memberResult?.machineId === 'member-b') stalledMemberSettled.resolve();
+                },
+            });
+            const services = { actions: { execute } as unknown as ActionsService,
+                http: { requestStream } as Pick<HttpService, 'requestStream'> as HttpService };
+            const service = healthHost.bind(f.seed, services);
             if (!service) throw new Error('Expected the adopted Environment health observer');
+            if (realOrigins) {
+                const snapshots: ReturnType<typeof currentDomain.readAggregateObservations>[] = [];
+                const subscription = currentDomain.subscribe(() => {
+                    snapshots.push(currentDomain.readAggregateObservations(environment.id, targetLink.id));
+                }, { environmentId: environment.id, targetLinkId: targetLink.id });
+                const selector = { sourceInstanceId: 'health:subject', checkIds: ['http'] };
+                const guard = AbortSignal.timeout(5000);
+                const action = finite ? createPluginInvocationLifetime(lifetime.signal) : undefined;
+                const firstService = action ? healthHost.bind({ ...f.seed, signal: action.signal,
+                    retirementSignal: lifetime.signal }, services) : service;
+                if (!firstService) throw new Error('Expected the finite saved check to use the same observer');
+                const first = firstService.read(selector, { signal: guard });
+                // Keep cleanup deterministic if an assertion fails before the read returns.
+                void first.catch(() => undefined);
+                try {
+                    await expect.poll(() => stalledConnected)
+                        .toBe(true);
+                    await expect.poll(() => snapshots[0], { timeout: 3000 }).toEqual([
+                        expect.objectContaining({ machineId: home.machineId, status: 'up' }),
+                    ]);
+                    releasePublic.resolve();
+                    const completed = [
+                        expect.objectContaining({ machineId: 'edge', status: 'up' }),
+                        expect.objectContaining({ machineId: home.machineId, status: 'up' }),
+                    ];
+                    await expect.poll(() => snapshots.find(snapshot =>
+                        snapshot.length === 2 && snapshot.every(observation => observation.machineId !== 'member-b')
+                    ), { timeout: 3000 }).toEqual(expect.arrayContaining(completed));
+                    await expect(first).resolves.toMatchObject([{ checkId: 'http', result: { status: 'up' } }]);
+                    // The finite Action registry settles its context when the handler returns.
+                    action?.settleContext();
+                    expect(currentDomain.readAggregateObservations(environment.id, targetLink.id))
+                        .not.toEqual(expect.arrayContaining([expect.objectContaining({ machineId: 'member-b' })]));
+
+                    if (withdrawn) {
+                        currentDomain.withdraw(environment.id);
+                        releaseStalledResponse.resolve();
+                        await stalledMemberSettled.promise;
+                        expect(currentDomain.readAggregateObservations(environment.id, targetLink.id)).toEqual([]);
+                        return;
+                    }
+
+                    // The next occurrence settles the old read while the new Environment read is pending.
+                    holdNextEnvironment = true;
+                    const second = service.read(selector, { signal: guard });
+                    void second.catch(() => undefined);
+                    await expect.poll(() => nextEnvironmentStarted).toBe(true);
+                    await expect.poll(() => snapshots.find(snapshot => snapshot.some(observation =>
+                        observation.machineId === 'member-b' && observation.status === 'unknown'
+                        && observation.reason === 'private_health_observation_unfinished'
+                    ))).toEqual(expect.arrayContaining([...completed,
+                        expect.objectContaining({ machineId: 'member-b', status: 'unknown' }),
+                    ]));
+                    await expect.poll(() => stalledDisconnected)
+                        .toBe(true);
+                    expect(aggregate.snapshot()).toMatchObject({ protection: 'production', down: 0 });
+                    releaseEnvironment.resolve();
+                    await expect(second).resolves.toMatchObject([{ checkId: 'http', result: { status: 'up' } }]);
+
+                    stalled = false;
+                    await service.read(selector, { signal: guard });
+                    await expect.poll(() => currentDomain.readAggregateObservations(environment.id, targetLink.id))
+                        .toEqual(expect.arrayContaining([...completed, expect.objectContaining({ machineId: 'member-b', status: 'up' })]));
+                } finally {
+                    releasePublic.resolve();
+                    releaseEnvironment.resolve();
+                    subscription.dispose();
+                    await action?.complete();
+                }
+                return;
+            }
             const selected = await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
             expect(selected[0]?.result.status).toBe(mode === 'public transport refused' ? 'unknown' : 'up');
             if (mode === 'legacy private binding missing') {
@@ -746,6 +866,7 @@ describe('saved source finite native producer binding', () => {
             notices?.dispose();
             lifetime.abort();
             currentDomain.dispose();
+            await Promise.all(privateListeners.map(listener => listener.close()));
             await home.close();
         }
     }, 180_000);

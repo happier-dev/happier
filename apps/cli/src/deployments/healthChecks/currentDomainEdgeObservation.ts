@@ -1,11 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
-import type { HealthCheckResultV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deploymentDomainProbeVantageV1, isProductionPrivateProbeUnknownV1, type DeploymentHealthObservationV1 } from '@happier-dev/deployments';
 import type { DeploymentDomainHeaderV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import type { SavedDomainMemberResult } from './savedHealthChecks';
+import type { SavedDomainMemberResult, SavedDomainObservationResult } from './savedHealthChecks';
 import type { DeploymentCurrentDomainObservationV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 
 type MemberEntry = Readonly<{
@@ -13,10 +12,11 @@ type MemberEntry = Readonly<{
 }>;
 type Entry = Readonly<{ environmentId: string; targetLinkId: string; sourceInstanceId: string; checkId: string;
     caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
-    domainId: string; domainRevision: number; observation: DeploymentHealthObservationV1 | null;
+    domainId: string; domainRevision: number; targetLinkRevision: number; observerMachineId: string; observation: DeploymentHealthObservationV1 | null;
     members: readonly MemberEntry[]; sourceRevision: string; protection: DeploymentEnvironmentHeaderV1['protection'];
-    domainObservation: DeploymentCurrentDomainObservationV1; tlsKind?: 'custom' | 'managed' }>;
-type EdgeEntry = Entry & Readonly<{ observation: DeploymentHealthObservationV1 }>;
+    domainObservation: DeploymentCurrentDomainObservationV1 | null; tlsKind?: 'custom' | 'managed' }>;
+type DomainEntry = Entry & Readonly<{ domainObservation: DeploymentCurrentDomainObservationV1 }>;
+type EdgeEntry = DomainEntry & Readonly<{ observation: DeploymentHealthObservationV1 }>;
 type Scope = Readonly<{ environmentId: string; targetLinkId: string; domainIds?: readonly string[] }>;
 type Listener = Readonly<{ callback: () => void; scope: Scope }>;
 const statusRank = { up: 0, degraded: 1, unknown: 2, down: 3 } as const;
@@ -36,7 +36,8 @@ export function createCurrentDomainEdgeObservation() {
                 ? memberChanged : domainIds.some(id => selectedDomains.includes(id)))) callback();
         }
     };
-    const isEdgeEntry = (entry: Entry): entry is EdgeEntry => entry.observation !== null;
+    const isDomainEntry = (entry: Entry): entry is DomainEntry => entry.domainObservation !== null;
+    const isEdgeEntry = (entry: Entry): entry is EdgeEntry => isDomainEntry(entry) && entry.observation !== null;
     const readProof = (environmentId: string, targetLinkId: string): EdgeEntry | null => {
         let selected: EdgeEntry | null = null;
         for (const entry of entries.values()) {
@@ -63,8 +64,8 @@ export function createCurrentDomainEdgeObservation() {
         return isDeepStrictEqual(before.map(semantic), after.map(semantic));
     };
     const sameDomain = (before: Entry | undefined, after: Entry) => {
-        if (!before) return false;
-        const semantic = (entry: Entry) => {
+        const semantic = (entry: Entry | undefined) => {
+            if (!entry?.domainObservation) return null;
             const { observedAt: _observedAt, latencyMs: _latencyMs, ...result } = entry.domainObservation.result;
             return { ...entry.domainObservation, result, tlsKind: entry.tlsKind };
         };
@@ -94,11 +95,13 @@ export function createCurrentDomainEdgeObservation() {
             caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
             environment: DeploymentEnvironmentHeaderV1; targetLink: DeploymentTargetLinkHeaderV1;
             domain: DeploymentDomainHeaderV1; observer: Readonly<{ machineId: string }>;
-            result: HealthCheckResultV1; memberResults?: readonly SavedDomainMemberResult[]; tlsKind?: 'custom' | 'managed' }>) {
+            tlsKind?: 'custom' | 'managed' }> & SavedDomainObservationResult) {
             const environment = input.environment;
             const identity = key(environment.id, input.targetLink.id, input.sourceInstanceId, input.checkId);
-            const before = readProof(environment.id, input.targetLink.id);
             const previous = entries.get(identity);
+            // A private read may settle after the public reply and its Environment projection are gone.
+            if (input.expectedPublicResult && previous?.domainObservation?.result !== input.expectedPublicResult) return;
+            const before = readProof(environment.id, input.targetLink.id);
             const edgeMachineId = environment.ingress?.kind === 'edgeCaddy' ? environment.ingress.edgeMachineId : null;
             const valid = environment.controllerMachineId === input.observer.machineId
                 && environment.runtimeTargetLinkId === input.targetLink.id
@@ -108,7 +111,12 @@ export function createCurrentDomainEdgeObservation() {
                 return;
             }
             const vantage = deploymentDomainProbeVantageV1(environment, input.targetLink, input.observer.machineId);
-            const observation: DeploymentHealthObservationV1 | null = input.kind === 'http'
+            const previousCurrent = previous && previous.sourceRevision === input.sourceRevision
+                && previous.protection === environment.protection && previous.domainRevision === input.domain.revision
+                && previous.targetLinkRevision === input.targetLink.revision
+                && previous.observerMachineId === input.observer.machineId ? previous : undefined;
+            const observation: DeploymentHealthObservationV1 | null = !input.result ? previousCurrent?.observation ?? null
+                : input.kind === 'http'
                 && vantage === 'outside' && edgeMachineId ? {
                 environmentId: environment.id, targetLinkId: input.targetLink.id,
                 targetLinkRevision: input.targetLink.revision, machineId: edgeMachineId,
@@ -117,13 +125,10 @@ export function createCurrentDomainEdgeObservation() {
                 status: input.result.status, observedAtMs: input.result.observedAt,
                 ...(input.result.latencyMs === undefined ? {} : { latencyMs: input.result.latencyMs }),
             } : null;
-            const previousMembers = previous && previous.sourceRevision === input.sourceRevision
-                && previous.protection === environment.protection && previous.domainRevision === input.domain.revision
-                && previous.domainObservation.targetLinkRevision === input.targetLink.revision
-                && previous.domainObservation.observerMachineId === input.observer.machineId
-                ? new Map(previous.members.map(member => [member.observation.machineId, member])) : undefined;
-            const members = (input.memberResults ?? []).map(({ machineId, installationId, serviceId, origin, result }): MemberEntry => {
-                const prior = previousMembers?.get(machineId);
+            const members = new Map(previousCurrent?.members.map(member => [member.observation.machineId, member]));
+            if (input.memberResult) {
+                const { machineId, installationId, serviceId, origin, result } = input.memberResult;
+                const prior = members.get(machineId);
                 const incumbent = prior?.observation.installationId === installationId && isDeepStrictEqual(prior.origin, origin)
                     ? prior : undefined;
                 const productionUnknown = isProductionPrivateProbeUnknownV1(environment.protection, result.status, result.cause?.reason);
@@ -133,31 +138,33 @@ export function createCurrentDomainEdgeObservation() {
                 const effective = transition.settled || (result.status === 'unknown' && !productionUnknown)
                     ? { status: result.status, reason: result.cause?.reason } : incumbent?.observation
                         ?? { status: 'unknown' as const, reason: 'failure_threshold_pending' };
-                return { origin, consecutiveFailures: transition.consecutiveFailures, observation: {
+                members.set(machineId, { origin, consecutiveFailures: transition.consecutiveFailures, observation: {
                     environmentId: environment.id, targetLinkId: input.targetLink.id, targetLinkRevision: input.targetLink.revision,
                     machineId, installationId, role: 'runtime', source: { kind: 'privateProbe', fallbackDisabled: true, serviceId },
                     status: effective.status, reason: effective.reason, observedAtMs: result.observedAt,
-                } };
-            });
+                } });
+            }
             const next: Entry = { environmentId: environment.id, targetLinkId: input.targetLink.id,
                 sourceInstanceId: input.sourceInstanceId, checkId: input.checkId,
                 caller: input.caller, occurrenceId: input.occurrenceId, check: input.check,
                 domainId: input.domain.id,
-                domainRevision: input.domain.revision, observation, members, sourceRevision: input.sourceRevision,
+                domainRevision: input.domain.revision, targetLinkRevision: input.targetLink.revision,
+                observerMachineId: input.observer.machineId, observation, members: [...members.values()],
+                sourceRevision: input.sourceRevision,
                 protection: environment.protection,
-                domainObservation: { domainId: input.domain.id, domainRevision: input.domain.revision,
+                domainObservation: input.result ? { domainId: input.domain.id, domainRevision: input.domain.revision,
                     targetLinkRevision: input.targetLink.revision, kind: input.kind,
-                    observerMachineId: input.observer.machineId, vantage, result: input.result },
+                    observerMachineId: input.observer.machineId, vantage, result: input.result } : previousCurrent?.domainObservation ?? null,
                 ...(input.tlsKind === undefined ? {} : { tlsKind: input.tlsKind }) };
             const domainChanged = !sameDomain(previous, next);
             entries.set(identity, next);
             emit(environment.id, input.targetLink.id, !sameCurrent(before, readProof(environment.id, input.targetLink.id)),
-                domainChanged ? [input.domain.id] : [], !sameMembers(previous?.members ?? [], members));
+                domainChanged ? [input.domain.id] : [], !sameMembers(previous?.members ?? [], next.members));
         },
         readProof,
         readDomainProofs(environmentId: string, targetLinkId: string, domainIds?: readonly string[],
-            source?: Readonly<{ sourceInstanceId: string; observerMachineId: string; checks: readonly HealthCheckDefinitionV1[] }>): readonly Entry[] {
-            return [...entries.values()].filter(entry => entry.environmentId === environmentId
+            source?: Readonly<{ sourceInstanceId: string; observerMachineId: string; checks: readonly HealthCheckDefinitionV1[] }>): readonly DomainEntry[] {
+            return [...entries.values()].filter(isDomainEntry).filter(entry => entry.environmentId === environmentId
                 && entry.targetLinkId === targetLinkId && (!domainIds || domainIds.includes(entry.domainId))
                 && (!source || entry.sourceInstanceId === source.sourceInstanceId
                     && entry.domainObservation.observerMachineId === source.observerMachineId

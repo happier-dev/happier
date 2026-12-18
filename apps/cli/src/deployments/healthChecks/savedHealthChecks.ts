@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@/ui/logger';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -71,6 +72,9 @@ export type SavedDomainMemberResult = Readonly<{
     result: HealthCheckResultV1;
 }>;
 
+export type SavedDomainObservationResult = Readonly<{ result: HealthCheckResultV1; memberResult?: never; expectedPublicResult?: never }>
+    | Readonly<{ result?: never; memberResult: SavedDomainMemberResult; expectedPublicResult?: HealthCheckResultV1 }>;
+
 export type SavedMachineServiceHealthResult = Readonly<{
     serverId: string; sourceInstanceId: string; caller: PluginMachineMaterializationRefV1; occurrenceId: string;
     subject: Readonly<{ kind: 'machineService'; machineId: string; serviceId: string }>;
@@ -114,8 +118,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
         subject: Readonly<{ kind: 'environment'; environmentId: string }>;
         environment: DeploymentEnvironmentHeaderV1; targetLink: DeploymentTargetLinkHeaderV1;
         domain: DeploymentDomainHeaderV1; observer: Readonly<{ machineId: string; installationId: string }>;
-        result: HealthCheckResultV1; memberResults?: readonly SavedDomainMemberResult[];
-        tlsKind?: 'custom' | 'managed'; signal: AbortSignal }>): Promise<void> | void;
+        tlsKind?: 'custom' | 'managed'; signal: AbortSignal }> & SavedDomainObservationResult): Promise<void> | void;
     now?(): number;
     manageHeartbeat?(request: Readonly<{ caller: PluginMachineMaterializationRefV1;
         input: Parameters<HealthChecksService['manageHeartbeat']>[0] }>, signal: AbortSignal): ReturnType<HealthChecksService['manageHeartbeat']>;
@@ -126,6 +129,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
         Readonly<{ kind: 'ready'; lastAcceptedAt: number | null }>
         | Readonly<{ kind: 'unavailable'; code: 'endpoint_unavailable' }>>;
 }>) {
+    const unfinishedObservations = new Map<string, () => void>();
     return Object.freeze({
         bind(seed: PluginInvocationServicesSeed, services: SavedHealthCheckServices): HealthChecksService | null {
             if (!seed.resolveCurrentPluginMaterializationRef) return null;
@@ -417,6 +421,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             lastAcceptedAt: receipt.lastAcceptedAt }, observedAt) };
                     };
                     if (subject.kind === 'environment') {
+                        const observationKey = (checkId: string) => JSON.stringify([seed.occurrenceId, request.sourceInstanceId, checkId]);
+                        for (const check of checks) unfinishedObservations.get(observationKey(check.checkId))?.();
                         const environment = await readEnvironment(subject.environmentId, signal);
                         // Built-in endpoint/Domain probes run from the Environment controller.
                         // Contributed checks own their saved observer placement (for example a
@@ -495,23 +501,64 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                     });
                                 }
                             };
-                            const [result, memberResults] = await Promise.all([readOutside(),
-                                Promise.all(input.onDomainResult ? item.memberTargets.map(async member => {
-                                    const observed = member.origin ? await readHttpHealthCheckV1({ ...item.value,
-                                        target: { ...item.value.target, privateOrigin: member.origin },
-                                    }, { ...context, readPrivateOrigin: input.readPrivateOrigin })
-                                        : finiteHealthCheckResult(item.value, 'http', context.now(), undefined, 'unknown', {
-                                            reason: 'private_health_binding_unavailable',
-                                        });
-                                    return { ...member, result: observed };
-                                }) : []),
-                            ]);
-                            signal.throwIfAborted();
-                            await input.onDomainResult?.({ sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
+                            const observation = { sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
                                 caller, occurrenceId: seed.occurrenceId, check: item.check, checkId: item.check.checkId,
                                 kind, subject, environment: environment.environment, targetLink: item.current.targetLink,
-                                domain: item.current.domain, observer, result, memberResults, tlsKind: item.current.content.tls?.kind, signal });
-                            return { checkId: item.check.checkId, result };
+                                domain: item.current.domain, observer, tlsKind: item.current.content.tls?.kind };
+                            const publish = (result: SavedDomainObservationResult, publicationSignal: AbortSignal) =>
+                                input.onDomainResult?.({ ...observation, ...result, signal: publicationSignal });
+                            const observerSignal = seed.retirementSignal ?? signal;
+                            const cancel = input.onDomainResult && item.memberTargets.length ? new AbortController() : undefined;
+                            const cancelFromCaller = () => cancel?.abort(signal.reason);
+                            let publicResult: HealthCheckResultV1 | undefined;
+                            if (cancel) {
+                                signal.throwIfAborted();
+                                const key = observationKey(item.check.checkId);
+                                const probeSignal = AbortSignal.any([observerSignal, cancel.signal]);
+                                signal.addEventListener('abort', cancelFromCaller, { once: true });
+                                const pending = new Set<() => void>();
+                                const supersede = () => {
+                                    for (const settleUnknown of pending) settleUnknown();
+                                    cancel.abort();
+                                };
+                                const observe = (member: Omit<SavedDomainMemberResult, 'result'>,
+                                    read: (signal: AbortSignal) => Promise<HealthCheckResultV1>,
+                                    fallback: (reason: string) => HealthCheckResultV1) => {
+                                    const settle = (result: HealthCheckResultV1) => {
+                                        if (!pending.delete(settleUnknown)) return;
+                                        if (!pending.size && unfinishedObservations.get(key) === supersede) unfinishedObservations.delete(key);
+                                        if (probeSignal.aborted) return;
+                                        void Promise.resolve().then(() => {
+                                            if (observerSignal.aborted || (!publicResult && signal.aborted)) return;
+                                            return publish({ memberResult: { ...member, result }, expectedPublicResult: publicResult }, observerSignal);
+                                        }).catch(error => logger.warnLocalFile('[Deployment health] Observation publication failed',
+                                            readUnexpectedActionErrorDiagnosticV1(error)));
+                                    };
+                                    const settleUnknown = () => settle(fallback('private_health_observation_unfinished'));
+                                    pending.add(settleUnknown);
+                                    unfinishedObservations.set(key, supersede);
+                                    void read(probeSignal).then(settle, () => settle(fallback('private_health_transport_unavailable')));
+                                };
+                                for (const member of item.memberTargets) {
+                                    const unknown = (reason: string) => finiteHealthCheckResult(item.value, 'http', context.now(), undefined, 'unknown', { reason });
+                                    observe(member, async probeSignal => member.origin ? await readHttpHealthCheckV1({ ...item.value,
+                                        target: { ...item.value.target, privateOrigin: member.origin },
+                                    }, { ...context, signal: probeSignal, readPrivateOrigin: input.readPrivateOrigin })
+                                        : unknown('private_health_binding_unavailable'), unknown);
+                                }
+                            }
+                            try {
+                                const result = await readOutside();
+                                signal.throwIfAborted();
+                                await publish({ result }, signal);
+                                publicResult = result;
+                                return { checkId: item.check.checkId, result };
+                            } finally {
+                                // Normal Check again completion ends the caller context. Admitted private
+                                // reads still belong to the saved observer's current occurrence.
+                                signal.removeEventListener('abort', cancelFromCaller);
+                                if (!publicResult) cancel?.abort();
+                            }
                         }));
                         signal.throwIfAborted();
                         return results;

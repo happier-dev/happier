@@ -65,6 +65,7 @@ export function isProductionPrivateProbeUnknownV1(protection: DeploymentEnvironm
     status: DeploymentHealthStatusV1, reason: string | undefined): boolean {
     return protection === 'production' && status === 'unknown' && reason !== undefined
         && reason !== 'coverage_unavailable' && reason !== 'failure_threshold_pending'
+        && reason !== 'private_health_observation_unfinished'
         && reason !== 'private_health_response_denied' && reason !== 'private_health_binding_unavailable';
 }
 
