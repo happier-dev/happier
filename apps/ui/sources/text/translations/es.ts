@@ -13660,6 +13660,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       managedTitle: 'Navegador gestionado (Perfil limpio)',
       managedConsequence:
         'Ejecuta un perfil de navegador aislado sin inicios de sesión personales.',
+      captureOnly: "La captura funciona aquí, pero los agentes necesitan un navegador Chromium para usar las pestañas.",
       zeroHostPermissionsFooter:
         'Sin permisos de host: Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',
       extensionDisconnected: 'Extensión desconectada',

@@ -1,5 +1,20 @@
 # Compatibility and version skew
 
+## Browser extension automation capability (unreleased 0.3)
+
+The extension's native hello already publishes `capabilities.cdpAutomation`.
+The daemon now consumes that positive capability for automation selection and
+projects it as optional `supportsCdpAutomation` in `browser.bridge.status`.
+A missing or malformed capability leaves the peer connected for capture but
+does not offer it for automation. Browser names do not decide availability.
+Current readers accept earlier status answers without the optional field;
+earlier strict development readers need matching 0.3 updates before consuming
+the enriched status. There is no stored format or released 0.2 transition.
+
+Firefox's popup setup command selects the existing Firefox native-host installer.
+Native-host setup failures retain their typed cause in the app's existing Action
+failure presenter.
+
 ## Firewall closure review and opened-port retention (unreleased 0.3)
 
 `machines.reachability.inspect` accepts an optional `plannedShare` transition

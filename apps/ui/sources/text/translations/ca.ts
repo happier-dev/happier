@@ -12857,6 +12857,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             managedTitle: 'Navegador gestionat (Perfil net)',
             managedConsequence:
                 'Executa un perfil de navegador aïllat sense inicis de sessió personals.',
+            captureOnly: "La captura funciona aquí, però els agents necessiten un navegador Chromium per utilitzar les pestanyes.",
             zeroHostPermissionsFooter:
                 'Sense permisos d’amfitrió — Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
             extensionDisconnected: 'Extensió desconnectada',

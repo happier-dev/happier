@@ -13885,6 +13885,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       managedTitle: 'Browser gestito (Profilo pulito)',
       managedConsequence:
         'Esegue un profilo browser isolato senza accessi personali.',
+      captureOnly: "La cattura funziona qui, ma gli agenti hanno bisogno di un browser Chromium per usare le schede.",
       zeroHostPermissionsFooter:
         'Zero permessi host — Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',
       extensionDisconnected: 'Estensione disconnessa',

@@ -4,6 +4,7 @@ import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 export const NATIVE_HOST_NAME = 'dev.happier.browser';
 export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
+const TAB_GROUP_RECENT_STEP_MS = 60_000;
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
 const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
 const CHUNK_THRESHOLD_BYTES = 900 * 1024;
@@ -99,6 +100,7 @@ export function createExtensionController(chromeApi) {
    * Everything the popup and the app show about a group is decided here, next to Chrome's own events.
    * @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string, color?: string,
    *   skippedTabs: Map<number, { tabId: number, title: string, reason: 'browser_page' | 'policy' }>,
+   *   lastStepTabId?: number,
    *   lastStep?: { kind: 'click' | 'type' | 'scroll' | 'open', target?: string, at: number } }>}
    */
   const sessionGroups = new Map();
@@ -193,6 +195,7 @@ export function createExtensionController(chromeApi) {
             sessionLabel: displayLabel,
             captureSessionId: entry.captureSessionId,
             skippedTabs: new Map(),
+            lastStepTabId: undefined,
           });
         }
       }
@@ -367,6 +370,11 @@ export function createExtensionController(chromeApi) {
   function recordStep(record, kind, target) {
     const group = sessionGroups.get(record.ownerSessionId);
     if (!group) return;
+    // Typing in another tab starts a new step even when this group was already typing.
+    if (kind === 'type' && group.lastStepTabId === record.tabId
+      && group.lastStep?.kind === kind && group.lastStep.target === target
+      && Date.now() - group.lastStep.at < TAB_GROUP_RECENT_STEP_MS) return;
+    group.lastStepTabId = record.tabId;
     group.lastStep = { kind, ...(target ? { target } : {}), at: Date.now() };
     followGroupColors();
     publishTabGroups();
@@ -505,7 +513,7 @@ export function createExtensionController(chromeApi) {
     } else {
       groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
     }
-    const group = { skippedTabs: new Map(), ...existing, groupId, sessionLabel: label, captureSessionId };
+    const group = { skippedTabs: new Map(), lastStepTabId: undefined, ...existing, groupId, sessionLabel: label, captureSessionId };
     sessionGroups.set(ownerSessionId, group);
     // Chrome picks the colour of a new group and the person may change it; Happier only names the group.
     const native = await chromeApi.tabGroups?.update(groupId, { title: formatGroupTitle(label) });

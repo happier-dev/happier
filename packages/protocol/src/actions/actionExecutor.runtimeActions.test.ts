@@ -43,6 +43,30 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (runtime-unification actions)', () => {
+  it('dispatches Browser view open, focus, navigation and close through canonical CLI admission', async () => {
+    const view = { browserSessionId: 'browser-cli', viewId: 'view-cli' };
+    const effects: string[] = [];
+    // The Browser runtime is across the Machine transport; no admission logic is mocked.
+    const executor = createActionExecutor(createDeps({ runtimeActionExecute: async ({ actionId, input }) => {
+      effects.push(actionId);
+      return { v: 1, commandId: (input as { commandId: string }).commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] };
+    } }));
+    const rows = [
+      ['browser.view.open', { ...view, kind: 'openView', commandId: 'open-cli', platform: 'web',
+        target: { kind: 'externalUrl', targetId: 'page-cli', url: 'https://example.test/' }, engineOverride: 'userBrowser' }],
+      ['browser.view.focus', { ...view, kind: 'focusView', commandId: 'focus-cli' }],
+      ['browser.navigate', { ...view, kind: 'navigate', commandId: 'navigate-cli', url: 'https://example.test/next' }],
+      ['browser.view.close', { ...view, kind: 'closeView', commandId: 'close-cli' }],
+    ] as const;
+    for (const [actionId, input] of rows) {
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } });
+      expect(await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+        actionCaller: { kind: 'host' }, actionsSettings }), actionId)
+        .toEqual({ ok: true, result: { v: 1, commandId: input.commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] } });
+    }
+    expect(effects).toEqual(rows.map(([actionId]) => actionId));
+  });
+
   it('retains an exchange occurrence revision instead of preparing a fresh grant on replay', async () => {
     let currentRevision = 'session-message-row-revision:v1:0';
     const prepare = vi.fn(async () => currentRevision);
@@ -468,7 +492,7 @@ describe('createActionExecutor (runtime-unification actions)', () => {
     expect(executionRunStart).toHaveBeenCalledWith(
       'session-1',
       expect.objectContaining({ intent: 'task' }),
-      undefined,
+      { approvalProfileTeamOrGroupDerived: false },
     );
     expect(executionRunWait).toHaveBeenCalledWith(
       'session-1',

@@ -26,3 +26,8 @@ The daemon, active-tab capture and native WebView presence check use the field r
 ### Firefox (Capture-Only Mode)
 1. Copy `manifest.firefox.json` over `manifest.json` in a temporary packaging directory.
 2. Load as a temporary add-on in `about:debugging#/runtime/this-firefox`.
+3. Use the popup's setup command. The installer selects Firefox native-host registration from the add-on ID when no browser target is specified.
+
+In unreleased 0.3, the daemon offers automation only when the extension's hello
+explicitly reports CDP support. A capture-only peer remains connected and can
+send captures without becoming an automation target.

@@ -177,6 +177,7 @@ describe('browser daemon control routes', () => {
         });
       }
     });
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId });
     const owners = createBrowserAutomationOwnerRegistry();
     const automation = createBrowserAutomationDaemonService({

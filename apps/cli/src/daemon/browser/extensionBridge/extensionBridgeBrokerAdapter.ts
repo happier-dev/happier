@@ -586,7 +586,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     releaseView,
     getCommandAccessFailure,
     subscribeViewLifecycle,
-    supportsOpenView: (command) => command.engineOverride === 'userBrowser' && input.bridge.isConnected(),
+    supportsOpenView: (command) => command.engineOverride === 'userBrowser' && input.bridge.supportsCdpAutomation(),
     dispatchCommand,
     contextCapture,
     bindAttachedTab,

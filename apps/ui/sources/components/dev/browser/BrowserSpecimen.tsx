@@ -196,7 +196,7 @@ function TabGroupsSpecimen(props: Readonly<{ state: 'working' | 'paused' | 'skip
         { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 } },
     ];
     return <ItemList>
-        <BrowserTabGroupsView phase="ready" machineName="MacBook Pro" groups={groups} onRetry={NOOP} onConnect={NOOP}
+        <BrowserTabGroupsView phase="ready" automationAvailable={!offline} machineName="MacBook Pro" groups={groups} onRetry={NOOP} onConnect={NOOP}
             bridge={{ status: offline ? 'disconnected' : 'connected', attachedTabCount: groups.length }}
             renderGroup={group => <TabGroupCardView group={group} seenAtMs={offline ? nowMs - 12 * 60_000 : null}
                 pictureUrl={group.browserSessionId === SESSION ? frameUrl : domainReferenceFrame(theme.dark)} onOpen={NOOP} />} />
@@ -343,6 +343,7 @@ function SpecimenShell(props: Readonly<{
             onNavigateInPlace={NOOP}
             onOpenPageInBrowser={props.chrome ? async () => undefined : undefined}
             headerAccessory={props.chrome ? <BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected={props.chrome !== 'extension_disconnected'}
+                extensionAutomationAvailable={props.chrome !== 'extension_disconnected'}
                 group={TAB_GROUPS[0]} machineName="MacBook Pro" session={{ id: SESSION, title: 'Auth refactor' }}
                 onSelectTarget={NOOP} onInstallHost={NOOP} /> : null}
             browserRecording={{

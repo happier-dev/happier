@@ -13493,6 +13493,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       managedTitle: 'Zarządzana przeglądarka (czysty profil)',
       managedConsequence:
         'Uruchamia odizolowany profil przeglądarki bez osobistych logowań.',
+      captureOnly: "Przechwytywanie działa tutaj, ale agenci potrzebują przeglądarki Chromium, aby korzystać z kart.",
       zeroHostPermissionsFooter:
         'Zero uprawnień do witryn — Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',
       extensionDisconnected: 'Rozszerzenie rozłączone',

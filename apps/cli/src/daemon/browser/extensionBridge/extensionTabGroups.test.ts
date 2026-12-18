@@ -51,6 +51,53 @@ async function connectExtension() {
 }
 
 describe('browser extension tab groups', () => {
+  it('BR1 typing publication recovers colour once per published transition', async () => {
+    const ext = await connectExtension();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const handle = await ext.open();
+      const second = await ext.open('https://example.test/other');
+      const startedAt = Date.now();
+      clock.mockReturnValue(startedAt);
+      ext.mock.postedNativeMessages.length = 0;
+      ext.mock.chrome.tabGroups.get.mockClear();
+      const publications = () => ext.mock.postedNativeMessages.filter(message =>
+        message !== null && typeof message === 'object' && 'kind' in message && message.kind === 'tab_groups');
+      for (let index = 0; index < 100; index++) {
+        await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.dispatchKeyEvent',
+          params: { type: index % 2 ? 'char' : 'keyDown', key: 'a' }, requester: ext.requester });
+      }
+      expect(publications()).toHaveLength(1);
+      expect(ext.mock.chrome.tabGroups.get).toHaveBeenCalledTimes(1);
+      expect((await ext.daemonGroups())![0]!.lastStep).toMatchObject({ kind: 'type' });
+      clock.mockReturnValue(startedAt + 59_999);
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText',
+        params: { text: 'still typing' }, requester: ext.requester });
+      expect(publications()).toHaveLength(1);
+      clock.mockReturnValue(startedAt + 60_000);
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText',
+        params: { text: 'typing in the next minute' }, requester: ext.requester });
+      expect(publications()).toHaveLength(2);
+      expect((await ext.daemonGroups())![0]!.lastStep).toMatchObject({ kind: 'type', at: startedAt + 60_000 });
+      expect((await ext.popup(startedAt + 60_000)).groups[0]).toMatchObject({ status: 'working', activity: 'typed' });
+      expect(ext.mock.chrome.tabGroups.get).toHaveBeenCalledTimes(2);
+      await ext.bridge.dispatchPageCommand({ ...second, method: 'Input.insertText',
+        params: { text: 'another tab' }, requester: ext.requester });
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText',
+        params: { text: 'back to the first tab' }, requester: ext.requester });
+      expect(publications()).toHaveLength(4);
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Page.navigate',
+        params: { url: 'https://example.test/next' }, requester: ext.requester });
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText',
+        params: { text: 'next' }, requester: ext.requester });
+      expect(publications()).toHaveLength(6);
+      await ext.bridge.closeTab({ targetId: handle.targetId, requester: ext.requester });
+      expect((await ext.daemonGroups())![0]!.tabCount).toBe(1);
+      await ext.bridge.closeTab({ targetId: second.targetId, requester: ext.requester });
+      expect(await ext.daemonGroups()).toBeUndefined();
+    } finally { clock.mockRestore(); ext.dispose(); }
+  });
+
   it('shows the colour Chrome gives the group, and follows the person recolouring it', async () => {
     const ext = await connectExtension();
     try {
@@ -67,10 +114,13 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
-  it('catches up with a colour Chrome never announced, when the popup opens and at the agent’s next step', async () => {
+  it('BR1 silent recolour recovers on popup, typing admission and minute refresh', async () => {
     const ext = await connectExtension();
     try {
       const handle = await ext.open();
+      const clock = vi.spyOn(Date, 'now');
+      const startedAt = Date.now();
+      clock.mockReturnValue(startedAt);
       const groupId = [...ext.mock.tabs.values()][0]!.groupId;
       const recolorSilently = (color: string) => ext.mock.groups.set(groupId, { ...ext.mock.groups.get(groupId)!, color });
       recolorSilently('orange');
@@ -78,10 +128,16 @@ describe('browser extension tab groups', () => {
       await vi.waitFor(async () => expect((await ext.daemonGroups())?.[0]?.color).toBe('orange'));
       close();
       recolorSilently('pink');
-      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.dispatchMouseEvent',
-        params: { type: 'mousePressed', x: 10, y: 20 }, requester: ext.requester });
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText',
+        params: { text: 'first typing' }, requester: ext.requester });
       await vi.waitFor(async () => expect((await ext.daemonGroups())?.[0]?.color).toBe('pink'));
-    } finally { ext.dispose(); }
+      recolorSilently('purple');
+      clock.mockReturnValue(startedAt + 60_000);
+      await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.insertText',
+        params: { text: 'next minute' }, requester: ext.requester });
+      await vi.waitFor(async () => expect((await ext.daemonGroups())?.[0]?.color).toBe('purple'));
+      clock.mockRestore();
+    } finally { vi.restoreAllMocks(); ext.dispose(); }
   });
 
   it('connects for the popup that woke a sleeping worker, before its stored tabs were read', async () => {

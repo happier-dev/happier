@@ -308,6 +308,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
       });
 
       await bridgeReady;
+      expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
+      })).status).toBe(200);
       expect(extensionBridge.isConnected()).toBe(true);
 
       // 3. Connected state: engineOverride: 'userBrowser' routes to userBrowserExtension.
@@ -608,6 +612,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
         }
       });
       await bridgeReady;
+      expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
+      })).status).toBe(200);
 
       const custodianScope = {
         authorization: {
@@ -894,6 +902,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
       nativeHost = await connectNativeMessagingHostToDaemon({
         daemonPort: controlServer.port, controlToken, stdin, stdout,
       });
+      sendBrowserFrame({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
+      await vi.waitFor(() => expect(extensionBridge.supportsCdpAutomation()).toBe(true));
       await publication.refreshBrowserRouteOwners();
       expect(publishedControlRoutes).not.toBeNull();
       expect(publishedDiagnosticsRoutes).not.toBeNull();
@@ -1435,6 +1445,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     });
 
     const detachWriter = extensionBridge.attachBridgeWriter(() => {});
+    extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
     try {
       await activation.browser.refreshRouteOwners();
       expect(

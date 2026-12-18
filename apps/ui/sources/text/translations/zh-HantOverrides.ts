@@ -11233,6 +11233,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             managedTitle: '受管瀏覽器（乾淨設定檔）',
             managedConsequence:
                 '執行隔離的瀏覽器設定檔，不含個人登入資訊。',
+            captureOnly: "這裡可以正常擷取，但代理程式需要使用 Chromium 瀏覽器來操作分頁。",
             zeroHostPermissionsFooter:
                 '零主機權限 — Happier 僅能看到其群組內的分頁或你明確傳送的分頁。',
             extensionDisconnected: '擴充功能已中斷連線',

@@ -13547,6 +13547,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             managedTitle: 'Verwalteter Browser (Sauberes Profil)',
             managedConsequence:
                 'Führt ein isoliertes Browserprofil ohne persönliche Anmeldungen aus.',
+            captureOnly: "Die Erfassung funktioniert hier, aber Agenten benötigen einen Chromium-Browser, um Tabs zu verwenden.",
             zeroHostPermissionsFooter:
                 'Keine Host-Berechtigungen — Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',
             extensionDisconnected: 'Erweiterung getrennt',

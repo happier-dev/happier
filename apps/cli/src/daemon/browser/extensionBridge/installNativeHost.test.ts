@@ -54,6 +54,28 @@ describe('extensionBridge installNativeHost', () => {
     }
   });
 
+  it.each([
+    { extensionIds: ['browser-bridge@happier.dev'], browsers: undefined, expected: ['firefox'] },
+    { extensionIds: ['{firefox-addon}'], browsers: undefined, expected: ['firefox'] },
+    { extensionIds: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'], browsers: undefined, expected: [...SUPPORTED_CHROMIUM_BROWSERS] },
+    { extensionIds: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'browser-bridge@happier.dev'], browsers: undefined, expected: [...SUPPORTED_CHROMIUM_BROWSERS] },
+    { extensionIds: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'browser-bridge@happier.dev'], browsers: ['firefox'] as const, expected: ['firefox'] },
+    { extensionIds: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'browser-bridge@happier.dev'], browsers: ['chrome'] as const, expected: ['chrome'] },
+  ])('BR1 installer selects omitted targets from existing add-on identity: $extensionIds / $browsers', async ({ extensionIds, browsers, expected }) => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-selection-'));
+    tempDirs.push(homeDir);
+    const installation = installNativeHostManifests({ platform: 'linux', homeDir,
+      hostExecutablePath: '/usr/local/bin/happier', extensionIds, ...(browsers ? { browsers } : {}) });
+    await expect(installation).resolves.toMatchObject({ written: expected.map(browser => ({ browser })) });
+    const installed = await installation;
+    for (const target of installed.written) {
+      const manifest = JSON.parse(readFileSync(target.manifestPath, 'utf8'));
+      expect(manifest.path).toBe(installed.wrapperPath);
+      if (target.browser === 'firefox') expect(manifest.allowed_extensions).toEqual(extensionIds.filter(id => id.includes('@') || id.startsWith('{')));
+      else expect(manifest.allowed_origins).toEqual(['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/']);
+    }
+  });
+
   it('writes valid binary-safe dev.happier.browser manifests and cleans them up on uninstall', async () => {
     const tempHome = mkdtempSync(join(tmpdir(), 'happier-nm-test-'));
     tempDirs.push(tempHome);

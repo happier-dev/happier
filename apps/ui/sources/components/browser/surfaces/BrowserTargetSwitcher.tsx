@@ -21,6 +21,7 @@ export type BrowserBridgeConnectionStatus = 'connected' | 'disconnected' | 'not_
 export type BrowserTargetSwitcherProps = Readonly<{
     selectedTarget: BrowserTargetChoice;
     extensionConnected: boolean;
+    extensionAutomationAvailable: boolean;
     bridgeStatus?: BrowserBridgeConnectionStatus;
     browserName?: string;
     /** The Session's own group in Chrome; null when the agent has not used the person's browser yet. */
@@ -161,7 +162,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             {(['userBrowser', 'managed'] as const).map((choice) => {
                                 const copy = getTargetCopy(choice, props.extensionConnected);
                                 const isSelected = props.selectedTarget === choice;
-                                const unavailable = choice === 'userBrowser' && !props.extensionConnected;
+                                const unavailable = choice === 'userBrowser' && !props.extensionAutomationAvailable;
                                 const detail = describeTarget(choice, props);
                                 return (
                                     <Pressable
@@ -190,6 +191,9 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                                 {choice === 'userBrowser' ? <StatusPill variant="neutral" size="compact" hideDot label={copy.tag} /> : null}
                                             </View>
                                             {detail ? <Text style={styles.optionConsequence}>{detail}</Text> : null}
+                                            {choice === 'userBrowser' && props.extensionConnected && !props.extensionAutomationAvailable
+                                                ? <Text style={styles.optionConsequence} testID="browser-target-capture-only">{t('browserSurface.targetSwitcher.captureOnly')}</Text>
+                                                : null}
                                         </View>
                                         {isSelected ? (
                                             <View

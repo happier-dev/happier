@@ -1,7 +1,8 @@
 import * as React from 'react';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
+import { BrowserBridgeInstallHostResultV1Schema, BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export type BrowserBridgeActionExecutor = (
     actionId: ActionId,
@@ -18,11 +19,14 @@ type LastConnectedGroups = Readonly<{
 
 const EMPTY_GROUPS: NonNullable<BrowserBridgeStatus['groups']> = [];
 
-function unwrapBridgeStatus(raw: unknown) {
-    const candidate = raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: unknown }).ok === true && 'result' in raw
+function unwrapBridgeActionResult(raw: unknown) {
+    return raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: unknown }).ok === true && 'result' in raw
         ? (raw as { result: unknown }).result
         : raw;
-    const parsed = BrowserBridgeStatusResultV1Schema.safeParse(candidate);
+}
+
+function unwrapBridgeStatus(raw: unknown) {
+    const parsed = BrowserBridgeStatusResultV1Schema.safeParse(unwrapBridgeActionResult(raw));
     return parsed.success ? parsed.data : null;
 }
 
@@ -40,6 +44,7 @@ export function useBrowserBridgeStatus(input: Readonly<{
     executeAction?: BrowserBridgeActionExecutor;
 }>): Readonly<{
     active: boolean;
+    automationAvailable: boolean;
     /** The last answer; null before the first one and when the Machine could not answer. */
     bridge: BrowserBridgeStatus | null;
     phase: 'loading' | 'ready' | 'failed';
@@ -108,7 +113,16 @@ export function useBrowserBridgeStatus(input: Readonly<{
     const installHost = React.useCallback(() => {
         if (!active) return;
         const read = reader.current;
-        void runAction('browser.bridge.installHost', { machineId }, actionContext).catch(() => null).finally(() => {
+        void runAction('browser.bridge.installHost', { machineId }, actionContext).catch(error => error).then(result => {
+            if (isActionExecuteFailure(result)) {
+                alertActionExecutionFailure(result);
+                return;
+            }
+            const installed = BrowserBridgeInstallHostResultV1Schema.safeParse(unwrapBridgeActionResult(result));
+            if (installed.success && installed.data.status === 'unavailable') {
+                alertActionExecutionFailure({ ok: false, errorCode: installed.data.code, error: installed.data.message ?? installed.data.code });
+            }
+        }).finally(() => {
             if (read && reader.current === read) void read();
         });
     }, [actionContext, active, machineId, runAction]);
@@ -116,6 +130,7 @@ export function useBrowserBridgeStatus(input: Readonly<{
     const current = answer?.address === actionContext ? answer : null;
     return {
         active,
+        automationAvailable: current?.bridge?.status === 'connected' && current.bridge.supportsCdpAutomation === true,
         phase: current ? (current.bridge ? 'ready' : 'failed') : 'loading',
         bridge: current?.bridge ?? null,
         failure: current?.failure ?? null,

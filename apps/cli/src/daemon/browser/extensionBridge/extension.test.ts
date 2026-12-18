@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMockChrome } from './extension.testkit';
 import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
+import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
+import { createBrowserDaemonControlBroker } from '../control/broker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
@@ -115,6 +117,65 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     );
     closePopup();
     controller.disconnect();
+  });
+
+  it.each([
+    { capabilities: undefined, available: false },
+    { capabilities: { cdpAutomation: 'true' }, available: false },
+    { capabilities: { cdpAutomation: true }, available: true },
+  ])('uses the explicit hello capability for automation: $available', ({ capabilities, available }) => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'browser-owner' });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'browser-owner' });
+    const disconnect = bridge.attachBridgeWriter(() => {});
+    try {
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'firefox', capabilities });
+      expect(bridge.isConnected()).toBe(true);
+      expect(adapter.supportsOpenView({ kind: 'openView', commandId: 'hello-open',
+        browserSessionId: 'hello-session', viewId: 'hello-view', platform: 'web', engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'hello-target', url: 'https://example.test/' },
+      })).toBe(available);
+    } finally { disconnect(); adapter.dispose(); bridge.dispose(); }
+  });
+
+  it('keeps the real Firefox capture-only hello out of Browser automation selection', async () => {
+    const mock = createMockChrome();
+    // Firefox exposes no debugger or tabGroups APIs; these are the browser platform boundary.
+    const { debugger: _debugger, tabGroups: _tabGroups, ...firefox } = mock.chrome;
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'browser-owner' });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'browser-owner' });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(firefox);
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const outbound: Array<Record<string, unknown>> = [];
+    const disconnect = bridge.attachBridgeWriter(frame => { outbound.push(frame); mock.emitNativeMessage(frame); });
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      expect(bridge.isConnected()).toBe(true);
+      const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: 'browser-owner' });
+      try {
+        expect(await actions.execute('browser.bridge.status', {}, { authenticatedLocalRootCustody: {
+          accountId: 'browser-owner', machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+        } })).toMatchObject({ status: 'connected', browserName: 'Firefox', supportsCdpAutomation: false });
+      } finally { actions.dispose(); }
+      const command = { kind: 'openView', commandId: 'firefox-open',
+        browserSessionId: 'firefox-session', viewId: 'firefox-view', platform: 'web', engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'firefox-target', url: 'https://example.test/' },
+      } as const;
+      expect(adapter.supportsOpenView(command)).toBe(false);
+      const result = await broker.dispatchCommand(command,
+        { requester: { actorAccountId: 'browser-owner', custodianAccountId: 'browser-owner' } });
+      expect(result).toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+      expect(outbound).not.toContainEqual(expect.objectContaining({ kind: 'open_tab' }));
+      expect(mock.nativePort.postMessage.mock.calls.some(([frame]) =>
+        typeof frame === 'object' && frame !== null && 'kind' in frame && frame.kind === 'hello'
+        && 'capabilities' in frame && typeof frame.capabilities === 'object' && frame.capabilities !== null
+        && 'cdpAutomation' in frame.capabilities && frame.capabilities.cdpAutomation === false)).toBe(true);
+    } finally {
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
   });
 
   it('reports the live tab group to Browser status and restores it on native reconnect', async () => {

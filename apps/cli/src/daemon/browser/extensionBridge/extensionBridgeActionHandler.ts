@@ -134,6 +134,7 @@ export function createExtensionBridgeActionHandler(
         const groups = status === 'connected' ? options.bridge.readTabGroups() : [];
         return BrowserBridgeStatusResultV1Schema.parse({
           status,
+          supportsCdpAutomation: options.bridge.supportsCdpAutomation(),
           ...(browserName ? { browserName } : {}),
           attachedTabCount: options.bridge.readAttachedTabCount(),
           ...(groups.length ? { groups } : {}),

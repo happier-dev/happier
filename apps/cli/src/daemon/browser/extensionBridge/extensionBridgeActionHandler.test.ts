@@ -235,6 +235,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'not_installed',
         attachedTabCount: 0,
+        supportsCdpAutomation: false,
       });
 
       expect(
@@ -274,7 +275,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(await readFile(writtenManifest.path, 'utf8')).toContain("'/usr/local/bin/happier' browser native-host");
       expect(writtenManifest.allowed_origins).toEqual(['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/']);
       expect(await execute({ actionId: 'browser.bridge.status', input: {}, context: custodianContext }))
-        .toEqual({ status: 'disconnected', attachedTabCount: 0 });
+        .toEqual({ status: 'disconnected', attachedTabCount: 0, supportsCdpAutomation: false });
 
       // Connect simulated extension over live controlServer HTTP routes
       const baseUrl = `http://127.0.0.1:${controlServer.port}`;
@@ -324,7 +325,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ kind: 'hello', browser: 'chromium', attachedTabs: [] }),
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
 
       // 3. browser.bridge.attachTab — refuses guest, succeeds for custodian and updates status
@@ -359,6 +360,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'connected',
         browserName: 'Chromium',
+        supportsCdpAutomation: true,
         attachedTabCount: 1,
       });
 
@@ -392,6 +394,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'connected',
         browserName: 'Chromium',
+        supportsCdpAutomation: true,
         attachedTabCount: 0,
       });
 
@@ -457,6 +460,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
   it('publishes browser.bridge.* handler on control routes via createBrowserRoutePublication without managed Chromium', async () => {
     const custodianAccountId = 'acct-pub-custodian';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
+
     const credentials = { token: 'fixture', encryption: null } as const;
     const features = FeaturesResponseSchema.parse({
       features: {
@@ -507,7 +512,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           sessionId: 'sess-published-bridge',
         }),
       });
-      expect(statusResult).toEqual({ status: expect.stringMatching(/^(not_installed|disconnected)$/), attachedTabCount: 0 });
+      expect(statusResult).toEqual({ status: expect.stringMatching(/^(not_installed|disconnected)$/), attachedTabCount: 0, supportsCdpAutomation: false });
     } finally {
       await publication.dispose();
       extensionBridge.dispose();
@@ -527,6 +532,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         });
       }
     });
+
+    extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
 
     const credentials = { token: 'fixture', encryption: null } as const;
     const features = FeaturesResponseSchema.parse({
@@ -711,6 +718,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const homeUrl = `http://127.0.0.1:${address.port}`;
     const boundBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const deliveredCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
+
     const credentials = { token: 'fixture', encryption: null } as const;
     const features = FeaturesResponseSchema.parse({
       features: {
@@ -880,6 +888,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'not_installed',
         attachedTabCount: 0,
+        supportsCdpAutomation: false,
       });
 
       // 2. Team policy = capture_only refuses attachTab with permission_denied, permits captureToTarget, preserves status.
@@ -954,6 +963,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'policy_disabled',
         attachedTabCount: 0,
+        supportsCdpAutomation: false,
       });
       // detachAll attempts bridge.detachAll (not refused by policy_denied — returns adapter_unavailable when disconnected)
       expect(

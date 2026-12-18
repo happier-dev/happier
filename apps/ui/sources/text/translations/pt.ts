@@ -13777,6 +13777,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       managedTitle: 'Navegador gerido (Perfil limpo)',
       managedConsequence:
         'Executa um perfil de navegador isolado sem inícios de sessão pessoais.',
+      captureOnly: "A captura funciona aqui, mas os agentes precisam de um navegador Chromium para usar os separadores.",
       zeroHostPermissionsFooter:
         'Zero permissões de host — O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',
       extensionDisconnected: 'Extensão desligada',

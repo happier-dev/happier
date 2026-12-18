@@ -39,7 +39,7 @@ export function BrowserTabGroupsPage(props: Readonly<{
     useDestinationPageTitle(t('browserPresence.tabGroups.title'));
     const presented = useLayoutPresentationActive();
     const viewed = useHostActivelyViewed();
-    const { bridge, phase, failure, lastConnected, refresh, installHost } = useBrowserBridgeStatus({
+    const { bridge, automationAvailable, phase, failure, lastConnected, refresh, installHost } = useBrowserBridgeStatus({
         enabled: presented && viewed,
         machineId: props.machineId, serverId: props.serverId, sessionId: props.sessionId, executeAction: props.executeAction,
     });
@@ -48,11 +48,11 @@ export function BrowserTabGroupsPage(props: Readonly<{
     const seenAtMs = connected ? null : lastConnected?.atMs ?? null;
 
     return <ItemList testID="browser-tab-groups">
-        <BrowserTabGroupsView bridge={bridge} phase={phase} machineName={props.machineName} groups={groups}
+        <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} phase={phase} machineName={props.machineName} groups={groups}
             failureReason={failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }).reason : null} onRetry={refresh} onConnect={installHost}
             renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
                 seenAtMs={seenAtMs} onFactsMoved={refresh} />} />
-        {connected && !groups.some(group => group.browserSessionId === props.sessionId)
+        {automationAvailable && !groups.some(group => group.browserSessionId === props.sessionId)
             ? <TabGroupWatch browserSessionId={props.sessionId} serverId={props.serverId} machineId={props.machineId} onFactsMoved={refresh} /> : null}
     </ItemList>;
 }

@@ -14828,6 +14828,7 @@ const enBrowserSurface = {
     managedTitle: 'Managed browser (Clean profile)',
     managedConsequence:
       'Runs an isolated browser profile with no personal logins.',
+    captureOnly: "Capture works here, but agents need a Chromium browser to use tabs.",
     zeroHostPermissionsFooter:
       'Zero host permissions — Happier only sees tabs inside its group or tabs you explicitly send.',
     extensionDisconnected: 'Extension disconnected',

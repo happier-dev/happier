@@ -51,6 +51,7 @@ export type BrowserBridgeTabGroupSummaryV1 = z.infer<typeof BrowserBridgeTabGrou
 export const BrowserBridgeStatusResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['connected', 'disconnected', 'not_installed', 'policy_disabled']),
   browserName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  supportsCdpAutomation: z.optional(z.boolean()),
   attachedTabCount: z.number().check(z.int(), z.nonnegative()),
   groups: z.optional(z.array(BrowserBridgeTabGroupSummaryV1Schema)),
 }));

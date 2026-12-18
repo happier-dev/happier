@@ -5,6 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
+const modal = vi.hoisted(() => ({ alert: vi.fn() }));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: { alert: modal.alert } }).module;
+});
+
 // Measuring a group's picture is an OS image boundary absent from the host renderer.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock, createMeasuredImageMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -20,25 +26,57 @@ vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => 
         return { machineName: null, playerState: { lastFrameUrl: `data:image/png;base64,${input.browserSessionId}` } };
     },
 }));
-afterEach(() => { stream.byGroup.clear(); navigation.navigateToSession.mockClear(); });
+afterEach(() => { stream.byGroup.clear(); navigation.navigateToSession.mockClear(); modal.alert.mockClear(); });
 
 const { BrowserTabGroupsPage } = await import('./BrowserTabGroupsPage');
 
 const auth = { browserSessionId: 'session_auth', groupId: 1, sessionId: 'session_auth', title: 'happier · Auth refactor', tabCount: 3, color: 'blue' };
 const billing = { browserSessionId: 'session_billing', groupId: 2, sessionId: 'session_billing', title: 'happier · Billing QA', tabCount: 2 };
 
-async function renderPage(answers: unknown[]) {
+async function renderPage(answers: unknown[], installResult: unknown = { ok: true, result: { status: 'installed', writtenPaths: [] } }) {
     const executeAction = vi.fn(async (actionId: string) => actionId === 'browser.bridge.status'
-        ? { ok: true, result: answers.length > 1 ? answers.shift() : answers[0] } : { ok: true, result: {} });
+        ? { ok: true, result: answers.length > 1 ? answers.shift() : answers[0] } : installResult);
     const screen = await renderScreen(<BrowserTabGroupsPage sessionId="session_auth" serverId="home_1" machineId="machine_1"
         machineName="MacBook Pro" executeAction={executeAction} />);
     await flushHookEffects({ cycles: 3, turns: 3 });
     return { screen, executeAction, reads: () => executeAction.mock.calls.filter(([id]) => id === 'browser.bridge.status').length };
 }
 
-const connected = (groups: readonly unknown[]) => ({ status: 'connected', attachedTabCount: groups.length, groups });
+const connected = (groups: readonly unknown[]) => ({ status: 'connected', supportsCdpAutomation: true, attachedTabCount: groups.length, groups });
 
 describe('BrowserTabGroupsPage', () => {
+    it.each([
+        { browserName: 'Firefox', supportsCdpAutomation: false },
+        { browserName: 'Chromium', supportsCdpAutomation: false },
+        { browserName: 'Firefox', supportsCdpAutomation: true },
+    ])('BR1 watcher admission follows capture-only availability for $browserName ($supportsCdpAutomation)', async ({ browserName, supportsCdpAutomation }) => {
+        const { screen } = await renderPage([{ ...connected([]), browserName, supportsCdpAutomation }]);
+        try {
+            expect(screen.getTextContent()).toContain(browserName);
+            expect(screen.findByTestId('browser-tab-groups-capture-only') !== null).toBe(!supportsCdpAutomation);
+            expect(screen.findByTestId('browser-tab-groups-empty') !== null).toBe(supportsCdpAutomation);
+            expect(stream.byGroup.has('session_auth')).toBe(supportsCdpAutomation);
+            expect(screen.findByTestId('browser-tab-groups-connect')).toBeNull();
+            expect(screen.findByTestId('browser-tab-groups-unavailable')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { code: 'permission_denied', result: { ok: false, errorCode: 'permission_denied', error: 'permission_denied' } },
+        { code: 'install_failed', result: { ok: true, result: { status: 'unavailable', code: 'install_failed' } } },
+    ])('presents the typed $code installation result from the actual Connect control', async ({ code, result }) => {
+        const { screen } = await renderPage([{ status: 'not_installed', attachedTabCount: 0 }], result);
+        try {
+            await screen.pressByTestIdAsync('browser-tab-groups-connect');
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(modal.alert).toHaveBeenCalled();
+            const details = modal.alert.mock.calls[0]?.[2]?.find((button: { quiet?: boolean }) => button.quiet);
+            expect(details).toBeDefined();
+            details.onPress();
+            expect(modal.alert.mock.calls.at(-1)?.[1]).toContain(code);
+        } finally { await screen.unmount(); }
+    });
+
     it('shows every tab group of the Machine with its live page and opens the one pressed', async () => {
         const { screen } = await renderPage([connected([{ ...auth, lastStep: { kind: 'click', target: 'Sign in', at: Date.now() } }, billing])]);
         expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · Clicking “Sign in”');

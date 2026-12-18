@@ -56,6 +56,11 @@ import { applyLocalServicePreviewSnapshot, createLocalServicePreviewState } from
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServicePreviewServerAccessV1Schema } from '@happier-dev/protocol/local/services/preview/nativeDirect';
 
+// Hoist this file's OS boundary before eager Browser imports. The imported
+// terminal helper registers its mock only when that helper evaluates.
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
 installTerminalRouteCommonModuleMocks();
 // Native event registration is an OS transport boundary. Node has no WebView
 // callback registry; keep the real Browser subscription/open path below it.
@@ -511,7 +516,7 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         actionRequest = (input, init) => boundary.handle(new URL(String(input)), init);
         const targetSwitching = browserTarget === 'userBrowser' ? {
             applyTargetSwitcherToView: true,
-            targetSwitcher: { selectedTarget: 'managed' as const, extensionConnected: true, onSelectTarget: () => {} },
+            targetSwitcher: { selectedTarget: 'managed' as const, extensionConnected: true, extensionAutomationAvailable: true, onSelectTarget: () => {} },
         } : {};
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser-launchpad" platform="web"
             initialBrowserState={createBrowserControlState()}

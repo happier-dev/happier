@@ -401,7 +401,8 @@ export async function installNativeHostManifests(input: Readonly<{
     platform,
     homeDir: input.homeDir,
     localAppDataDir: input.localAppDataDir,
-    browsers: input.browsers,
+    browsers: input.browsers ?? (input.extensionIds.length > 0 && input.extensionIds.every(id => isFirefoxAddonId(id.trim()))
+      ? SUPPORTED_FIREFOX_BROWSERS : undefined),
   });
 
   const hasChromiumTarget = targets.some((target) => target.browser !== 'firefox');

@@ -209,6 +209,7 @@ export default function BrowserWorkflowsDevScreen() {
                         <BrowserTargetSwitcher
                             selectedTarget={selectedTarget}
                             extensionConnected={true}
+                            extensionAutomationAvailable={true}
                             bridgeStatus="connected"
                             group={{ title: 'happier · Auth refactor', tabCount: 3, color: 'blue' }}
                             session={{ id: 'session_auth', title: 'Auth refactor' }}
@@ -221,6 +222,7 @@ export default function BrowserWorkflowsDevScreen() {
                         <BrowserTargetSwitcher
                             selectedTarget="managed"
                             extensionConnected={false}
+                            extensionAutomationAvailable={false}
                             bridgeStatus="not_installed"
                             onSelectTarget={NOOP}
                             onInstallHost={NOOP}

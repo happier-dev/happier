@@ -13498,6 +13498,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       managedTitle: 'Navigateur géré (Profil propre)',
       managedConsequence:
         'Exécute un profil de navigateur isolé sans connexions personnelles.',
+      captureOnly: "La capture fonctionne ici, mais les agents ont besoin d’un navigateur Chromium pour utiliser les onglets.",
       zeroHostPermissionsFooter:
         'Aucune autorisation d’hôte — Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',
       extensionDisconnected: 'Extension déconnectée',

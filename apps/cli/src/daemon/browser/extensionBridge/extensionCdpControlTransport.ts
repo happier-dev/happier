@@ -145,10 +145,12 @@ type BridgeConnection = {
   readonly attachedTabs: Set<string>;
   tabGroups: readonly BrowserBridgeTabGroupSummaryV1[];
   browserName?: 'Chromium' | 'Firefox';
+  supportsCdpAutomation?: boolean;
 };
 
 export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage'> & Readonly<{
   isConnected(): boolean;
+  supportsCdpAutomation(): boolean;
   readMachineLabel(): string | undefined;
   readBrowserName(): BridgeConnection['browserName'];
   readAttachedTabCount(): number;
@@ -365,9 +367,12 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       if (activeConnection) {
         activeConnection.browserName = message.browser === 'chromium' ? 'Chromium'
           : message.browser === 'firefox' ? 'Firefox' : undefined;
-        activeConnection.tabGroups = parseTabGroups(message.tabGroups);
+        activeConnection.supportsCdpAutomation = isRecord(message.capabilities) && message.capabilities.cdpAutomation === true;
+        activeConnection.tabGroups = activeConnection.supportsCdpAutomation ? parseTabGroups(message.tabGroups) : [];
       }
-      const rawTabs = Array.isArray(message.attachedTabs) ? message.attachedTabs : undefined;
+      const rawTabs = activeConnection?.supportsCdpAutomation === true
+        ? (Array.isArray(message.attachedTabs) ? message.attachedTabs : undefined)
+        : [];
       let attachedTabs: ExtensionBridgeAttachedTabInventoryItem[] | undefined;
       if (rawTabs) {
         const inventory = activeConnection?.attachedTabs;
@@ -392,7 +397,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     if (kind === 'tab_groups') {
-      if (activeConnection) activeConnection.tabGroups = parseTabGroups(message.groups);
+      if (activeConnection?.supportsCdpAutomation === true) activeConnection.tabGroups = parseTabGroups(message.groups);
       return;
     }
 
@@ -422,6 +427,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
     if (kind === 'tab_lifecycle' && typeof message.targetId === 'string') {
       const event = message.event === 'attached' ? 'attached' : 'detached';
+      if (event === 'attached' && activeConnection?.supportsCdpAutomation !== true) return;
       const reason =
         message.reason === 'user_revoked' ||
         message.reason === 'debugger_detached' ||
@@ -500,6 +506,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   return {
     closed,
     isConnected: () => !disposed && activeConnection !== null,
+    supportsCdpAutomation: () => !disposed && activeConnection?.supportsCdpAutomation === true,
     readMachineLabel: () => options?.readMachineLabel?.()?.trim() || undefined,
     readBrowserName: () => activeConnection?.browserName,
     readAttachedTabCount: () => activeConnection?.attachedTabs.size ?? 0,

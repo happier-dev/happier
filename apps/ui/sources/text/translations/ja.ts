@@ -13960,6 +13960,7 @@ localTailscale: {
       managedTitle: 'マネージドブラウザー（クリーンプロファイル）',
       managedConsequence:
         '個人ログインを含まない分離されたブラウザープロファイルで実行します。',
+      captureOnly: "ここではキャプチャできますが、エージェントがタブを操作するには Chromium ブラウザが必要です。",
       zeroHostPermissionsFooter:
         'ホスト権限ゼロ — Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
       extensionDisconnected: '拡張機能が未接続',

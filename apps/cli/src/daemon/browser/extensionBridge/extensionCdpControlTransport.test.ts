@@ -48,6 +48,42 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     return { app, port, controlToken, bridge };
   }
 
+  it.each([undefined, false, 'true'])('BR1 capability admission excludes inventory and lifecycle without positive hello (%s)', async (cdpAutomation) => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    const broker = createBrowserDaemonControlBroker();
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice' });
+    const frames: Array<Record<string, unknown>> = [];
+    cleanups.push(() => bridge.dispose(), () => adapter.dispose(), broker.registerAdapter(adapter));
+    cleanups.push(bridge.attachBridgeWriter(frame => { frames.push(frame); }));
+    const view = { browserSessionId: 'capture-session', viewId: 'capture-view' };
+    const tab = { targetId: 'tab-7', sessionId: 'ext-tab-7', ...view };
+    const group = { browserSessionId: view.browserSessionId, groupId: 7, title: 'Capture Session', tabCount: 1 };
+    const scope = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'firefox',
+      ...(cdpAutomation === undefined ? {} : { capabilities: { cdpAutomation } }), attachedTabs: [tab], tabGroups: [group] });
+    expect(bridge.isConnected()).toBe(true);
+    expect(bridge.readTabGroups()).toEqual([]);
+    bridge.handleIncomingBridgeMessage({ kind: 'tab_groups', groups: [group] });
+    expect(bridge.readTabGroups()).toEqual([]);
+    expect(broker.ownsView(view)).toBe(false);
+    bridge.handleIncomingBridgeMessage({ kind: 'tab_lifecycle', event: 'attached', ...tab });
+    expect(broker.ownsView(view)).toBe(false);
+    await expect(broker.dispatchCommand({ ...view, kind: 'navigate', commandId: 'capture-nav',
+      url: 'https://example.test/' }, scope)).resolves.toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
+    expect(frames).toEqual([]);
+    // A positive hello admits a view; a later capture-only hello withdraws that inventory.
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [tab], tabGroups: [group] });
+    expect(broker.ownsView(view)).toBe(true);
+    expect(bridge.readTabGroups()).toEqual([group]);
+    const updatedGroup = { ...group, title: 'Updated Session' };
+    bridge.handleIncomingBridgeMessage({ kind: 'tab_groups', groups: [updatedGroup] });
+    expect(bridge.readTabGroups()).toEqual([updatedGroup]);
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: false } });
+    expect(broker.ownsView(view)).toBe(false);
+    expect(bridge.readTabGroups()).toEqual([]);
+    expect(frames).toEqual([]);
+  });
+
   it('rejects unauthenticated or wrong-token bridge connections with 401', async () => {
     const { port } = await startControlServer('correct-token');
 
@@ -102,7 +138,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       ...view, kind: 'navigate', commandId: `navigate-${view.viewId}`, url: 'https://example.test/',
     }, scope);
     const first = await connectBrowser();
-    expect((await first.post({ kind: 'hello', attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(200);
+    expect((await first.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(200);
     expect(broker.ownsView(firstView)).toBe(true);
     expect(broker.listViews(firstView.browserSessionId, scope)).toMatchObject([{
       ...firstView, events: [{ kind: 'viewOpened', target: { kind: 'streamedBrowser', daemonView: firstView } }],
@@ -117,7 +153,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(broker.ownsView(firstView)).toBe(false);
     await expect(pending).resolves.toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
     expect((await first.reader.read()).done).toBe(true);
-    expect((await second.post({ kind: 'hello', attachedTabs: [{ ...tab, ...secondView, url: 'https://example.test/' }] })).status).toBe(200);
+    expect((await second.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...secondView, url: 'https://example.test/' }] })).status).toBe(200);
     expect(broker.ownsView(secondView)).toBe(true);
     expect(broker.listViews(secondView.browserSessionId, scope)).toMatchObject([{
       ...secondView, events: [{ kind: 'viewOpened', target: { kind: 'externalUrl' }, currentUrl: 'https://example.test/' }],
@@ -131,7 +167,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const outgoing = await second.reader.read();
     const frame = JSON.parse(new TextDecoder().decode(outgoing.value)) as Record<string, unknown>;
     expect(frame).toMatchObject({ kind: 'cdp_command', method: 'Page.navigate', ...tab });
-    expect((await first.post({ kind: 'hello', attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(409);
+    expect((await first.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(409);
     expect((await first.post({ kind: 'tab_lifecycle', event: 'detached', ...tab, reason: 'user_revoked' })).status).toBe(409);
     expect((await first.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: false, errorCode: 'user_revoked' })).status).toBe(409);
     expect(broker.ownsView(firstView)).toBe(false);
