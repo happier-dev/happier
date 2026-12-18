@@ -801,11 +801,16 @@ export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
       } catch (error) {
         const pluginError = readPluginActionError(error);
         if (pluginError && !args.signal?.aborted) return Object.freeze({ status: 'failed' as const, ...pluginError });
-        return args.signal?.aborted
-          ? presentUserUnavailable('plugin_action_aborted')
-          : presentUserFailed('plugin_action_execution_failed', 'plugin_action_execution_failed', {
+        if (args.signal?.aborted) return presentUserUnavailable('plugin_action_aborted');
+        // A host approval/origin refusal keeps its typed public code; only an untyped throw takes the fallback.
+        const publicFailure = parseActionExecuteFailure(error);
+        return presentUserFailed(
+          publicFailure ? projectPluginActionFailureCode(publicFailure.errorCode) : PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
+          publicFailure ? projectPluginActionFailureMessage(publicFailure.error) : PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
+          {
             failureCause: projectActionFailureCauseV1(error, 'action.current_intent'), effectAttempted: false,
-          });
+          },
+        );
       }
       if (args.signal?.aborted) return presentUserUnavailable('plugin_action_aborted');
       if (intent.status === 'deferred') {

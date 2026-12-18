@@ -1,4 +1,5 @@
 import { withActionFailureCauseDiagnostic, withActionFailureDiagnostic } from '../../actions/executor/actionFailureDiagnostic.js';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createHostReviewedChildPortV1 } from '../../actions/executor/deploymentRoleChild.js';
 import type { PluginActionContributionV2 } from './v2.js';
@@ -85,6 +86,30 @@ it.each(['fingerprint', 'presenter'] as const)('retains a typed current-intent %
       errorClass: phase === 'fingerprint' ? 'Error' : 'TypeError', errorCode: null, httpStatus: null }, effectAttempted: false,
   } });
   expect(JSON.stringify(result)).not.toContain('private presenter content');
+});
+
+it('preserves a typed public Action failure thrown during current-intent admission instead of masking it as plugin_action_execution_failed', async () => {
+  const message = 'Home did not confirm this terminal’s connection, so the approval was not requested.';
+  const gate = createPluginActionPresentUserGate({
+    resolve: () => ({ status: 'resolved', action: {}, policy: {
+      qualifiedId: 'happier.deploy.neon/actions/branches-create', occurrenceId: 'current', dangerLevel: 'writesRemote',
+      scopes: ['global'], surfaces: ['cli'], confirmation: { title: 'Create this preview database branch?' },
+      authorization: currentIntentAuthorizationFacts(),
+    } }),
+    requestCurrentIntent: async () => {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_origin_unavailable', error: message });
+    },
+  });
+  const result = await gate.admit({ input: {}, surface: 'cli', invocationSurface: 'cli', invocationAuthority: 'present_user' });
+  expect(result).toMatchObject({
+    status: 'failed',
+    code: 'approval_origin_unavailable',
+    message,
+    data: {
+      failureCause: { phase: 'action.current_intent', errorClass: 'Error', errorCode: 'approval_origin_unavailable', httpStatus: null },
+      effectAttempted: false,
+    },
+  });
 });
 
 it('retains numeric native refusal status through the author payload reader', () => {
