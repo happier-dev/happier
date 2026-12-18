@@ -3,6 +3,7 @@ import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_AC
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
+import { decodeArtifactKindV1, deriveArtifactTeamResourceKindV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
@@ -281,6 +282,19 @@ type HomeAccountChangeDetails = Readonly<{
 export function isArtifactOnlyHomeAccountChange(event: HomeAccountChangeEvent): boolean {
     return event.changeKinds !== undefined && event.changeKinds.length > 0
         && event.changeKinds.every(kind => kind === 'artifact');
+}
+
+/** Artifact-only pages carry enough information to exclude disjoint Team buckets. */
+export function homeAccountChangeAffectsTeamArtifactBucket(
+    event: HomeAccountChangeEvent,
+    bucket: ArtifactTeamResourceKindV1,
+): boolean {
+    if (event.teamSharedResourcesAffect === false) return false;
+    // Source references, membership and unclassified recovery can change the projection.
+    if (!isArtifactOnlyHomeAccountChange(event)) return true;
+    if (isArtifactWakeAwaitingClassifiedFeed(event)) return false;
+    return event.artifactKinds?.some(storedKind => !decodeArtifactKindV1(storedKind).classified
+        || deriveArtifactTeamResourceKindV1({ storedKind, sourceContextDocument: bucket === 'projectDocuments' }) === bucket) ?? true;
 }
 
 /** Focused changes that can alter Home administration eligibility or rows. */

@@ -50,6 +50,13 @@ it.each(ArtifactTeamResourceKindV1Schema.options)('reads only the selected Team 
     if (teamResourceKind === 'projectDocuments') {
         await act(async () => publishHomeAccountChange(serverId, ['settings'], { teamSharedResourcesAffect: false }));
         expect(urls).toHaveLength(2);
+        const { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } =
+            await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        await act(async () => publishHomeAccountChange(serverId, ['changed-workflow'], {
+            changeKinds: ['artifact'], feedPageConsumed: true, teamSharedResourcesAffect: true,
+            artifactKinds: [deriveArtifactStoredKindV1({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 })],
+        }));
+        expect(urls).toHaveLength(2);
         // The owner can report a Source-reference change with no Artifact kind changes.
         await act(async () => publishHomeAccountChange(serverId, ['source'], {
             teamSharedResourcesAffect: true, artifactKinds: [],

@@ -7,12 +7,10 @@ import { readReviewList } from '@/sync/api/reviews/list';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
-import type { HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
+import { homeAccountChangeAffectsTeamArtifactBucket } from '@/sync/runtime/orchestration/homeAccountChange';
 import { teamSharedArtifactPages, type TeamSharedArtifactRow } from '@/sync/store/teams/teamsSnapshots';
 
 const artifactKey = (row: TeamSharedArtifactRow) => row.artifactId;
-// Source-reference changes can move a bucket without an Artifact write.
-const affectsArtifacts = (event: HomeAccountChangeEvent) => event.teamSharedResourcesAffect !== false;
 
 /** Demanded structural pages from the incumbent Artifact list, including locked rows. */
 export function useTeamSharedArtifacts(input: Readonly<{
@@ -31,7 +29,7 @@ export function useTeamSharedArtifacts(input: Readonly<{
         key: JSON.stringify([serverId, scope?.accountId, address?.teamId, teamResourceKind, pageSize]),
         enabled: input.enabled && address !== null && serverId === address.serverId,
         getRowKey: artifactKey,
-        accountChange: { serverId, affects: affectsArtifacts },
+        accountChange: { serverId, affects: event => homeAccountChangeAffectsTeamArtifactBucket(event, teamResourceKind) },
         loadPage: async (cursor, signal) => {
             if (!scope || !address) return null;
             const result = await runTeamAction({ scope, actionId: 'artifact.list', signal,
