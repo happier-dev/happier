@@ -329,7 +329,19 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     installHomeGovernanceBoundaries(homes);
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials: { token }, request: homes.request });
     installHomeGovernanceBoundaries(homes);
-    const source = createPlainMachineRowFixture({ id: 'source-machine', accountId });
+    const manifest = { version: 1, scripts: {
+      'qa-one': { source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'qa-one' }, execution: 'portable' },
+    } };
+    // A finite Action's placement reads carry its review to the Source's own
+    // Home and Machine (40c34a6ee51), so the Source is a keyed Home Machine.
+    const { machine: source } = await answerExternalActionAccountForHome(homes, home, {
+      machineId: 'source-machine', installationId: 'source-installation', tokenEpoch: 0,
+      actionId: 'projects.inspect', requesterInvocation: 'required', execute: () => ({
+        definition: { basis: { kind: 'present', hash: 'a'.repeat(64) },
+          document: { status: 'valid', bytes: JSON.stringify(manifest), original: manifest, manifest, diagnostics: [] } },
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+      }),
+    });
     const { machine: worker } = await answerExternalActionAccountForHome(homes, home, {
       machineId: 'worker-machine', installationId: 'worker-installation', tokenEpoch: 0,
       custodian: { accountId: 'worker-custodian', displayName: 'Worker Custodian' }, sharedMachineRole: 'manage',
@@ -348,17 +360,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       selection: { kind: 'named', name: 'qa-one' },
       choice: { kind: 'workers', destination: { kind: 'machine', machineId: worker.id } },
     };
-    const manifest = { version: 1, scripts: {
-      'qa-one': { source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'qa-one' }, execution: 'portable' },
-    } };
-    homes.answer(home, 'POST /v1/actions/projects.inspect', { select: raw => {
-      const request = ExternalActionRequestEnvelopeV1Schema.parse(raw);
-      return { body: { v: 1, actionId: 'projects.inspect', requestId: request.requestId, execution: { ok: true, result: {
-        definition: { basis: { kind: 'present', hash: 'a'.repeat(64) },
-          document: { status: 'valid', bytes: JSON.stringify(manifest), original: manifest, manifest, diagnostics: [] } },
-        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
-      } } } };
-    } });
     homes.answer(home, `POST ${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`, { body: { status: 'present', revision: 1,
       content: { t: 'plain', v: { enabled: true, destination: input.choice.destination, unavailable: 'fail',
         allowAdHoc: false, scriptOverrides: {}, services: {} } } } });
@@ -1222,24 +1223,39 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const invoke = (commandId: string) => executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
       input: { commandId }, context: { surface: 'ui' } });
     try {
-      for (const switchContext of [() => selectView?.('plans'), () => page?.setPeriod('today'),
-        () => page?.setScope({ agents: ['codex'] })]) {
+      // A view switch retires the page's command addresses (b2a01780cd7); period
+      // and scope changes keep the view's addresses. Neither touches Socket rooms.
+      let viewIds: readonly string[] = originalIds;
+      for (const [switchContext, retiresCommands] of [[() => selectView?.('plans'), true],
+        [() => page?.setPeriod('today'), false], [() => page?.setScope({ agents: ['codex'] }), false]] as const) {
         registrations.mockClear();
         emissions.mockClear();
         await act(async () => { switchContext(); });
-        expect.soft(reader!.readCurrentUiContext()!.commands.map(command => command.id)).toEqual(originalIds);
-        expect.soft(bindingNodes().filter(node => !initialBindings.has(node)), 'unchanged command set mounts no bindings').toHaveLength(0);
-        expect.soft(registrations.mock.calls, 'unchanged command set registers no methods').toHaveLength(0);
-        expect.soft(unregisteredMethods(), 'unchanged command set withdraws no methods').toHaveLength(0);
+        const ids = reader!.readCurrentUiContext()!.commands.map(command => command.id);
+        if (retiresCommands) {
+          expect.soft(ids.filter(id => viewIds.includes(id)), 'a view switch retires every former address').toEqual([]);
+          expect.soft(ids).toHaveLength(viewIds.length);
+          viewIds = ids;
+        } else {
+          expect.soft(ids).toEqual(viewIds);
+        }
+        expect.soft(bindingNodes().filter(node => !initialBindings.has(node)), 'context changes mount no bindings').toHaveLength(0);
+        expect.soft(registrations.mock.calls, 'context changes register no methods').toHaveLength(0);
+        expect.soft(unregisteredMethods(), 'context changes withdraw no methods').toHaveLength(0);
       }
       expect(reader!.readCurrentUiContext()!.entity?.summary).toBe(t(getUsagePeriodDefinition('today').translationKey));
-      expect(originalSignal.aborted).toBe(false);
-      await act(async () => { expect(await invoke(filterId)).toMatchObject({ ok: true }); });
+      expect(originalSignal.aborted).toBe(true);
+      await act(async () => { expect(await invoke(filterId)).toMatchObject({ ok: false, errorCode: 'unsupported_action' }); });
+      expect(latestInvocation).toBe('');
+      const viewFilterId = reader!.readCurrentUiContext()!.commands.find(command => command.title === 'Agent: Codex')!.id;
+      const viewSignal = reader!.resolveCurrentUiCommand(viewFilterId)!.retirementSignal;
+      expect(viewSignal.aborted).toBe(false);
+      await act(async () => { expect(await invoke(viewFilterId)).toMatchObject({ ok: true }); });
       expect(latestInvocation).toBe('plans');
       registrations.mockClear();
       emissions.mockClear();
       await act(async () => { addFilter?.(); });
-      const added = reader!.readCurrentUiContext()!.commands.filter(command => !originalIds.includes(command.id));
+      const added = reader!.readCurrentUiContext()!.commands.filter(command => !viewIds.includes(command.id));
       expect(added).toHaveLength(2);
       // RED before the fix: 2 commands × 46 Machines = 92 registrations here, and 92 withdrawals below.
       expect({ registrations: registrations.mock.calls.length, withdrawals: unregisteredMethods().length })
@@ -1252,10 +1268,10 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       expect({ registrations: registrations.mock.calls.length, withdrawals: unregisteredMethods().length })
         .toEqual({ registrations: 0, withdrawals: 0 });
       for (const command of added) expect(reader!.resolveCurrentUiCommand(command.id)).toBeNull();
-      expect(reader!.resolveCurrentUiCommand(filterId)?.retirementSignal.aborted).toBe(false);
+      expect(reader!.resolveCurrentUiCommand(viewFilterId)?.retirementSignal.aborted).toBe(false);
       await act(async () => { storage.getState().clearProfileScope(); });
-      expect(originalSignal.aborted).toBe(true);
-      expect(await invoke(filterId)).toMatchObject({ ok: false });
+      expect(viewSignal.aborted).toBe(true);
+      expect(await invoke(viewFilterId)).toMatchObject({ ok: false });
     } finally { await runtime.unmount(); }
   });
   it('keeps reverse registrations stable across current-UI publications and retires replaced commands', async () => {
@@ -2031,6 +2047,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         conversationMode: 'agent', agent: { stayInVoiceHome: false, teleportEnabled: true },
       } },
     } });
+    // The restored Account's first settings application can land after restore
+    // resolves; seed Voice once it has, so the settings owner keeps the seed.
+    await vi.waitFor(() => expect(storage.getState().settingsVersion).not.toBeNull());
     const previousVoice = storage.getState().settings.voice;
     releases.push(() => storage.setState(state => ({ settings: { ...state.settings, voice: previousVoice } })));
     storage.setState(state => ({ ...state,
@@ -2101,15 +2120,15 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(carrier.metadataVersion).toBeGreaterThan(1);
     expect(homes.requestsFor(carrierPath).every(request => request.serverId === serverId)).toBe(true);
     if (surface === 'agent') {
-      const committedVersion = carrier.metadataVersion;
+      // An Agent acts on any Session its person can view, not only its own
+      // (b98bf81b619, owner ruling 12-10); the carrier follows it there.
       storage.getState().applySessions([createSessionFixture({ id: 'another-root', serverId, metadata })]);
       expect(await caller.execute('ui.voice_agent.teleport', { sessionId: 'another-root' }, {
         surface, authority: 'account_automation', defaultSessionId: rootId,
-      })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
-      expect(homes.requests.some(request => request.path.startsWith('/v2/sessions/another-root'))).toBe(false);
-      expect(carrier.metadataVersion).toBe(committedVersion);
-      expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)?.targetSessionAddress)
-        .toEqual({ serverId, sessionId: rootId });
+      })).toEqual({ ok: true, result: { ok: true, sessionId: 'another-root' } });
+      expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID))
+        .toMatchObject({ conversationSessionAddress: { serverId, sessionId: carrierId },
+          targetSessionAddress: { serverId, sessionId: 'another-root' } });
     }
   });
 
