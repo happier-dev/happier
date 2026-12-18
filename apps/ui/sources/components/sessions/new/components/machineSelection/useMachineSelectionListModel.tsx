@@ -1243,8 +1243,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         };
         const tailSections: readonly (SelectionListSectionDescriptor | null)[] = presetsFirstClass
             // A search keeps the actions whole: what can be made when nothing matches (machine-pick-1204 p-filter).
-            ? [actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows, whileSearching: 'keep' } : null, temporaryComputerSection]
-            : [managedMachineSection, temporaryComputerSection, connectSection];
+            ? [destinationSection, actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows, whileSearching: 'keep' } : null, temporaryComputerSection]
+            : [destinationSection, managedMachineSection, temporaryComputerSection, connectSection];
         if (params.groups.length === 0 && !hasPools) {
             return {
                 presentationOptionIds,

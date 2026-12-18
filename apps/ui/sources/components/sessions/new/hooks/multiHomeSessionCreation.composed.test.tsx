@@ -1,3 +1,5 @@
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -136,6 +138,10 @@ vi.mock('react-native', async () => {
         useWindowDimensions: () => ({ width: 900, height: 800 }),
     });
 });
+// The test renderer has no measured recycler viewport. Render the real picker
+// rows through the canonical platform-boundary substitute.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -532,7 +538,11 @@ describe('multi-Home Session creation composition', () => {
         socketBoundary.controls.clear();
     });
 
-    async function arrangeFocusedHomeA(fixtureSuffix = '', options: Readonly<{ applyConnectionManager?: boolean; recoverySecret?: string }> = {}) {
+    async function arrangeFocusedHomeA(fixtureSuffix = '', options: Readonly<{
+        applyConnectionManager?: boolean;
+        recoverySecret?: string;
+        beforeActivateHome?: (home: Awaited<ReturnType<typeof profiles.adoptHomeProfile>>) => Promise<void>;
+    }> = {}) {
         const normalizedSuffix = fixtureSuffix ? `_${fixtureSuffix.replace(/-/g, '_')}` : '';
         const urlSuffix = fixtureSuffix ? `-${fixtureSuffix}` : '';
         const homeA = await profiles.adoptHomeProfile({
@@ -546,6 +556,7 @@ describe('multi-Home Session creation composition', () => {
             source: 'manual',
             preserveUserLabel: true,
         });
+        await options.beforeActivateHome?.(homeA);
         const homeAScopeId = profiles.resolveServerProfileScopeId(homeA);
         const homeAToken = tokenFor('account-a');
         const credentials = options.recoverySecret ? { token: homeAToken, secret: options.recoverySecret } : { token: homeAToken };
@@ -1708,6 +1719,122 @@ describe('multi-Home Session creation composition', () => {
                 await screen.unmount();
             }
         }
+    });
+
+    it('selects Cursor Cloud in Where and opens the vendor model picker as the requester', async () => {
+        const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+        const { AgentModelsProbeObservationSchema } = await import('@happier-dev/protocol/capabilities');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { parseToken } = await import('@/utils/auth/parseToken');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const declaration = BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor;
+        if (!declaration) throw new Error('Expected the bundled Cursor contribution');
+        const { identity, capabilities, cloudSession } = declaration;
+        const agentId = identity.localId;
+        const qualifiedId = buildQualifiedPluginContributionKey(identity);
+        const agentTarget = { kind: 'agent' as const, identity };
+        const targetKey = buildBackendTargetKeyV2(agentTarget);
+        socketBoundary.exactTeamProjection = buildDeferredDaemonProjectionSections(
+            DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+                projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                    [agentId]: { id: agentId, identity, title: 'Cursor', isBuiltIn: true, capabilities, cloudSession },
+                } }, projectionDigest: 'a'.repeat(64),
+            }),
+        );
+
+        accountHttpSettings = { useEnhancedSessionWizard: true, backendEnabledByTargetKey: { [targetKey]: true } };
+        const machineId = 'machine-b';
+        const requests: unknown[] = [];
+        const availableModels = [{ id: 'vendor-cloud-model', name: 'Cursor hosted fixture model', searchRank: 0 }];
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const { homeAScopeId, credentials } = await arrangeFocusedHomeA('cursor-cloud-catalog', {
+            applyConnectionManager: true,
+            beforeActivateHome: async (home) => {
+                const http = await createExternalActionAccountHttpBoundary({
+                    serverUrl: home.serverUrl, serverIdentityId: home.serverIdentityId!, accountId: 'account-a',
+                    machineId, actionId: 'agents.models.list', tokenEpoch: 1, requesterInvocation: 'required',
+                    custodian: { accountId: 'installed-custodian', displayName: 'Shared controller' }, sharedMachineRole: 'use',
+                    execute(input, context) {
+                        expect(parseToken(context.requesterAccountContext.token)).toBe('account-a');
+                        requests.push(input);
+                        return { source: 'dynamic', items: [{ id: 'vendor-cloud-model', label: 'Cursor hosted fixture model', searchRank: 0 }],
+                            probeObservation: AgentModelsProbeObservationSchema.parse({ agentId: qualifiedId, source: 'dynamic', availableModels,
+                                supportsFreeform: false, runtimeDescriptorV1Accepted: true }) };
+                    },
+                });
+                sessionHttpBoundary = async (url, init) => await http.handle(new URL(url), init) ?? coreHttp(new URL(url).pathname);
+            },
+        });
+        await vi.waitFor(() => {
+            expect(storage.getState().settings.useEnhancedSessionWizard).toBe(true);
+            expect(storage.getState().machines[machineId]?.id).toBe(machineId);
+        });
+        routeBoundary.params = { machineId, spawnServerId: homeAScopeId, backendTarget: JSON.stringify(agentTarget), backendTargetKey: targetKey };
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        storage.getState().activateProfileScope(scope);
+        await storage.getState().activateSettingsScope(scope);
+        storage.getState().applySettings(storage.getState().settings, 1);
+        const draftId = crypto.randomUUID();
+        const { Pressable } = await import('react-native');
+        const { NewSessionModelSelectionContent } = await import('../components/NewSessionModelSelectionContent');
+        const { createPersonalSessionModelSelection } = await import('@happier-dev/protocol/providers/selection/v2');
+
+        function ComposerInputPickers() {
+            const model = useNewSessionScreenModel({ draftId });
+            const [open, setOpen] = React.useState<'where' | 'model' | null>(null);
+            const where = model.variant === 'wizard' ? model.wizardProps.footer.machinePopover : model.simpleProps.machinePopover;
+            const agent = model.variant === 'wizard' ? model.wizardProps.agent : null;
+            const selectedAgent = agent?.agentPickerSelectedOptionId;
+            const close = React.useCallback(() => setOpen(null), []);
+            return <>
+                <Pressable testID="c11-open-where" accessibilityLabel={selectedAgent} onPress={() => { where?.onRequestOpen?.(); setOpen('where'); }} />
+                <Pressable testID="c11-open-model" onPress={() => setOpen('model')} />
+                {agent ? <View testID="c11-picked-model"
+                    accessibilityLabel={agent.modelSelection?.ref.modelId ?? agent.modelMode} /> : null}
+                {open === 'where' && (typeof where?.renderContent === 'function'
+                    ? where.renderContent({ requestClose: close, maxHeight: 420, inline: true }) : where?.renderContent)}
+                {open === 'model' && agent ? <NewSessionModelSelectionContent
+                    onOpenChange={agent.onModelPickerOpenChange}
+                    modelOptionsProbe={agent.modelOptionsProbe}
+                    presentation="expanded"
+                    modelOptions={agent.modelOptions}
+                    selectedModelId={agent.modelMode}
+                    selectedModelSelection={agent.modelSelection}
+                    selectedIndicatorColor="black"
+                    selectedBackendEntry={agent.selectedBackendEntry}
+                    declarationContext={agent.declarationContext}
+                    providerProjectionAuthoritative={false}
+                    onSelectModel={agent.setModelMode}
+                    onSelectSelection={(ref, binding) => {
+                        const selection = ref ? createPersonalSessionModelSelection(ref, Date.now()) : null;
+                        if (binding) agent.setModelSelection?.(selection, binding);
+                        else agent.setModelSelection?.(selection);
+                    }}
+                /> : null}
+            </>;
+        }
+
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ComposerInputPickers /></InjectedAuthProvider>);
+        try {
+            expect(screen.findByTestId('c11-open-where')?.props.accessibilityLabel).toBe(targetKey);
+            await screen.pressByTestIdAsync('c11-open-where');
+            await flushHookEffects({ frames: 2, cycles: 2 });
+            expect(screen.findByTestId('new-session-where-agent-cloud'), 'Cursor Cloud can be selected in Where').not.toBeNull();
+            await screen.pressByTestIdAsync('new-session-where-agent-cloud');
+            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+            expect(requests).toEqual([]);
+
+            await screen.pressByTestIdAsync('c11-open-model');
+            const modelKey = sessionModelSelectionKey({ agentTargetKey: targetKey, providerConnectionId: null, modelId: 'vendor-cloud-model' });
+            await vi.waitFor(() => expect(requests).toEqual([expect.objectContaining({
+                probe: expect.objectContaining({ runtimeDescriptorV1: {
+                    v: 1, agentId: qualifiedId, agent: { source: 'cloud' },
+                } }),
+            })]));
+            await vi.waitFor(() => expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`model-picker-overlay-option:${modelKey}`);
+            await vi.waitFor(() => expect(screen.findByTestId('c11-picked-model')?.props.accessibilityLabel).toBe('vendor-cloud-model'));
+        } finally { await screen.unmount(); }
     });
 
     it('opens a stored draft after reload with its text in the first editor and appends a typed key once', async () => {
