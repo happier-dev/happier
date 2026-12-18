@@ -1191,7 +1191,9 @@ contiguous cursor range for the next matching page without sending a frame.
 An uncovered cursor gap or matching rows beyond an empty first page still
 requires feed recovery. The pushed page contains only facts the credential
 could read from the feed. Between server nodes the delivery event carries the
-unprojected row hints without content or keys.
+unprojected row hints without content or keys. App sync sockets still receive a
+bare wake for Account changes outside their inline row demand. They use that wake
+to read the changes from the Account feed.
 
 Ordinary socket loss and resume refreshes (reconnect, foreground, reachable and
 manual) withdraw that settled observation, but do not retire a captured finite

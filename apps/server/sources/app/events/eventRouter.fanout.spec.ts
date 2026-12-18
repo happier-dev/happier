@@ -2,10 +2,13 @@ import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { io as connect, type Socket } from 'socket.io-client';
 import { expect, it } from 'vitest';
+import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { getSocketRooms } from '@/app/api/socketRooms';
+import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { eventRouter } from './eventRouter';
 import { buildAccountChangeWakeUpdate, buildMachineActivityEphemeral } from './eventPayloadBuilders';
+import type { LocalSocketRoomEmitter } from './socketRoomEmitter';
 
 it('keeps Machine and other Session wakes when current-view sockets are already covered', async () => {
     const http = createServer();
@@ -97,4 +100,48 @@ it('delivers one publication once per subscribed socket even when its rooms over
         for (const client of clients) client.disconnect();
         await new Promise<void>(resolve => io.close(() => resolve()));
     }
+});
+
+it('keeps App Artifact wakes outside inline row demand and preserves the filtered daemon feed', async () => {
+    const accountId = 'notice-owner';
+    const sockets = [
+        { id: 'foreground-app', clientType: 'user-scoped', clientPurpose: 'sync' },
+        { id: 'secondary-app', clientType: 'user-scoped', clientPurpose: 'concurrent-server-cache' },
+        { id: 'filtered-daemon', clientType: 'machine-scoped', clientPurpose: 'daemon' },
+    ].map(({ id, ...role }) => {
+        const socket = { id, data: { ...role, userId: accountId, accountChangeRows: { kinds: ['account'] } } };
+        writeAccountStoredContentCompatibilityForSocket(socket, evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: { v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION },
+        }));
+        return socket;
+    });
+    const frames: unknown[] = [];
+    // The local Socket.IO transport is the boundary. The receiver and feed projection stay real.
+    const localIo: LocalSocketRoomEmitter = {
+        in: () => ({ fetchSockets: async () => sockets }),
+        to: targets => ({
+            emit: (_event, payload) => { frames.push({ targets, payload }); },
+            disconnectSockets: () => {},
+        }),
+    };
+    const artifactWake = buildAccountChangeWakeUpdate(1, 'notice-wake', { changeKinds: ['artifact'], entityIds: ['sign-in-notice'] });
+    const accountWake = buildAccountChangeWakeUpdate(2, 'account-wake', { changeKinds: ['account'], entityIds: ['account-change'] });
+    for (const { wake, kind, entityId } of [
+        { wake: artifactWake, kind: 'artifact', entityId: 'sign-in-notice' },
+        { wake: accountWake, kind: 'account', entityId: 'account-change' },
+    ]) {
+        await eventRouter.receiveAccountChangeRowsDelivery(localIo, {
+            v: 1, accountId, fromCursor: wake.seq, toCursor: wake.seq,
+            rows: [{ cursor: wake.seq, kind, entityId, changedAt: wake.createdAt, hint: null }],
+            payload: wake, recipientFilter: { type: 'account-stored-content-v3' },
+        });
+    }
+    expect(frames).toEqual([
+        { targets: ['foreground-app', 'secondary-app'], payload: artifactWake },
+        { targets: ['foreground-app', 'secondary-app', 'filtered-daemon'], payload: {
+            ...accountWake, body: { ...accountWake.body, rows: expect.objectContaining({
+                page: expect.objectContaining({ changes: [expect.objectContaining({ entityId: 'account-change' })] }),
+            }) },
+        } },
+    ]);
 });

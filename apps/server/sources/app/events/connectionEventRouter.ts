@@ -659,7 +659,8 @@ class EventRouter {
      * The committed Account wake. The server is the authority for what each recipient may see, so a
      * socket that declared change-row demand receives the rows this wake's transaction stored,
      * authorized for that socket's own credential here at fan-out; every other socket keeps the bare
-     * wake. The rows come from the write itself: nothing re-reads the feed per wake.
+     * wake. App sync sockets also retain bare wakes for changes outside their inline demand.
+     * The rows come from the write itself: nothing re-reads the feed per wake.
      */
     private emitAccountChangeWake(params: {
         userId: string;
@@ -809,6 +810,13 @@ class EventRouter {
             const after = skipped?.through === beforeWake ? skipped.after : beforeWake;
             if (selection.visibleRows.length === 0 && !selection.hasLaterRows) {
                 demandDelivery.skipped = { after, through: delivery.toCursor };
+                // App sync consumes the whole feed. Its row demand only selects inline pages.
+                const { clientPurpose } = recipient.socket.data;
+                if (recipient.clientType === 'user-scoped'
+                    && (clientPurpose === 'sync' || clientPurpose === 'concurrent-server-cache')
+                    && !coveredByView.has(recipient)) {
+                    requiresCatchUp.push(recipient);
+                }
                 continue;
             }
             delete demandDelivery.skipped;
