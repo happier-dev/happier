@@ -350,10 +350,13 @@ describe('OfferSheet', () => {
         expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:once', amountCents: 1000 })]);
     });
 
-    it('sends the selected one-time Supporter tier to the iOS store', async () => {
+    it.each([false, true])('sends the selected one-time tier to the iOS store (already supporting: %s)', async (joined) => {
         Platform.OS = 'ios';
         const accountOffer = { ...offer, storeOfferingId: 'supporter' };
-        const { checkouts } = await openCheckoutFixture(accountOffer);
+        const { checkouts } = await openCheckoutFixture(accountOffer, joined
+            ? { active: true, since: 1000, number: 42, recurringSince: null }
+            : inactiveSupporter);
+        const close = vi.fn();
         const packages = [5, 25].map(price => ({
             identifier: `package-${price}`,
             packageType: 'CUSTOM',
@@ -372,7 +375,7 @@ describe('OfferSheet', () => {
         } });
         const storePackages = loadSupporterStorePackages(accountOffer, 'acct-1');
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} storePackages={storePackages} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={close} offer={accountOffer} storePackages={storePackages} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const selectedTier = () => screen.root.find((node) =>
             node.props.title === t('planSurface.payOnce', { amount: '$25.00' }) && typeof node.props.onPress === 'function');
@@ -382,6 +385,10 @@ describe('OfferSheet', () => {
         await vi.waitFor(() => expect(storeSdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(packages[1]));
         expect(checkouts).toEqual([]);
         expect(opened).toEqual([]);
+        if (joined) {
+            expect(close).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('supporter-check-again')).toBeFalsy();
+        }
         await screen.unmount();
     });
 

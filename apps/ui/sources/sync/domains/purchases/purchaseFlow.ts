@@ -58,6 +58,11 @@ export function showsHostedPrices(): boolean {
     return supportsHostedCheckout();
 }
 
+/** New yearly subscriptions use the browser return that the billing Home accepts. */
+export function supportsHostedYearlyPlanCheckout(): boolean {
+    return supportsHostedCheckout() && !isDesktopHost();
+}
+
 export function supportsStoreCheckout(): boolean {
     return getNativeStoreBillingReference() !== null;
 }
@@ -206,8 +211,9 @@ async function openCheckout(params: Readonly<{
  * when the Home lists a store product for it (App Store 3.1.1(a)). A priced press is shown only where this holds.
  */
 export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV1['interval']): boolean {
-    if (supportsHostedCheckout()) return true;
     const price = plan.prices.find((candidate) => candidate.interval === interval);
+    if (interval === 'year') return Boolean(price) && supportsHostedYearlyPlanCheckout();
+    if (supportsHostedCheckout()) return true;
     const store = readNativePurchaseStore();
     return store !== null && getNativeStoreBillingReference() === 'account' && Boolean(price && (readPlanStoreProductId(price, store) || price.storeOfferingId));
 }
@@ -219,6 +225,7 @@ export async function openPlanCheckout(params: Readonly<{
 }>, transport?: PurchaseTransport): Promise<PurchaseOpenResult> {
     if (supportsHostedCheckout()) {
         const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
+        if (params.interval === 'year' && (!price || !supportsHostedYearlyPlanCheckout())) return 'unavailable';
         return openCheckout({
             checkoutUrl: price?.checkoutUrl,
             product: `plan:${params.plan.id}:${params.interval}`,

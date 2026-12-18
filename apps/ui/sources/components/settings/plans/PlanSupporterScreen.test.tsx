@@ -1226,19 +1226,25 @@ describe('PlanSupporterScreen', () => {
     const sheetSince = (before: number) => modal.show!.mock.calls.slice(before).map(([config]) => config.props)
         .find(props => typeof props?.onConfirm === 'function')!;
 
-    it.each(['web', 'ios', 'android'] as const)('offers the billing period only with a yearly price, and never on a phone app, on %s', async (os) => {
-        Platform.OS = os;
+    it.each(['web', 'desktop', 'ios', 'android'] as const)('offers a newly mapped yearly price only in a browser on %s', async (os) => {
+        if (os === 'desktop') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => {} });
+        Platform.OS = os === 'desktop' ? 'web' : os;
         let plans: PlanDefinitionV1[] = [{ ...yearlyPlus, prices: [price(699)] }];
         respond = () => Response.json(freeOnCloud(plans));
         const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
-        await flush();
-        expect(screen.findByTestId('plan-ladder-column-plus')).toBeTruthy();
-        expect(screen.findAllByTestId('plan-interval:year')).toHaveLength(0);
-        plans = [yearlyPlus];
-        await act(async () => { await refreshAccountPlan(); });
-        expect(screen.findAllByTestId('plan-interval:year').length > 0).toBe(os === 'web');
-        if (os !== 'web') expect(texts(screen.root as never)).not.toContain('$69');
-        await screen.unmount();
+        try {
+            await flush();
+            expect(screen.findByTestId('plan-ladder-column-plus')).toBeTruthy();
+            expect(screen.findAllByTestId('plan-interval:year')).toHaveLength(0);
+            plans = [yearlyPlus];
+            await act(async () => { await refreshAccountPlan(); });
+            expect(screen.findAllByTestId('plan-interval:year').length > 0).toBe(os === 'web');
+            if (os !== 'web') expect(texts(screen.root as never)).not.toContain('$69');
+            if (os === 'desktop') expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy();
+        } finally {
+            await screen.unmount();
+            if (os === 'desktop') vi.unstubAllGlobals();
+        }
     });
 
     it('opens the yearly checkout from the yearly view', async () => {
@@ -1825,35 +1831,44 @@ describe('PlanSupporterScreen', () => {
         expect(unsigned.findAllByTestId('plan-pass-wallet-google')).toHaveLength(0);
     });
 
-    it("names the plan at the top of Your plan and opens the account's signed-in billing portal from Manage, else the public one", async () => {
+    it.each(['plan', 'recurring Supporter', 'detached recurring Supporter', 'one-time Supporter'] as const)('opens the signed billing portal from Manage on the %s pass', async (pass) => {
+        const detached = pass === 'detached recurring Supporter';
+        const recurring = pass === 'recurring Supporter' || detached;
         const member: AccountPlanResponseV1 = {
             ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
-            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
-            supporter: { active: true, since: 1, number: 1, recurringSince: null },
+            plan: pass !== 'plan' ? null : { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
+            supporter: { active: true, since: 1, number: 1, recurringSince: recurring ? 1 : null },
         };
-        member.offers = { ...member.offers!, portalUrl: 'https://polar.sh/happier/portal' };
+        member.offers = { ...member.offers!, portalUrl: 'https://polar.sh/happier/portal', billingReference: detached ? 'supporter_code' : 'account' };
         const signedIn = 'https://polar.sh/happier/portal/session?customer_session_token=abc';
         const accountId = 'portal-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
         const serverId = await homes.addHome({
-            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            name: 'Billing Home', serverUrl: detached ? 'https://detached-billing.example.test' : HAPPIER_CLOUD_SERVER_URL, accountId,
             accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
-        const features = publishPlansFeatures(serverId, true);
+        const features = publishPlansFeatures(serverId, !detached);
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { body: member });
-        homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: signedIn } });
+        homes.answer(serverId, 'POST /v1/billing/portal', detached
+            ? { status: 404, body: { error: 'customer_not_found' } }
+            : { body: { url: signedIn } });
         try {
-            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
-            await vi.waitFor(() => expect(texts(screen.root)).toContain('Happier Plus'));
-            expect(screen.findByTestId('plan-member-name')).toBeTruthy();
+            const screen = await renderScreen(<PlanSupporterScreen plans={!detached} supporter />);
+            await vi.waitFor(() => expect(screen.findByTestId(pass === 'plan' ? 'plan-member-name' : 'plan-supporter-block')).toBeTruthy());
+            if (pass === 'one-time Supporter') {
+                expect(screen.findByTestId('plan-manage')).toBeNull();
+                await screen.unmount();
+                return;
+            }
+            expect(screen.findByTestId('plan-manage')).toBeTruthy();
 
             openBrowser.mockClear();
             await screen.pressByTestIdAsync('plan-manage');
-            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn));
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(detached ? member.offers?.portalUrl : signedIn));
 
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 503, body: { error: 'provider_unavailable' } });
             openBrowser.mockClear();

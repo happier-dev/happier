@@ -165,11 +165,12 @@ export function OfferSheet(props: OfferSheetProps) {
                 return;
             }
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
-            if (opened.storePurchaseCompleted) setConfirmedFirstSupport(!joinedAtStart);
-            else if (joinedAtStart && opened.checkoutId === undefined) {
+            if (joinedAtStart && opened.checkoutId === undefined) {
                 onClose();
                 return;
-            } else pendingCheckout.current = {
+            }
+            if (opened.storePurchaseCompleted) setConfirmedFirstSupport(true);
+            else pendingCheckout.current = {
                 checkoutId: opened.checkoutId,
                 acceptsSupporterCode: opened.checkoutId === undefined && !joinedAtStart,
                 joinedAtStart,

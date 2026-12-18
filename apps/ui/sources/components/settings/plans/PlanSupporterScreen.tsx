@@ -408,7 +408,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const title = planSurfaceTitle(presentation);
     const currentPlan = paidPlans && data?.plan ? data.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
-    const manageable = Boolean(currentPlan) && (hostedCheckout || (storeCheckout && (currentPlan?.source === 'app_store' || currentPlan?.source === 'play')));
+    const manageablePlan = currentPlan !== null
+        && (hostedCheckout || (storeCheckout && (currentPlan.source === 'app_store' || currentPlan.source === 'play')));
+    const manageableSupporter = !manageablePlan && hostedCheckout && data?.supporter.active === true && data.supporter.recurringSince !== null
+        && (accountBilling || Boolean(data.offers?.portalUrl));
     const hero = paidPlans ? (
         <SettingsPageHeader
             title={title}
@@ -425,7 +428,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     {currentPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
                 </View>
             ) : undefined}
-            actions={manageable ? (
+            actions={manageablePlan || manageableSupporter ? (
                 <RoundButton size="small" display="secondary" title={t('planSurface.manageBilling')} action={manage} testID="plan-manage-billing" />
             ) : undefined}
         />
@@ -467,8 +470,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }
 
     const offers = data.offers;
+    // An Account subscription bought here changes in place, even on a desktop without yearly checkout.
+    const changeSubscription = hostedCheckout && accountBilling
+        && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
     const ladder = paidPlans && offers
-        ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId })
+        ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId, canChangeSubscription: changeSubscription })
         : [];
     const currentColumn = ladder.find((column) => column.current) ?? null;
     // Lapsed: the person's own paid period ended without renewing and the plan now runs on its grace days.
@@ -482,9 +488,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const yearlyOffered = ladder.some((column) => column.yearlyPrice);
     const billedInterval = data.plan?.interval ?? 'month';
     const interval = chosenInterval ?? billedInterval;
-    // A subscription bought here changes in place; every other plan starts in the checkout.
-    const changeSubscription = hostedCheckout && accountBilling
-        && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
     // A plan above the person's opens its upgrade sheet, their own opens it to bill the other way; with no current
     // column to compare, checkout opens directly.
     const choosePlan = (chosenId: string, chosenPeriod: PlanInterval) => {
@@ -575,6 +578,16 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const contributorOnly = contributorIdentity !== null && !isMember && !isSupporter;
     const contributorPerks = data.discordAvailable ? CONTRIBUTOR_PERKS : CONTRIBUTOR_PERKS.filter((perk) => perk.id !== 'discord');
 
+    const manageButton = (
+        <RoundButton
+            size="normal"
+            display="secondary"
+            leading={<Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />}
+            title={t('planSurface.manage')}
+            action={manage}
+            testID="plan-manage"
+        />
+    );
     return (
         <ItemList pageColumn={paidPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
             <View onLayout={onLayout}>{hero}</View>
@@ -685,16 +698,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             </View>
                             <View style={styles.grow} />
                             <View style={styles.ctaRow}>
-                                {hostedCheckout || (storeCheckout && (data.plan.source === 'app_store' || data.plan.source === 'play')) ? (
-                                    <RoundButton
-                                        size="normal"
-                                        display="secondary"
-                                        leading={<Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />}
-                                        title={t('planSurface.manage')}
-                                        action={manage}
-                                        testID="plan-manage"
-                                    />
-                                ) : null}
+                                {manageablePlan ? manageButton : null}
                                 {data.plan.overdue ? (
                                     <RoundButton size="normal" display="inverted" title={t('planSurface.checkAgain')} loading={checking} action={checkAgain} />
                                 ) : null}
@@ -726,9 +730,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             </Text>
                             <Text style={styles.body}>{t('planSurface.thanksBody', { number: formatSupporterNumber(identity.number) })}</Text>
                             <View style={styles.grow} />
-                            {canSupportAgain ? (
+                            {manageableSupporter || canSupportAgain ? (
                                 <View style={styles.ctaRow}>
-                                    <RoundButton size="normal" display="secondary" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
+                                    {manageableSupporter ? manageButton : null}
+                                    {canSupportAgain ? (
+                                        <RoundButton size="normal" display="secondary" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
+                                    ) : null}
                                 </View>
                             ) : null}
                             <SupporterPassStylePicker />

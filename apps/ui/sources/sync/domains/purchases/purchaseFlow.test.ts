@@ -408,6 +408,24 @@ describe('purchaseFlow', () => {
         expect(browserOpen).not.toHaveBeenCalled();
     });
 
+    it('refuses a first yearly checkout on desktop before contacting Billing', async () => {
+        Platform.OS = 'web';
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => {} });
+        try {
+            await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
+            const plan = {
+                id: 'plus', name: 'Plus',
+                limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: null, pinnedSessions: 500, artifactStorageBytes: null },
+                prices: [{ interval: 'year' as const, amountMinor: 6900, currency: 'usd', checkoutUrl: 'https://buy.polar.sh/plus-year' }],
+            };
+            await expect(openPlanCheckout({ plan, interval: 'year', accountId: 'acct-1' })).resolves.toBe('unavailable');
+            expect(calls.filter(call => call.url.endsWith('/v1/billing/checkout'))).toEqual([]);
+            expect(browserOpen).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps the static checkout link on a self-hosted server, which makes no checkouts of its own', async () => {
         await upsertAndActivateServer({ serverUrl: 'http://self.example.test' });
         const offer = {

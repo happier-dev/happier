@@ -4,7 +4,7 @@ import { normalizePlanBillingSource } from '@happier-dev/protocol/plans/accountP
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
-import { showsHostedPrices, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
+import { showsHostedPrices, supportsHostedYearlyPlanCheckout, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -70,10 +70,6 @@ export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV
     return plan.prices.find((price) => price.interval === 'month') ?? null;
 }
 
-function yearlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV1 | null {
-    return showsHostedPrices() ? plan.prices.find((price) => price.interval === 'year') ?? null : null;
-}
-
 /** The period a plan is bought in when the page shows `interval`: yearly only where the plan has a yearly price. */
 export function planColumnInterval(column: PlanLadderColumn, interval: PlanInterval): PlanInterval {
     return interval === 'year' && column.yearlyPrice ? 'year' : 'month';
@@ -104,7 +100,9 @@ export function buildPlanLadder(params: Readonly<{
     baseLimits: AccountLimitsV1 | null;
     plans: readonly PlanDefinitionV1[];
     currentPlanId: string | null;
+    canChangeSubscription?: boolean;
 }>): PlanLadderColumn[] {
+    const canChooseYearly = params.canChangeSubscription || supportsHostedYearlyPlanCheckout();
     const columns: PlanLadderColumn[] = [];
     if (params.baseLimits) {
         columns.push({
@@ -121,7 +119,7 @@ export function buildPlanLadder(params: Readonly<{
             id: plan.id,
             name: plan.name,
             price: monthlyPrice(plan),
-            yearlyPrice: yearlyPrice(plan),
+            yearlyPrice: canChooseYearly ? plan.prices.find((price) => price.interval === 'year') ?? null : null,
             limits: plan.limits,
             current: plan.id === params.currentPlanId,
             full: plan.full === true,
