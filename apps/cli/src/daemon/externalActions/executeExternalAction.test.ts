@@ -28,7 +28,7 @@ import {
   sealExternalActionRequestV2,
   verifyExternalActionApprovalInputV1,
 } from '@happier-dev/protocol/actions';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, buildBackendTargetKeyV2, type JsonValue } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, buildBackendTargetKeyV2, FeaturesResponseSchema, type JsonValue } from '@happier-dev/protocol';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps as createUnavailableHostActionDeps } from '@/testkit/actionTransportDeps';
 
 import {
@@ -73,7 +73,7 @@ import { ProjectAccountRowV1Schema, ProjectAccountRowMutationRequestV1Schema } f
 import { encodeRequesterCredentials } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { resetServerFeaturesClientForTests, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { registerSessionAgentTransitionRpcHandlers } from '@/rpc/handlers/sessionAgentTransition';
 import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -1431,8 +1431,11 @@ describe('executeExternalAction', () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: principal.accountId })).toString('base64url')}.signature`;
     let featureReads = 0;
     resetServerFeaturesClientForTests();
-    const automationFeatures = { status: 'ready', provenance: 'authenticated',
-      features: { features: { workflows: { enabled: false } }, capabilities: {} } } as const;
+    const automationFeatures = {
+      status: 'ready',
+      provenance: 'authenticated',
+      features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: false } }, capabilities: {} }),
+    } satisfies CliServerFeaturesSnapshot;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       featureReads++;
       return new Response(JSON.stringify({ features: { workflows: { enabled: false }, sessions: { enabled: true, agentSwitching: { enabled: false } } }, capabilities: {} }),
