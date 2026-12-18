@@ -733,8 +733,9 @@ export function HappierTextField(props: HappierTextFieldProps) {
     const previous = compositionTargetRef.current;
     previous?.removeEventListener('compositionstart', handleCompositionStart);
     previous?.removeEventListener('compositionend', handleCompositionEnd);
-    const candidate = instance && typeof instance === 'object'
-      && 'addEventListener' in instance && 'removeEventListener' in instance
+    const candidate = Platform.OS === 'web' && instance && typeof instance === 'object'
+      && 'addEventListener' in instance && typeof instance.addEventListener === 'function'
+      && 'removeEventListener' in instance && typeof instance.removeEventListener === 'function'
       ? instance as typeof compositionTargetRef.current
       : null;
     compositionTargetRef.current = candidate;
