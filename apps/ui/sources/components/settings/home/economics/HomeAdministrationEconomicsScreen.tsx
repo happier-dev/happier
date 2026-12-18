@@ -44,7 +44,7 @@ import { HomeEconomicsAccountPeriod, HomeEconomicsAccounts, useHomeEconomicsAcco
 import { HomeEconomicsAlerts, HomeEconomicsGroups } from './HomeEconomicsAnalysisViews';
 import { HomeEconomicsPeriodNotice, HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
 import { HomeEconomicsFixedCosts, showFixedCostSheet, useHomeEconomicsFixedCosts } from './HomeEconomicsFixedCosts';
-import { HomeEconomicsRates } from './HomeEconomicsRates';
+import { HomeEconomicsRates, useHomeEconomicsRates } from './HomeEconomicsRates';
 import { useHomeEconomicsCalendar } from './useHomeEconomicsCalendar';
 import { useHomeEconomicsRead } from './useHomeEconomicsRead';
 import { useHomeEconomicsAnalysis } from './useHomeEconomicsAnalysis';
@@ -230,6 +230,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
   const alerts = useHomeEconomicsAnalysis(context.scope, month, 'alerts', readyToRead && place.tab === 'alerts', props.refreshCalendar);
   const fixedCosts = useHomeEconomicsFixedCosts(context.scope, month.key, props.fixedCostsRevision,
     readyToRead && place.tab === 'costs' && place.costs === 'fixed');
+  const rates = useHomeEconomicsRates(context, readyToRead && place.tab === 'costs' && place.costs === 'rates');
   if (!isOwner || read?.kind === 'forbidden') {
     return (
       <ItemGroup>
@@ -318,7 +319,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
             />
           </ItemGroup>
           {place.costs === 'breakdown' ? <EconomicsCostBreakdown month={month} statement={statement} onAddFixedCosts={openFixedCosts} /> : null}
-          {place.costs === 'rates' ? <HomeEconomicsRates context={context} /> : null}
+          {place.costs === 'rates' ? <HomeEconomicsRates context={context} rates={rates} /> : null}
           {place.costs === 'fixed' ? (
             <HomeEconomicsFixedCosts context={context} month={month} costs={fixedCosts} onChanged={props.onFixedCostsChanged} />
           ) : null}

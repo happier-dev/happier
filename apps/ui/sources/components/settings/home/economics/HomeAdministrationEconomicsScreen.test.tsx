@@ -236,6 +236,49 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(table).toContain('homeGovernance.economics.addOnBasis');
   });
 
+  it('uses the loaded rates on a warm tab return and keeps them visible during a conflict retry', async () => {
+    const home = await addHome();
+    const ratesPath = '/v1/home/economics/rates/read';
+    const costField = 'home-economics-rate:storageUsdPerGiBMonth';
+    const reopen = ['home-economics-tab:costs', 'home-economics-costs-view:rates'];
+    const rates = { v: 1, storageUsdPerGiBMonth: 2, voice: {
+      inputPerMillionTokens: 1, cachedInputPerMillionTokens: 1, outputPerMillionTokens: 1,
+      sttPerMinute: 0.1, ttsPerMillionCharacters: 3,
+    } };
+    const history = { versions: [{ version: 1, effectiveAt: '2027-06-01T10:00:00.000Z', rates }] };
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, ratesPath, { body: history });
+    const screen = await renderEconomics(home);
+    expect(harness.requestsFor(ratesPath)).toHaveLength(0);
+    await press(screen, ...reopen);
+    await waitForHomeGovernance(() => expect(ids(screen)).toContain(costField));
+    expect(harness.requestsFor(ratesPath)).toHaveLength(1);
+    await press(screen, 'home-economics-tab:overview');
+    await press(screen, ...reopen);
+    await waitForHomeGovernance(() => expect(ids(screen)).toContain(costField));
+    expect(harness.requestsFor(ratesPath)).toHaveLength(1);
+
+    harness.answer(home, '/v1/home/economics/rates/apply', {
+      status: 409, body: { error: 'operator_cost_rate_version_conflict' },
+    });
+    await act(async () => screen.findByTestId(costField).props.onChangeText('4.5'));
+    await press(screen, 'home-economics-rates-save');
+    await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-economics-rates-reload'));
+    let release!: () => void;
+    const response = new Promise<void>(resolve => { release = resolve; });
+    harness.answer(home, ratesPath, { body: { versions: [...history.versions, {
+      version: 2, effectiveAt: '2027-06-02T10:00:00.000Z', rates: { ...rates, storageUsdPerGiBMonth: 3 },
+    }] }, respondAfter: response });
+    try {
+      await press(screen, 'home-economics-rates-reload');
+      await waitForHomeGovernance(() => expect(harness.requestsFor(ratesPath)).toHaveLength(2));
+      expect(ids(screen)).toContain(costField);
+    } finally {
+      await act(async () => { release(); });
+    }
+    await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-economics-rate-version:2'));
+  });
+
   it('lets an owner save a new rate version against the version read from the Home', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });

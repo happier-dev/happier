@@ -17,6 +17,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { applyHomeEconomicsRates, readHomeEconomicsRates } from '@/sync/ops/home/homeEconomicsOperations';
+import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -33,22 +34,47 @@ const fields = [...voiceFields, storageField] as const;
 type RateField = (typeof fields)[number]['key'];
 type Version = HomeEconomicsRatesV1['versions'][number];
 
-export function HomeEconomicsRates({ context }: Readonly<{ context: HomeAdministrationContext }>) {
-    const [read, setRead] = React.useState<Awaited<ReturnType<typeof readHomeEconomicsRates>> | null>(null);
-    const [attempt, setAttempt] = React.useState(0);
-    const { scope } = context;
-    React.useEffect(() => {
-        const controller = new AbortController();
-        void readHomeEconomicsRates(scope, controller.signal).then(result => {
-            if (!controller.signal.aborted) setRead(result);
-        });
-        return () => controller.abort();
-    }, [scope, attempt]);
-    function reload() {
-        setRead(null);
-        setAttempt(previous => previous + 1);
-    }
+type RatesRead = Awaited<ReturnType<typeof readHomeEconomicsRates>>;
 
+/** Keep the Rates read with the mounted Economics page while its tabs change. */
+export function useHomeEconomicsRates(context: HomeAdministrationContext, visible: boolean) {
+    const { scope, credentialLifetime } = context;
+    const owner = credentialLifetime ? readServerAccountScopeOwnerLifetime(credentialLifetime) : credentialLifetime;
+    const key = serverAccountScopeKeySuffix(scope);
+    const [read, setRead] = React.useState<Readonly<{
+        key: string;
+        owner: typeof owner;
+        attempt: number;
+        result: RatesRead;
+    }> | null>(null);
+    const [attempt, setAttempt] = React.useState(0);
+    const current = read?.key === key && read.owner === owner && owner?.isCurrent() !== false ? read : null;
+    const settledAttempt = current?.attempt;
+    React.useEffect(() => {
+        if (!visible || settledAttempt === attempt || owner?.isCurrent() === false) return;
+        const controller = new AbortController();
+        const retirement = owner?.onRetire(() => controller.abort());
+        void readHomeEconomicsRates(scope, controller.signal).then(result => {
+            if (!controller.signal.aborted) setRead({ key, owner, attempt, result });
+        });
+        return () => {
+            retirement?.dispose();
+            controller.abort();
+        };
+    }, [visible, scope, key, owner, attempt, settledAttempt]);
+    return {
+        current,
+        reload: () => setAttempt(previous => previous + 1),
+        adopt: (value: HomeEconomicsRatesV1) => setRead({ key, owner, attempt, result: { kind: 'succeeded', value } }),
+    };
+}
+
+export function HomeEconomicsRates({ context, rates }: Readonly<{
+    context: HomeAdministrationContext;
+    rates: ReturnType<typeof useHomeEconomicsRates>;
+}>) {
+    const { current, reload, adopt } = rates;
+    const read = current?.result;
     if (!read) return <ItemGroup><ItemLoadStateRows state={{ kind: 'loading' }} /></ItemGroup>;
     if (read.kind === 'failed') {
         const notice = homeGovernanceFailureNotice(read.failure, { effect: 'read' });
@@ -56,8 +82,8 @@ export function HomeEconomicsRates({ context }: Readonly<{ context: HomeAdminist
             size="line" title={t('homeGovernance.economics.costRatesReadFailed')} reason={notice.body}
             action={{ label: t('homeGovernance.retry'), onPress: reload }} /></ItemGroup>;
     }
-    return <RateEditor context={context} history={read.value}
-        onSave={value => setRead({ kind: 'succeeded', value })} onReload={reload} />;
+    return <RateEditor key={current.attempt} context={context} history={read.value}
+        onSave={adopt} onReload={reload} />;
 }
 
 function rateFieldValue(version: Version | undefined, field: RateField): string {
