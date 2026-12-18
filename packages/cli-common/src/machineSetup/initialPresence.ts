@@ -43,6 +43,13 @@ export function readMachineSetupInitialPresenceV1(plan: MachineSetupEffectPlanV1
         return [digests.every(digest => digest === null) && facts.bootEnabled === false && facts.bootActive === false
           ? false : undefined];
       }
+      if (step.kind === 'group' && step.existingOnly && step.state !== 'absent' && step.members.length > 0) {
+        // The group is a prerequisite. Setup owns only the requested memberships it adds.
+        const { presentMembers, missingMembers } = facts;
+        if (Array.isArray(presentMembers) && step.members.some(member => presentMembers.includes(member))) return [true];
+        return [Array.isArray(missingMembers) && step.members.every(member => missingMembers.includes(member))
+          ? false : undefined];
+      }
       return [(['file', 'directory', 'user', 'group'].includes(step.kind) && typeof facts.present === 'boolean')
         ? facts.present : undefined];
     });
