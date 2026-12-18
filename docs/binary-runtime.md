@@ -403,7 +403,9 @@ Both bundle and revision-tree reloads build guest payloads from the daemon's
 selected sources through `source_guest_payload`. On each host, revision-tree
 reloads without a local overlay share the completed native payload for matching
 captured inputs, dependency installation, native support, and compiler recipe
-and target. Each selecting Stack tree retains its base and payload. The same
+and target when the selected revision exports code preparation with input identity.
+Older revisions build directly into the selected Stack tree. Each selecting
+Stack tree retains its base and payload. The same
 producer retains a checksum-verified archive when a Home opts into export.
 The completed `source-bundle.json` record and launch environment
 (`sourceRuntimeLaunch.env`) publish the selected root and metadata.

@@ -228,6 +228,8 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
     const runCommand = (command, args, options) => run(command, args, {
       ...options, env: { ...captureEnv, ...options?.env }, signal, stdio: 'ignore', captureFailureDiagnostic: true,
     });
+    // Older pinned revisions build the full payload without providing a retention input identity.
+    if (typeof prepareCliBinaryArtifactCodePayload !== 'function') retention = null;
     let preparedCode;
     if (retention && targets.length === 1) {
       const { target } = targets[0];
@@ -246,7 +248,8 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
       // The payload owner builds the Iroh addon and Session holders from repoDir's Rust sources.
       const started = performance.now();
       const payload = await buildCliBinaryArtifactPayload({
-        repoRoot: repoDir, payloadDir: join(directory, 'guest-payload', relativeDir), target, runCommand, preparedCode,
+        repoRoot: repoDir, payloadDir: join(directory, 'guest-payload', relativeDir), target, runCommand,
+        ...(preparedCode ? { preparedCode } : {}),
       });
       reportTiming('guest-native-payload', target, started);
       return payload.identity;

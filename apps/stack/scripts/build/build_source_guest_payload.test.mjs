@@ -201,6 +201,27 @@ test('guest payload vendors the outer capture’s borrowed install and respects 
   await assert.rejects(build(), /outside the caller-approved root/);
 });
 
+test('guest payload builds from a pin that predates the code preparation export', compilerFixtureOptions, async t => {
+  const { fixture, repoDir, env, target } = await createGuestPayloadFixture(t, { admission: false });
+  const payloadModule = join(repoDir, 'packages/cli-common/src/componentArtifacts/buildCliBinaryArtifactPayload.ts');
+  // Model the older pin's export surface while exercising the real payload builder.
+  const source = await readFile(payloadModule, 'utf8');
+  await writeFile(payloadModule, source.replace('export async function prepareCliBinaryArtifactCodePayload',
+    'async function prepareCliBinaryArtifactCodePayload'));
+  const outputDir = fixture.path('output');
+  await mkdir(outputDir);
+  withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_BUN_PATH: env.HAPPIER_BUN_PATH });
+  const payload = await buildSourceGuestPayload({
+    repoDir, sourceRepoDir: repoDir, dependencyRootDir: repoDir, outputDir, targets: [{ target, relativeDir: '' }],
+    env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '0' },
+    retention: { baseDir: fixture.path('trees/pinned-base'), supportFingerprint: 'fixture-support' },
+  });
+
+  assert.equal(payload.root, join(outputDir, 'guest-payload'));
+  assert.match(payload.identity, /^[a-f0-9]{64}$/);
+  assert.equal((await import(pathToFileURL(join(payload.root, 'package-dist/index.mjs')))).snapshot, 'captured');
+});
+
 test('guest payload retains host and target holders and includes native support in its identity', compilerFixtureOptions, async t => {
   const { fixture, repoDir, cliDir, env, target } = await createGuestPayloadFixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 10, 4) });
