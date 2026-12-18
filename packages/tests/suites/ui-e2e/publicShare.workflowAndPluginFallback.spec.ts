@@ -22,7 +22,6 @@ import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailable
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 
 const run = createRunDirs({ runLabel: 'public-share-workflow-and-plugin' });
 const homeId = 'srv_public_workflow_and_plugin_e2e';
@@ -63,7 +62,6 @@ async function verifyIssuedArtifact(
     body: string,
     assertViewer: () => Promise<void>,
 ) {
-    const diagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
     const { auth } = await createPqEnrolledTestAccount(home.baseUrl, homeId);
     const headers = { ...compatibility, Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
     const dataKey = randomBytes(32);
@@ -122,11 +120,12 @@ async function verifyIssuedArtifact(
         expect(revoked.status()).toBe(404);
         await expect(page.getByText(/this link has expired.*or been revoked/iu)).toBeVisible();
     } catch (error) {
-        if (error instanceof Error) {
-            error.message = error.message.replaceAll(fragmentSecret, '[redacted]');
-            error.stack = error.stack?.replaceAll(fragmentSecret, '[redacted]');
+        const message = error instanceof Error ? error.message : String(error);
+        const sanitized = new Error(message.replaceAll(fragmentSecret, '[redacted]'));
+        if (error instanceof Error && error.stack) {
+            sanitized.stack = error.stack.replaceAll(fragmentSecret, '[redacted]');
         }
-        throw appendBrowserDiagnostics(error, diagnostics());
+        throw sanitized;
     } finally {
         dataKey.fill(0);
         auth.accountSigningSeed.fill(0);
