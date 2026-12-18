@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { repoRootDir } from '../paths';
 import {
@@ -283,19 +284,47 @@ function recordDaemonStatePresence(
 
 export async function waitForDaemonState(
   happyHomeDir: string,
-  opts?: { timeoutMs?: number; statePresence?: DaemonStatePresenceTracker; requireMachineControlReady?: boolean; expectedPid?: number },
+  opts?: {
+    timeoutMs?: number;
+    statePresence?: DaemonStatePresenceTracker;
+    requireMachineControlReady?: boolean;
+    expectedPid?: number;
+    proc?: SpawnedProcess;
+  },
 ): Promise<DaemonState> {
   const timeoutMs = opts?.timeoutMs ?? 30_000;
   const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    recordDaemonStatePresence(opts?.statePresence, await observeDaemonStatePresence(happyHomeDir));
-    const state = await readDaemonState(happyHomeDir);
-    if (state && state.httpPort > 0 && state.pid > 0
-      && (opts?.expectedPid === undefined || state.pid === opts.expectedPid)
-      && (!opts?.requireMachineControlReady || state.machineControlReady === true)) return state;
-    await new Promise((r) => setTimeout(r, 100));
+  const proc = opts?.proc;
+  const child = proc?.child;
+  const expectedPid = child?.pid ?? opts?.expectedPid;
+  const exited = new AbortController();
+  const onExit = () => exited.abort();
+  child?.once('exit', onExit);
+  // The child can exit while the launcher is still recording its ownership lease.
+  if (child && (child.exitCode !== null || child.signalCode !== null)) onExit();
+
+  try {
+    while (exited.signal.aborted || Date.now() - startedAt < timeoutMs) {
+      const readAfterExit = exited.signal.aborted;
+      recordDaemonStatePresence(opts?.statePresence, await observeDaemonStatePresence(happyHomeDir));
+      const state = await readDaemonState(happyHomeDir);
+      const matchingState = state && state.httpPort > 0 && state.pid > 0
+        && (expectedPid === undefined || state.pid === expectedPid);
+      if (matchingState && (!opts?.requireMachineControlReady || state.machineControlReady === true)) return state;
+      if (readAfterExit && proc) {
+        const { exitCode, signalCode } = proc.child;
+        const detail = signalCode ? `signal=${signalCode}` : `code=${exitCode}`;
+        const expected = matchingState ? 'publishing machineControlReady' : 'writing daemon.state.json';
+        throw new Error(`Daemon exited before ${expected} (${detail}). See logs: ${proc.stdoutPath} and ${proc.stderrPath}`);
+      }
+      await sleep(100, undefined, { signal: exited.signal }).catch((error: unknown) => {
+        if (!exited.signal.aborted) throw error;
+      });
+    }
+    throw new Error(`Timed out waiting for daemon.state.json in ${happyHomeDir}`);
+  } finally {
+    child?.off('exit', onExit);
   }
-  throw new Error(`Timed out waiting for daemon.state.json in ${happyHomeDir}`);
 }
 
 type ProcessInspectionResult =
@@ -1086,38 +1115,16 @@ export async function startTestDaemon(params: {
     });
 
     const startupTimeoutMs = phaseTimeoutMs;
-    const exitStateGraceTimeoutMs = Math.min(startupTimeoutMs, 10_000);
     const statePresence = createDaemonStatePresenceTracker();
     const spawnedProc = proc;
     const state = await runDaemonStartupPhase(
       'waitForDaemonState',
-      Promise.race([
-        waitForDaemonState(params.happyHomeDir, { timeoutMs: startupTimeoutMs, statePresence,
-          expectedPid: spawnedProc.child.pid,
-          requireMachineControlReady: params.requireMachineControlReady }),
-        new Promise<DaemonState>((resolveState, rejectState) => {
-          spawnedProc.child.once('exit', (code, signal) => {
-            void (async () => {
-              try {
-                const exitedState = await waitForDaemonState(params.happyHomeDir, {
-                  timeoutMs: exitStateGraceTimeoutMs,
-                  statePresence,
-                  expectedPid: spawnedProc.child.pid,
-                  requireMachineControlReady: params.requireMachineControlReady,
-                });
-                resolveState(exitedState);
-              } catch {
-                const detail = signal ? `signal=${String(signal)}` : `code=${String(code)}`;
-                rejectState(
-                  new Error(
-                    `Daemon exited before writing daemon.state.json (${detail}). See logs: ${stdoutPath} and ${stderrPath}`,
-                  ),
-                );
-              }
-            })().catch((error) => rejectState(error instanceof Error ? error : new Error(String(error))));
-          });
-        }),
-      ]),
+      waitForDaemonState(params.happyHomeDir, {
+        timeoutMs: startupTimeoutMs,
+        statePresence,
+        requireMachineControlReady: params.requireMachineControlReady,
+        proc: spawnedProc,
+      }),
       {
         ...baseDiagnostics,
         timeoutMs: startupTimeoutMs,

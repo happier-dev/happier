@@ -528,6 +528,40 @@ describe('startTestDaemon', () => {
     }
   });
 
+  it.each([
+    { stateWritten: false, lastStep: 'writing daemon.state.json' },
+    { stateWritten: true, lastStep: 'publishing machineControlReady' },
+  ])('reports daemon exit before $lastStep', async ({ stateWritten, lastStep }) => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'happier-daemon-readiness-exit-'));
+    const homeDir = join(rootDir, 'home');
+    const script = join(rootDir, 'exit.mjs');
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Fixture daemon has no HTTP listener');
+    }));
+    try {
+      await mkdir(homeDir);
+      await writeFile(script, [
+        "import { writeFileSync } from 'node:fs';",
+        "import { join } from 'node:path';",
+        stateWritten
+          ? "writeFileSync(join(process.env.HAPPIER_HOME_DIR, 'daemon.state.json'), JSON.stringify({ pid: process.pid, httpPort: 32224, machineControlReady: false }));"
+          : '',
+        'process.exit(41);',
+      ].join('\n'));
+
+      await expect(startTestDaemon({
+        testDir: rootDir,
+        happyHomeDir: homeDir,
+        env: {},
+        requireMachineControlReady: true,
+        startupTimeoutMs: 2_500,
+        cliLaunchSpec: { command: process.execPath, args: [script], cwd: rootDir },
+      })).rejects.toThrow(`Daemon exited before ${lastStep} (code=41)`);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves daemon startup and launch-spec cleanup failures together', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'happier-daemon-startup-cleanup-aggregate-'));
     const homeDir = resolve(testDir, 'home');
