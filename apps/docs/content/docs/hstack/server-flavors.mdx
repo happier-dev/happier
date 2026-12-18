@@ -122,6 +122,16 @@ hstack includes an **experimental** migration helper that can copy core chat dat
 hstack migrate light-to-server --from-stack=main --to-stack=full1
 ```
 
+For a 0.3 replacement of the same Home, stop the Light server and leave the
+destination stopped during the copy. Start the destination after the copy,
+then verify an existing Account can sign in and open its encrypted transcript
+before redirecting clients. Keep the stopped source available for recovery.
+
+The command prepares the destination schema before it checks the copy. If the
+copy is refused or fails, no rows are copied. The destination keeps its schema
+and any key or secret settings the command added for this source. Fix the
+reported cause and run the command again, or use a new destination.
+
 To copy public files to the target stack’s local files directory, add `--include-files`:
 
 ```bash
@@ -133,6 +143,10 @@ If the optional public file copy fails after the database commits, the command e
 
 Notes:
 - This preserves IDs (session URLs remain valid on the target server).
+- In 0.3 development, the copy carries the source Home identity with its
+  encrypted Account enrollment and recovery proofs. Use an uninitialized
+  destination if the command reports a different Home identity. This refusal
+  also applies with `--force`.
 - In 0.3 development, this command refuses any source with Team-linked Sessions before copying data, even with `--force`. This includes Sessions that belong to a Team or have a Team or Team Group grant. Keep those Sessions on the source stack to preserve their sharing restrictions.
 - The copy preserves Account sign-in methods, linked identities, and existing device refresh credentials. Configure the same sign-in providers on the target if your Accounts use them. A forced merge refuses sign-in conflicts, including an Account ID collision where the signing keys differ or either key is missing. Use a fresh target if the copy reports a conflict.
 - Copied Sessions lose their API-token and managed-Machine creation references because the copy excludes those records.

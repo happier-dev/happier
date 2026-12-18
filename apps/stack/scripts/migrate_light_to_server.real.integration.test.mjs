@@ -433,3 +433,118 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     assert.equal(await target.sql('SELECT count(*) FROM "Session"'), '0');
   });
 });
+
+test('named migration preserves recovery proofs for the original Home and refuses a different Home', {
+  skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'happier-migration-home-identity-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const repoDir = join(serverDir, '../..');
+  const stackDir = join(temp, 'stacks');
+  const env = {
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: temp, repoDir }),
+    HAPPIER_STACK_STORAGE_DIR: stackDir,
+    HAPPIER_STACK_ENV_FILE: join(stackDir, 'no-active-stack'),
+    HAPPIER_SERVER_IDENTITY_ID: '',
+    HAPPIER_STACK_SHARED_DB_SOURCE_STACK: '',
+    DATABASE_URL: '',
+    DIRECT_URL: '',
+    REDIS_URL: '',
+    HAPPIER_DB_CONTRACT_CONTAINER_ID: '',
+    HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
+    HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+    HANDY_MASTER_SECRET: 'disposable-migration-home-identity',
+    AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+  };
+  await import('../../../packages/cli-common/registerSourceRuntime.mjs');
+  const { startServerLight } = await import('../../../packages/tests/src/testkit/process/serverLight.ts');
+  const { createMigrationHomeAccount, readMigrationHomeIdentity, reopenMigrationHomeAccount } =
+    await import('../../server/sources/testkit/migrationHomeIdentity.ts');
+  const sourceKeyring = JSON.stringify({ active: { id: 'auth-current', secret: 'auth-current-fixture-key' } });
+  const light = await startServerLight({ testDir: join(temp, 'light'), dbProvider: 'pglite',
+    extraEnv: { ...env, HAPPIER_SERVER_AUTH_KEYRING: sourceKeyring } });
+  let account;
+  try {
+    account = await createMigrationHomeAccount(light.baseUrl);
+    assert.equal(await readMigrationHomeIdentity(light.baseUrl), account.scope.homeId);
+    await reopenMigrationHomeAccount(light.baseUrl, account);
+  } finally {
+    await light.stop();
+  }
+
+  const writeStack = async (name, config) => {
+    const directory = join(stackDir, name);
+    await mkdir(directory, { recursive: true });
+    const path = join(directory, 'env');
+    await writeFile(path, Object.entries({
+      HAPPIER_STACK_REPO_DIR: repoDir,
+      HANDY_MASTER_SECRET: env.HANDY_MASTER_SECRET,
+      ...config,
+    }).map(([key, value]) => `${key}=${value}\n`).join(''), { mode: 0o600 });
+    return path;
+  };
+  await writeStack('light', {
+    HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light',
+    HAPPIER_DB_PROVIDER: 'pglite',
+    HAPPIER_SERVER_LIGHT_DATA_DIR: light.dataDir,
+    HAPPIER_SERVER_AUTH_KEYRING: sourceKeyring,
+  });
+  const destinationConfig = target => ({
+    HAPPIER_STACK_SERVER_COMPONENT: 'happier-server',
+    HAPPIER_STACK_MANAGED_INFRA: '0',
+    HAPPIER_DB_PROVIDER: 'postgres',
+    HAPPIER_FILES_BACKEND: 'local',
+    DATABASE_URL: target.url,
+    DIRECT_URL: target.url,
+  });
+  const migrate = (target, flags = []) => runNodeCapture([
+    '--conditions=happier-source', '--import', join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'),
+    join(import.meta.dirname, 'migrate.mjs'), 'light-to-server',
+    '--from-stack=light', `--to-stack=${target}`, '--json', ...flags,
+  ], { cwd: join(serverDir, '..', 'stack'), env });
+  const bootTarget = (name, config) => startServerLight({
+    testDir: join(temp, name), dbProvider: 'postgres', extraEnv: { ...env, ...config },
+  });
+
+  await t.test('fresh destination boots as the source Home and reopens current recipient and signed history', async () => {
+    const target = await startDisposablePostgres(t);
+    const envPath = await writeStack('fresh-target', destinationConfig(target));
+    const migrated = await migrate('fresh-target');
+    assert.equal(migrated.code, 0, migrated.stderr);
+    assert.equal(JSON.parse(migrated.stdout).migrated.accounts, 1);
+    const full = await bootTarget('fresh-target', await readEnvObjectFromFile(envPath));
+    try {
+      assert.equal(full.databaseUrl, target.url);
+      await reopenMigrationHomeAccount(full.baseUrl, account);
+      assert.equal(await readMigrationHomeIdentity(full.baseUrl), account.scope.homeId);
+    } finally {
+      await full.stop();
+    }
+  });
+
+  await t.test('an independently booted destination keeps its own identity and refuses before publication', async () => {
+    const target = await startDisposablePostgres(t);
+    const config = destinationConfig(target);
+    const envPath = await writeStack('wrong-target', config);
+    const before = await readFile(envPath, 'utf8');
+    const full = await bootTarget('wrong-target', config);
+    let wrongHome;
+    try {
+      wrongHome = await readMigrationHomeIdentity(full.baseUrl);
+      assert.notEqual(wrongHome, account.scope.homeId);
+    } finally {
+      await full.stop();
+    }
+    const denied = await migrate('wrong-target', ['--force']);
+    assert.equal(denied.code, 1, 'A successful copy into the independently booted Home would strand Account proofs');
+    assert.match(denied.stderr, /different Home identity/i);
+    assert.equal(await readFile(envPath, 'utf8'), before);
+    assert.equal(await target.sql('SELECT count(*) FROM "Account"'), '0');
+    const reopened = await bootTarget('wrong-target', config);
+    try {
+      assert.equal(await readMigrationHomeIdentity(reopened.baseUrl), wrongHome);
+    } finally {
+      await reopened.stop();
+    }
+  });
+});

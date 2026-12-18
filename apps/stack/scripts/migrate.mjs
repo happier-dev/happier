@@ -180,6 +180,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
       envPath: to.envPath,
       baseDir: to.baseDir,
       sourceSecret,
+      sourceIdentityEnv: { HAPPIER_SERVER_IDENTITY_ID: fromEnv.HAPPIER_SERVER_IDENTITY_ID },
       keyrings: [
         ['HAPPIER_SERVER_AUTH_KEYRING', 'authKeyringPath'],
         ['HAPPIER_SERVER_STORAGE_KEYRING', 'storageKeyringPath'],

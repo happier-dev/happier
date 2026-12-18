@@ -170,10 +170,17 @@ function matchesLockedDestination(env, { databaseUrl, unpinnedPostgresPort }) {
   });
 }
 
-async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occupied, target, access) {
+async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret, sourceIdentityEnv }, occupied, target, access, sourceDb, targetDb) {
   const targetEnv = parseEnvToObject(await readFile(envPath, 'utf8'));
   if (!matchesLockedDestination(targetEnv, target)) {
     throw new Error('[migrate] target database configuration changed during staging');
+  }
+  if (access.kind === 'owner') {
+    // Enrolled Account proofs are bound to the Home identity; the copy keeps the source Home's.
+    const { carryServerIdentityIntoDatabaseCopy } = await import(
+      pathToFileURL(join(serverDir, 'sources', 'app', 'serverIdentity', 'serverIdentity.ts')).href
+    );
+    await carryServerIdentityIntoDatabaseCopy({ source: sourceDb, sourceEnv: sourceIdentityEnv ?? {}, target: targetDb, targetEnv });
   }
   const managed = targetEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
   // Light uses a configured sealing secret verbatim. Managed targets trim both input forms.
@@ -256,7 +263,7 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
       '[migrate] The source contains Team-linked Sessions. Keep them on the source stack to preserve their Team sharing policy.',
     ), { code: 'EMIGRATIONTEAMSESSIONS' });
   }
-  if (recovery) await publishRecovery(recovery, occupied, target, access);
+  if (recovery) await publishRecovery(recovery, occupied, target, access, sourceDb, targetDb);
   const copyAll = async (model) => {
     const rows = await sourceDb[model].findMany();
     if (rows.length) await targetDb[model].createMany({ data: rows, skipDuplicates: true });

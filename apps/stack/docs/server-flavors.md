@@ -125,10 +125,8 @@ Optional: copy local public files to a target that uses local file storage:
 hstack migrate light-to-server --from-stack=main --to-stack=full1 --include-files
 ```
 
-Notes:
-- For an external S3 target, copy public files to your bucket separately.
-- This preserves IDs (session URLs remain valid on the target server).
-- It also copies the `HANDY_MASTER_SECRET` from the source stack into the target stack’s secret file so auth tokens remain valid.
+See the [published migration guide](../../docs/content/docs/hstack/server-flavors.mdx#migrating-between-flavors-light--full)
+for supported database providers, Home identity and key continuity, and cutover checks.
 
 ## Prisma behavior (why start is safer under LaunchAgents)
 

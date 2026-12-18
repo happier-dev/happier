@@ -167,6 +167,32 @@ export async function readCurrentServerIdentityId(
         : await readPersistedServerIdentityId(reader);
 }
 
+/**
+ * Carries a Home's identity into the database copy that replaces it, so Account proofs bound to
+ * that identity keep verifying. Source precedence matches startup: the pin, then the stored row.
+ * A destination that already has another identity is a different Home and is refused.
+ */
+export async function carryServerIdentityIntoDatabaseCopy(params: Readonly<{
+    source: Pick<Tx, "simpleCache">;
+    sourceEnv: NodeJS.ProcessEnv;
+    target: Pick<Tx, "simpleCache">;
+    targetEnv: NodeJS.ProcessEnv;
+}>): Promise<void> {
+    const sourceId = readPinnedServerIdentityId(params.sourceEnv) ?? await readPersistedServerIdentityId(params.source);
+    if (!sourceId) return;
+    const targetPin = readPinnedServerIdentityId(params.targetEnv);
+    const targetId = await readPersistedServerIdentityId(params.target);
+    if ((targetPin && targetPin !== sourceId) || (targetId && targetId !== sourceId)) {
+        throw Object.assign(
+            new Error("[migrate] The destination has a different Home identity. Use an uninitialized destination for this Home."),
+            { code: "EMIGRATIONHOMEIDENTITY" },
+        );
+    }
+    if (!targetId) {
+        await params.target.simpleCache.create({ data: { key: SERVER_IDENTITY_CACHE_KEY, value: sourceId } });
+    }
+}
+
 async function resolveServerIdentityId(env: NodeJS.ProcessEnv): Promise<string> {
     const pinned = readPinnedServerIdentityId(env);
     const store = resolveServerIdentityStore(env);
