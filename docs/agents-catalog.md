@@ -1162,6 +1162,11 @@ An unavailable catalog preserves an Agent's declared freeform selection capabili
 an explicit model choice without treating discovery failure as proof that selection is unsupported.
 Explicit CLI model probes, including configured ACP definitions, run on the selected Machine.
 
+In 0.3 development, the New Session and Session model pickers reuse the model-list
+observation across model choices in the same launch context. Their list probes keep
+the profile, runtime and credential selection. Mode and configuration probes still
+carry the selected model ID so the controls can follow that choice.
+
 OpenCode server-mode model discovery reads the managed native server's provider inventory through
 the same client and model normalizer as bound Sessions. Standalone CLI model listings are no longer
 a second discovery source. Runtime-id and equivalent concrete Agent-target probes share one cached

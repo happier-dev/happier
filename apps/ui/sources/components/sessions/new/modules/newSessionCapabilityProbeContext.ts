@@ -71,6 +71,24 @@ export function normalizeNewSessionCapabilityProbeContextCacheKeySuffixParts(
 
 const CONFIG_OPTIONS_KEY_PART = 'config-options:';
 
+function modelKeyPart(modelId: string): string {
+    return `model:${stableJsonStringify(modelId)}`;
+}
+
+/** Model choices affect the mode and config probes. The model list uses the surrounding launch context. */
+export function withoutNewSessionSelectedModel(
+    context: NewSessionCapabilityProbeContext | null | undefined,
+): NewSessionCapabilityProbeContext | null {
+    if (!context?.capabilityParams?.modelId) return context ?? null;
+    const { modelId, ...capabilityParams } = context.capabilityParams;
+    const selectedModelKey = modelKeyPart(modelId);
+    const cacheKeySuffixParts = context.cacheKeySuffixParts?.filter(part => part !== selectedModelKey);
+    const remainingKey = cacheKeySuffixParts?.length ? cacheKeySuffixParts : null;
+    const remainingParams = Object.keys(capabilityParams).length ? capabilityParams : null;
+    if (!remainingKey && !remainingParams && context.modelSuccessCacheMaxAgeMs == null) return null;
+    return { ...context, cacheKeySuffixParts: remainingKey, capabilityParams: remainingParams };
+}
+
 /** The key parts that change what a model catalog is. Config options re-key the probe but do not change which models exist or what they are called. */
 export function withoutNewSessionConfigOptionKeyParts(parts: readonly string[] | null): readonly string[] | null {
     return parts?.filter((part) => !part.startsWith(CONFIG_OPTIONS_KEY_PART)) ?? null;
@@ -174,7 +192,7 @@ export function resolveNewSessionCapabilityProbeContext(params: Readonly<{
         ...(params.runtimeDescriptorV1 ? [`runtime:${stableJsonStringify(params.runtimeDescriptorV1)}`] : []),
         ...(runtimeKind ? [runtimeKind] : []),
         ...(selectedProfileId ? [`profile:${selectedProfileId}`] : []),
-        ...(modelId ? [`model:${stableJsonStringify(modelId)}`] : []),
+        ...(modelId ? [modelKeyPart(modelId)] : []),
         ...(connectedServices ? [`connected-services:${stableJsonStringify(connectedServices)}`] : []),
         ...(connectedServices && params.connectedServicesCacheIdentity ? [params.connectedServicesCacheIdentity] : []),
     ];

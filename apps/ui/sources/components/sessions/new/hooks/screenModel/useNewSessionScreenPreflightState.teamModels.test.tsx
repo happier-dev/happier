@@ -30,6 +30,37 @@ afterEach(standardCleanup);
 afterAll(() => preflight.dispose());
 
 describe('new Session model source authority', () => {
+    it('reuses the model list across model choices while refreshing model-dependent controls', async () => {
+        const backendTarget = { kind: 'backend', backendId: 'codex' } as const;
+        const requests = () => capabilityRpc.mock.calls.map(([, request]) => request);
+        const hook = await renderHook(({ modelId }: { modelId: string }) => useNewSessionScreenPreflightState({
+            backendTarget, runtimeCarrierAgentId: 'codex',
+            selectedMachineId: 'machine-1', capabilityServerId: preflight.serverId, cwd: '/model-choice',
+            selectedProfileId: 'work', modelId,
+        }), { initialProps: { modelId: 'default' } });
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(hook.getCurrent().modelOptions.map(option => option.value)).toContain('native-model');
+                expect(requests().filter(request => request.method === 'probeModels')).toHaveLength(1);
+            });
+            for (const modelId of ['native-model', 'other-model']) {
+                await hook.rerender({ modelId });
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(requests()).toEqual(expect.arrayContaining([
+                        expect.objectContaining({ method: 'probeModes', params: expect.objectContaining({ modelId }) }),
+                        expect.objectContaining({ method: 'probeConfigOptions', params: expect.objectContaining({ modelId }) }),
+                    ]));
+                });
+            }
+            const modelListRequests = requests().filter(request => request.method === 'probeModels');
+            expect(modelListRequests.map(request => request.params?.modelId)).toEqual([undefined]);
+            expect(modelListRequests[0]?.params).toMatchObject({ profileId: 'work' });
+            expect(hook.getCurrent().modelOptions.map(option => option.value)).toContain('native-model');
+        } finally { await hook.unmount(); }
+    });
+
     it('never shows native model choices while a selected Cloud catalog is unavailable', async () => {
         const cloud = { v: 1, agentId: 'happier.agent.codex/codex', agent: { source: 'cloud' } } as const;
         const hook = await renderHook(({ hosted }: { hosted: boolean }) => useNewSessionScreenPreflightState({

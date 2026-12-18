@@ -25,6 +25,7 @@ import {
 import {
     buildNewSessionCapabilityProbeContextKey,
     withoutNewSessionConfigOptionKeyParts,
+    withoutNewSessionSelectedModel,
     normalizeNewSessionCapabilityProbeContextCacheKeySuffixParts,
     type NewSessionCapabilityProbeContext,
 } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
@@ -154,17 +155,18 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             || (getAgentCore(agentType)?.model?.dynamicProbe !== 'static-only' && getAgentCore(agentType)?.model?.supportsSelection !== false);
     }, [agentType]);
 
-    const probeContextKey = buildNewSessionCapabilityProbeContextKey(params.probeContext);
+    const modelListContext = React.useMemo(() => withoutNewSessionSelectedModel(params.probeContext), [params.probeContext]);
+    const probeContextKey = buildNewSessionCapabilityProbeContextKey(modelListContext);
     const probeContextCacheKeySuffixParts = React.useMemo(
-        () => normalizeNewSessionCapabilityProbeContextCacheKeySuffixParts(params.probeContext),
+        () => normalizeNewSessionCapabilityProbeContextCacheKeySuffixParts(modelListContext),
         [probeContextKey],
     );
     const probeContextCapabilityParams = React.useMemo(
-        () => params.probeContext?.capabilityParams ?? null,
+        () => modelListContext?.capabilityParams ?? null,
         [probeContextKey],
     );
     const usesHostedCatalog = probeContextCapabilityParams?.runtimeDescriptorV1?.agent.source === 'cloud';
-    const modelSuccessCacheMaxAgeMs = params.probeContext?.modelSuccessCacheMaxAgeMs ?? undefined;
+    const modelSuccessCacheMaxAgeMs = modelListContext?.modelSuccessCacheMaxAgeMs ?? undefined;
 
     const preflightModelsKey = React.useMemo(() => {
         if (!backendTargetKey || !agentType) return null;
