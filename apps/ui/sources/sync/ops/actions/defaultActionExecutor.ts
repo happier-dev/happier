@@ -4114,8 +4114,9 @@ function deferActionPort<T>(create: () => T): () => T {
       const machineId = resolveApprovalResultPublicationMachineIdV1(origin);
       if (!machineId || !accountContext || accountContext.credentialAuthorityKind !== 'account'
         || context.externalActionCredential || context.rpcSessionAuthorization) return null;
-      // Signed app proposals deliver through the Session input owner directly.
-      if (origin.externalActionExecutionAuthorization && resolveApprovalExecutor(request).kind === 'app') return null;
+      // Only finished requests arrive here, with their inputs already cleared. A signed one has no daemon
+      // carrier for its answer, so the Session input owner delivers it.
+      if (origin.externalActionExecutionAuthorization) return null;
       return withAccountLifetime(context.signal, signal => replayApprovedApprovalRequestAtExactDaemon({
         artifactId,
         executionTarget: { serverId: accountContext.serverId, accountId: accountContext.accountId, machineId },

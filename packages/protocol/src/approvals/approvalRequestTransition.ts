@@ -58,6 +58,25 @@ export function canReplayApprovalResultDeliveryV1(delivery: SessionInputAdmissio
     && isApprovalResultRouteUnavailableV1(cause.errorCode));
 }
 
+/**
+ * The Home may also have no connection to the computer for a call. An answer may then wait at the Home, and an earlier
+ * receipt stands. It never allows a repeat without a person: the computer itself can answer with this code.
+ */
+export function isApprovalResultRouteAwayV1(code: string | null | undefined): boolean {
+  return isApprovalResultRouteUnavailableV1(code) || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE;
+}
+
+/** A result not known to have arrived may be sent again by a person; the recorded run never changes with it. */
+export function canSendApprovalResultAgainV1(delivery: SessionInputAdmissionResultV1 | undefined): boolean {
+  return delivery?.status === 'rejected' || delivery?.status === 'outcomeUnknown';
+}
+
+/** This attempt says nothing new about an earlier one, which may have arrived. */
+export function isApprovalResultRouteRefusalV1(delivery: SessionInputAdmissionResultV1): boolean {
+  const cause = delivery.status === 'rejected' ? delivery.failureCause : undefined;
+  return Boolean(cause && 'errorCode' in cause && isApprovalResultRouteAwayV1(cause.errorCode));
+}
+
 const SETTLED_STATUSES: ReadonlySet<ApprovalRequestStatus> = new Set([
   'rejected',
   'canceled',
@@ -435,8 +454,7 @@ export function decideApprovalRequestTransition(
   const checkDeliveryReceipt = () => existing.v === 2 && next.v === 2
     && isSettled(existing.status) && next.status === existing.status
     && next.delivery !== undefined
-    && (existing.delivery === undefined
-      || existing.executionOriginV1.requesterSessionMachineId !== undefined && canReplayApprovalResultDeliveryV1(existing.delivery))
+    && (existing.delivery === undefined || canSendApprovalResultAgainV1(existing.delivery))
     && durablyEqual(existing.execution, next.execution)
     && durablyEqual(existing.automaticChecks, next.automaticChecks)
     && storageRetryUnchanged

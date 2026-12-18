@@ -415,6 +415,73 @@ describe('Pending content edit Action composition', () => {
         } finally { agent.abort(); await pending; }
     });
 
+    describe('with the edit Action set to Allowed for agents', () => {
+        const actionId = ActionIdSchema.parse('session.pending.edit');
+        const sessionId = 'pending-edit-session', answerId = 'approval-result:artifact-1', answer = '{"decision":"approve"}';
+        const refused = { ok: false, errorCode: 'permission_denied', error: expect.stringContaining("can't be changed") };
+        let delivered: number, askedOnMachine: number;
+        beforeEach(async () => {
+            delivered = 0;
+            askedOnMachine = 0;
+            await homes.setActionPolicy(serverId, 'session.pending.edit', 'agent', 'allowed');
+            expect(storage.getState().settings.actionsSettingsV1.approvalWaivedSurfaces?.[actionId]).toEqual(['agent']);
+            storage.getState().upsertPendingMessage(sessionId, { id: answerId, localId: answerId, text: answer,
+                source: 'server_pending', deliveryStatus: 'accepted', pendingOutboxScope: { serverId, accountId: 'pending-owner' },
+                createdAt: 2, updatedAt: 2, rawRecord: { role: 'user', content: { type: 'text', text: answer }, meta: {} } });
+            homes.answer(serverId, `PATCH /v2/sessions/${sessionId}/pending/${encodeURIComponent(answerId)}`, { select: input => {
+                patchBodies.push(input);
+                return { body: { ok: true, localId: answerId } };
+            } });
+        });
+        /** An agent's call: its Machine admits it under the saved choice, then hands it to this app. */
+        const editAsAgent = async (input: Readonly<{ localId: string; replacementLocalId?: string }>) => {
+            const receive = createUiClientActionReverseHandler({ serverId, accountId: 'pending-owner', isCurrent: () => true });
+            const machine = createActionExecutor({
+                readActionsSettings: () => storage.getState().settings.actionsSettingsV1,
+                approvalsCreate: async ({ request }) => { askedOnMachine += 1; return { artifactId: 'unexpected', request }; },
+                clientActionExecute: createClientActionReverseDispatcher(() => ({ hasConnectedClientRpcHandler: () => true,
+                    callConnectedClientRpc: async (_method, payload, options) => {
+                        delivered += 1;
+                        options.onIssued();
+                        return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)),
+                            { signal: options.signal ?? new AbortController().signal }) };
+                    } })),
+            });
+            return await machine.execute(actionId, { sessionId, text: 'After', structuredInput: { v: 1 }, ...input },
+                { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: 'pending-owner',
+                    expectedAccountId: 'pending-owner', defaultSessionId: 'agent-session',
+                    actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } });
+        };
+        const waiting = () => Object.fromEntries((storage.getState().sessionPending[sessionId]?.messages ?? [])
+            .map(message => [message.localId, message.text]));
+        const expectNobodyAsked = () => {
+            expect({ askedOnMachine, askedInApp: homes.artifacts(serverId).list().length }).toEqual({ askedOnMachine: 0, askedInApp: 0 });
+            expect(Modal.confirm).not.toHaveBeenCalled();
+        };
+
+        it('keeps a waiting approval answer as it was given', async () => {
+            const result = await editAsAgent({ localId: answerId });
+            expect({ result, waiting: waiting(), writes: patchBodies, prepared: preparedLocalId, delivered })
+                .toMatchObject({ result: refused, waiting: { 'queued-input': 'Before', [answerId]: answer }, writes: [], prepared: '', delivered: 1 });
+            expectNobodyAsked();
+        });
+
+        it('gives no other waiting message the key of an approval answer', async () => {
+            const result = await editAsAgent({ localId: 'queued-input', replacementLocalId: 'approval-result:artifact-2' });
+            expect({ result, waiting: waiting(), writes: patchBodies, prepared: preparedLocalId, delivered })
+                .toMatchObject({ result: refused, waiting: { 'queued-input': 'Before', [answerId]: answer }, writes: [], prepared: '', delivered: 1 });
+            expectNobodyAsked();
+        });
+
+        it('still edits an ordinary waiting message under an ordinary replacement key', async () => {
+            expect(await editAsAgent({ localId: 'queued-input', replacementLocalId: 'replacement-input' }))
+                .toMatchObject({ ok: true, result: { status: 'accepted', localId: 'replacement-input' } });
+            expect(waiting()).toEqual({ 'replacement-input': 'After', [answerId]: answer });
+            expect(patchBodies).toMatchObject([{ replacementLocalId: 'replacement-input' }]);
+            expectNobodyAsked();
+        });
+    });
+
     it('edits an exact loaded second-Home Pending row without borrowing the focused Account', async () => {
         const targetServerId = await homes.addHome({ name: 'Other Pending Home', serverUrl: 'https://other-pending.test',
             accountId: 'other-pending-owner', active: false });

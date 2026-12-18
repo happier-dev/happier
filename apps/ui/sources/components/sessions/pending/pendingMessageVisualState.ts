@@ -106,6 +106,8 @@ export type PendingMessageContentPresentation = Readonly<{
     followInput: SessionFollowInputV1 | null;
     followSourceKey: string | null;
     needsYou: boolean;
+    /** A decided approval's answer: Happier's record for the agent, so nobody rewrites, drops or re-authors it here. */
+    approvalResult: boolean;
 }>;
 
 export type PendingMessagePresentation = PendingMessageContentPresentation & Readonly<{
@@ -143,13 +145,16 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const contentOpen = message.pendingDecryptFailure?.kind !== 'decrypt_failed' && message.pendingDecryption?.kind !== 'loading';
     const followInput = contentOpen ? readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput) : null;
     const hostOnboarding = contentOpen && isHostOnboardingInputMeta(message.rawRecord?.meta);
+    const approvalResult = contentOpen
+        && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     const reactionWake = contentOpen && readSessionReactionWakeMetaV1(message.rawRecord?.meta) !== null;
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
-        isHostInput: hostOnboarding || reactionWake || (contentOpen && (isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)
-            || readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null)),
+        isHostInput: hostOnboarding || reactionWake || approvalResult
+            || (contentOpen && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)),
+        approvalResult,
         reactionWake,
         hostOnboarding,
         followInput,

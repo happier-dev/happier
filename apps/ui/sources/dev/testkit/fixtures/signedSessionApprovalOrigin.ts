@@ -1,0 +1,51 @@
+import tweetnacl from 'tweetnacl';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { settleApprovalExecutionOriginReplayInputsV1, type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+
+/**
+ * The origin a finished signed Session request keeps. A computer asks its Home to sign each Action its Session calls
+ * (the CLI's externalActionExecutionAuthorization); the real origin builder binds that signature here. Only the Home's
+ * token text and the installation key are fixed test values.
+ */
+export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
+    /** The app's own name for the Home; its identity is what the signature binds. */
+    serverId: string;
+    serverIdentityId: string;
+    accountId: string;
+    requesterAccountId?: string;
+    sessionId: string;
+    machineId: string;
+    installationId: string;
+    installationPrivateKey?: Uint8Array;
+    reason: string;
+}>): ApprovalExecutionOriginV1 {
+    const { serverId, serverIdentityId, accountId, sessionId, machineId, installationId } = input;
+    const actionId = 'session.status.set_reason' as const;
+    const requestId = 'signed-session-request';
+    const target = { kind: 'machine' as const, machineId };
+    const actionInput = { reason: input.reason };
+    const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const actionRequestAttributionV1 = { requestRef: 'original-input',
+        requester: { serverId: serverIdentityId, accountId: input.requesterAccountId ?? accountId },
+        persona: { serverId: serverIdentityId, sessionId }, origin: null };
+    const privateKey = input.installationPrivateKey ?? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41)).secretKey;
+    const origin = buildApprovalExecutionOriginV1({ actionId, input: actionInput, targetSessionId: null, context: {
+        surface: 'agent', authority: 'account_automation', serverId, serverIdentityId, runtimeAccountId: accountId,
+        actionCaller: caller, actionRequestId: requestId, actionRequestAttributionV1, callerPermissionMode: null,
+        defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn-1', via: 'action' },
+        externalActionTarget: target,
+        externalActionExecutionAuthorization: { v: 1, token: 'home-signed-session-call', binding: {
+            serverIdentityId, accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            machineId, installationId, actionId, requestId, target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionInput }),
+            sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId, actionRequestAttributionV1 },
+            sessionActionSource: { machineId, installationId },
+        } },
+        signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
+            actionId: args.actionId, input: args.input, target: args.target, privateKey }),
+    } });
+    if (!origin?.externalActionExecutionAuthorization) throw new Error('Expected the signed Session origin');
+    return settleApprovalExecutionOriginReplayInputsV1(origin);
+}

@@ -73,6 +73,7 @@ import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/com
 import { useApprovalReview } from '@/components/approvals/useApprovalReview';
 import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from '@/components/approvals/ConfidentialEntryNotice';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
+import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
 
 
 type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId'>;
@@ -363,9 +364,6 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // A declined request keeps its review at its originating call: what was asked, and that the person said no.
     const declined = (props.approval.status === 'rejected' || props.approval.status === 'canceled') && executionFailure === null;
     const toolOutput = declined ? props.toolOutput?.trim() || undefined : undefined;
-    // Where a settled result went, from the record's own receipt (the approval page's Delivery row); delivered stays quiet.
-    const deliveryReceipt = React.useMemo(() => props.approval.status === 'open' || declined ? null
-        : presentApprovalResultDelivery(readApprovalResultDelivery(props.approval)), [declined, props.approval]);
     const { dismiss: dismissFailure } = useFailedApprovalDismissal();
     const artifactId = props.artifact.id;
     const onDismissFailure = React.useCallback(() => dismissFailure(artifactId), [artifactId, dismissFailure]);
@@ -423,6 +421,13 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
+    // Where a settled result went, from the record's own receipt (the approval page's Delivery row); delivered stays
+    // quiet unless the person just sent it again here.
+    const resultResend = useApprovalResultResend({ artifactId: props.artifact.id, request: props.approval, serverId: approvalHome.serverId,
+        delivery: readApprovalResultDelivery(props.approval), allowed: !decisionDisabled, decide });
+    const deliveryReceipt = React.useMemo(() => props.approval.status === 'open' || declined ? null
+        : presentApprovalResultDelivery(resultResend.delivery, { sayDelivered: resultResend.resent, computerGone: resultResend.computerGone }),
+    [declined, props.approval.status, resultResend.computerGone, resultResend.delivery, resultResend.resent]);
     const canOpenToolRoute = transcriptSource.navigate !== null && canOpenPermissionToolCallRoute(props.location ?? null);
     const automaticChecksPresentation = usePromptAutomaticChecksPresentation(props.approval, props.artifact.id,
         approvalHome.serverId, decisionDisabled);
@@ -648,10 +653,15 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 // The receipt is this settled card's news: where the result went, then why, under the title.
                 <View style={styles.deliveryReceipt}>
                     <ToolOutcomeStatus testID="approval-prompt-delivery" label={deliveryReceipt.detail}
-                        glyph={deliveryReceipt.kind === 'held' ? 'clock' : deliveryReceipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
+                        glyph={deliveryReceipt.kind === 'sent' ? 'check' : deliveryReceipt.kind === 'held' ? 'clock' : deliveryReceipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
                         tone="quiet" />
                     {deliveryReceipt.subtitle ? (
                         <Text testID="approval-prompt-delivery-reason" style={styles.previewText}>{deliveryReceipt.subtitle}</Text>
+                    ) : null}
+                    {resultResend.sendAgain ? (
+                        <ApprovalDecisionBar layout="inline" size="small" quiet busy={resultResend.sending}
+                            approve={{ label: t('session.pendingMessages.actions.sendAgain'), onPress: resultResend.sendAgain,
+                                disabled: resultResend.sending, testID: 'approval-prompt-send-again' }} />
                     ) : null}
                 </View>
             ) : null}

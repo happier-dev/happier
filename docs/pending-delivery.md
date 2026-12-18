@@ -43,8 +43,18 @@ publication without executing the approved Action again. The decision answers
 with its run record; delivery is a separate fact carried beside it as the
 Session sender's own receipt (`delivery`: accepted, held on the Machine path,
 refused with its typed code and sanitized cause, or outcome unknown). A refused
-delivery never turns a recorded run into a failed decision, and nothing re-sends
-it later: the result stays readable on the approval record.
+delivery never turns a recorded run into a failed decision, and the result stays
+readable on the approval record.
+
+When the asking Session's computer is away, an answer given in the app to a signed
+Session request waits in the Home's Pending queue as host input of the Account that
+decided. This applies only when that Account also asked and the Machine is not a
+managed one. Every other answer keeps its Machine route and records the refusal,
+including an answer given in the terminal CLI. Happier's edit and withdraw Actions
+refuse a queued answer. A person can press **Send again** on the approval while its
+receipt is refused or its outcome is unknown. That sends the recorded answer again
+under the same identity and never runs the approved Action again; a copy that had
+already arrived counts as delivered only when its text is the same.
 
 ## Composer send choices (0.3 development)
 

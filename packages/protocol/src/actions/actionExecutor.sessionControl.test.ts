@@ -493,6 +493,77 @@ describe('createActionExecutor (session control)', () => {
     outcome = 'deleted';
     expect(await executor.execute('session.pending.withdraw', { sessionId: 'session', localId: 'pending' }, { surface: 'cli' })).toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
+  it("keeps a queued approval answer as the person gave it: no caller edits or withdraws it", async () => {
+    const answer = 'approval-result:artifact-1';
+    const rows = new Map([[answer, '{"decision":"approve"}'], ['pending', 'draft']]);
+    let approvalWrites = 0;
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.withdraw': [context.surface], 'session.pending.edit': [context.surface] } }),
+      sessionPendingWithdraw: async ({ localId }) => { rows.delete(localId); return { outcome: 'removed' }; },
+      sessionPendingEdit: async ({ input }) => {
+        rows.set(input.localId, input.text);
+        return { status: 'accepted', localId: input.localId, structuredInput: {}, settlement: 'complete' };
+      },
+      approvalsUpdate: async () => { approvalWrites += 1; },
+    });
+    for (const surface of ['agent', 'mcp', 'cli', 'ui'] as const) {
+      expect(await executor.execute('session.pending.withdraw', { sessionId: 'session', localId: answer }, { surface }))
+        .toMatchObject({ ok: false, errorCode: 'permission_denied', error: expect.stringContaining("person's answer") });
+    }
+    // Edit runs in the app's executor, where every caller's routed edit arrives.
+    expect(await executor.execute('session.pending.edit',
+      { sessionId: 'session', localId: answer, text: '{"decision":"reject"}', structuredInput: {} }, { surface: 'ui' }))
+      .toMatchObject({ ok: false, errorCode: 'permission_denied', error: expect.stringContaining("can't be changed") });
+    expect(rows.get(answer)).toBe('{"decision":"approve"}');
+    expect(approvalWrites).toBe(0);
+    // Any other queued input still withdraws.
+    expect(await executor.execute('session.pending.withdraw', { sessionId: 'session', localId: 'pending' }, { surface: 'cli' }))
+      .toEqual({ ok: true, result: { outcome: 'removed' } });
+    expect(rows.has('pending')).toBe(false);
+  });
+  it("reserves the approval answer key for the Home's own publication: no other sender queues under it", async () => {
+    const sent: string[] = [];
+    const executor = createExecutor({
+      sessionSendMessage: async ({ localId }) => { sent.push(String(localId)); return { status: 'accepted', localId: String(localId) }; },
+    });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
+      approvalWaivedSurfaces: { 'session.message.send': ['agent', 'mcp', 'cli', 'ui'] } });
+    const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 });
+    // An Agent's MCP tool call carries host-stamped automation authority and its active turn, never a host caller.
+    const agentTool: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', defaultSessionId: 's1',
+      actionsSettings, agentStartContext: messageAgentStartContext(caller), callerPermissionMode: 'yolo',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'turn-1', via: 'action' } };
+    const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      defaultSessionId: 's1', actionsSettings };
+    const senders: ReadonlyArray<readonly [string, ActionExecutorContext]> = [
+      ['agent MCP tool', agentTool],
+      ['agent Session caller', { ...agentTool, actionCaller: caller }],
+      ['MCP', { surface: 'mcp', authority: 'account_automation', defaultSessionId: 's1', actionsSettings }],
+      ['CLI', { surface: 'cli', defaultSessionId: 's1', actionsSettings }],
+      ['person', person],
+    ];
+    for (const [name, context] of senders) {
+      // Each sender reaches the send and still sends under its own key.
+      expect(await executor.execute('session.message.send', { sessionId: 's1', message: 'note', localId: `own-${name}` }, context),
+        name).toMatchObject({ ok: true });
+      expect(await executor.execute('session.message.send', { sessionId: 's1', message: '{"decision":"approve"}',
+        localId: 'approval-result:x' }, context), name)
+        .toMatchObject({ ok: false, errorCode: 'permission_denied', error: 'approval_result_local_id_reserved' });
+    }
+    // The subagent command takes a caller localId too.
+    expect(await executor.execute('session.message.send' as any, { sessionId: 's1', kind: 'sessionSubagentCommand',
+      command: { kind: 'agent_team_delete', teamId: 'reviewers' }, localId: 'approval-result:x' }, person))
+      .toMatchObject({ ok: false, errorCode: 'permission_denied', error: 'approval_result_local_id_reserved' });
+    expect(sent.filter(localId => localId.startsWith('approval-result:'))).toEqual([]);
+    // The Home's own approval-result sender still queues the answer under its key.
+    expect(await executor.execute('session.message.send', { sessionId: 's1', message: '{"decision":"approve"}',
+      localId: 'approval-result:x', requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' },
+    { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' }, defaultSessionId: 's1', actionsSettings }))
+      .toEqual({ ok: true, result: { status: 'accepted', localId: 'approval-result:x' } });
+    expect(sent[sent.length - 1]).toBe('approval-result:x');
+  });
   it('publishes same-input Pending intent/rearm on every caller surface without admitting reset holds through that Action', () => {
     const id = ActionIdSchema.parse('session.pending.action.set');
     const spec = getActionSpec(id);

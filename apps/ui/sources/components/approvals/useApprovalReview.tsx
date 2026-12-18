@@ -13,6 +13,8 @@ import { readDiscussionDraftApproval } from './discussionDraftApproval';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
+import { useApprovalResultResend } from './useApprovalResultResend';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
@@ -561,6 +563,16 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     [approvalWithheld, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision],
   );
 
+  const resultResend = useApprovalResultResend({
+    artifactId: props.artifactId,
+    request: parsed?.kind === 'built_in' ? parsed.request : null,
+    serverId: approvalServerId,
+    delivery: (recordedAnswer?.artifactId === props.artifactId ? recordedAnswer.delivery : undefined)
+      ?? (parsed?.kind === 'built_in' ? readApprovalResultDelivery(parsed.request) : undefined),
+    allowed: !homeUnavailable && !approvalRouteUnavailable && (!requesterConfirmation || requesterMayDecide),
+    decide: decideActionApproval,
+  });
+
   const requestTitle = useApprovalRequestTitle(
     readApprovalArtifactTitleInput(artifact, matchedBody, [sessionId]), approvalServerId ?? null);
 
@@ -600,11 +612,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         : answeredWhileOpen === 'cancel' ? 'canceled'
           : settledDisplayStatus ?? parsed.request.status;
   const statusLabel = formatApprovalStatusLabel(displayStatus);
-  const originalDelivery = (recordedAnswer?.artifactId === props.artifactId ? recordedAnswer.delivery : undefined)
-    ?? (parsed.kind === 'built_in' ? readApprovalResultDelivery(parsed.request) : undefined);
   // The result's delivery is the receipt's own fact, said in the Session ask-record words; a delivered result stays quiet.
-  const deliveryReceipt = presentApprovalResultDelivery(originalDelivery, {
-    sayDelivered: parsed.request.status === 'failed' || parsed.request.status === 'outcome_unknown' });
+  // A person who sent it again reads that it arrived.
+  const deliveryReceipt = presentApprovalResultDelivery(resultResend.delivery, { computerGone: resultResend.computerGone,
+    sayDelivered: resultResend.resent || parsed.request.status === 'failed' || parsed.request.status === 'outcome_unknown' });
   const deliveryFailure = deliveryReceipt?.failure ?? null;
   const executionFailureResult = builtInExecutionFailure ?? (parsed.kind === 'target'
     && (parsed.request.status === 'failed' || parsed.request.status === 'outcome_unknown')
@@ -704,7 +715,12 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       {deliveryReceipt ? (
         <Item testID="approvals.result-delivery" title={t('runs.delivery.title')}
           detail={deliveryReceipt.detail} subtitle={deliveryReceipt.subtitle}
-          subtitleLines={0} mode="info" showChevron={false} />
+          subtitleLines={0} mode="info" showChevron={false}
+          rightElement={resultResend.sendAgain ? (
+            <RoundButton testID="approvals.result-send-again" size="small" display="secondary"
+              title={t('session.pendingMessages.actions.sendAgain')} loading={resultResend.sending}
+              disabled={resultResend.sending} onPress={resultResend.sendAgain} />
+          ) : undefined} />
       ) : null}
       {/* Executed means the open was accepted; the bound operation says whether the page opened. */}
       {parsed.kind === 'built_in' ? (

@@ -88,6 +88,24 @@ const ApprovalRequestV1HistoricalActionIdSchema = lazyZodSchema(() => z.union([
 
 export const APPROVAL_RESULT_LOCAL_ID_PREFIX = 'approval-result:';
 
+/** Whether a Session input is a decided approval's answer, by its reserved key. */
+export function isApprovalResultLocalIdV1(localId: string | null | undefined): boolean {
+  return localId?.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX) === true;
+}
+
+/**
+ * Whether a Session input is the Home's own approval-result publication, the only sender `session.message.send`
+ * admits under the reserved key. A caller is `host` here only when the host stamped it.
+ */
+export function isHostApprovalResultInputV1(input: Readonly<{
+  authority?: string;
+  actionCaller?: Readonly<{ kind: string }>;
+  localId?: string | null;
+}>): boolean {
+  return input.authority === 'account_automation' && input.actionCaller?.kind === 'host'
+    && isApprovalResultLocalIdV1(input.localId);
+}
+
 export const ApprovalRequestOriginV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('transcript_tool_call'),
   sessionId: z.string().check(z.minLength(1)),

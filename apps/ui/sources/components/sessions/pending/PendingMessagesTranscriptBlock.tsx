@@ -820,7 +820,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                });
 	            }
 	            items.splice(forwardAt, 0, ...forward);
-	            return items;
+	            // Only its delivery can change: the approval's own "Send again" is the way to repeat it.
+	            return presentation.approvalResult
+	                ? items.filter(item => item.id !== 'edit' && item.id !== 'remove' && item.id !== 'sendAsNew') : items;
 	        })();
 	        const menuItems = toPendingRowMenuItems(rowActions, theme.colors.text.secondary);
 	        const runRowAction = async (itemId: string, primaryModifier?: boolean) => {

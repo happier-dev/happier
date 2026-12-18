@@ -82,7 +82,7 @@ import { executeSessionInputHandoffV1 } from './executor/session/inputHandoff.js
 import type { SessionInputHandoffInputV1 } from '../sessions/messages/sessionInputHandoffV1.js';
 import { dispatchSessionLifecycle1, dispatchSessionLifecycle2 } from './executor/session/lifecycle.js';
 import { dispatchSessionMessages } from './executor/session/messages.js';
-import { dispatchSessionPendingClientAction } from './executor/session/pendingEdit.js';
+import { dispatchSessionPendingClientAction, refuseApprovalAnswerChange } from './executor/session/pendingEdit.js';
 import { dispatchSessionControls1, dispatchSessionControls2, readOfferedPermissionFollowUp, completeOfferedPermissionChoice } from './executor/session/controls.js';
 import { executeSessionDelete } from './executor/session/delete.js';
 import { dispatchSessionTranscript } from './executor/session/transcript.js';
@@ -487,7 +487,8 @@ import { resolveSubagentCommandStructuredSend } from '../messages/structured/sub
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
-import { canReplayApprovalResultDeliveryV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
+import { canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
+import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { ProviderConnectionIdSchema } from '../providers/ids.js';
 import { BackendTargetKeySchema } from '../backends/targets/backendTargetRef.js';
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -1807,10 +1808,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!isReceivingOriginContext) {
           return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
         }
-        if (request.delivery && !(origin.requesterSessionMachineId && canReplayApprovalResultDeliveryV1(request.delivery))) {
+        // A host retries only a result whose own route was away. A present person may also send a refused or unknown one again.
+        if (request.delivery
+          && !(origin.requesterSessionMachineId && canReplayApprovalResultDeliveryV1(request.delivery))
+          && !(context.authority === 'present_user' && canSendApprovalResultAgainV1(request.delivery))) {
           return { delivery: request.delivery };
         }
         const recordDelivery = async (delivery: SessionInputAdmissionResultV1) => {
+          // A repeat that could not reach the computer says nothing about the earlier, possibly received copy.
+          if (request.delivery?.status === 'outcomeUnknown' && isApprovalResultRouteRefusalV1(delivery)) {
+            return { delivery: request.delivery };
+          }
           if (deps.approvalsUpdate) {
             try {
               await deps.approvalsUpdate({ artifactId, request: { ...request, delivery },
@@ -1827,7 +1835,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           publication = await deps.approvalRequestOutcomePublication?.({ artifactId, request, context });
         } catch (error) {
           const failure = normalizeActionExecutorThrownError(error, 'approval.result.delivery');
-          return await recordDelivery(origin.requesterSessionMachineId && isApprovalResultRouteUnavailableV1(failure.errorCode)
+          // The Home can also refuse an offline computer as a whole call, before it forwards anything.
+          return await recordDelivery(isApprovalResultRouteUnavailableV1(failure.errorCode) || isMachineRequestReachabilityFailureV1(error)
             ? projectApprovalResultDeliveryV1({ ok: false, ...failure }, localId)
             : projectThrownApprovalResultDeliveryV1(error, localId));
         }
@@ -6525,6 +6534,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (actionId === 'session.pending.withdraw') {
         if (!deps.sessionPendingWithdraw) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        const answerRefusal = refuseApprovalAnswerChange((parsed.data as z.infer<typeof SessionPendingWithdrawInputV1Schema>).localId);
+        if (answerRefusal) return answerRefusal;
         return completeActionResult(await deps.sessionPendingWithdraw({
           ...(parsed.data as z.infer<typeof SessionPendingWithdrawInputV1Schema>), context: ctx,
         }));
@@ -9002,8 +9013,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
         const confidentialAction = ActionIdSchema.safeParse(existing.actionId);
-        if (decision === 'approve' && confidentialAction.success && requiresConfidentialActionChoice(confidentialAction.data,
-          existing.preview)) {
+        // A finished request takes no choice; deciding it again only sends its recorded answer.
+        if (decision === 'approve' && !isApprovalRequestV2TerminalStatus(existing.status)
+          && confidentialAction.success && requiresConfidentialActionChoice(confidentialAction.data, existing.preview)) {
           return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };
         }
         const narrowsInput = data.narrowedInput !== undefined;

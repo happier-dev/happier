@@ -535,6 +535,55 @@ async function createDaemonRoutedApprovalArtifact(actionId: 'session.title.set' 
   };
 }
 
+async function produceSettledAgentApproval(status: 'held' | 'rejected' | 'outcomeUnknown' | 'accepted'): Promise<ApprovalRequestV2> {
+  await prepareApprovalFixture();
+  const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+  const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+  const { materializeActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
+  const { isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
+  let stored: ApprovalRequestV2 | null = null;
+  // Persistence and Session IO are boundaries. The real executor creates,
+  // decides, executes and persists the delivery; no terminal record is fabricated.
+  const executor = createActionExecutor({
+    approvalsCreate: async ({ request }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'artifact-1' };
+    },
+    approvalsGet: async () => stored,
+    approvalsUpdate: async ({ request }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true };
+    },
+    isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => isApprovalExecutionOriginCurrentForAccountContext({
+      origin, accountServerId: account.serverId, accountId: 'account-1', reportStale }),
+    sessionStateFieldSet: async () => ({ ok: true }),
+    sessionSendMessage: async ({ localId }) => status === 'held'
+      ? { status, localId: localId!, code: 'session_input_target_unavailable', failureCause: {
+        phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } }
+      : status === 'rejected' ? { status, code: 'session_input_target_unavailable', effectAttempted: false }
+        : status === 'outcomeUnknown' ? { status, localId: localId!, code: 'session_input_settlement_outcome_unknown' }
+          : { status, localId: localId! },
+  });
+  const homeIdentityId = approvalHomeFixture.serverIdentityId;
+  const context = { serverId: account.serverId, serverIdentityId: homeIdentityId, runtimeAccountId: 'account-1' };
+  expect(await executor.execute('session.title.set', { title: 'Review the API' }, {
+    ...context, surface: 'agent', authority: 'account_automation', actionRequestId: 'persisted-delivery',
+    defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-exact',
+    actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+    actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'person-input',
+      requester: { serverId: homeIdentityId, accountId: 'account-1' },
+      persona: { serverId: homeIdentityId, sessionId: 'session-1' }, origin: null }),
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'session.title.set': { approvalRequiredSurfaces: ['agent'] } } }),
+  })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  expect(await executor.execute('approval.request.decide', { artifactId: 'artifact-1', decision: 'approve' }, {
+    ...context, surface: 'ui', authority: 'present_user',
+  })).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status } } });
+  const request = ApprovalRequestV2Schema.parse(stored);
+  expect(request.delivery?.status).toBe(status);
+  return request;
+}
+
 function createTargetActionApprovalArtifact() {
   return {
     id: 'target-artifact-1',
@@ -857,6 +906,7 @@ const rpcRequests = installSessionActionRpcBoundary((request, context) => {
     if (daemonError) throw daemonError;
     return daemonReply;
   }
+  if (resultReplayReply && request.method.endsWith(`:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`)) return resultReplayReply;
   if (request.method.endsWith(`:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`)) return { ok: true };
   return { error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' };
 });
@@ -874,6 +924,8 @@ let prepared = false;
 let cachedArtifact: unknown;
 let homeIds: Record<string, string> = {};
 let daemonReply: unknown = { ok: true, result: {} };
+/** The asking computer's answer to a finished request's repeated result; unset, it takes none. */
+let resultReplayReply: unknown = null;
 let daemonError: Error | null = null;
 let remoteArtifact: typeof currentArtifact = null;
 let beforeArtifactUpdate: (() => Promise<void>) | null = null;
@@ -1081,6 +1133,7 @@ beforeEach(async () => {
   rpcRequests.length = 0;
   rpcDestinations.length = 0;
   daemonReply = { ok: true, result: {} };
+  resultReplayReply = null;
   daemonError = null;
   remoteArtifact = null;
   beforeArtifactUpdate = null;
@@ -2152,50 +2205,7 @@ describe('ApprovalDetailScreen', () => {
     ['outcomeUnknown', t('session.askRecord.unsure'), t('session.askRecord.unsureHint')],
     ['accepted', undefined, undefined],
   ] as const)('reads persisted %s delivery on a fresh review without a button response', async (status, detail, subtitle) => {
-    await prepareApprovalFixture();
-    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
-    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
-    const { materializeActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
-    const { isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
-    let stored: ApprovalRequestV2 | null = null;
-    // Persistence and Session IO are boundaries. The real executor creates,
-    // decides, executes and persists the delivery; no terminal record is fabricated.
-    const executor = createActionExecutor({
-      approvalsCreate: async ({ request }) => {
-        stored = ApprovalRequestV2Schema.parse(request);
-        return { artifactId: 'artifact-1' };
-      },
-      approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
-        stored = ApprovalRequestV2Schema.parse(request);
-        return { ok: true };
-      },
-      isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => isApprovalExecutionOriginCurrentForAccountContext({
-        origin, accountServerId: account.serverId, accountId: 'account-1', reportStale }),
-      sessionStateFieldSet: async () => ({ ok: true }),
-      sessionSendMessage: async ({ localId }) => status === 'held'
-        ? { status, localId: localId!, code: 'session_input_target_unavailable', failureCause: {
-          phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } }
-        : status === 'rejected' ? { status, code: 'session_input_target_unavailable', effectAttempted: false }
-          : status === 'outcomeUnknown' ? { status, localId: localId!, code: 'session_input_settlement_outcome_unknown' }
-            : { status, localId: localId! },
-    });
-    const context = { serverId: account.serverId, runtimeAccountId: 'account-1' };
-    expect(await executor.execute('session.title.set', { title: 'Review the API' }, {
-      ...context, surface: 'agent', authority: 'account_automation', actionRequestId: 'persisted-delivery',
-      defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-target',
-      actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
-      actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'person-input',
-        requester: { serverId: account.serverId, accountId: 'account-1' },
-        persona: { serverId: account.serverId, sessionId: 'session-1' }, origin: null }),
-      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-        'session.title.set': { approvalRequiredSurfaces: ['agent'] } } }),
-    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    expect(await executor.execute('approval.request.decide', { artifactId: 'artifact-1', decision: 'approve' }, {
-      ...context, surface: 'ui', authority: 'present_user',
-    })).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status } } });
-    const request = ApprovalRequestV2Schema.parse(stored);
-    expect(request.delivery?.status).toBe(status);
+    const request = await produceSettledAgentApproval(status);
     currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
     const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
@@ -2206,6 +2216,44 @@ describe('ApprovalDetailScreen', () => {
       expect(row?.props.detail).toBe(detail);
       if (subtitle) expect(row?.props.subtitle).toBe(subtitle);
     }
+    // Only an answer not known to have arrived can be sent again.
+    expect(screen.findByTestId('approvals.result-send-again') !== null).toBe(status === 'rejected' || status === 'outcomeUnknown');
+    await screen.unmount();
+  });
+
+  it.each(['rejected', 'outcomeUnknown'] as const)('sends a finished request\'s answer again after %s and then says Sent, without a new run', async status => {
+    const settled = await produceSettledAgentApproval(status);
+    const artifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    currentArtifact = artifact;
+    resultReplayReply = { ok: true, result: { ok: true, status: 'executed', execution: settled.execution,
+      delivery: { status: 'accepted', localId: `approval-result:${artifact.id}` } } };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />);
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    await screen.pressByTestIdAsync('approvals.result-send-again');
+    await vi.waitFor(() => expect(rpcRequests.filter(request => request.method.endsWith(`:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`)))
+      .toEqual([expect.objectContaining({ method: `machine-exact:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
+        params: expect.objectContaining({ artifactId: artifact.id }) })]));
+    expect(daemonDecisions()).toEqual([]);
+    await vi.waitFor(() => expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail).toBe(t('session.askRecord.sent')));
+    expect(screen.findByTestId('approvals.result-send-again')).toBeNull();
+    expect(approvalStatus(screen)).toBe(t('approvals.status.executed'));
+    await screen.unmount();
+  });
+
+  it.each([
+    ['removed', { revokedAt: 2 }, 'machine.removedMachine'],
+    ['replaced', { replacedByMachineId: 'machine-next', replacedAt: 2 }, 'machine.replacedMachine'],
+  ] as const)('explains a %s asking computer instead of offering to send the answer again', async (_state, change, reason) => {
+    const settled = await produceSettledAgentApproval('rejected');
+    await account.publishMachines(account.serverId, [{ ...exactApprovalMachine(), ...change }]);
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    const row = approvalItem(screen, 'approvals.result-delivery');
+    expect(row?.props.detail).toBe(t('session.askRecord.notSent'));
+    expect(row?.props.subtitle).toBe(t(reason));
+    expect(screen.findByTestId('approvals.result-send-again')).toBeNull();
     await screen.unmount();
   });
 

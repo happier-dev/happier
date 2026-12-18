@@ -36,6 +36,31 @@ describe('approval result delivery route availability', () => {
   ] as const)('classifies %s as replayable=%s', (code, expected) => {
     expect(isApprovalResultRouteUnavailableV1(code)).toBe(expected);
   });
+
+  it.each([
+    ['rejected', true], ['outcomeUnknown', true], ['held', false], ['accepted', false], ['alreadyAccepted', false],
+  ] as const)('lets a later receipt replace a %s one: %s, and never the recorded run', (status, replaceable) => {
+    const localId = 'approval-result:artifact';
+    const delivery = status === 'rejected' ? { status, code: 'session_input_target_unavailable' }
+      : status === 'outcomeUnknown' ? { status, localId, code: 'session_input_settlement_outcome_unknown' }
+        : status === 'held' ? { status, localId, code: 'session_input_target_unavailable' } : { status, localId };
+    const existing = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'mcp', sessionId: 's1' }, requestedSurface: 'mcp',
+      approval: { flow: 'deferred', result: 'optional' },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'mcp', sessionId: 's1',
+        caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+        serverId: 'home', serverIdentityId: 'srv_home', accountId: 'account-a',
+        actionId: 'session.status.set_reason', requestId: 'request' },
+      actionId: 'session.status.set_reason', actionArgs: null, summary: 'Set status',
+      decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
+      execution: { executedAtMs: 2, ok: true, result: { ok: true } }, delivery,
+    });
+    const next = { ...existing, delivery: { status: 'accepted' as const, localId: `${localId}:next` } };
+    expect(decideApprovalRequestTransition(existing, next).ok).toBe(replaceable);
+    expect(decideApprovalRequestTransition(existing, { ...next,
+      execution: { executedAtMs: 3, ok: true, result: { ok: true } } }).ok).toBe(false);
+  });
 });
 
 const target = { kind: 'window', displayId: ':73', pid: 42, windowId: 123 } as const;

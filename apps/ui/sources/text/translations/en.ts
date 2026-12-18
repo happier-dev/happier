@@ -1913,7 +1913,7 @@ const enApprovals = {
   dismiss: "Dismiss",
   dismissHint: "Cancels the request without approving or denying it. The Action doesn’t run.",
   cancelRequest: "Cancel request",
-  deliveryAskingSessionUnavailable: "The Session that asked is no longer available, so the result wasn’t sent to it.",
+  deliveryAskingSessionUnavailable: "Couldn’t reach the Session that asked. It may be archived or deleted.",
   deliveryRequesterAccountUnavailable: "The daemon couldn’t access the Account material needed to send the result. You can tell the Agent the decision in the asking Session.",
   includedStepsTitle: "Steps it includes",
   includedStepsDescription: "Approving also does these, without asking you again.",

@@ -2922,7 +2922,7 @@ export const pl: TranslationStructure = {
     dismiss: "Odrzuć bez odpowiedzi",
     dismissHint: "Anuluje prośbę bez zatwierdzania ani odrzucania. Akcja nie zostanie wykonana.",
     cancelRequest: "Anuluj prośbę",
-    deliveryAskingSessionUnavailable: "Sesja, która o to prosiła, nie jest już dostępna, więc wynik nie został do niej wysłany.",
+    deliveryAskingSessionUnavailable: "Nie udało się połączyć z sesją, która o to prosiła. Mogła zostać zarchiwizowana lub usunięta.",
     deliveryRequesterAccountUnavailable: "Demon nie mógł uzyskać dostępu do danych konta potrzebnych do wysłania wyniku. Możesz przekazać decyzję agentowi w sesji, która o nią poprosiła.",
     includedStepsTitle: "Uwzględnione kroki",
     includedStepsDescription: "Zatwierdzenie wykona też te kroki, bez ponownego pytania.",

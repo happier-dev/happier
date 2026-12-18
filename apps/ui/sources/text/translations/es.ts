@@ -3091,7 +3091,7 @@ export const es: TranslationStructure = {
     dismiss: "Descartar",
     dismissHint: "Cancela la solicitud sin aprobarla ni rechazarla. La acción no se ejecuta.",
     cancelRequest: "Cancelar solicitud",
-    deliveryAskingSessionUnavailable: "La sesión que lo pidió ya no está disponible, así que no se le envió el resultado.",
+    deliveryAskingSessionUnavailable: "No se pudo acceder a la sesión que lo pidió. Puede que esté archivada o eliminada.",
     deliveryRequesterAccountUnavailable: "El daemon no pudo acceder a los datos de la cuenta necesarios para enviar el resultado. Puedes comunicarle la decisión al agente en la sesión que la solicitó.",
     includedStepsTitle: "Pasos incluidos",
     includedStepsDescription: "Al aprobar, también se hacen estos pasos, sin volver a preguntarte.",

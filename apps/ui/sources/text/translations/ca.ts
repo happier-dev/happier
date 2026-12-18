@@ -2925,7 +2925,7 @@ export const ca: TranslationStructure = {
         dismiss: "Descarta",
         dismissHint: "Cancel·la la sol·licitud sense aprovar-la ni rebutjar-la. L’acció no s’executa.",
         cancelRequest: "Cancel·la la sol·licitud",
-        deliveryAskingSessionUnavailable: "La sessió que ho va demanar ja no està disponible, així que no se li ha enviat el resultat.",
+        deliveryAskingSessionUnavailable: "No s’ha pogut accedir a la sessió que ho va demanar. Pot estar arxivada o suprimida.",
         deliveryRequesterAccountUnavailable: "El dimoni no ha pogut accedir al material del compte necessari per enviar el resultat. Pots comunicar la decisió a l’agent a la sessió que la va sol·licitar.",
         includedStepsTitle: "Passos inclosos",
         includedStepsDescription: "En aprovar, també es fan aquests passos, sense tornar-te a preguntar.",

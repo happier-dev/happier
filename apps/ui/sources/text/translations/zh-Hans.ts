@@ -2902,7 +2902,7 @@ export const zhHans: TranslationStructure = {
     dismiss: "忽略",
     dismissHint: "取消此请求，不批准也不拒绝。不会执行该操作。",
     cancelRequest: "取消请求",
-    deliveryAskingSessionUnavailable: "发起请求的会话已不可用，因此结果未发送给它。",
+    deliveryAskingSessionUnavailable: "无法连接到发起请求的会话。它可能已归档或删除。",
     deliveryRequesterAccountUnavailable: "守护进程无法访问发送结果所需的账户资料。你可以在发起请求的会话中将决定告知代理。",
     includedStepsTitle: "包含的步骤",
     includedStepsDescription: "批准后，这些步骤也会完成，不再询问你。",

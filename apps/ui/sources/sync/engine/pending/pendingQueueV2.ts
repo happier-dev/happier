@@ -1,3 +1,4 @@
+import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -2549,13 +2550,16 @@ async function enqueuePendingMessageV2Owned(params: {
         : recipient ? params.targetMachineId : ordinaryMachineId ?? params.targetMachineId;
     const requestedLocalId = readPendingLocalId(params.localId);
     const localId = requestedLocalId ?? randomUUID();
+    // A review note or an approval's answer waits for the next turn; neither starts work a person would see.
+    const showsThinking = () => !recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note'
+        && !isApprovalResultLocalIdV1(localId);
     let existingOutboxRow: PersistedPendingOutboxMessage | null;
     try {
         existingOutboxRow = requestedLocalId !== null
             ? await findPendingOutboxMessage(sessionId, requestedLocalId, outboxScope)
             : null;
     } catch (error) {
-        if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+        if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw error;
     }
     if (existingOutboxRow && !isPendingMessageForRecipient(existingOutboxRow.request, recipient)) {
@@ -2572,7 +2576,7 @@ async function enqueuePendingMessageV2Owned(params: {
         // remote Home's durable quarantine, but never paint it into a different
         // active Home that happens to use the same bare Session id.
         if (isActiveScope()) upsertPendingOutboxQuarantineDiagnostic(existingOutboxRow, outboxScope);
-        if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+        if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw new Error('Persisted pending outbox row is quarantined');
     }
     if (recipient && !existingOutboxRow && !params.targetMachineId) throw createPendingTargetUpdateRequiredError();
@@ -2638,7 +2642,7 @@ async function enqueuePendingMessageV2Owned(params: {
         text = prepared.text;
         metaOverrides = { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepared.structuredInput };
     }
-    if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') {
+    if (showsThinking()) {
         storage.getState().markSessionOptimisticThinking(sessionId);
     }
     const effectiveDeliveryMode = existingOutboxRow
@@ -2675,7 +2679,7 @@ async function enqueuePendingMessageV2Owned(params: {
             return { rawRecord, acceptedComposerAdmission: undefined };
         } catch (error) {
             await abandonPrepared();
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             throw error;
         }
     })();
@@ -2868,20 +2872,20 @@ async function enqueuePendingMessageV2Owned(params: {
         }
         if (outcome.alreadySettled === true) {
             removeLocalPendingOutboxProjectionsIfOwned(sessionId, localId, outboxScope);
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { localId, accepted: true, settled: true, ...(typeof outcome.didWrite === 'boolean' ? { didWrite: outcome.didWrite } : {}) };
         }
 
         if (outcome.cancelled) {
             await abandonPrepared();
             retirePendingProjectionAfterConfirmedCancellation(sessionId, localId, outboxScope);
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { localId, accepted: true, cancelled: true, ...(typeof outcome.didWrite === 'boolean' ? { didWrite: outcome.didWrite } : {}) };
         }
 
         if (outcome.wireIndeterminate === true) {
             (await setPendingMessageSendState(sessionId, localId, 'unconfirmed', outboxScope));
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { localId, accepted: false };
         }
 
@@ -2897,26 +2901,26 @@ async function enqueuePendingMessageV2Owned(params: {
         if (!hasDurableOutboxCustody) {
             await abandonPrepared();
             removePendingOutboxProjectionIfOwned(sessionId, localId, outboxScope);
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             throw e;
         }
         if (isTransientConnectivityError(e)) {
             (await setPendingMessageSendState(sessionId, localId, 'unconfirmed', outboxScope));
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return Object.defineProperty({ localId, accepted: false }, 'failure', { value: e });
         }
         if (serverCommitMayExist) {
             (await setPendingMessageSendState(sessionId, localId, 'unconfirmed', outboxScope));
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return Object.defineProperty({ localId, accepted: false }, 'failure', { value: e });
         }
         if (existingOutboxRow !== null) {
             (await setPendingMessageSendState(sessionId, localId, 'unconfirmed', outboxScope));
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             throw e;
         }
         if (isPendingCancellationRequested(outboxScope, sessionId, localId)) {
-            if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+            if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             throw e;
         }
         try {
@@ -2926,7 +2930,7 @@ async function enqueuePendingMessageV2Owned(params: {
         } catch {
             // Retain the known durable projection if retirement fails, and preserve the original send error.
         }
-        if (!recipient && isActiveScope() && params.hostAdmissionOrigin !== 'file_review_note') storage.getState().clearSessionOptimisticThinking(sessionId);
+        if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw e;
     }
 }

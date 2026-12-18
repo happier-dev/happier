@@ -16,6 +16,7 @@ import { AutonomousExchangeControlRequestV1Schema } from '../../../sessions/mess
 import type { ActionExecutorContext } from '../types.js';
 import { deriveActionRequestPendingLocalId, PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
 import { readNonEmptyString } from '../../../inputs/inputRecords.js';
+import { isApprovalResultLocalIdV1, isHostApprovalResultInputV1 } from '../../../approvals/approvalRequestV1.js';
 import type { DispatchFacts } from '../coreInvocation.js';
 import type { SessionMessageSendAdmission } from '../callerContext.js';
 import type { CoreInvocation, PreparedCoreAdmission } from '../coreInvocation.js';
@@ -60,6 +61,12 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
           const actionCaller = ctx.actionCaller ?? { kind: 'host' as const };
           if (data.kind === 'sessionSubagentLaunch' && actionCaller.kind !== 'plugin') {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          }
+          // A person's approval answer keeps its key. This Action admits it only from a host-stamped
+          // publication, so the key stops agents and plugins.
+          if (typeof data.localId === 'string' && isApprovalResultLocalIdV1(data.localId)
+            && !isHostApprovalResultInputV1({ authority: ctx.authority, actionCaller: ctx.actionCaller, localId: data.localId })) {
+            return { ok: false, errorCode: 'permission_denied', error: 'approval_result_local_id_reserved' };
           }
           // Mediated external source authority is a plugin-mediator fact: it
           // names the mediator, its external revision, and the ceiling that

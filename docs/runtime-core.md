@@ -4692,8 +4692,10 @@ For new deferred Session approvals, the deciding App or standalone CLI sends
 the terminal result to the recorded asking Session host. The effect retains its
 own placement. The receiving daemon uses the original Account's existing custody
 and the stable input identity `approval-result:<artifactId>`. An unavailable
-publication route records a typed delivery refusal. Replaying the same decision
-can deliver after the host returns, and subsequent replays return the saved receipt.
+publication route records a typed delivery refusal, unless the Home can keep the
+answer for an away computer ([Pending delivery](pending-delivery.md)). Replaying the same decision
+can deliver after the host returns, and subsequent replays return the saved receipt
+unless a person presses **Send again**.
 Spawn first-input handoffs preserve the invoking Action's admitted cause, including
 for plugin and automation callers. Original UI, voice and CLI inputs requiring
 Machine admission retain the authenticated Account requester before content

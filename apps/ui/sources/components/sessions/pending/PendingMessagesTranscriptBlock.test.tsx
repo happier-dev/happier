@@ -771,7 +771,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo' },
                     { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
         }
-        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>) {
+        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<typeof heldOriginal> = {}) {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             function ComposerResumeOwner() {
                 useSessionResumeRequestListener('s1', resume as never, homeA);
@@ -779,7 +779,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             }
             return await renderScreen(React.createElement(React.Fragment, null,
                 React.createElement(ComposerResumeOwner),
-                React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages: [heldOriginal], discardedMessages: [] })));
+                React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages: [{ ...heldOriginal, ...message }], discardedMessages: [] })));
         }
 
         it.each([
@@ -807,6 +807,18 @@ describe('PendingMessagesTranscriptBlock', () => {
             expect(menuIds[0]).toBe('pendingMessages.menu.copy:pending-held');
             expect(menuIds[1]).toBe('pendingMessages.menu.deliverAndResume:pending-held');
             expect(menuIds[menuIds.length - 1]).toBe(t('common.remove'));
+            await screen.unmount();
+        });
+
+        it('offers Copy and delivery for a waiting approval answer, never Edit, Remove or a new copy', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
+            const screen = await renderHeld(vi.fn(async () => true), { localId: 'approval-result:artifact-1',
+                rawRecord: { role: 'user', content: { type: 'text', text: JSON.stringify({ artifactId: 'artifact-1',
+                    actionId: 'session.title.set', ok: true, status: 'executed', execution: { executedAtMs: 1, ok: true, result: {} } }) },
+                    meta: { happierProvenanceV1: { v: 1, kind: 'host', producer: 'happierMcp' } } } });
+            await screen.pressByTestIdAsync('pendingMessages.message:pending-held');
+            const menuIds = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.testID ?? item.props.accessibilityLabel));
+            expect(menuIds).toEqual(['pendingMessages.menu.copy:pending-held', 'pendingMessages.menu.deliverAndResume:pending-held']);
             await screen.unmount();
         });
 

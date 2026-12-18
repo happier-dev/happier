@@ -2904,7 +2904,7 @@ export const it: TranslationStructure = {
     dismiss: "Ignora",
     dismissHint: "Annulla la richiesta senza approvarla né rifiutarla. L’azione non viene eseguita.",
     cancelRequest: "Annulla richiesta",
-    deliveryAskingSessionUnavailable: "La sessione che l’ha chiesto non è più disponibile, quindi il risultato non le è stato inviato.",
+    deliveryAskingSessionUnavailable: "Impossibile raggiungere la sessione che l’ha chiesto. Potrebbe essere archiviata o eliminata.",
     deliveryRequesterAccountUnavailable: "Il daemon non ha potuto accedere ai dati dell’account necessari per inviare il risultato. Puoi comunicare la decisione all’agente nella sessione che l’ha richiesta.",
     includedStepsTitle: "Passaggi inclusi",
     includedStepsDescription: "Approvando, vengono svolti anche questi passaggi, senza chiederti di nuovo.",
