@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
+import { checkoutHunksMatch, duplicatesNewInsertion, nonTextChange, textHunks } from './commitCheckoutHunks.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
@@ -219,7 +220,120 @@ export function formatCommitGateRefusal(result) {
   return `commit gate refused (${result.check}):\n${result.findings.map(row => `- ${row}`).join('\n')}`;
 }
 
-function publishToOrigin(git, { head, commit, ref, checkedOut }) {
+const originTrackingRef = 'refs/remotes/origin/v0.3';
+
+function isCheckedOut(git, ref) {
+  return git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === ref
+    && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
+}
+
+function blockedFastForward(ref, remote) {
+  return { gate: { verdict: 'incomplete', check: 'origin publication', reason: {
+    code: 'origin_fast_forward_failed',
+    message: `Could not fast-forward ${ref} to ${remote}. Preserve local changes and reconcile the checkout before replaying.`,
+  } } };
+}
+
+function originObjects(git, scratch) {
+  const objects = join(scratch, 'origin-objects');
+  mkdirSync(objects, { recursive: true });
+  return { ...process.env,
+    GIT_OBJECT_DIRECTORY: objects,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: git(['rev-parse', '--path-format=absolute', '--git-path', 'objects']).trim() };
+}
+
+// Git's normal fast-forward refuses even disjoint edits to the same file.
+// Prove the whole incoming range in a private index before touching any path.
+// Only the checkout gets merged bytes. The ref and shared index get origin.
+function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, objectEnv }) {
+  const changes = commitChangedPaths({ git, base: head, tree: remote });
+  const incoming = changes.map(({ path }) => path);
+  // A prior push of this packet may already have succeeded. Never short-circuit recovery.
+  if (!incoming.length || changedPaths?.some(path => incoming.includes(path))) return;
+  const status = git(['--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
+    '--untracked-files=no', '--no-renames', '--', ...incoming]).split('\0').filter(Boolean);
+  if (!status.length || status.some(row => !row.startsWith(' M '))) return;
+  // A directory at an incoming file can fail late during apply. Refuse all
+  // occupied additions, including ignored files that read-tree would replace.
+  const occupied = () => changes.some(({ status, path }) => status === 'A'
+    && lstatSync(join(repo, path), { throwIfNoEntry: false }));
+  if (occupied()) return false;
+  const dirty = status.map(row => row.slice(3));
+  const env = { ...objectEnv ?? originObjects(git, scratch), GIT_INDEX_FILE: join(scratch, 'origin-index'), GIT_LITERAL_PATHSPECS: '1' };
+  const run = (args, options) => git(args, { env, ...options });
+  const diff = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color'];
+  const patch = (from, to) => run([...diff, '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/',
+    from, to, '--'], { encoding: 'buffer' });
+  const hunks = (from, to, path) => run([...diff, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0',
+    from, to, '--', path], { encoding: 'latin1' });
+  run(['read-tree', head]);
+  run(['add', '-u', '--', ...dirty]);
+  const before = run(['write-tree']).trim();
+  const apply = ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn'];
+  try {
+    run([...apply, '--cached', '--3way'], { input: patch(head, remote) });
+  } catch (error) {
+    if (error.status === 1 && run(['ls-files', '-u'])) return false;
+    throw error;
+  }
+  const merged = run(['write-tree']).trim();
+  for (const path of dirty) {
+    const landed = hunks(head, remote, path);
+    const draft = hunks(head, before, path);
+    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return false;
+    const edits = textHunks(draft);
+    const update = textHunks(hunks(before, merged, path));
+    if (update.some(hunk => !hunk.newCount) || !checkoutHunksMatch(textHunks(landed), edits, update)
+      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return false;
+    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return false;
+    const filtered = run(['cat-file', '--filters', '--path=' + path, merged + ':' + path], { encoding: 'buffer' });
+    if (run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim()) return false;
+  }
+  return () => {
+    run(['read-tree', before]);
+    const tracked = changes.filter(row => row.status !== 'A').map(row => row.path);
+    run(['add', '--refresh', '--', ...tracked]);
+    run(['diff-files', '--quiet', '--', ...tracked]);
+    const input = patch(before, merged);
+    if (occupied()) return false;
+    if (input.length) run([...apply, '--index'], { input });
+    return true;
+  };
+}
+
+function knownCheckoutConflict(git, { repo, ref, changedPaths, render }) {
+  // A push from a different clone need not update our tracking ref. Only
+  // render requests pay for a fresh advertisement on the ordinary path.
+  const [head, tracked] = git(['rev-parse', '--revs-only', ref, originTrackingRef]).trim().split('\n');
+  if (!render && (!tracked || tracked === head)) return;
+  let cleanup;
+  try {
+    if (!isCheckedOut(git, ref) || !git(['remote']).split('\n').includes('origin')) return;
+    const remote = git(['ls-remote', '--refs', 'origin', ref]).split('\t')[0];
+    if (!remote || remote === head) return;
+    const scratch = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
+    cleanup = registerCommitIndexScratch(scratch);
+    const objectEnv = originObjects(git, scratch);
+    const read = (args, options) => git(args, { env: objectEnv, ...options });
+    // Inspect an unseen tip without moving FETCH_HEAD, origin/v0.3 or the checkout.
+    if (remote !== tracked) {
+      read(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--refmap=', 'origin', remote]);
+    }
+    read(['merge-base', '--is-ancestor', head, remote]);
+    try {
+      read(['read-tree', '--dry-run', '-m', '-u', head, remote]);
+    } catch {
+      if (dirtyFastForward(read, { repo, head, remote, changedPaths, scratch, objectEnv }) === false
+        && git(['rev-parse', '--verify', ref]).trim() === head) return blockedFastForward(ref, remote);
+    }
+  } catch {
+    // Unknown state follows normal publication and its authoritative recovery.
+  } finally {
+    cleanup?.();
+  }
+}
+
+function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) {
   const incomplete = (code, message) => ({ gate: {
     verdict: 'incomplete', check: 'origin publication', reason: { code, message },
   } });
@@ -227,11 +341,10 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
     git(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${commit}:${ref}`]);
     return;
   } catch (error) {
-    const tracking = 'refs/remotes/origin/v0.3';
     let remote;
     try {
-      git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', `+${ref}:${tracking}`]);
-      remote = git(['rev-parse', '--verify', tracking]).trim();
+      git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', `+${ref}:${originTrackingRef}`]);
+      remote = git(['rev-parse', '--verify', originTrackingRef]).trim();
     } catch (fetchError) {
       return incomplete('origin_unavailable', `Origin push and recovery fetch failed (Git exits ${error.status ?? 'unavailable'} and ${fetchError.status ?? 'unavailable'}). Replay the packet when origin is reachable.`);
     }
@@ -247,13 +360,26 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
     }
     try {
       if (checkedOut) {
-        // Git protects local index and worktree changes during a fast-forward.
-        git(['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remote]);
+        try {
+          git(['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remote],
+            { env: { ...process.env, LC_ALL: 'C' } });
+        } catch (error) {
+          // A lock, unfinished merge or any other Git failure is not permission to write.
+          if (error.status !== 1 || !error.stderr?.startsWith('error: Your local changes to the following files would be overwritten by merge:')) throw error;
+          const install = dirtyFastForward(git, { repo, head, remote, scratch });
+          if (!install) return blockedFastForward(ref, remote);
+          git(['diff', '--cached', '--quiet', head, '--']);
+          if (git(['rev-parse', 'HEAD']).trim() !== head) return blockedFastForward(ref, remote);
+          writeSync(2, `origin catch-up: if interrupted, reconcile checkout and index for ${head}..${remote}\n`);
+          if (!install()) return blockedFastForward(ref, remote);
+          git(['update-ref', '-m', 'fast-forward from origin before publication', ref, remote, head]);
+          return { retryOrigin: true, syncOrigin: { base: head, commit: remote } };
+        }
       } else {
         git(['update-ref', '-m', 'fast-forward from origin before publication', ref, remote, head]);
       }
     } catch {
-      return incomplete('origin_fast_forward_failed', `Could not fast-forward ${ref} to ${remote}. Preserve local changes and reconcile the checkout before replaying.`);
+      return blockedFastForward(ref, remote);
     }
     return { retryOrigin: true };
   }
@@ -292,6 +418,10 @@ async function publishFrozenCommit(options, beforePublish, withPublicationLock) 
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const scope = rollingGeneratedOutputs ? 'none' : await publicationRenderScope({ repo, base, tree, paths });
   const render = scope !== 'none';
+  if (!options.dry && !publication?.releasePreparation) {
+    const blocked = knownCheckoutConflict(git, { repo, ref: target, changedPaths: paths, render });
+    if (blocked) return blocked;
+  }
   const run = (scopedOnly = false) => finalizeAdmittedCommit(options, beforePublish, withPublicationLock, scopedOnly, render);
   const scoped = scope === 'scoped';
   const admission = { repo, render, scoped, onWait: () => {
@@ -596,10 +726,9 @@ async function finalizeAdmittedCommit({
       const changedTooling = currentTooling('publish');
       if (changedTooling) return changedTooling;
       beforePublish?.({ commit, head, tree });
-      syncIndex = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === targetRef
-        && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
+      syncIndex = isCheckedOut(git, targetRef);
       if (pushToOrigin) {
-        const remote = publishToOrigin(git, { head, commit, ref: targetRef, checkedOut: syncIndex });
+        const remote = publishToOrigin(git, { repo, head, commit, ref: targetRef, checkedOut: syncIndex, scratch });
         if (remote) return remote;
         published = true;
       }
@@ -717,6 +846,15 @@ async function finalizeAdmittedCommit({
         if ('error' in prepared) throw prepared.error;
         return publish(prepared.value);
       });
+      if (result.syncOrigin) {
+        const { base, commit } = result.syncOrigin;
+        try {
+          await syncPublishedIndex({ repo, base, commit });
+        } catch (error) {
+          console.error(`WARNING HSTACK_SHARED_INDEX_SYNC_FAILED after origin catch-up ${base}..${commit}: ${error.message}`);
+          return blockedFastForward(targetRef, commit);
+        }
+      }
       if (indexInterrupted) rmSync(join(scratch, 'index.lock'), { force: true });
     } while (result.retryOrigin);
   } catch (error) {

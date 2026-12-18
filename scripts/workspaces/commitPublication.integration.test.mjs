@@ -178,7 +178,7 @@ const actionFamiliesOutputs = [
   'packages/protocol/src/actions/actionRpcRegistrations.generated.ts',
 ];
 
-for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fails', 'generated syntax fails', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
+for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fails', 'generated syntax fails', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change', 'known origin advance overlaps local edits']) {
   test('local runtime projections when ' + outcome, async t => {
     allowFixtureCapture(t);
     const policy = 'packages/protocol/src/actions/actionSpecs.ts';
@@ -278,6 +278,45 @@ for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fail
     commit(toolchainInput, 'export const version = 2;\n');
     if (outcome === 'authored syntax fails') commit('apps/ui/fixture.test.tsx', "import { t } from './one';\nimport { t } from './two';\n");
     const candidate = commit(authored, 'export const newName = 1;\n');
+    if (outcome === 'known origin advance overlaps local edits') {
+      git('symbolic-ref', 'HEAD', ref);
+      git('read-tree', base);
+      const origin = join(repo, 'origin.git');
+      git('init', '--bare', '-q', origin);
+      git('remote', 'add', 'origin', origin);
+      const copy = commit('shared.txt', 'new upstream bytes\n');
+      // A different writer moves the advertised branch without updating our tracking ref.
+      git('push', '-q', 'origin', ref);
+      git('push', '-q', origin, copy + ':' + ref);
+      const upstream = git('-c', 'user.name=External', '-c', 'user.email=external@example.invalid', '--git-dir', origin, 'commit-tree', copy + '^{tree}', '-p', copy, '-m', 'external');
+      git('--git-dir', origin, 'update-ref', ref, upstream, copy);
+      assert.equal(git('rev-parse', 'refs/remotes/origin/v0.3'), base);
+      git('read-tree', base);
+      writeFileSync(join(repo, 'shared.txt'), 'unfinished edit\n');
+      const log = t.mock.method(console, 'error');
+      const renders = () => log.mock.calls.filter(({ arguments: [line] }) =>
+        String(line).includes('"segment":"runtime-generated"')).length;
+      const publication = {};
+      t.after(() => publication.releasePreparation?.());
+      const blocked = await finalizeFrozenCommit({ repo, candidate, ref, publication });
+      assert.equal(publication.releasePreparation, undefined, 'a confirmed conflict must not occupy a render seat');
+      assert.equal(blocked.gate?.reason?.code, 'origin_fast_forward_failed');
+      assert.equal(git('rev-parse', ref), base);
+      assert.equal(git('rev-parse', 'refs/remotes/origin/v0.3'), base);
+      assert.throws(() => git('cat-file', '-e', upstream));
+      assert.equal(git('write-tree'), git('rev-parse', base + '^{tree}'));
+      assert.equal(readFileSync(join(repo, 'shared.txt'), 'utf8'), 'unfinished edit\n');
+      assert.equal(renders(), 0, 'known checkout conflict should precede generation');
+
+      writeFileSync(join(repo, 'shared.txt'), 'original\n');
+      const recovered = await finalizeFrozenCommit({ repo, candidate, ref, publication });
+      assert.ok(recovered.commit, JSON.stringify(recovered));
+      assert.equal(git('rev-parse', 'HEAD^'), upstream);
+      assert.equal(git('--git-dir', origin, 'rev-parse', ref), recovered.commit);
+      assert.equal(git('show', 'HEAD:' + approval), 'export const autoApprovedNames = [];');
+      assert.equal(renders(), 1);
+      return;
+    }
     const interrupted = outcome === 'publishing is interrupted';
     const publish = () => finalizeFrozenCommit({ repo, candidate, ref }, interrupted
       ? () => { throw new Error('fixture publication interrupted'); }
@@ -1690,7 +1729,7 @@ function committedToolingFixture(t) {
   const actionInputs = 'scripts/workspaces/actionDtoCommitInputs.mjs';
   const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
   for (const path of [gatePath, wrapperPath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
-    'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs']) {
+    'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs', 'scripts/workspaces/commitCheckoutHunks.mjs']) {
     const file = join(source, path);
     if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
   }
@@ -1971,6 +2010,90 @@ test('publication waiting for its lock detects a gate replacement before publish
   `, candidate, newer, base], { cwd: repo });
   assert.equal(git('rev-parse', 'refs/heads/v0.3'), newer);
 });
+
+for (const accepted of [true, false]) {
+  test('v0.3 publication with known origin ' + (accepted ? 'already containing the packet' : 'ahead of an invalid packet'), async t => {
+    const { repo, base, git, commit } = fixture(t);
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    git('symbolic-ref', 'HEAD', ref);
+    const origin = join(repo, 'origin.git');
+    git('init', '--bare', '-q', origin);
+    git('remote', 'add', 'origin', origin);
+    const candidate = accepted ? commit('shared.txt', 'accepted\n') : commit('invalid.ts', 'export const value = ;\n');
+    git('read-tree', base);
+    const upstream = accepted ? candidate : commit('shared.txt', 'upstream\n');
+    git('push', '-q', 'origin', upstream + ':' + ref);
+    git('read-tree', base);
+    writeFileSync(join(repo, 'shared.txt'), accepted ? 'new edit\n' : 'original\n');
+    const result = await finalizeFrozenCommit({ repo, candidate, ref });
+    if (accepted) {
+      assert.equal(result.commit, candidate, JSON.stringify(result));
+      assert.equal(readFileSync(join(repo, 'shared.txt'), 'utf8'), 'new edit\n');
+    } else {
+      assert.equal(result.gate?.check, 'syntax');
+      assert.equal(readFileSync(join(repo, 'shared.txt'), 'utf8'), 'original\n');
+    }
+    assert.equal(git('rev-parse', ref), accepted ? candidate : base);
+    assert.equal(git('write-tree'), git('rev-parse', (accepted ? candidate : base) + '^{tree}'));
+    assert.equal(git('--git-dir', origin, 'rev-parse', ref), upstream);
+  });
+}
+
+for (const outcome of ['disjoint', 'conflicting', 'staged', 'duplicated insertion', 'untracked collision', 'directory collision', 'ignored collision']) {
+  test('v0.3 publication catches up with a dirty checkout — ' + outcome, async t => {
+    const original = 'one\ntwo\nthree\nfour\nfive\n';
+    const { repo, base, git, commit } = fixture(t, { 'draft.txt': original });
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    git('symbolic-ref', 'HEAD', ref);
+    const origin = join(repo, 'origin.git');
+    git('init', '--bare', '-q', origin);
+    git('remote', 'add', 'origin', origin);
+    const candidate = commit('controller.txt', 'controller change\n');
+    git('read-tree', base);
+    const duplicate = outcome === 'duplicated insertion';
+    const incoming = duplicate ? 'same block\n' + original : original.replace('one', 'upstream');
+    commit('draft.txt', incoming);
+    const upstream = commit('worker.txt', 'new upstream file\n');
+    git('read-tree', base);
+    rmSync(join(repo, 'worker.txt'));
+    if (outcome === 'directory collision') {
+      mkdirSync(join(repo, 'worker.txt'));
+      writeFileSync(join(repo, 'worker.txt', 'private'), 'kept');
+    }
+    if (outcome === 'ignored collision') writeFileSync(join(repo, '.gitignore'), 'worker.txt\n');
+    if (outcome === 'untracked collision' || outcome === 'ignored collision') writeFileSync(join(repo, 'worker.txt'), 'private\n');
+    const local = duplicate ? original + 'same block\n'
+      : original.replace(outcome === 'conflicting' ? 'one' : 'five', 'draft');
+    writeFileSync(join(repo, 'draft.txt'), local);
+    if (outcome === 'staged') git('add', '--', 'draft.txt');
+    const index = git('write-tree');
+    let pushed = false;
+    const result = await finalizeFrozenCommit({ repo, candidate }, () => {
+      if (pushed) return;
+      git('push', '-q', 'origin', upstream + ':' + ref);
+      pushed = true;
+    });
+    if (outcome === 'disjoint') {
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(git('rev-parse', 'HEAD^'), upstream);
+      assert.equal(git('--git-dir', origin, 'rev-parse', ref), result.commit);
+      assert.equal(git('write-tree'), git('rev-parse', 'HEAD^{tree}'));
+      assert.equal(git('show', 'HEAD:draft.txt'), incoming.trim());
+      assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), incoming.replace('five', 'draft'));
+      assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'new upstream file\n');
+    } else {
+      assert.equal(result.gate?.reason?.code, 'origin_fast_forward_failed', JSON.stringify(result));
+      assert.equal(git('rev-parse', 'HEAD'), base);
+      assert.equal(git('write-tree'), index);
+      assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), local);
+      if (outcome === 'untracked collision' || outcome === 'ignored collision') assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'private\n');
+      else if (outcome === 'directory collision') assert.equal(readFileSync(join(repo, 'worker.txt', 'private'), 'utf8'), 'kept');
+      else assert.equal(existsSync(join(repo, 'worker.txt')), false);
+    }
+  });
+}
 
 test('v0.3 publication includes a worker push that wins while the controller packet is pending', async t => {
   const { repo, base, git, commit } = fixture(t);
