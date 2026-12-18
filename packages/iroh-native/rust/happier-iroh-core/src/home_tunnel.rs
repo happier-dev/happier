@@ -15,7 +15,6 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -281,6 +280,10 @@ pub struct HomeTunnelStatus {
 #[derive(Default)]
 struct TunnelState {
     streams_opened: AtomicU64,
+    #[cfg(test)]
+    streams_queued: AtomicU64,
+    #[cfg(test)]
+    streams_finished: AtomicU64,
 }
 
 /// Client-side loopback dialer. The tunnel connects to the descriptor endpoint
@@ -297,6 +300,21 @@ pub struct HomeTunnel {
     shutdown: watch::Sender<bool>,
     state: Arc<TunnelState>,
 }
+
+// Neither observer consumes payload bytes or treats normal FIN as abandonment.
+#[cfg(not(windows))]
+async fn wait_for_socket_error(socket: &TcpStream) {
+    let _ = socket.async_io(tokio::io::Interest::ERROR, || match socket.take_error()? {
+        Some(error) => Err::<(), _>(error),
+        None => Err(std::io::ErrorKind::WouldBlock.into()),
+    }).await;
+}
+
+#[cfg(windows)]
+#[path = "home_tunnel_socket_error_windows.rs"]
+mod socket_error_windows;
+#[cfg(windows)]
+use socket_error_windows::wait_for_socket_error;
 
 impl HomeTunnel {
     pub async fn start(endpoint: &crate::IrohEndpoint, config: HomeTunnelConfig) -> Result<Self> {
@@ -337,10 +355,14 @@ impl HomeTunnel {
                         let Ok((mut socket, _)) = accepted else { break };
                         loop_state.streams_opened.fetch_add(1, Ordering::Relaxed);
                         let stream_connection = loop_connection.clone();
+                        #[cfg(test)]
+                        let stream_state = loop_state.clone();
                         streams.spawn(async move {
-                            // Read concurrently with acquisition: a peek cannot see FIN
-                            // behind unread request bytes. Pin one acquisition so each
-                            // read does not restart a dial, stream open, or preamble.
+                            // Peek only until the first request byte or observable
+                            // EOF/reset. Leave the body in TCP's bounded buffers while
+                            // acquisition waits, so the uploader keeps backpressure.
+                            // FIN behind unread bytes is a valid request half-close:
+                            // the ordinary pump forwards those bytes and EOF in order.
                             let acquire = async {
                                 let connection = stream_connection.for_local_stream().await.ok()?;
                                 let (mut send, recv) = connection.open_bi().await.ok()?;
@@ -348,27 +370,24 @@ impl HomeTunnel {
                                 Some((send, recv))
                             };
                             tokio::pin!(acquire);
-                            let mut pending = Vec::new();
-                            let (mut send, mut recv) = loop {
-                                tokio::select! {
-                                    biased;
-                                    opened = &mut acquire => {
-                                        let Some(stream) = opened else { return };
-                                        break stream;
+                            let mut first_byte = [0u8; 1];
+                            let acquired = tokio::select! {
+                                biased;
+                                opened = &mut acquire => opened,
+                                peeked = socket.peek(&mut first_byte) => {
+                                    if !matches!(peeked, Ok(n) if n > 0) {
+                                        return;
                                     }
-                                    read = socket.read_buf(&mut pending) => {
-                                        if !matches!(read, Ok(n) if n > 0) {
-                                            // EOF/reset cancels acquisition and releases
-                                            // the accepted socket, including queued FIN.
-                                            return;
-                                        }
+                                    #[cfg(test)]
+                                    stream_state.streams_queued.fetch_add(1, Ordering::Relaxed);
+                                    tokio::select! {
+                                        opened = &mut acquire => opened,
+                                        _ = wait_for_socket_error(&socket) => None,
                                     }
                                 }
                             };
-                            let (socket_read, mut socket_write) = socket.split();
-                            // Bytes read during acquisition precede the live stream;
-                            // the ordinary pump owns backpressure and half-close.
-                            let mut socket_read = std::io::Cursor::new(pending).chain(socket_read);
+                            let Some((mut send, mut recv)) = acquired else { return };
+                            let (mut socket_read, mut socket_write) = socket.split();
                             pump_bidirectional(
                                 &mut socket_read,
                                 &mut socket_write,
@@ -378,7 +397,10 @@ impl HomeTunnel {
                             .await;
                         });
                     }
-                    Some(_) = streams.join_next(), if !streams.is_empty() => {}
+                    Some(_) = streams.join_next(), if !streams.is_empty() => {
+                        #[cfg(test)]
+                        loop_state.streams_finished.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
             streams.shutdown().await;
@@ -500,11 +522,43 @@ mod acquisition_tests {
         (server, client, tunnel, accepted, (streams, incoming))
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn local_fin_behind_request_bytes_cancels_stalled_open_bi() {
+    async fn sustained_upload_backpressures_while_stream_credit_is_stalled() {
+        // Observe the actual host's kernel TCP buffering boundary instead of
+        // inventing a tunnel upload limit. Neither endpoint has overridden
+        // these auto-tuning maxima. The test only keeps one chunk in memory.
+        fn tcp_buffer_max(name: &str) -> usize {
+            std::fs::read_to_string(format!("/proc/sys/net/ipv4/{name}"))
+                .unwrap().split_whitespace().last().unwrap().parse().unwrap()
+        }
+        let kernel_buffers = tcp_buffer_max("tcp_rmem") + tcp_buffer_max("tcp_wmem");
+        let upload_bytes = kernel_buffers * 4;
         let (server, client, tunnel, _accepted, _streams) = stalled_tunnel().await;
         let mut local = TcpStream::connect(tunnel.local_addr().unwrap()).await.unwrap();
-        local.write_all(&[b'x'; 65]).await.unwrap();
+        let chunk = [b'z'; 64 * 1024];
+        let mut written = 0;
+        let upload = tokio::time::timeout(Duration::from_secs(5), async {
+            while written < upload_bytes {
+                let size = chunk.len().min(upload_bytes - written);
+                let count = local.write(&chunk[..size]).await.unwrap();
+                assert!(count > 0);
+                written += count;
+            }
+        }).await;
+        eprintln!("stalled upload accepted {written} bytes; kernel buffer maxima total {kernel_buffers}; offered {upload_bytes}");
+        drop(local);
+        tunnel.stop_and_wait().await;
+        client.shutdown().await;
+        server.shutdown().await;
+        assert!(upload.is_err() && written <= kernel_buffers * 2,
+            "stalled native acquisition must retain TCP backpressure instead of draining the upload: accepted {written} bytes beyond kernel buffering {kernel_buffers}");
+    }
+
+    #[tokio::test]
+    async fn empty_local_eof_cancels_stalled_open_bi() {
+        let (server, client, tunnel, _accepted, _streams) = stalled_tunnel().await;
+        let mut local = TcpStream::connect(tunnel.local_addr().unwrap()).await.unwrap();
         local.shutdown().await.unwrap();
         let mut byte = [0u8; 1];
         let closed = tokio::time::timeout(Duration::from_secs(5), local.read(&mut byte)).await;
@@ -514,7 +568,7 @@ mod acquisition_tests {
         client.shutdown().await;
         server.shutdown().await;
         assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
-            "peer FIN behind 65 queued bytes must release the accepted socket without QUIC credit");
+            "empty local EOF must release the accepted socket without QUIC credit");
     }
 
     #[tokio::test]
@@ -524,22 +578,73 @@ mod acquisition_tests {
         let open = connection.open_bi();
         tokio::pin!(open);
         assert!(poll_fn(|cx| Poll::Ready(open.as_mut().poll(cx).is_pending())).await);
+        let mut local = TcpStream::connect(tunnel.local_addr().unwrap()).await.unwrap();
+        local.write_all(b"queued request").await.unwrap();
         accepted.connection.close(0u32.into(), b"test_peer_closed");
+        let mut byte = [0u8; 1];
+        let local_closed = tokio::time::timeout(Duration::from_secs(5), local.read(&mut byte)).await;
         let closed = tokio::time::timeout(Duration::from_secs(5), &mut open).await;
         tunnel.stop_and_wait().await;
         client.shutdown().await;
         server.shutdown().await;
         assert!(matches!(closed, Ok(Err(_))),
             "closed QUIC must wake a blocked stream open");
+        assert!(matches!(local_closed, Ok(Ok(0)) | Ok(Err(_))),
+            "closed QUIC must release the accepted local socket despite unread request bytes");
     }
 
     #[tokio::test]
-    async fn acquisition_preserves_buffered_bytes_when_stream_credit_returns() {
+    async fn real_caller_abandonment_releases_acquisition_and_valid_half_close_is_lossless() {
         let (server, client, tunnel, accepted, streams) = stalled_tunnel().await;
+        // The real CLI/daemon carrier owns cancellation. Exercise it across
+        // the actual Node -> TCP -> native acquisition handoff, before credit
+        // recovery; a test-only task completion counter observes socket release.
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../apps/cli/src/daemon/peer/iroh/homeCarrierAbandonment.fixture.mjs");
+        let mut caller = std::process::Command::new("node")
+            .arg(fixture).arg(tunnel.local_origin().unwrap())
+            .stdin(std::process::Stdio::piped())
+            .spawn().unwrap();
+        let queued = tokio::time::timeout(Duration::from_secs(5), async {
+            while tunnel.state.streams_queued.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }).await;
+        if queued.is_ok() {
+            use std::io::Write;
+            caller.stdin.as_mut().unwrap().write_all(b"abort\n").unwrap();
+        }
+        let released = tokio::time::timeout(Duration::from_secs(5), async {
+            while tunnel.state.streams_finished.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }).await;
+        // Only permit carrier teardown after observing native task completion.
+        if released.is_ok() { drop(caller.stdin.take()); }
+        let caller_exit = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(status) = caller.try_wait().unwrap() { break status; }
+                tokio::task::yield_now().await;
+            }
+        }).await;
+        if caller_exit.is_err() { let _ = caller.kill(); let _ = caller.wait(); }
+        if queued.is_err() || released.is_err() || !caller_exit.as_ref().is_ok_and(|status| status.success()) {
+            tunnel.stop_and_wait().await;
+            client.shutdown().await;
+            server.shutdown().await;
+            assert!(queued.is_ok(), "real carrier must queue request bytes during acquisition");
+            assert!(released.is_ok(), "real caller abandonment must release the accepted task before QUIC credit returns");
+            assert!(caller_exit.as_ref().is_ok_and(|status| status.success()), "real caller fixture must exit successfully");
+            return;
+        }
         let mut local = TcpStream::connect(tunnel.local_addr().unwrap()).await.unwrap();
         let payload = [b'y'; 65];
         local.write_all(&payload).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        local.shutdown().await.unwrap();
+        let mut premature_byte = [0u8; 1];
+        let premature_close = tokio::time::timeout(
+            Duration::from_millis(50), local.read(&mut premature_byte),
+        ).await;
         // Finish held streams so QUIC crosses its MAX_STREAMS threshold and returns real credit.
         for ((mut c_send, mut c_recv), (mut s_send, mut s_recv)) in streams.0.into_iter().zip(streams.1.into_iter()) {
             let _ = c_send.finish();
@@ -549,19 +654,25 @@ mod acquisition_tests {
         }
         let exchange = tokio::time::timeout(Duration::from_secs(5), async {
             let (mut send, mut recv) = accepted.connection.accept_bi().await.unwrap();
-            let mut received = [0u8; 66];
-            recv.read_exact(&mut received).await.unwrap();
+            // The real receiver waits for upload EOF before responding.
+            let received = recv.read_to_end(payload.len() + 1).await.unwrap();
             assert_eq!(received[0], TUNNEL_PREAMBLE);
             assert_eq!(&received[1..], &payload);
             send.write_all(b"ok").await.unwrap();
-            let mut response = [0u8; 2];
-            local.read_exact(&mut response).await.unwrap();
+            send.finish().unwrap();
+            let mut response = Vec::new();
+            local.read_to_end(&mut response).await.unwrap();
             assert_eq!(&response, b"ok");
         }).await;
         drop(local);
         tunnel.stop_and_wait().await;
         client.shutdown().await;
         server.shutdown().await;
-        exchange.expect("resumed stream must preserve request and response bytes");
+        assert!(queued.is_ok(), "real carrier must queue request bytes during acquisition");
+        assert!(caller_exit.as_ref().is_ok_and(|status| status.success()), "real caller fixture must exit successfully");
+        assert!(released.is_ok(), "real caller abandonment must release the accepted task before QUIC credit returns");
+        assert!(premature_close.is_err(),
+            "request half-close must retain queued upload until stream credit returns");
+        exchange.expect("resumed stream must preserve upload, directional EOF and response order");
     }
 }

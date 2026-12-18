@@ -22,17 +22,24 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     requests.add(request);
     request.once('close', () => requests.delete(request));
   };
+  const abandonRequest = (request: ClientRequest) => {
+    // Cancellation must remain observable behind unread upload bytes.
+    // A normal FIN is a valid half-close, so signal abandonment with RST.
+    request.socket?.resetAndDestroy();
+    request.destroy();
+  };
   proxy.on('proxyReq', (upstreamRequest, request, response) => {
     trackRequest(upstreamRequest);
     const disconnectClient = () => {
-      if (!response.writableEnded) upstreamRequest.destroy();
+      if (!response.writableEnded) abandonRequest(upstreamRequest);
     };
     const requestClosed = () => {
       // IncomingMessage also closes after a normally completed request body.
       // The response still owns that exchange until it finishes or closes.
       if (!request.complete || request.socket.destroyed) disconnectClient();
     };
-    request.once('aborted', disconnectClient);
+    // Run before http-proxy's abort(), which would otherwise send FIN first.
+    request.prependOnceListener('aborted', disconnectClient);
     request.once('close', requestClosed);
     response.once('close', disconnectClient);
     upstreamRequest.once('close', () => {
@@ -53,7 +60,7 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
   server.on('connection', trackSocket);
   server.on('upgrade', (request, socket, head) => proxy.ws(request, socket, head, { target }));
   const disconnect = () => {
-    for (const request of requests) request.destroy();
+    for (const request of requests) abandonRequest(request);
     for (const socket of sockets) socket.destroy();
   };
   const origin = await new Promise<string>((resolve, reject) => {

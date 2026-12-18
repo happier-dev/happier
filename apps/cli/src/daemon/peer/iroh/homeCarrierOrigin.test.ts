@@ -23,6 +23,7 @@ describe('Home carrier client lifetime', () => {
       const sockets = new Set<Socket>();
       let stalledSocket: Socket | undefined;
       let upstreamClosed = false;
+      let resetCode: string | undefined;
       let received!: () => void;
       const admitted = new Promise<void>(resolve => { received = resolve; });
       const upstream = createServer((request, response) => {
@@ -41,6 +42,7 @@ describe('Home carrier client lifetime', () => {
       });
       upstream.on('connection', socket => {
         sockets.add(socket);
+        socket.on('error', (error: NodeJS.ErrnoException) => { resetCode = error.code; });
         socket.once('close', () => sockets.delete(socket));
       });
       const target = await listen(upstream);
@@ -82,6 +84,7 @@ describe('Home carrier client lifetime', () => {
         // Observe the upstream before carrier.release(): lease teardown must
         // not be what makes this assertion pass.
         await vi.waitFor(() => expect(upstreamClosed).toBe(true));
+        expect(resetCode).toBe('ECONNRESET');
       } finally {
         client.destroy();
         await carrier.release();
