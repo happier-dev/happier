@@ -1,7 +1,7 @@
 {
   "name": "@happier-dev/plugins-analytics-views",
   "version": "0.0.0",
-  \"license\": \"FSL-1.1-MIT\",
+  "license": "FSL-1.1-MIT",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
