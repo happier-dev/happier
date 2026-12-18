@@ -1313,6 +1313,27 @@ describe('Project Design tab (native)', () => {
     expect(await view.page.queryByRole('button', { name: 'Add from registry' })).toBeUndefined();
   });
 
+  it('keeps an unavailable Project attachment intact with Retry and Change', async () => {
+    let unavailable = true;
+    const base = respond({ [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [] }) });
+    const view = await mount(renderProject, (id, input) => {
+      if (id === 'artifact.get' && input.artifactId === 'northstar' && unavailable) {
+        unavailable = false;
+        throw new PluginError({ code: 'design_content_unavailable', message: 'Northstar is temporarily unavailable.' });
+      }
+      return base(id, input);
+    }, { target });
+
+    expect(view.text()).toContain('Northstar is temporarily unavailable.');
+    expect(await view.page.queryByRole('button', { name: 'Change' })).toBeDefined();
+    expect(await view.page.queryByRole('button', { name: 'Add from registry' })).toBeUndefined();
+    await view.press('Change');
+    expect(view.opened).toEqual([studio('project/registry', LAUNCH)]);
+    await view.press('Retry');
+    expect(view.text()).not.toContain('Northstar is temporarily unavailable.');
+    expect(await view.page.getByRole('button', { name: 'Open preview' })).toBeDefined();
+  });
+
   it('lists repository designs by their metadata and opens the exact checkout alongside Account Works', async () => {
     const ref = {
       kind: 'repo', workspaceId: 'checkout', machineId: 'machine', path: '.happier/designs/launch/work.json',
@@ -1437,12 +1458,13 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).not.toContain(failure);
   });
 
-  it('Refresh from repo re-reads a repo-made system’s checkout once and opens the save flow only when the repo changed', async () => {
+  it('Refresh from repo reports working, unchanged, and changed source for a repo-made system', async () => {
     const repoSystem = {
       ...system,
       provenance: [{ source: 'workspace:home/checkout', revision: 'rev-saved', attributes: ['color'] }],
     };
     let extracted = 'rev-saved';
+    let firstRead: ((result: JsonValue) => void) | undefined;
     const view = await mount(
       renderProject,
       respond({
@@ -1455,13 +1477,18 @@ describe('Project Design tab (native)', () => {
             revision: { headerVersion: 1, bodyVersion: 2 },
           },
         }),
-        [DESIGN_ACTION_IDS.extract]: () => ({ evidenceRef: 'e', completeness: 'complete', evidence: { revision: extracted } }),
+        [DESIGN_ACTION_IDS.extract]: () => firstRead
+          ? { evidenceRef: 'e', completeness: 'complete', evidence: { revision: extracted } }
+          : new Promise<JsonValue>((resolve) => { firstRead = resolve; }),
       }),
       { target },
     );
-    // A repo-made system refreshes from its repo instead of a generic Re-extract.
-    expect(await view.page.queryByRole('button', { name: 'Re-extract' })).toBeUndefined();
     await view.press('Refresh from repo');
+    expect((await view.page.getByRole('button', { name: 'Refresh from repo' })).state?.disabled).toBe(true);
+    const completeFirstRead = firstRead;
+    if (!completeFirstRead) throw new Error('Refresh did not start a repository read.');
+    await act(async () => completeFirstRead({ evidenceRef: 'e', completeness: 'complete', evidence: { revision: extracted } }));
+    await view.settle();
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.extract)).toEqual([{
       id: DESIGN_ACTION_IDS.extract,
       input: { kind: 'repo', checkout: { projectKey: 'landing', workspace: LAUNCH.project.checkout } },
@@ -1471,6 +1498,34 @@ describe('Project Design tab (native)', () => {
     extracted = 'rev-new';
     await view.press('Refresh from repo');
     expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
+  });
+
+  it('keeps manual Re-extract alongside Refresh for a repo-made system', async () => {
+    const repoSystem = {
+      ...system,
+      provenance: [{ source: 'workspace:home/checkout', revision: 'rev-saved', attributes: ['color'] }],
+    };
+    const view = await mount(
+      renderProject,
+      respond({
+        'artifact.get': () => ({
+          artifact: {
+            artifactId: 'northstar',
+            header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar' },
+            body: JSON.stringify(repoSystem),
+            ownerAccountId: 'person', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 2 },
+          },
+        }),
+      }),
+      { target },
+    );
+
+    expect(await view.page.getByRole('button', { name: 'Refresh from repo' })).toBeDefined();
+    expect(await view.page.queryByRole('button', { name: 'Re-extract' })).toBeDefined();
+    await view.press('Re-extract');
+    expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.extract)).toEqual([]);
   });
 
   it('Refresh from repo carries validated repo evidence into Studio launch input so Studio skips a second extract', async () => {
@@ -1547,6 +1602,167 @@ describe('Project Design tab (native)', () => {
     });
     expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual({ artifactId: 'untitled', expectedRevision: 9, folderId: 'project-folder' });
     expect(view.opened).toEqual([studio('work/untitled', LAUNCH)]);
+  });
+
+  it('undoes adding the first Project breakpoint override on its saved revision', async () => {
+    const inherited: ProjectSourceV1 = { ...source };
+    delete inherited.designBreakpoints;
+    const view = await mount(
+      renderProject,
+      respond({
+        'projects.sources.read': () => ({ ok: true, source: inherited, canManage: true }),
+        'projects.sources.update': (input) => {
+          const { designBreakpoints } = input.patch as { designBreakpoints: number[] | null };
+          return {
+            ok: true,
+            canManage: true,
+            source: {
+              ...inherited,
+              revision: Number(input.expectedRevision) + 1,
+              ...(designBreakpoints ? { designBreakpoints } : {}),
+            },
+          };
+        },
+      }),
+      { target },
+    );
+
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add a width');
+    expect(view.text()).toContain('Undo');
+    await view.press('Undo');
+
+    expect(view.calls.filter((call) => call.id === 'projects.sources.update').map((call) => call.input)).toEqual([
+      { serverId: 'home', sourceId: source.id, expectedRevision: 3, patch: { designBreakpoints: expect.arrayContaining([768]) } },
+      { serverId: 'home', sourceId: source.id, expectedRevision: 4, patch: { designBreakpoints: null } },
+    ]);
+    expect(view.text()).not.toContain('768');
+    expect(view.text()).not.toContain('Undo');
+  });
+
+  it('uses the owner’s current widths after stale Undo and lets the next Project edit use that revision', async () => {
+    const view = await mount(
+      renderProject,
+      respond({
+        'projects.sources.update': (input) => {
+          if (input.expectedRevision === 4) {
+            return { ok: false, error: 'source_conflict', current: { ...source, revision: 5, designBreakpoints: [1440, 1280, 768, 390] } };
+          }
+          const { designBreakpoints } = input.patch as { designBreakpoints: number[] };
+          return { ok: true, canManage: true, source: { ...source, revision: Number(input.expectedRevision) + 1, designBreakpoints } };
+        },
+      }),
+      { target },
+    );
+
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add a width');
+    expect(view.text()).toContain('Undo');
+    const systemReads = view.calls.filter((call) => call.id === 'artifact.get');
+    await view.press('Undo');
+    expect(view.text()).toContain('1280');
+    expect(view.text()).not.toContain('Undo');
+    expect(view.text()).toContain('Northstar');
+    expect(view.calls.filter((call) => call.id === 'artifact.get')).toEqual(systemReads);
+    expect(document.querySelector('[data-testid="design.project.breakpoint.message"]')).not.toBeNull();
+
+    await view.press('Remove 1280');
+    expect(view.text()).not.toContain('1280');
+    expect(view.calls.filter((call) => call.id === 'projects.sources.update').at(-1)?.input).toEqual({
+      serverId: 'home',
+      sourceId: source.id,
+      expectedRevision: 5,
+      patch: { designBreakpoints: [1440, 768, 390] },
+    });
+    await view.press('Undo');
+    expect(view.text()).toContain('1280');
+    expect(view.calls.filter((call) => call.id === 'projects.sources.update').at(-1)?.input).toMatchObject({
+      expectedRevision: 6,
+      patch: { designBreakpoints: [1440, 1280, 768, 390] },
+    });
+  });
+
+  it.each(['settled', 'pending'] as const)('removes an obsolete Design system card with an initially %s attachment', async (initial) => {
+    let finishOriginal: ((result: JsonValue) => void) | undefined;
+    let finishReplacement: ((result: JsonValue) => void) | undefined;
+    const base = respond();
+    const replacementSource: ProjectSourceV1 = {
+      ...source,
+      revision: 5,
+      attachments: [{
+        purpose: 'design_system',
+        ref: { kind: 'design_system', artifactId: 'southstar' },
+        revision: { kind: 'published', bodyVersion: 3 },
+      }],
+    };
+    const view = await mount(renderProject, (id, input) => {
+      if (id === 'projects.sources.update') {
+        return { ok: false, error: 'source_conflict', current: replacementSource };
+      }
+      if (id === 'artifact.get' && input.artifactId === 'northstar' && initial === 'pending') {
+        return new Promise<JsonValue>((resolve) => { finishOriginal = resolve; });
+      }
+      if (id === 'artifact.get' && input.artifactId === 'southstar') {
+        return new Promise<JsonValue>((resolve) => { finishReplacement = resolve; });
+      }
+      return base(id, input);
+    }, { target });
+
+    expect(view.text()).toContain(initial === 'settled' ? 'Northstar' : 'Loading the design system');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add a width');
+
+    expect(view.text()).toContain('Loading the design system');
+    expect(view.text()).not.toContain('Northstar');
+    expect(await view.page.queryByRole('button', { name: 'Open preview' })).toBeUndefined();
+    expect(view.calls.filter((call) => call.id === 'artifact.get').at(-1)?.input).toEqual({
+      artifactId: 'southstar',
+      projectSourceId: source.id,
+    });
+
+    const respondToReplacement = finishReplacement;
+    if (!respondToReplacement) throw new Error('The replacement Design system read did not start.');
+    await act(async () => respondToReplacement(artifactDoc(
+      'southstar',
+      DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+      'Southstar',
+      { ...system, designMarkdown: '# Southstar' },
+    )));
+    await view.settle();
+
+    expect(view.text()).toContain('Southstar');
+    if (initial === 'pending') {
+      const respondToOriginal = finishOriginal;
+      if (!respondToOriginal) throw new Error('The original Design system read did not start.');
+      await act(async () => respondToOriginal(artifactDoc(
+        'northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', system,
+      )));
+      await view.settle();
+      expect(view.text()).toContain('Southstar');
+      expect(view.text()).not.toContain('Northstar');
+    }
+    await view.press('Open preview');
+    expect(view.opened).toEqual([studio('system/southstar', LAUNCH)]);
+  });
+
+  it('holds width changes during a breakpoint write and presents the typed Project Source refusal', async () => {
+    let finishUpdate: ((result: JsonValue) => void) | undefined;
+    const view = await mount(renderProject, respond({
+      'projects.sources.update': () => new Promise<JsonValue>(resolve => { finishUpdate = resolve; }),
+    }), { target });
+
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add a width');
+    expect((await view.page.getByRole('button', { name: 'Remove 390' })).state?.disabled).toBe(true);
+    expect(view.calls.filter((call) => call.id === 'projects.sources.update')).toHaveLength(1);
+
+    const respondToUpdate = finishUpdate;
+    if (!respondToUpdate) throw new Error('The breakpoint write did not reach Project Sources.');
+    await act(async () => respondToUpdate({ ok: false, error: 'source_access_denied' }));
+    await view.settle();
+    expect(view.text()).toContain('You no longer have permission to change these Project breakpoints.');
+    expect(view.text()).not.toContain('Undo');
+    expect(await view.page.queryByRole('button', { name: 'Remove 390' })).toBeUndefined();
   });
 
   it('edits the Project breakpoints against the read revision and saves the personal include preference once', async () => {

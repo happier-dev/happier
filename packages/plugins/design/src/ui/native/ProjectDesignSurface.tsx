@@ -5,7 +5,7 @@
  * Work listing — and every change goes to that owner's Action. Opening a Work, the Soul preview or a system flow
  * hands off to the hosted Studio through `openSurface`, carrying this Project's facts.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -190,9 +190,9 @@ function SystemSection({
   onRefresh(card: SystemCard): void;
   onRetry(): void;
 }>) {
-  // An attached system's card owns its source actions; without one, the band offers the registry beside the invitation.
+  // An attached system's card owns its source actions; only an absent system can be first-added from the registry.
   const actions =
-    system.state === 'ready' ? undefined : (
+    system.state === 'none' ? (
       <Button
         title="Add from registry"
         variant="secondary"
@@ -200,7 +200,15 @@ function SystemSection({
         onPress={() => onFlow('registry-add')}
         testID="design.project.registryAdd"
       />
-    );
+    ) : system.state === 'failed' ? (
+      <Button
+        title="Change"
+        variant="secondary"
+        size="small"
+        onPress={() => onFlow('registry')}
+        testID="design.project.change"
+      />
+    ) : undefined;
   let body;
   if (system.state === 'loading')
     body = <LoadingState title="Loading the design system" layout="line" />;
@@ -288,15 +296,14 @@ function SystemSection({
                   onPress={() => onRefresh(card)}
                   testID="design.project.refresh"
                 />
-              ) : (
-                <Button
-                  title="Re-extract"
-                  variant="plain"
-                  size="small"
-                  onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
-                  testID="design.project.reextract"
-                />
-              )}
+              ) : null}
+              <Button
+                title="Re-extract"
+                variant="plain"
+                size="small"
+                onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
+                testID="design.project.reextract"
+              />
               <Button
                 title="Change"
                 variant="plain"
@@ -333,14 +340,18 @@ function BreakpointsSection({
   project,
   preferences,
   canEdit,
+  saving,
   message,
+  onUndo,
   onChange,
   onAlwaysInclude,
 }: Readonly<{
   project: readonly number[] | undefined;
   preferences: Preferences;
   canEdit: boolean;
+  saving: boolean;
   message?: string;
+  onUndo?: () => void;
   onChange(next: readonly number[]): void;
   onAlwaysInclude(next: boolean): void;
 }>) {
@@ -382,6 +393,7 @@ function BreakpointsSection({
                     accessibilityLabel={`Remove ${chip.width}`}
                     variant="plain"
                     size="small"
+                    disabled={saving}
                     icon={<Icon name="close" size="small" />}
                     onPress={() =>
                       onChange(
@@ -416,7 +428,7 @@ function BreakpointsSection({
                 accessibilityLabel="Add a width"
                 variant="secondary"
                 size="small"
-                disabled={!draft}
+                disabled={!draft || saving}
                 onPress={add}
                 testID="design.project.breakpoint.add"
               />
@@ -443,6 +455,14 @@ function BreakpointsSection({
           title={message}
           tone="danger"
           testID="design.project.breakpoint.message"
+        />
+      ) : null}
+      {onUndo ? (
+        <Item
+          title="Project breakpoints saved"
+          accessory={
+            <Button title="Undo" variant="plain" size="small" disabled={saving} onPress={onUndo} />
+          }
         />
       ) : null}
     </ItemGroup>
@@ -571,7 +591,10 @@ export function ProjectDesignPage({
   const [canManage, setCanManage] = useState(false);
   const [preferences, setPreferences] = useState<Preferences>({});
   const [breakpointMessage, setBreakpointMessage] = useState<string>();
+  const [savingBreakpoints, setSavingBreakpoints] = useState(false);
+  const [breakpointUndo, setBreakpointUndo] = useState<readonly number[] | null>();
   const [system, setSystem] = useState<SystemState>({ state: 'loading' });
+  const systemRead = useRef<AbortController | null>(null);
   const [works, setWorks] = useState<WorksState>({
     rows: [],
     state: 'loading',
@@ -622,11 +645,14 @@ export function ProjectDesignPage({
 
   const loadSystem = useCallback(
     async (current: ProjectSourceV1 | undefined) => {
+      systemRead.current?.abort();
       const attachment = readProjectDesignSystemAttachmentV1(current);
       if (!current || !attachment) {
         setSystem({ state: 'none' });
         return;
       }
+      const request = new AbortController();
+      systemRead.current = request;
       setSystem({ state: 'loading' });
       try {
         const { title, system: parsed } = await readDesignSystemDocument(
@@ -634,8 +660,9 @@ export function ProjectDesignPage({
           undefined,
           attachment.ref.artifactId,
           { projectSourceId: current.id },
-          { signal: new AbortController().signal },
+          { signal: request.signal },
         );
+        if (request.signal.aborted) return;
         setSystem({
           state: 'ready',
           card: {
@@ -648,6 +675,7 @@ export function ProjectDesignPage({
           },
         });
       } catch (error) {
+        if (request.signal.aborted) return;
         setSystem({
           state: 'failed',
           message: errorText(error, 'The design system could not be opened.'),
@@ -692,33 +720,66 @@ export function ProjectDesignPage({
     );
     void loadWorks();
     void loadSource();
+    return () => systemRead.current?.abort();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one read per fact when the tab opens
 
-  const updateProjectBreakpoints = async (next: readonly number[]) => {
-    if (!source) return;
+  const updateProjectBreakpoints = async (next: readonly number[] | null, undo = false) => {
+    if (!source || savingBreakpoints) return;
+    setSavingBreakpoints(true);
     setBreakpointMessage(undefined);
     try {
-      const result = (await hostApi.executeAction(
+      const result = await hostApi.executeAction(
         PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
         {
           serverId: serverId ?? '',
           sourceId: source.id,
           expectedRevision: source.revision,
-          patch: { designBreakpoints: [...next] },
+          patch: { designBreakpoints: next === null ? null : [...next] },
         },
-      )) as { ok?: boolean; source?: ProjectSourceV1; error?: string } | null;
-      if (!result?.ok || !result.source) {
-        throw new Error(
-          result?.error === 'source_conflict'
-            ? 'This Project changed. Reload the page to edit its breakpoints.'
-            : 'The breakpoints could not be saved.',
-        );
+      );
+      if (!result.ok) {
+        if (result.error === 'source_conflict') {
+          setBreakpointUndo(undefined);
+          if (result.current) {
+            const previousSystem = readProjectDesignSystemAttachmentV1(source);
+            const currentSystem = readProjectDesignSystemAttachmentV1(result.current);
+            setSource(result.current);
+            if (previousSystem?.ref.artifactId !== currentSystem?.ref.artifactId
+              || previousSystem?.ref.serverId !== currentSystem?.ref.serverId
+              || previousSystem?.revision.kind !== currentSystem?.revision.kind
+              || previousSystem?.revision.bodyVersion !== currentSystem?.revision.bodyVersion) {
+              void loadSystem(result.current);
+            }
+            setBreakpointMessage('This Project changed. Review its current breakpoints before editing again.');
+          } else {
+            setBreakpointMessage('This Project changed. Reload the page to edit its breakpoints.');
+          }
+          return;
+        }
+        const messages = {
+          source_access_denied: 'You no longer have permission to change these Project breakpoints.',
+          source_backend_unavailable: 'This Project could not be reached. Try again when its Home is available.',
+          source_unavailable: 'This Project is unavailable.',
+          source_invalid: 'These breakpoints could not be saved because the Project Source is invalid.',
+          artifact_unavailable: 'The attached Design system is unavailable.',
+          artifact_wrong_kind: 'The Project attachment is no longer a Design system.',
+          managed_default_machine_not_member_usable: 'The Project’s default Machine is unavailable to its members.',
+        } satisfies Record<typeof result.error, string>;
+        if (result.error === 'source_access_denied') {
+          setCanManage(false);
+          setBreakpointUndo(undefined);
+        }
+        setBreakpointMessage(messages[result.error]);
+        return;
       }
       setSource(result.source);
+      setBreakpointUndo(undo ? undefined : source.designBreakpoints ?? null);
     } catch (error) {
       setBreakpointMessage(
         errorText(error, 'The breakpoints could not be saved.'),
       );
+    } finally {
+      setSavingBreakpoints(false);
     }
   };
   const setAlwaysInclude = async (next: boolean) => {
@@ -826,7 +887,11 @@ export function ProjectDesignPage({
           project={source?.designBreakpoints}
           preferences={preferences}
           canEdit={canManage && source !== undefined}
+          saving={savingBreakpoints}
           message={breakpointMessage}
+          {...(canManage && breakpointUndo !== undefined
+            ? { onUndo: () => void updateProjectBreakpoints(breakpointUndo, true) }
+            : {})}
           onChange={(next) => void updateProjectBreakpoints(next)}
           onAlwaysInclude={(next) => void setAlwaysInclude(next)}
         />
