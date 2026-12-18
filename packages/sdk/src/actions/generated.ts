@@ -4097,7 +4097,6 @@ export type GeneratedActions = Readonly<{
       readonly control: (input: PublicActionInputById["sessions.subagents.control"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.control">>;
       readonly get: (input: PublicActionInputById["sessions.subagents.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.get">>;
       readonly list: (input: PublicActionInputById["sessions.subagents.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.list">>;
-      readonly watch: (input: PublicActionInputById["sessions.subagents.watch"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.watch">>;
     }> ;
   }> ;
   readonly settings: Readonly<{
@@ -7808,7 +7807,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           control: (input: PublicActionInputById["sessions.subagents.control"], options?: ActionExecutionOptions) => execute("sessions.subagents.control", input, options),
           get: (input: PublicActionInputById["sessions.subagents.get"], options?: ActionExecutionOptions) => execute("sessions.subagents.get", input, options),
           list: (input: PublicActionInputById["sessions.subagents.list"], options?: ActionExecutionOptions) => execute("sessions.subagents.list", input, options),
-          watch: (input: PublicActionInputById["sessions.subagents.watch"], options?: ActionExecutionOptions) => execute("sessions.subagents.watch", input, options),
         },
       }) as GeneratedActions["sessions"];
     },

@@ -537,20 +537,20 @@ describe('actionToolExposure', () => {
     }));
   });
 
-  it('exposes bounded subagent reads while keeping lifecycle mutations RPC-only', () => {
+  it('advertises subagent list and get while keeping the legacy watch snapshot RPC-only', () => {
     const readActionIds = [
       SESSION_SUBAGENTS_LIST_ACTION_ID,
       SESSION_SUBAGENTS_GET_ACTION_ID,
-      'sessions.subagents.watch',
     ] as const;
-    const mutationActionIds = [
+    const internalActionIds = [
+      'sessions.subagents.watch',
       'sessions.subagents.upsert',
       'sessions.subagents.updateStatus',
       'sessions.subagents.complete',
     ] as const;
 
     expect(INTERNAL_ACTION_IDS.filter((actionId) => actionId.startsWith('sessions.subagents.')))
-      .toEqual(mutationActionIds);
+      .toEqual(internalActionIds);
     for (const actionId of readActionIds) {
       expect(getActionSpec(actionId).surfaces).toEqual(expect.objectContaining({
         rpc: true,
@@ -560,13 +560,14 @@ describe('actionToolExposure', () => {
       expect(INTERNAL_ACTION_REASONS).not.toHaveProperty(actionId);
       expect(PLUGIN_SURFACE_EXCLUSION_REASONS).not.toHaveProperty(actionId);
     }
-    for (const actionId of mutationActionIds) {
+    for (const actionId of internalActionIds) {
       expect(getActionSpec(actionId).surfaces).toEqual(expect.objectContaining({
         rpc: true,
         api: false,
         plugin: false,
       }));
-      expect(PLUGIN_SURFACE_EXCLUSION_REASONS[actionId]).toBe(INTERNAL_ACTION_REASONS[actionId]);
+      expect(INTERNAL_ACTION_REASONS).toHaveProperty(actionId);
+      expect(PLUGIN_SURFACE_EXCLUSION_REASONS).toHaveProperty(actionId);
     }
     expect(isActionDiscoverableOnToolSurface(getActionSpec(SESSION_SUBAGENTS_LIST_ACTION_ID), 'agent')).toBe(true);
     expect(isActionDiscoverableOnToolSurface(getActionSpec(SESSION_SUBAGENTS_GET_ACTION_ID), 'agent')).toBe(true);

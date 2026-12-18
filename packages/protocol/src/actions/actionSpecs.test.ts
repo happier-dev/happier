@@ -1840,13 +1840,13 @@ describe('Action Spec Registry', () => {
     expect(PluginInvocableActionIdSchema.safeParse('voice_agent.start').success).toBe(true);
   });
 
-  it('exposes bounded subagent reads and keeps lifecycle mutations RPC-only', () => {
+  it('exposes bounded subagent reads and keeps the legacy snapshot and lifecycle mutations RPC-only', () => {
     const readActionIds = [
       'sessions.subagents.list',
       'sessions.subagents.get',
-      'sessions.subagents.watch',
     ] as const;
-    const mutationActionIds = [
+    const internalActionIds = [
+      'sessions.subagents.watch',
       'sessions.subagents.upsert',
       'sessions.subagents.updateStatus',
       'sessions.subagents.complete',
@@ -1865,7 +1865,7 @@ describe('Action Spec Registry', () => {
       expect(isPluginSurfaceExcludedActionId(actionId)).toBe(false);
       expect(isInternalActionId(actionId)).toBe(false);
     }
-    for (const actionId of mutationActionIds) {
+    for (const actionId of internalActionIds) {
       const spec = getActionSpec(actionId);
       expect(spec.surfaces.rpc).toBe(true);
       expect(spec.surfaces.api).toBe(false);
