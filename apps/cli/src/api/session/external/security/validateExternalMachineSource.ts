@@ -1,4 +1,5 @@
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
+import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { isDeepStrictEqual } from 'node:util';
 
 import { configuration } from '@/configuration';
@@ -78,9 +79,12 @@ export async function validateExternalMachineSource(params: Readonly<{
   }) : null;
   if (retained && !retained.ok) return retained;
   const retainedNativeSession = retained?.session;
+  const retainedNativeMaterialization = retainedNativeSession
+    && readConnectedServiceMaterializationIdentityV1FromMetadata(retainedNativeSession.inspected.metadata);
   const resolved = await resolveExternalSessionSourceSurface(agentId, retainedNativeSession?.source ?? source, {
     activeServerDir: configuration.activeServerDir,
     ...(retainedNativeSession ? { recordedNativeSource: true as const } : {}),
+    ...(retainedNativeMaterialization ? { retainedNativeMaterialization } : {}),
     ...(params.cloudRead ? { cloudRead: params.cloudRead } : {}),
   });
   if (!resolved.ok) {

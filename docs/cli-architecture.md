@@ -5725,6 +5725,11 @@ sessions. Existing Agent session Trash entries stay available for explicit
 restore or emptying. They have no automatic expiry. If an older empty operation
 was interrupted, remaining history stays in the payload for machine-local recovery.
 
+When a retained Session recorded a materialization identity and the Machine
+still has its native home, link and transcript reads use that home. The daemon
+resolves it from owner metadata and the Agent's native-home declaration. A
+managed reader started for that home is released when the read settles.
+
 Previously saved per-Agent automatic cleanup periods have no effect. The daemon
 refuses cleanup writes, and the page hides their controls. Claude retention can be
 lengthened at once. A shorter period first has `local_history.status` count the

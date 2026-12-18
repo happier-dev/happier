@@ -154,6 +154,38 @@ describe('contribution-owned managed endpoint read host', () => {
         expect(methodLog).toEqual(['GET /session/test', 'DELETE /session/test']);
     });
 
+    it('reads the retained Session from its own materialized store and releases the scoped server', async () => {
+        const nativeHome = { environmentKey: 'XDG_DATA_HOME', root: '/fixture/retained-store' };
+        const disposed: string[] = [];
+        const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
+            // Process boundary: installed OpenCode answers 404 for this ID in its default store.
+            const scope = spec.mode.kind === 'spawn' ? spec.mode.launch.env?.XDG_DATA_HOME : undefined;
+            const found = scope === nativeHome.root;
+            return {
+                ...createHandle(),
+                request: async () => ({ ok: found, status: found ? 200 : 404, statusText: '', headers: {}, body: null }),
+                dispose: async () => { disposed.push(scope ?? 'default'); },
+            };
+        };
+        const host = createContributionOwnedManagedServiceEndpointReadHost({
+            contribution: createContribution(SPAWN_SPEC), identity: IDENTITY, cwd: '/tmp',
+            isOccurrenceActive: () => true, retirementSignal: new AbortController().signal,
+            createAgentInvocationServices: async () => createServices(supervise),
+        });
+        const cleanups: Array<Readonly<{ dispose(): Promise<void> }>> = [];
+        const retained = {
+            ...READ_INPUT, nativeHome, retainCleanup: (cleanup: Readonly<{ dispose(): Promise<void> }>) => {
+                cleanups.push(cleanup);
+            },
+        };
+        const defaultRead = await host!.demand(READ_INPUT);
+        expect((await defaultRead({ pathAndQuery: '/session/retained' })).status).toBe(404);
+        const retainedRead = await host!.demand(retained);
+        expect((await retainedRead({ pathAndQuery: '/session/retained' })).status).toBe(200);
+        for (const cleanup of cleanups) await cleanup.dispose();
+        expect(disposed).toEqual([nativeHome.root]);
+    });
+
     it('does not retain a failed acquisition for the rest of the generation', async () => {
         const supervise = vi.fn(async () => createHandle());
         const createAgentInvocationServices = vi.fn(async () => createServices(supervise)) as unknown as

@@ -125,19 +125,20 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
     if (params.retirementSignal.aborted) abortAcquisition();
     else params.retirementSignal.addEventListener('abort', abortAcquisition, { once: true });
 
+    const createServices = (id: string, signal: AbortSignal) => params.createAgentInvocationServices({
+        pluginId: params.identity.pluginId,
+        pluginVersion: params.identity.pluginVersion,
+        agentId: params.identity.agentId,
+        occurrenceId: params.identity.occurrenceId,
+        correlationId: id,
+        cwd: params.cwd,
+        signal,
+        isOccurrenceCurrent: params.isOccurrenceActive,
+    });
     let servicesPromise: ReturnType<CreateAgentInvocationServices> | null = null;
     const ensureServices = () => {
         if (servicesPromise) return servicesPromise;
-        const pending = params.createAgentInvocationServices({
-            pluginId: params.identity.pluginId,
-            pluginVersion: params.identity.pluginVersion,
-            agentId: params.identity.agentId,
-            occurrenceId: params.identity.occurrenceId,
-            correlationId,
-            cwd: params.cwd,
-            signal: acquisition.signal,
-            isOccurrenceCurrent: params.isOccurrenceActive,
-        });
+        const pending = createServices(correlationId, acquisition.signal);
         servicesPromise = pending;
         // A failed acquisition belongs to the attempt that failed, not to the
         // occurrence. Retaining the rejected promise would replay that one
@@ -150,15 +151,12 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
     };
 
     const acquire = async (
-        source: AgentExternalSessionSource,
-        signal: AbortSignal,
+        input: Parameters<AgentExternalSessionsManagedEndpointReadHost>[0],
         admit: 'ownedOrAttached' | 'attachedOnly',
     ): Promise<ManagedServiceHandle | null> => {
-        // The declaration is stamped with the same occurrence-bound execution
-        // authority the contribution's reads receive, so a specification whose
-        // readiness check depends on which executable the host will spawn is
-        // decided from that resolution rather than from a guess. Acquisition is
-        // the same cached, occurrence-bound one the supervise call below uses.
+        const { source, signal, nativeHome, retainCleanup } = input;
+        // An auxiliary server for a private retained store lives only as long
+        // as the bounded read. Ordinary browse retains occurrence-wide reuse.
         const services = await ensureServices();
         const spec = await declare({ source, signal, exec: services.exec });
         if (!spec) {
@@ -166,17 +164,26 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
                 'Agent External Sessions contribution declares no managed endpoint service for this source',
             );
         }
-        // Attaching to a server the user already runs starts nothing, so a
-        // passive follow reaches it exactly like an explicit browse does. An
-        // owned spawn is the only shape passive following must not reach.
         if (admit === 'attachedOnly' && spec.mode.kind !== 'attach') return null;
-        // Supervision is bounded by the occurrence, not by the browse operation
-        // that first needed it. A cold start can outlast one operation deadline;
-        // binding establishment to that operation's signal would tear the
-        // starting server down on the timeout and make every retry cold again.
-        return await services.managedServices.supervise(spec, {
-            signal: acquisition.signal,
-        });
+        if (nativeHome && spec.mode.kind === 'spawn') {
+            if (!retainCleanup) throw new Error('Retained native endpoint lacks operation custody');
+            const retainedServices = await createServices(randomUUID(), signal);
+            const handle = await retainedServices.managedServices.supervise({
+                ...spec,
+                mode: {
+                    ...spec.mode,
+                    launch: {
+                        ...spec.mode.launch,
+                        env: { ...spec.mode.launch.env, [nativeHome.environmentKey]: nativeHome.root },
+                    },
+                },
+            }, { signal });
+            retainCleanup(handle);
+            return handle;
+        }
+        // Ordinary supervision is bounded by the occurrence so an expired
+        // first browser request does not interrupt cold establishment.
+        return await services.managedServices.supervise(spec, { signal: acquisition.signal });
     };
 
     const bind = async (
@@ -189,7 +196,7 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
                 'Agent External Sessions managed endpoint owner belongs to a retired occurrence',
             );
         }
-        const handle = await acquire(input.source, input.signal, admit);
+        const handle = await acquire(input, admit);
         if (!handle) return null;
         await handle.waitUntilHealthy({ signal: input.signal });
         return Object.freeze(async (request) => {

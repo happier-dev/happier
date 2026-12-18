@@ -1,4 +1,7 @@
+import { realpath } from 'node:fs/promises';
+
 import type {
+    ConnectedServiceMaterializationIdentityV1,
     ExternalSessionsAgentId,
     ExternalSessionsSource,
     PluginSourceCustodyV1,
@@ -8,6 +11,13 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExternalSessionCloudReadScope } from './externalSessionCloudReadScope';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
+import type { AgentCatalogEntry } from '@/agent/catalog/types';
+import { configuration } from '@/configuration';
+import { resolveConnectedServicesMaterializationBaseDir } from '@/daemon/connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
+import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
+import { readExistingConnectedServiceStateSharingManifest } from '@/daemon/connectedServices/stateSharing/connectedServiceStateSharingManifest';
+import type { RetainedExternalSessionNativeHome } from '@/session/external/agentExternalSessionsInvocation';
+import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import { readCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
 import type { ExternalSessionFollowResource } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
@@ -38,6 +48,7 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
     registry: ResolvedExecutablePluginRuntimeRegistry,
     connectedHttpPurpose?: Parameters<NonNullable<import('@/plugins/runtime/lifecycle/contributions/targetAgents').AgentRuntimeRegistrationLease['bindExternalSessionsHttpPurpose']>>[0],
     recordedNativeSource?: true,
+    nativeHome?: RetainedExternalSessionNativeHome,
 ): Promise<ExternalSessionExecutionSurface> {
     const runtimeLease = registry.agentRuntimesByAgentId.get(agentId);
     const retirementSignal = runtimeLease?.retirementSignal;
@@ -54,7 +65,7 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
     }
     const sessions = connectedHttpPurpose
         ? runtimeLease.bindExternalSessionsHttpPurpose?.(connectedHttpPurpose)
-        : runtimeLease.externalSessions;
+        : nativeHome ? runtimeLease.bindExternalSessionsNativeHome?.(nativeHome) : runtimeLease.externalSessions;
     if (!sessions) throw new ExternalSessionFollowFailureError('agent_unavailable', `Missing connected External Session reader for ${agentId}`);
     return createAgentExternalSessionsExecutionSurface(sessions, 'unsupported', false, recordedNativeSource);
 }
@@ -69,6 +80,31 @@ export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessions
     }
 }
 
+/** Reopen the spawn owner's existing native store behind the authenticated retained row. */
+async function resolveRetainedNativeHome(
+    agentId: ExternalSessionsAgentId,
+    entry: AgentCatalogEntry | null | undefined,
+    materialization: ConnectedServiceMaterializationIdentityV1,
+): Promise<RetainedExternalSessionNativeHome | undefined> {
+    const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
+    const nativeHome = descriptor?.providerSupportStatus === 'supported' ? descriptor.nativeHome : undefined;
+    if (!nativeHome) return undefined;
+    const baseDir = resolveConnectedServicesMaterializationBaseDir(configuration.happyHomeDir);
+    const selected = resolveConnectedServiceMaterializedRootDir({ baseDir, agentId, materializationKey: materialization.id });
+    try {
+        const root = await realpath(selected);
+        if (!isCanonicalAbsolutePathInsideRoot(await realpath(baseDir), root)) {
+            throw new Error('Retained native store is outside the materialization directory');
+        }
+        if (await readExistingConnectedServiceStateSharingManifest(root)) {
+            return { environmentKey: nativeHome.environmentKey, root };
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return undefined;
+}
+
 export async function resolveExternalSessionSourceSurface(
     agentId: ExternalSessionsAgentId,
     source: ExternalSessionsSource,
@@ -76,6 +112,7 @@ export async function resolveExternalSessionSourceSurface(
         activeServerDir?: string | null;
         cloudRead?: ExternalSessionCloudReadScope;
         recordedNativeSource?: true;
+        retainedNativeMaterialization?: ConnectedServiceMaterializationIdentityV1;
         accountSettingsSource?: AgentPluginAccountSettingsSource;
     }> = {},
 ): Promise<
@@ -148,11 +185,16 @@ export async function resolveExternalSessionSourceSurface(
             : undefined;
         let providerOps: ExternalSessionExecutionSurface;
         try {
+            const nativeHome = !cloudSource && options.retainedNativeMaterialization
+                && runtimeRegistryLease.registry.agentRuntimesByAgentId.get(agentId)?.bindExternalSessionsNativeHome
+                ? await resolveRetainedNativeHome(agentId, catalogEntry, options.retainedNativeMaterialization)
+                : undefined;
             providerOps = await resolveExternalSessionSurfaceOpsAfterDemand(
                 agentId,
                 runtimeRegistryLease.registry,
                 httpPurpose,
                 options.recordedNativeSource,
+                nativeHome,
             );
         } catch {
             return { ok: false, code: 'agent_unavailable' };
