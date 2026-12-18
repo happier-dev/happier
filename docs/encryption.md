@@ -1922,10 +1922,11 @@ observable even when the base quota fingerprint matches. The server keeps the
 envelope sealed. A newly retained point wakes the affected history and day
 summary readers.
 
-The qualified quota scheduler uses clock-only background rereads locally for
-pool evaluation. They produce no Home observation or day-summary write once the
-scheduler has published the same material. Explicit Refresh still publishes its
-acknowledgement, and changes in quota, status or reset boundaries still publish.
+The qualified quota scheduler publishes each successful scheduled observation
+at the configured freshness cadence. An unchanged allowance with a new
+observation time keeps usage pace current. A failed background poll preserves
+the last known observation and its original time, so readers can show when it
+becomes stale. Explicit Refresh publishes its acknowledgement.
 
 The key-holding B reader derives page-consumed `pageFacts` before publishing to
 the Usage Resource. It retains every earlier-curve point/exclusion, ended-window
