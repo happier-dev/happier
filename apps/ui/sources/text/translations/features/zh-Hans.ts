@@ -17948,7 +17948,7 @@ const providerCompatibilityTranslations = { zhHans: { title: '适用于', footer
 
 const providerModelNotLoadedTranslations = { zhHans: '未加载 · 首次使用时可能会加载' } as const;
 
-const providerModelLoadCancellationTranslations = { zhHans: { cancelLoad: '取消加载', loadCancelled: '已停止等待模型', loadCancelledProviderMayContinue: '供应商可能仍会继续加载。请稍后刷新目录以核对延迟完成的结果；Happier 不会重放加载请求。' } } as const;
+const providerModelLoadCancellationTranslations = { zhHans: { unload: '卸载实例', cancelLoad: '取消加载', loadCancelled: '已停止等待模型', loadCancelledProviderMayContinue: '供应商可能仍会继续加载。请稍后刷新目录以核对延迟完成的结果；Happier 不会重放加载请求。' } } as const;
 
 const providerPartialStatusTranslations = { zhHans: '部分可用' } as const;
 

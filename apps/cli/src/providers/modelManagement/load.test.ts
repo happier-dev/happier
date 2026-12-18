@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema, ProviderSettingsV1Schema,
   createProviderErrorV1, splitProviderSettingsV1, type ProviderErrorV1 } from '@happier-dev/protocol';
+import { DaemonProviderModelsResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderRuntimeStateStore } from '../runtimeState';
 import { resolveProviderConnectionForMachine } from '../registry';
@@ -102,7 +103,8 @@ it.each([
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a',
   };
   let loaded = false;
-  const loadedInstances = unloadInstance ? [{ id: 'instance-a' }, { id: 'instance-b' }, { id: 'instance-retired' }] : [];
+  const instance = (id: string) => ({ id, config: { context_length: 4096 } });
+  const loadedInstances = unloadInstance ? ['instance-a', 'instance-b', 'instance-retired'].map(instance) : [];
   let enterPost!: () => void;
   let releasePost!: () => void;
   const postEntered = new Promise<void>(resolve => { enterPost = resolve; });
@@ -131,7 +133,20 @@ it.each([
         loaded = true;
       }
       return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({
-        models: [{ key: 'model-a', type: 'llm', loaded_instances: unloadInstance ? loadedInstances : loaded ? [{ id: 'instance-a' }] : [] }],
+        models: [{
+          key: 'model-a',
+          type: 'llm',
+          publisher: 'fixture',
+          display_name: 'Model A',
+          architecture: 'llama',
+          quantization: { name: 'Q4_K_M', bits_per_weight: 4 },
+          size_bytes: 805_306_368,
+          params_string: '1B',
+          loaded_instances: unloadInstance ? loadedInstances : loaded ? [instance('instance-a')] : [],
+          max_context_length: 8192,
+          format: 'gguf',
+          capabilities: { vision: false, trained_for_tool_use: false },
+        }],
       })) };
     },
   });
@@ -144,10 +159,21 @@ it.each([
   const startedAt = Date.now();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
   try {
-    await expect(services.probe({ machineId: 'machine-a', connectionId: 'connection-a' })).resolves.toMatchObject({ status: 'success' });
-    const request = { machineId: 'machine-a', connectionId: 'connection-a', modelId: 'model-a' };
+    const identity = { machineId: 'machine-a', connectionId: 'connection-a' };
+    const request = { ...identity, modelId: 'model-a' };
     if (unloadInstance) {
-      const identity = { machineId: request.machineId, connectionId: request.connectionId };
+      const before = DaemonProviderModelsResponseV1Schema.parse(await services.models(identity));
+      expect(before.status).toBe('success');
+      if (before.status !== 'success') throw new Error('Expected the Models inventory');
+      const rows = new Map(before.models.map(row => [row.id, row]));
+      expect(rows.get('model-a')).toMatchObject({ loadState: 'loaded' });
+      expect(rows.get('model-a')).not.toHaveProperty('unloadInstanceId');
+      expect(rows.get('instance-b')).toMatchObject({ unloadInstanceId: 'instance-b' });
+      expect(rows.get('instance-retired')).toMatchObject({ unloadInstanceId: 'instance-retired' });
+      const selected = rows.get('instance-a');
+      expect(selected).toMatchObject({ unloadInstanceId: 'instance-a' });
+      if (!selected?.unloadInstanceId) throw new Error('Expected an unloadable instance');
+
       // A separate LM Studio client unloaded this instance since our last probe.
       loadedInstances.pop();
       for (const instanceId of ['instance-retired', request.modelId]) {
@@ -163,7 +189,7 @@ it.each([
       const { createProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/executeProviderActionV1');
       const { captureConsoleJsonOutput } = await import('@/testkit/logger/captureOutput');
       const argv = ['providers', 'models', 'unload', '--action', 'unload', '--machine-id', identity.machineId,
-        '--connection-id', identity.connectionId, '--instance-id', 'instance-a', '--json'];
+        '--connection-id', identity.connectionId, '--instance-id', selected.unloadInstanceId, '--json'];
       const command = await resolveAdmittedActionCliCommand(argv);
       expect(command, 'The bundled CLI command registry must admit providers models unload').not.toBeNull();
       if (!command) return;
@@ -210,12 +236,13 @@ it.each([
         runtimeState: {
           modelLoadStates: [
             { key: { modelId: 'model-a' }, loadState: 'loaded' },
-            { key: { modelId: 'instance-b' }, loadState: 'loaded' },
+            { key: { modelId: 'instance-b' }, loadState: 'loaded', loadedInstance: true },
           ],
         },
       });
       return;
     }
+    await expect(services.probe(identity)).resolves.toMatchObject({ status: 'success' });
     pending = Promise.all([services.loadModel(request), services.loadModel(request)]);
     await postEntered;
     if (cancelFromAnotherAccount) {

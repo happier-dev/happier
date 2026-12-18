@@ -2,6 +2,7 @@ import type { ProviderDeclarationContext } from '@/providers/catalog/accountProv
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
@@ -64,7 +65,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     startEditingGenerationOf?: string;
 }>) {
     const { connectionId, connection, enabled, machineId, serverId, resolveCurrentTarget } = input;
-    const { mutateProviderModelSettings, probeProviderConnection, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId, input.initiatingLifetime);
+    const { mutateProviderModelSettings, probeProviderConnection, unloadProviderModel, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId, input.initiatingLifetime);
     const addressedScope = input.initiatingLifetime !== null && resolution.kind === 'bound' ? resolution.scope : null;
     const catalog = useProviderConnectionModels({ enabled, active: input.active, machineId, serverId, connectionId });
     const catalogCount = useProviderConnectionCatalogCount({
@@ -180,6 +181,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             },
             catalog: { stale: model.stale },
             loadState: model.loadState,
+            unloadInstanceId: model.unloadInstanceId,
             visibility: model.visibility,
         })),
     }] : [], [
@@ -299,6 +301,36 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             if (accountStillCurrent()) setOperationError(null);
         }
     }, [accountStillCurrent, modelLoad.load, reviewCurrentState, showError]);
+    const unloadModel = React.useCallback(async (unloadConnectionId: string, instanceId: string) => {
+        if (input.active === false || !accountStillCurrent() || unloadConnectionId !== connectionId) return;
+        const target = resolveCurrentTarget();
+        if (!target || target.machineId !== machineId) return;
+        const identity = { connectionId, machineId: target.machineId };
+        const targetStillCurrent = () => accountStillCurrent() && resolveCurrentTarget()?.machineId === target.machineId;
+        try {
+            const result = await unloadProviderModel({ ...target, connectionId, instanceId });
+            if (!targetStillCurrent()) return;
+            if (result.status === 'unloaded') {
+                if (result.catalogRefreshError) {
+                    showError(result.catalogRefreshError, providerRetryRecoveryForError(result.catalogRefreshError, catalog.refresh));
+                } else {
+                    setOperationError(null);
+                }
+                await catalog.refresh();
+            } else if (result.status === 'error') {
+                showError(result.error);
+                // Admission may already have published the absence of an instance from an older list.
+                if (result.error.code === 'provider_model_not_found') await catalog.refresh();
+            } else if (result.status === 'not_supported') {
+                showError(createProviderErrorV1(result.reason === 'feature_disabled'
+                    ? 'provider_feature_disabled' : 'provider_connection_changed', identity));
+            }
+        } catch (caught) {
+            if (!targetStillCurrent() || isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) return;
+            const error = providerErrorFromRpcFailure(caught, identity);
+            showError(error, error.code === 'provider_rpc_mutation_outcome_unknown' ? { reviewCurrentState } : {});
+        }
+    }, [accountStillCurrent, catalog.refresh, connectionId, input.active, machineId, resolveCurrentTarget, reviewCurrentState, showError, unloadProviderModel]);
     const setVisibility = React.useCallback(async (ref: ModelVisibilityRefV1, hidden: boolean) => {
         if (!accountStillCurrent()) return;
         await runModelSettingsMutation(
@@ -638,6 +670,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         onResetVisibility: () => { void reset(); },
         onShowOnly: (ref: ModelVisibilityRefV1) => { void runBulk('showOnly', ref); },
         onLoadModel: (loadConnectionId: string, modelId: string) => { void loadModel(loadConnectionId, modelId); },
+        onUnloadModel: unloadModel,
         onCancelModelLoad: () => {
             if (accountStillCurrent()) void modelLoad.cancel();
         },

@@ -18072,7 +18072,7 @@ const providerCompatibilityTranslations = { it: { title: 'Compatibile con', foot
 
 const providerModelNotLoadedTranslations = { it: 'Non caricato · potrebbe caricarsi al primo utilizzo' } as const;
 
-const providerModelLoadCancellationTranslations = { it: { cancelLoad: 'Annulla caricamento', loadCancelled: 'Attesa del modello interrotta', loadCancelledProviderMayContinue: 'Il provider potrebbe continuare a caricarlo. Aggiorna il catalogo più tardi per verificare un eventuale completamento; Happier non ripeterà il caricamento.' } } as const;
+const providerModelLoadCancellationTranslations = { it: { unload: 'Scarica istanza', cancelLoad: 'Annulla caricamento', loadCancelled: 'Attesa del modello interrotta', loadCancelledProviderMayContinue: 'Il provider potrebbe continuare a caricarlo. Aggiorna il catalogo più tardi per verificare un eventuale completamento; Happier non ripeterà il caricamento.' } } as const;
 
 const providerPartialStatusTranslations = { it: 'Parzialmente disponibile' } as const;
 

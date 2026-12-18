@@ -28,7 +28,11 @@ import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/r
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
 import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER, teamCredentialBrokerLocalCredentialTransport } from './providerBrokerPrivateProtocol';
+import {
+  encodeProviderBrokerModelIdHeaders,
+  PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER,
+  teamCredentialBrokerLocalCredentialTransport,
+} from './providerBrokerPrivateProtocol';
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
 import { bindBackgroundTaskBrokerRequest, type BackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 import { startManagedProviderConsumerApplication, type ExposeManagedProviderConsumerEndpoint } from './managedProviderConsumerApplication';
@@ -330,7 +334,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
     const readEndpoint = (signal: AbortSignal) => observePhase('broker_endpoint_resolve', () => discovery.readEndpointUrl({
       localOrigin,
       headers: { [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: tunnel.localCapability,
-        [PROVIDER_BROKER_MODEL_ID_HEADER]: selection.modelId,
+        ...encodeProviderBrokerModelIdHeaders(selection.modelId),
         ...(consumer.kind === 'session' ? { [PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER]:
           encodeURIComponent(JSON.stringify(readProviderReasoningEffortOption(descriptor)?.options?.map(option => option.value) ?? [])) } : {}),
       },

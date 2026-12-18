@@ -340,6 +340,16 @@ export const loadProviderModel: ProviderActionMethod<'loadProviderModel'> = asyn
     const { serverId, signal, ...request } = input;
     return invoke('providers.models.load', { action: 'load', ...request }, outputs['providers.models.load'], { serverId, signal }, approval);
 };
+export function unloadProviderModel(input: Readonly<{
+    serverId: string | null;
+    machineId: string;
+    connectionId: string;
+    instanceId: string;
+}>, approval?: ProviderActionApprovalOptions) {
+    const { serverId, ...request } = input;
+    return invoke('providers.models.unload', { action: 'unload', ...request }, outputs['providers.models.unload'], { serverId }, approval);
+}
+
 export const cancelProviderModelLoad: ProviderActionMethod<'cancelProviderModelLoad'> = async (input, approval) => {
     const { serverId, ...request } = input;
     return invoke('providers.models.cancel_load', { action: 'cancel', ...request }, outputs['providers.models.cancel_load'], { serverId }, approval);

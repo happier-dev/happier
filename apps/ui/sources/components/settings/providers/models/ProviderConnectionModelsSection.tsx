@@ -161,6 +161,7 @@ export function ProviderConnectionModelsPage(props: Readonly<{
             onResetVisibility={models.onResetVisibility}
             onShowOnly={models.onShowOnly}
             onLoadModel={models.onLoadModel}
+            onUnloadModel={models.onUnloadModel}
             onCancelModelLoad={models.onCancelModelLoad}
             loadingModelKey={models.loadingModelKey}
             onRemoveManualModel={models.onRemoveManualModel}

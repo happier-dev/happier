@@ -18100,7 +18100,7 @@ const providerCompatibilityTranslations = { pl: { title: 'Działa z', footer: 'Z
 
 const providerModelNotLoadedTranslations = { pl: 'Nie załadowano · może zostać załadowany przy pierwszym użyciu' } as const;
 
-const providerModelLoadCancellationTranslations = { pl: { cancelLoad: 'Anuluj ładowanie', loadCancelled: 'Zatrzymano oczekiwanie na model', loadCancelledProviderMayContinue: 'Dostawca może nadal go ładować. Odśwież katalog później, aby sprawdzić opóźnione zakończenie; Happier nie powtórzy ładowania.' } } as const;
+const providerModelLoadCancellationTranslations = { pl: { unload: 'Wyładuj instancję', cancelLoad: 'Anuluj ładowanie', loadCancelled: 'Zatrzymano oczekiwanie na model', loadCancelledProviderMayContinue: 'Dostawca może nadal go ładować. Odśwież katalog później, aby sprawdzić opóźnione zakończenie; Happier nie powtórzy ładowania.' } } as const;
 
 const providerPartialStatusTranslations = { pl: 'Częściowo dostępny' } as const;
 

@@ -17968,7 +17968,7 @@ const providerCompatibilityTranslations = { zhHant: { title: '適用於', footer
 
 const providerModelNotLoadedTranslations = { zhHant: '未載入 · 首次使用時可能會載入' } as const;
 
-const providerModelLoadCancellationTranslations = { zhHant: { cancelLoad: '取消載入', loadCancelled: '已停止等待模型', loadCancelledProviderMayContinue: '供應商可能仍會繼續載入。請稍後重新整理目錄以核對延遲完成的結果；Happier 不會重播載入要求。' } } as const;
+const providerModelLoadCancellationTranslations = { zhHant: { unload: '卸載執行個體', cancelLoad: '取消載入', loadCancelled: '已停止等待模型', loadCancelledProviderMayContinue: '供應商可能仍會繼續載入。請稍後重新整理目錄以核對延遲完成的結果；Happier 不會重播載入要求。' } } as const;
 
 const providerPartialStatusTranslations = { zhHant: '部分可用' } as const;
 

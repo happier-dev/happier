@@ -216,6 +216,8 @@ export const DaemonProviderModelRowV1Schema = lazyZodSchema(() => z.strictObject
   source: z.enum(['manual', 'static', 'probe']),
   stale: z.boolean(),
   loadState: z.enum(['loaded', 'unloaded', 'unknown']),
+  /** Exact instance operand observed by this connection's model-management owner. */
+  unloadInstanceId: z.optional(ProviderModelIdSchema),
   visibility: z.enum(['visible', 'hidden_all_agents']),
 }).check(z.refine(row => row.descriptor === undefined || row.descriptor.id === row.id, 'Model descriptor must match the exact row id')));
 export type DaemonProviderModelRowV1 = z.infer<typeof DaemonProviderModelRowV1Schema>;

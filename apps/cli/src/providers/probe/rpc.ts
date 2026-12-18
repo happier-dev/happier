@@ -58,8 +58,9 @@ export type ResolvedProviderProbeRpcRequest = Readonly<{
   }>;
 }>;
 
-export type ProviderSavedModelsRpcRow = Readonly<Omit<DaemonProviderModelRowV1, 'descriptor'> & {
+export type ProviderSavedModelsRpcRow = Readonly<Omit<DaemonProviderModelRowV1, 'descriptor' | 'unloadInstanceId'> & {
   descriptor?: ProviderModelDescriptorV1;
+  unloadInstanceId?: string;
 }>;
 
 /** Host projections accept string identities and immutable rows; the RPC

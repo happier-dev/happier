@@ -202,6 +202,7 @@ export type ProviderCatalogRuntimeStateRecordV1 = z.infer<typeof ProviderCatalog
 export const ProviderModelLoadRuntimeStateRecordV1Schema = lazyZodSchema(() => z.strictObject({
   key: ProviderModelLoadRuntimeStateKeyV1Schema,
   loadState: ProviderModelLoadStateV1Schema,
+  loadedInstance: z.optional(z.literal(true)),
   observedAt: RuntimeTimestampSchema,
   lastAccessedAt: RuntimeTimestampSchema,
 }).check(z.superRefine((value, ctx) => {

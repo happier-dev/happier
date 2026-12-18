@@ -7764,6 +7764,7 @@ const enSettingsProviders = {
     enable: 'Show model',
     disable: 'Hide model',
     load: 'Load model',
+    unload: 'Unload instance',
     cancelLoad: 'Cancel load',
     loadCancelled: 'Stopped waiting for the model',
     loadCancelledProviderMayContinue:

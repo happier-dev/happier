@@ -60,7 +60,12 @@ context limits and reasoning-effort tiers that the server reports for each
 language model. Effort choices appear for Agents that can apply those tiers.
 [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
 
-With local model management enabled, use the `providers.models.unload` Action on the Machine that runs LM Studio. Pass the instance ID from `loaded_instances[].id` as `instanceId`. LM Studio unloads that instance and leaves other instances of the same model loaded. [LM Studio unload](https://lmstudio.ai/docs/developer/rest/unload)
+With local model management enabled in a Happier 0.3 development build, open
+the LM Studio connection in **Settings → Providers → Models**. Open the loaded
+instance’s row menu and choose **Unload instance**. To unload through the
+`providers.models.unload` Action, pass the row’s `unloadInstanceId` from
+`providers.models.list` as `instanceId` on the same Machine. Other instances of
+the model stay loaded. [LM Studio unload](https://lmstudio.ai/docs/developer/rest/unload)
 
 In Happier 0.3 development builds, choose **Ollama Cloud** in **Settings → Providers** to connect directly to models hosted by Ollama. Add an [Ollama API key](https://ollama.com/settings/keys) through Saved Secrets, then select a model from the hosted catalog. The catalog is public. A successful turn confirms that your key can run the selected model.
 

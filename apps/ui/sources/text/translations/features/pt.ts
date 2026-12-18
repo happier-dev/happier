@@ -18058,7 +18058,7 @@ const providerCompatibilityTranslations = { pt: { title: 'Funciona com', footer:
 
 const providerModelNotLoadedTranslations = { pt: 'Não carregado · pode carregar na primeira utilização' } as const;
 
-const providerModelLoadCancellationTranslations = { pt: { cancelLoad: 'Cancelar carregamento', loadCancelled: 'A espera pelo modelo foi interrompida', loadCancelledProviderMayContinue: 'O fornecedor pode continuar a carregá-lo. Atualize o catálogo mais tarde para verificar uma conclusão tardia; o Happier não repetirá o carregamento.' } } as const;
+const providerModelLoadCancellationTranslations = { pt: { unload: 'Descarregar instância', cancelLoad: 'Cancelar carregamento', loadCancelled: 'A espera pelo modelo foi interrompida', loadCancelledProviderMayContinue: 'O fornecedor pode continuar a carregá-lo. Atualize o catálogo mais tarde para verificar uma conclusão tardia; o Happier não repetirá o carregamento.' } } as const;
 
 const providerPartialStatusTranslations = { pt: 'Parcialmente disponível' } as const;
 

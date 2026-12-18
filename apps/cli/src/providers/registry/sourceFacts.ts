@@ -36,9 +36,14 @@ export function resolveProviderModelLoadTarget(record: ResolvedProviderConnectio
 
 export function projectProviderModelLoadCapability(record: ResolvedProviderConnectionRecord, enabled: boolean) {
   const target = resolveProviderModelLoadTarget(record);
-  if (target?.status !== 'available') return { action: 'descriptor_absent' as const, preflightPolicy: null };
-  return { action: enabled ? 'available' as const : 'feature_disabled' as const,
-    preflightPolicy: target.descriptor.preflightPolicy };
+  if (target?.status !== 'available') {
+    return { action: 'descriptor_absent' as const, preflightPolicy: null, canUnload: false };
+  }
+  return {
+    action: enabled ? 'available' as const : 'feature_disabled' as const,
+    preflightPolicy: target.descriptor.preflightPolicy,
+    canUnload: enabled && target.descriptor.unloadPath !== undefined,
+  };
 }
 
 /** An overlapping model takes its facts from the first eligible declared family. */

@@ -127,6 +127,7 @@ export function useProviderActionClient(serverId: string | null | readonly (stri
             describeProviderConnectionModels: bind(client.describeProviderConnectionModels),
             refreshProviderConnectionModels: bind(client.refreshProviderConnectionModels),
             loadProviderModel: bind(client.loadProviderModel),
+            unloadProviderModel: bind(client.unloadProviderModel),
             cancelProviderModelLoad: bind(client.cancelProviderModelLoad),
             mutateProviderModelSettings: bind(client.mutateProviderModelSettings),
             setProviderModelPickerVisibility: bind(client.setProviderModelPickerVisibility),

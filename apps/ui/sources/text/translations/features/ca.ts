@@ -18086,7 +18086,7 @@ const providerCompatibilityTranslations = { ca: { title: 'Funciona amb', footer:
 
 const providerModelNotLoadedTranslations = { ca: 'No carregat · es pot carregar en el primer ús' } as const;
 
-const providerModelLoadCancellationTranslations = { ca: { cancelLoad: 'Cancel·la la càrrega', loadCancelled: 'S’ha deixat d’esperar el model', loadCancelledProviderMayContinue: 'El proveïdor pot continuar carregant-lo. Actualitza el catàleg més tard per comprovar si ha acabat; Happier no repetirà la càrrega.' } } as const;
+const providerModelLoadCancellationTranslations = { ca: { unload: 'Descarrega la instància', cancelLoad: 'Cancel·la la càrrega', loadCancelled: 'S’ha deixat d’esperar el model', loadCancelledProviderMayContinue: 'El proveïdor pot continuar carregant-lo. Actualitza el catàleg més tard per comprovar si ha acabat; Happier no repetirà la càrrega.' } } as const;
 
 const providerPartialStatusTranslations = { ca: 'Disponible parcialment' } as const;
 

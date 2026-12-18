@@ -119,6 +119,23 @@ function projectLoadedInstanceIds(loadStates: ProviderCatalogGetResult['catalog'
   return loadedInstanceIds.length ? { loadedInstanceIds } : {};
 }
 
+function replaceObservedModelLoadStates(
+  records: ProviderRuntimeStateFileV1['modelLoadStates'],
+  observation: Readonly<{ machineId: string; connectionId: string; catalogObservationId: string; observedAt: number }>,
+  loadStates: ProviderCatalogGetResult['catalog']['loadStates'],
+): ProviderRuntimeStateFileV1['modelLoadStates'] {
+  const { machineId, connectionId, catalogObservationId, observedAt } = observation;
+  return records
+    .filter((row) => !(row.key.machineId === machineId && row.key.connectionId === connectionId))
+    .concat(loadStates.map(({ modelId, loadState, loadedInstance }) => ({
+      key: { machineId, connectionId, catalogObservationId, modelId },
+      loadState,
+      ...(loadedInstance ? { loadedInstance } : {}),
+      observedAt,
+      lastAccessedAt: observedAt,
+    })));
+}
+
 type ResolvedProviderProbeRequest = Readonly<{
   probe: ProviderCatalogProbeV1;
   endpoint: ProviderProbeEndpoint;
@@ -572,22 +589,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
                     state: { catalogObservationId, ...transition },
                     lastAccessedAt: observedAt,
                   })],
-                  modelLoadStates: state.modelLoadStates
-                    .filter((row) => !(
-                      row.key.machineId === machineId
-                      && row.key.connectionId === connectionId
-                    ))
-                    .concat(loadStates.map((load) => ({
-                      key: {
-                        machineId,
-                        connectionId,
-                        catalogObservationId,
-                        modelId: load.modelId,
-                      },
-                      loadState: load.loadState,
-                      observedAt,
-                      lastAccessedAt: observedAt,
-                    }))),
+                  modelLoadStates: replaceObservedModelLoadStates(state.modelLoadStates,
+                    { machineId, connectionId, catalogObservationId, observedAt }, loadStates),
                 };
               },
               operationScope,
@@ -892,19 +895,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               state: { catalogObservationId, ...transition },
               lastAccessedAt: observedAt,
             };
-            const modelLoadStates = state.modelLoadStates
-              .filter((row) => !(row.key.machineId === machineId && row.key.connectionId === connectionId))
-              .concat(result.catalog.loadStates.map((load) => ({
-                key: {
-                  machineId,
-                  connectionId,
-                  catalogObservationId,
-                  modelId: load.modelId,
-                },
-                loadState: load.loadState,
-                observedAt,
-                lastAccessedAt: observedAt,
-              })));
+            const modelLoadStates = replaceObservedModelLoadStates(state.modelLoadStates,
+              { machineId, connectionId, catalogObservationId, observedAt }, result.catalog.loadStates);
             if (input.mode === 'health') {
               return {
                 ...state,

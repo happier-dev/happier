@@ -142,6 +142,49 @@ const authority = {
 describe('Session Team credential Provider binding', () => {
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
+  it.each([
+    { modelId: 'Vendor/Café', raw: 'Vendor/Café', encoded: undefined },
+    { modelId: 'Vendor/模型', raw: undefined, encoded: encodeURIComponent('Vendor/模型') },
+  ])('sends the selected model $modelId on real loopback Fetch with the compatible private header', async ({ modelId, raw, encoded }) => {
+    vi.unstubAllGlobals();
+    let requestUrl: string | undefined;
+    let rawModelId: string | string[] | undefined;
+    let encodedModelId: string | string[] | undefined;
+    const listener = createServer((request, response) => {
+      requestUrl = request.url;
+      rawModelId = request.headers['x-happier-provider-model-id'];
+      encodedModelId = request.headers['x-happier-provider-model-id-utf8'];
+      response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+    });
+    listener.listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback broker listener');
+
+    let opened: Awaited<ReturnType<typeof openExactSessionTeamCredentialProviderBinding>> | undefined;
+    try {
+      await expect(openExactSessionTeamCredentialProviderBinding({
+        sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+        selection: { ...row.selection, modelId, descriptor: { ...row.descriptor, id: modelId }, application: row.application,
+          sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+        lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+        materializationBaseDir: '/tmp/happier-team-unicode-model', signal: new AbortController().signal,
+        openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+          brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+        openTunnel: async () => ({ localPort: address.port, localCapability: 'c'.repeat(64), observedPath: 'direct',
+          retire: async () => undefined, close: async () => undefined }),
+      }).then(binding => { opened = binding; return binding; })).resolves.toMatchObject({
+        providerBinding: { upstream: { normalizedUrl: `http://127.0.0.1:${address.port}/v1` } },
+      });
+      expect(requestUrl).toBe(PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH);
+      expect(rawModelId).toBe(raw);
+      expect(encodedModelId).toBe(encoded);
+    } finally {
+      await opened?.cleanup();
+      await new Promise<void>(resolve => listener.close(() => resolve()));
+    }
+  });
+
   it.each(['authorization', 'x-api-key', 'x-goog-api-key'])('delivers a Team broker capability through the worker declared %s transport across owner and member Accounts', async header => {
     const worker = lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv,
       materialize(input) {

@@ -68,10 +68,10 @@ function loadStatesForActiveGeneration(input: Readonly<{
   machineId: string;
   record: ProviderCatalogRuntimeStateRecordV1 | null;
   loadRecords: readonly ProviderModelLoadRuntimeStateRecordV1[];
-}>): ReadonlyMap<string, ProviderModelLoadRuntimeStateRecordV1['loadState']> {
+}>): ReadonlyMap<string, ProviderModelLoadRuntimeStateRecordV1> {
   if (!input.record || !('catalogObservationId' in input.record.state)) return new Map();
   const observationId = input.record.state.catalogObservationId;
-  const result = new Map<string, ProviderModelLoadRuntimeStateRecordV1['loadState']>();
+  const result = new Map<string, ProviderModelLoadRuntimeStateRecordV1>();
   for (const record of input.loadRecords) {
     if (record.key.machineId !== input.machineId
       || record.key.connectionId !== input.connectionId
@@ -79,7 +79,7 @@ function loadStatesForActiveGeneration(input: Readonly<{
     if (result.has(record.key.modelId)) {
       throw new TypeError('Provider runtime state contains duplicate model-load evidence');
     }
-    result.set(record.key.modelId, record.loadState);
+    result.set(record.key.modelId, record);
   }
   return result;
 }
@@ -105,6 +105,7 @@ export type ProjectedProviderCatalogPresentationRow = Readonly<{
   row: ProviderMergedCatalogRowV1;
   catalog: ProviderCatalogObservationPresentation;
   loadState: ProviderModelLoadRuntimeStateRecordV1['loadState'];
+  loadedInstance?: true;
 }>;
 
 /**
@@ -148,13 +149,15 @@ export function projectProviderCatalogPresentation(input: Readonly<{
   const bind = (
     row: ProviderMergedCatalogRowV1,
     staleRow: boolean,
-  ): ProjectedProviderCatalogPresentationRow => ({
-    row,
-    catalog: catalogPresentation(input.catalogRecord, staleRow),
-    loadState: staleRow || !loadEvidenceIsCurrent
-      ? 'unknown'
-      : loadStates.get(row.descriptor.id) ?? 'unknown',
-  });
+  ): ProjectedProviderCatalogPresentationRow => {
+    const loadEvidence = staleRow || !loadEvidenceIsCurrent ? undefined : loadStates.get(row.descriptor.id);
+    return {
+      row,
+      catalog: catalogPresentation(input.catalogRecord, staleRow),
+      loadState: loadEvidence?.loadState ?? 'unknown',
+      ...(loadEvidence?.loadedInstance ? { loadedInstance: loadEvidence.loadedInstance } : {}),
+    };
+  };
   return {
     rows: merged.rows.map((row) => bind(row, false)),
     staleRows: merged.staleRows.map((row) => bind(row, true)),

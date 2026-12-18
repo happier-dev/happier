@@ -9,7 +9,7 @@ import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/pl
 import { parseDeepSeekModels } from '../../../../../../../packages/plugins/deepseek/src/provider/models';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/selection/v1';
-import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
+import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { buildProviderReasoningModelOptions } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
@@ -107,8 +107,9 @@ async function restoreAccount(
     accountId = 'account-a',
     modelVisibilityByRef = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1.modelVisibilityByRef,
     manualModels: ReadonlyArray<Readonly<{ id: string; name?: string; reasoningEffortLevels?: string[]; addedAt: number }>> = [{ id: 'manual-a', addedAt: 1 }],
+    savedConnection?: ProviderConnectionV1,
 ) {
-    const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a', source: { kind: 'custom', template: buildCustomProviderTemplate({
+    const saved = savedConnection ?? ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a', source: { kind: 'custom', template: buildCustomProviderTemplate({
         ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1', requiresApiKey: false, catalog: 'probe',
     }) }, role: 'named', displayName: 'Acme', displayNameMode: 'custom', revision: state.connectionRevision, createdAt: 1, updatedAt: 1 });
     const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved], modelVisibilityByRef,
@@ -116,7 +117,7 @@ async function restoreAccount(
     await account.restore({ accountId, serverIdentityId: 'srv_provider_models', machines: [{ ...machine, activeAt: Date.now() }],
         catalog, waivedActions: [
         'providers.models.manual.add', 'providers.models.manual.remove', 'providers.models.visibility.set',
-        'providers.models.visibility.reset', 'providers.models.visibility.bulk', 'providers.models.load', 'providers.probe',
+        'providers.models.visibility.reset', 'providers.models.visibility.bulk', 'providers.models.load', 'providers.models.unload', 'providers.probe',
         'providers.connections.update',
     ] });
     stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: account.serverId, catalog,
@@ -161,6 +162,7 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
 const { ProviderModelManager } = await import('@/providers/models/ProviderModelManager');
 const { MODEL_ROWS_PER_SEGMENT } = await import('@/providers/models/ProviderModelManagerPage');
 const { Item } = await import('@/components/ui/lists/Item');
+const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { InlineAddExpander } = await import('@/components/ui/forms/InlineAddExpander');
 const { providerModelRowKey } = await import('@/providers/models/modelRowKey');
@@ -1252,6 +1254,54 @@ describe('ProviderConnectionModelsSection', () => {
         await act(async () => { await recovery?.props.onPress?.(); });
         expect(routerPush).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
         expect(probeProviderConnection).toHaveBeenCalledOnce();
+    });
+
+    it('unloads the advertised instance on the selected Machine and keeps the sibling action available', async () => {
+        const contributionKey = 'happier.provider.lmstudio/lmstudio';
+        const saved = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey },
+            role: 'default', displayName: 'LM Studio', displayNameMode: 'automatic',
+            revision: state.connectionRevision, createdAt: 1, updatedAt: 1,
+        });
+        await restoreAccount('account-a', undefined, [], saved);
+        await account.selectMachine(account.serverId, machine.id);
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () =>
+            createProviderConnectionsDescribeFixture({
+                connections: [createProviderConnectionViewFixture({
+                    contributionKey, displayName: saved.displayName, providerName: saved.displayName, revision: saved.revision,
+                    scope: 'machine', grants: { machineState: 'valid', enabledMachineIds: [machine.id] },
+                })],
+            }));
+        const baseRow = { source: 'probe', stale: false, loadState: 'loaded', visibility: 'visible' } as const;
+        state.models = [
+            { ...baseRow, id: 'model-a', name: 'Model A' },
+            { ...baseRow, id: 'instance-a', unloadInstanceId: 'instance-a' },
+            { ...baseRow, id: 'instance-b', unloadInstanceId: 'instance-b' },
+        ];
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD, async ({ payload }) => {
+            expect(payload).toEqual({ action: 'unload', instanceId: 'instance-a', machineId: 'machine-a', connectionId: 'pc_a' });
+            state.models = state.models.filter(row => row.id !== 'instance-a');
+            return { status: 'unloaded', instanceId: 'instance-a' };
+        });
+
+        const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
+        const unloadAction = (rowLabel: string) => screen.findAllByType(PageHeaderMenu)
+            .find(menu => menu.props.accessibilityLabel?.startsWith(`${rowLabel}, `))
+            ?.props.actions.find((action: { id: string }) => action.id === 'unload');
+
+        expect(unloadAction('Model A')).toBeUndefined();
+        expect(unloadAction('instance-b')).toBeDefined();
+        const unload = unloadAction('instance-a');
+        expect(unload).toBeDefined();
+        await act(async () => { await unload?.onSelect(); });
+
+        await waitForHomeGovernance(() => {
+            expect(renderedModelRowCount(screen)).toBe(2);
+            expect(unloadAction('instance-a')).toBeUndefined();
+            expect(unloadAction('instance-b')).toBeDefined();
+        });
+        expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD))
+            .toHaveLength(1);
     });
 
     it('contains a typed model-load transport failure in the same inline recovery owner', async () => {

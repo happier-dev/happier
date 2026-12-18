@@ -18111,7 +18111,7 @@ const providerCompatibilityTranslations = { ru: { title: 'Работает с', 
 
 const providerModelNotLoadedTranslations = { ru: 'Не загружено · может загрузиться при первом использовании' } as const;
 
-const providerModelLoadCancellationTranslations = { ru: { cancelLoad: 'Отменить загрузку', loadCancelled: 'Ожидание модели прекращено', loadCancelledProviderMayContinue: 'Провайдер может продолжить загрузку. Позже обновите каталог, чтобы учесть позднее завершение; Happier не будет повторять загрузку.' } } as const;
+const providerModelLoadCancellationTranslations = { ru: { unload: 'Выгрузить экземпляр', cancelLoad: 'Отменить загрузку', loadCancelled: 'Ожидание модели прекращено', loadCancelledProviderMayContinue: 'Провайдер может продолжить загрузку. Позже обновите каталог, чтобы учесть позднее завершение; Happier не будет повторять загрузку.' } } as const;
 
 const providerPartialStatusTranslations = { ru: 'Частично доступно' } as const;
 

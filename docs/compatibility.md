@@ -3372,6 +3372,17 @@ The inspected `../0.2` frontier at
 `7b37d65ca75e58560f8f3ca850958ac5407d2e75`, including scoped local changes, has
 none of these Provider declaration, RPC or managed-family paths.
 
+The connection-model response also carries an optional `unloadInstanceId` on
+an exact instance row. It comes from the current local catalog observation and
+supplies the operand for the existing Machine-scoped Unload Action. This
+closed 0.3 development response uses matching Protocol, CLI, SDK and App
+versions. Older responses omit the operand and the App leaves the row action
+unavailable. The Machine-local observation record has an optional
+`loadedInstance: true` field. Older 0.3 stored readers drop the field, and a
+later successful observation recovers it. The inspected `../0.2` frontier at
+`16995e6819f`, including scoped local changes, has none of the affected
+catalog, Models RPC or model-management paths.
+
 ## Native provider failure evidence (unreleased 0.3)
 
 Agent plugins normalize native provider errors before reporting structured

@@ -1713,8 +1713,9 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         ? 'hidden_all_agents'
         : 'visible';
     };
+    const modelLoad = projectProviderModelLoadCapability(context.connection, input.modelLoadEnabled?.() === true);
     const models = [
-      ...projected.rows.map(({ row, catalog: rowCatalog, loadState }) => ({
+      ...projected.rows.map(({ row, catalog: rowCatalog, loadState, loadedInstance }) => ({
         id: row.descriptor.id,
         descriptor: projectProviderModelGenerationSettings(row.descriptor, context.connection.connection.modelSettings?.[row.descriptor.id]),
         ...(row.descriptor.name ? { name: row.descriptor.name } : {}),
@@ -1724,6 +1725,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           && !row.sources.manual
           && row.confidence !== 'verified_static',
         loadState,
+        ...(modelLoad.canUnload && loadedInstance ? { unloadInstanceId: row.descriptor.id } : {}),
         visibility: visibility(row.descriptor.id),
       })),
       ...projected.staleRows.map(({ row, loadState }) => ({
@@ -1765,7 +1767,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         }),
       } : {}),
       manualModelPolicy: sourceCatalog(context.connection).manualModelPolicy,
-      modelLoadAction: projectProviderModelLoadCapability(context.connection, input.modelLoadEnabled?.() === true).action,
+      modelLoadAction: modelLoad.action,
       models,
     };
   };

@@ -3,6 +3,7 @@ import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-ser
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AgentProviderRequirementsV1, ProviderCredentialTransportV1, ProviderWireProtocol } from '@happier-dev/protocol';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema, type TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
@@ -10,6 +11,7 @@ import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/
 import { logger } from '@/ui/logger';
 import {
   PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER,
+  PROVIDER_BROKER_MODEL_ID_HEADER,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 export { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER,
   PROVIDER_BROKER_CLOSE_REQUEST_ID_HEADER, PROVIDER_BROKER_MODEL_ID_HEADER,
@@ -51,6 +53,41 @@ export function teamCredentialBrokerLocalCredentialTransport(protocol: ProviderW
 /** Host-private members of the existing signed broker application. They are not
  * part of a Provider's `/v1` surface and never reach Provider dispatch. */
 export const PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER = 'x-happier-provider-broker-runnable-efforts' as const;
+/** UTF-8 percent-encoded model identity for local Fetch, whose headers cannot carry arbitrary Unicode. */
+export const PROVIDER_BROKER_MODEL_ID_UTF8_HEADER = 'x-happier-provider-model-id-utf8' as const;
+
+function readProviderBrokerPrivateHeader(headers: Readonly<Record<string, string>> | undefined, name: string): string | undefined {
+  return Object.entries(headers ?? {}).find(([candidate]) => candidate.toLowerCase() === name)?.[1];
+}
+
+function parseProviderBrokerModelId(value: string): string | null {
+  const parsed = ProviderModelIdSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Keep the existing raw carrier for Fetch ByteString values. */
+export function encodeProviderBrokerModelIdHeaders(modelId: string): Readonly<Record<string, string>> {
+  return /^[\x00-\xff]*$/u.test(modelId)
+    ? { [PROVIDER_BROKER_MODEL_ID_HEADER]: modelId }
+    : { [PROVIDER_BROKER_MODEL_ID_UTF8_HEADER]: encodeURIComponent(modelId) };
+}
+
+/** Reads either private model-id carrier exactly; two differing declarations are refused. */
+export function readProviderBrokerModelIdHeader(headers: Readonly<Record<string, string>> | undefined): string | null {
+  const raw = readProviderBrokerPrivateHeader(headers, PROVIDER_BROKER_MODEL_ID_HEADER);
+  const encoded = readProviderBrokerPrivateHeader(headers, PROVIDER_BROKER_MODEL_ID_UTF8_HEADER);
+  const rawModelId = raw === undefined ? undefined : parseProviderBrokerModelId(raw);
+  if (rawModelId === null) return null;
+
+  let utf8ModelId: string | null | undefined;
+  if (encoded !== undefined) {
+    try { utf8ModelId = parseProviderBrokerModelId(decodeURIComponent(encoded)); }
+    catch { return null; }
+    if (utf8ModelId === null) return null;
+  }
+  if (rawModelId !== undefined && utf8ModelId !== undefined && rawModelId !== utf8ModelId) return null;
+  return rawModelId ?? utf8ModelId ?? null;
+}
 
 export const PROVIDER_BROKER_PRIVATE_CLOSE_PATH =
   '/v1/_happier/provider-broker/close' as const;

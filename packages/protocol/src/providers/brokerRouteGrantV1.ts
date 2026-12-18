@@ -24,7 +24,7 @@ import { TeamCredentialRequestPolicyV1Schema, TeamCredentialSessionUsePolicyV1Sc
 import { TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from '../teams/credentials/usageV1.js';
 import { ProviderWireProtocolSchema } from './capabilities/v1.js';
-import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderLocalIdSchema } from './ids.js';
+import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderLocalIdSchema, ProviderModelIdSchema } from './ids.js';
 import { ProviderConnectionSecurityFingerprintV1Schema, ProviderManagedRuntimeBindingFingerprintV1Schema } from './fingerprints.js';
 
 /** The exact selected resource's policy, after Home has admitted the requester's entitlement. */
@@ -119,7 +119,7 @@ export const ProviderBrokerModelRouteGrantPayloadV1Schema = lazyZodSchema(() => 
   poolRequest: z.optional(z.strictObject({
     resourceId: IdentitySchema,
     usageEventId: IdentitySchema,
-    modelId: z.string().check(z.trim(), z.minLength(1)),
+    modelId: ProviderModelIdSchema,
     turnId: z.nullable(IdentitySchema),
   })),
   /** Home-computed opaque job fingerprint binding placement and the admitted
@@ -210,7 +210,7 @@ export const ProviderBrokerOpenRequestV1Schema = lazyZodSchema(() => z.strictObj
   v: z.literal(1),
   resourceId: IdentitySchema,
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
-  modelId: z.string().check(z.trim(), z.minLength(1)),
+  modelId: ProviderModelIdSchema,
   sourceRevision: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
   initiatorMachineId: IdentitySchema,
   consumer: ProviderBrokerRuntimeConsumerV1Schema,
@@ -252,7 +252,7 @@ export const ProviderBrokerRequestFactsV1Schema = lazyZodSchema(() => z.strictOb
     'openai_chat_completions',
     'anthropic_messages',
   ]),
-  modelId: z.string(),
+  modelId: ProviderModelIdSchema,
   reasoningEffort: z.nullable(z.string()),
 }));
 

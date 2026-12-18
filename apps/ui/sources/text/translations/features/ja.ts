@@ -18008,7 +18008,7 @@ const providerCompatibilityTranslations = { ja: { title: '対応エージェン�
 
 const providerModelNotLoadedTranslations = { ja: '未読み込み · 初回使用時に読み込まれる場合があります' } as const;
 
-const providerModelLoadCancellationTranslations = { ja: { cancelLoad: '読み込みをキャンセル', loadCancelled: 'モデルの待機を停止しました', loadCancelledProviderMayContinue: 'プロバイダー側では読み込みが続く場合があります。遅れて完了した結果は後でカタログを更新して確認してください。Happier が読み込みを再実行することはありません。' } } as const;
+const providerModelLoadCancellationTranslations = { ja: { unload: 'インスタンスをアンロード', cancelLoad: '読み込みをキャンセル', loadCancelled: 'モデルの待機を停止しました', loadCancelledProviderMayContinue: 'プロバイダー側では読み込みが続く場合があります。遅れて完了した結果は後でカタログを更新して確認してください。Happier が読み込みを再実行することはありません。' } } as const;
 
 const providerPartialStatusTranslations = { ja: '一部利用可能' } as const;
 

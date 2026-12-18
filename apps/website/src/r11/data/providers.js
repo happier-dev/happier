@@ -288,7 +288,7 @@ export default {
           icon: 'machines',
           href: '#local-models',
           title: 'Local models, found for you',
-          text: 'Ollama and LM Studio on any of your machines show up on their own. Check and load LM Studio models from your phone, or unload a specific instance with an Action.',
+          text: 'Ollama and LM Studio on any of your machines show up on their own. Check and load LM Studio models from your phone. The Models view lets you unload a specific instance.',
         },
         {
           icon: 'gauge',
@@ -343,7 +343,7 @@ export default {
           flip: true,
           eyebrow: 'Local models',
           title: 'Ollama and LM Studio show up on their own. Load models from your phone.',
-          text: 'Happier finds Ollama and LM Studio running on any of your machines, leaves out embedding-only models, and tells you which models can call tools or think. With LM Studio you can load models from your phone and unload individual instances with an Action.',
+          text: 'Happier finds Ollama and LM Studio running on any of your machines, leaves out embedding-only models, and tells you which models can call tools or think. With LM Studio you can load models and unload individual instances from your phone.',
           points: [
             'Start Ollama on a remote dev box from the app',
             'A local server is confirmed once per machine, and never reached from another',
@@ -592,7 +592,7 @@ export default {
         ],
         [
           'Can I run completely local models with Ollama or LM Studio?',
-          'Yes. Happier auto-discovers running Ollama and LM Studio servers on your connected Machines, detects tool-calling and thinking support, shows loaded versus unloaded weights on LM Studio, and lets you load models or cancel a pending load from your phone. The unload Action removes an individual LM Studio instance.',
+          'Yes. Happier auto-discovers running Ollama and LM Studio servers on your connected Machines, detects tool-calling and thinking support, shows loaded versus unloaded weights on LM Studio, and lets you load models or cancel a pending load from your phone. Use the instance’s menu in Models to unload it, or run the Unload Action.',
         ],
         [
           'Are my API keys and prompts end-to-end encrypted?',
