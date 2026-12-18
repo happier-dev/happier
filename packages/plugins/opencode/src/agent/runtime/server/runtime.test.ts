@@ -67,7 +67,7 @@ function managedServiceSnapshot(
   };
 }
 
-type RuntimeWithProviderEvents = OpenCodeRuntimeTurnOperations & Readonly<{
+type RuntimeWithProviderEvents = ReturnType<typeof createOpenCodeServerRuntime> & Readonly<{
   handleProviderEvent(event: unknown): Promise<void>;
 }>;
 
@@ -2028,6 +2028,34 @@ describe('createOpenCodeServerRuntime', () => {
     await expect(dispatch).resolves.toMatchObject({
       providerUserMessageId: expect.any(String),
     });
+  });
+
+  it.each(['healthy', 'stopped'] as const)('settles pending first input when the managed server becomes %s', async (state) => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    let snapshot = managedServiceSnapshot({ state: 'starting' });
+    const runtime = await createStartedRuntime({ ctx, client, harness, readManagedServiceSnapshot: () => snapshot });
+    beginTestHostTurn(runtime);
+    const dispatch = runtime.sendTurnPrompt('first prompt during managed service startup');
+    const pending = observePromisePending(dispatch);
+    try {
+      await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+      await flushMicrotasks();
+      expect(pending.isPending()).toBe(true);
+      expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+      snapshot = managedServiceSnapshot({ state });
+      await runtime.observeManagedServiceSnapshot({ snapshot });
+      await expect.poll(pending.isPending).toBe(false);
+      if (state === 'healthy') {
+        await expect(dispatch).resolves.toMatchObject({ providerUserMessageId: expect.any(String) });
+        expect(client.sessionPromptAsync).toHaveBeenCalledOnce();
+      } else {
+        await expect(dispatch).rejects.toThrow('OpenCode server became unavailable before prompt submission');
+        expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+      }
+    } finally {
+      if (pending.isPending()) await runtime.cancelTurn();
+    }
   });
 
   it('waits for required Happier MCP registration before dispatching the first prompt', async () => {

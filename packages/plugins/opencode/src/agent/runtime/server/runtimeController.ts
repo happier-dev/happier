@@ -3153,7 +3153,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       resetServerConnectedReadiness();
     },
   };
+  const observeManagedServiceSnapshot: OpenCodeManagedServerTurnInterruptionSupervisor['observeManagedServiceSnapshot'] = (input) => {
+    if (input?.snapshot) wakeServerConnectedWaiters();
+    return managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot(input);
+  };
   return Object.assign(operations, {
-    observeManagedServiceSnapshot: managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot,
+    observeManagedServiceSnapshot,
   });
 }
