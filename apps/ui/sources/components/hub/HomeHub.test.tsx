@@ -8,6 +8,7 @@ import { useRouter } from 'expo-router';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { HomePlanet } from '@/components/atmosphere/HomePlanet';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -26,6 +27,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getHomeHubDefaultLayoutV1, type HomeHubLayoutValue } from '@happier-dev/protocol/home';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -612,8 +614,18 @@ describe('HomeHub', () => {
             settings.presented = false;
             await screen.rerender();
             const parkedReads = reads;
-            artifact.seed({ v: 1, items: [], order: ['setup', 'start'], hidden: ['automations'] });
-            const wire: Artifact = await (await artifact.request(`https://home-layout.test/v1/artifacts/${artifact.artifactId}`)).json();
+            const url = `https://home-layout.test/v1/artifacts/${artifact.artifactId}`;
+            const previous: Artifact = await (await artifact.request(url)).json();
+            // Another client writes the next revision while this Home's subscription is parked.
+            const nextLayout = { v: 1, items: [], order: ['setup', 'start'], hidden: ['automations'] };
+            const write = await artifact.request(url, { method: 'POST', body: JSON.stringify({
+                header: previous.header,
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(nextLayout) }),
+                expectedHeaderVersion: previous.headerVersion,
+                expectedBodyVersion: previous.bodyVersion,
+            }) });
+            expect(await write.json()).toMatchObject({ success: true });
+            const wire: Artifact = await (await artifact.request(url)).json();
             const updated = await decryptArtifactWithBody({ artifact: wire, encryption: null, artifactDataKeys: new Map() });
             if (!updated) throw new Error('Expected the real Home layout codec to open its fixture');
             await act(async () => { storage.getState().updateArtifact(updated); });
@@ -621,7 +633,7 @@ describe('HomeHub', () => {
             expect(reads).toBe(parkedReads);
             settings.presented = true;
             await screen.rerender();
-            await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['setup', 'start', 'attention']));
+            await waitForHomeGovernance(() => expect(shownSections(screen.getTextContent())).toEqual(['setup', 'start', 'attention']));
             expect(reads).toBeGreaterThan(parkedReads);
             expect(screen.findByTestId('home-hub.customizing.sections')).toBeTruthy();
         } finally { await screen.unmount(); }
@@ -880,8 +892,8 @@ describe('HomeHub', () => {
             screen.findByTestId('home-layout.automations.grip')!.props.onKeyDown({ key: 'Enter', preventDefault() {} });
         });
         await flushHookEffects({ cycles: 2 });
-        await vi.waitFor(() => expect(artifact.writes.at(-1)).toMatchObject({
-            order: ['start', 'attention', 'automations', 'setup'],
+        await waitForHomeGovernance(() => expect(artifact.writes.at(-1)).toMatchObject({
+            order: ['start', 'attention', 'reviews', 'automations', 'setup'],
             hidden: [],
         }));
         expect.soft(announcement('home-layout.reorder.status')).toBe('');
@@ -1007,7 +1019,7 @@ describe('HomeHub plugin widgets', () => {
         const sectionId = kind === 'widget' ? instance.id : 'checks-group';
         const items: HomeHubLayoutValue['items'] = kind === 'widget' ? [child] : [{ kind: 'group', id: sectionId, title: 'Checks group',
             width: 'full', frameStyle: 'card', dividers: 'hairline', children: [child] }];
-        settings.layout = { order: ['start', 'attention', 'setup', sectionId, 'automations'], hidden: [], items };
+        settings.layout = { order: ['start', 'attention', 'reviews', 'setup', sectionId, 'automations'], hidden: [], items };
         const screen = await renderHome(async (input, init) => {
             // Exercise the explicit Remove under the existing persisted UI waiver.
             // This single-layout HTTP boundary does not host approval Artifacts.
@@ -1461,9 +1473,12 @@ describe('HomeHub plugin widgets', () => {
 
         // The copy with nothing bound says so in its card, and its repair opens the same step.
         await act(async () => { screen.pressByTestId(`home-hub.section.${unbound.id}.widget-inputs-repair`); });
-        await flushHookEffects({ cycles: 2 });
-        expect(screen.findByTestId(`home-hub.section.${unbound.id}.editInputs`)).not.toBeNull();
-        await act(async () => { screen.changeTextByTestId(`home-hub.section.${unbound.id}.editInputs.field.branch.input`, 'release'); });
+        const branchInput = `home-hub.section.${unbound.id}.editInputs.field.branch.input`;
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findHostByTestId(branchInput)).not.toBeNull();
+        });
+        await act(async () => { screen.changeTextByTestId(branchInput, 'release'); });
         await flushHookEffects({ cycles: 2 });
         await act(async () => { screen.pressByTestId(`home-hub.section.${unbound.id}.editInputs.submit`); });
         await flushHookEffects({ cycles: 4 });

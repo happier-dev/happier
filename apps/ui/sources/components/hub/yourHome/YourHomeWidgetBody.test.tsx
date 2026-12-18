@@ -5,6 +5,7 @@ import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
 import { act, createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -15,7 +16,7 @@ vi.mock('@/components/atmosphere/glyph/glyphAtlas.native', async () => ({
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest, captureMachinePresenceObservation } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { YourHomeWidgetBody } = await import('./YourHomeWidgetBody');
 const { HomeOrbitMap } = await import('@/components/atmosphere/orbit/HomeOrbitMap');
 const before = storage.getState();
@@ -34,9 +35,8 @@ it('keeps the Your Home map and readable Machine legend on the shared reach owne
   const scope = { serverId: home.id, accountId: 'account-home' };
   const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(),
     metadata: { ...createMachineFixture().metadata!, displayName: 'Studio' } });
-  storage.setState(state => ({ profileScope: scope, profile: { ...state.profile, id: scope.accountId },
-    machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] } }));
-  captureMachinePresenceObservation(scope)([machine.id]);
+  storage.setState(state => ({ profileScope: scope, profile: { ...state.profile, id: scope.accountId } }));
+  storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
   network.resetRequests();
   const screen = await renderScreen(
     <WidgetPresentationProvider value={{ size: 'full', footprint: getWidgetSizeFootprintV1('home', 'full')!,
@@ -46,7 +46,7 @@ it('keeps the Your Home map and readable Machine legend on the shared reach owne
   );
   try {
     const map = () => screen.findAllByType(HomeOrbitMap)[0]!;
-    await vi.waitFor(() => expect(map()?.props.scene.moons).toEqual([expect.objectContaining({ key: 'studio', off: false })]));
+    await waitForHomeGovernance(() => expect(map()?.props.scene.moons).toEqual([expect.objectContaining({ key: 'studio', off: false })]));
     expect(screen.findByTestId('your-home.machine.studio')?.props.accessibilityLabel).toContain('Studio');
     const retained = map();
     await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'studio' }));
@@ -63,9 +63,8 @@ it('does not redraw the Your Home map when a Session write changes no Machine\u2
   const scope = { serverId: home.id, accountId: 'account-home' };
   const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(),
     metadata: { ...createMachineFixture().metadata!, displayName: 'Studio' } });
-  storage.setState(state => ({ profileScope: scope, profile: { ...state.profile, id: scope.accountId },
-    machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] } }));
-  captureMachinePresenceObservation(scope)([machine.id]);
+  storage.setState(state => ({ profileScope: scope, profile: { ...state.profile, id: scope.accountId } }));
+  storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
   const session = createSessionFixture({ id: 'elsewhere', active: false, updatedAt: 10 });
   await act(async () => storage.getState().applySessions([session]));
   let renders = 0;
@@ -78,7 +77,7 @@ it('does not redraw the Your Home map when a Session write changes no Machine\u2
     </React.Profiler>,
   );
   try {
-    await vi.waitFor(() => expect(screen.findAllByType(HomeOrbitMap)[0]?.props.scene.moons).toEqual([expect.objectContaining({ key: 'studio' })]));
+    await waitForHomeGovernance(() => expect(screen.findAllByType(HomeOrbitMap)[0]?.props.scene.moons).toEqual([expect.objectContaining({ key: 'studio' })]));
     renders = 0;
     for (let i = 1; i <= 3; i++) {
       await act(async () => storage.getState().applySessions([{ ...session, updatedAt: 10 + i, seq: 1 + i }]));
