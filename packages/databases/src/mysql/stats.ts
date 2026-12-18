@@ -54,10 +54,13 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1, options: Rea
         const predicate = operation.selection.statementKey === undefined ? '' : ` AND ${key} = ${bind(operation.selection.statementKey)}`;
         const order = { totalTime: 's.SUM_TIMER_WAIT', calls: 's.COUNT_STAR', rows: 's.SUM_ROWS_SENT' }[operation.selection.order];
         const pagination = page();
+        // MySQL recreates the digest row on reset. Keep FIRST_SEEN's native microsecond precision.
+        const hasDigestGeneration = options.dialect !== 'mariadb';
+        const digestGeneration = hasDigestGeneration ? ',CAST(UNIX_TIMESTAMP(s.FIRST_SEEN) AS CHAR) AS stats_started_at' : '';
         return statsSqlPlan('mysql',operation,{sql:`WITH requested AS (SELECT ${key} AS \`key\`,s.SCHEMA_NAME AS \`database\`,
             CAST(s.COUNT_STAR AS CHAR) AS calls,CAST(s.SUM_TIMER_WAIT AS CHAR) AS total_time_ps,
             CAST(s.SUM_ROWS_SENT AS CHAR) AS \`rows\`,CAST(s.SUM_ROWS_EXAMINED AS CHAR) AS rows_examined,
-            s.DIGEST_TEXT AS query
+            s.DIGEST_TEXT AS query${digestGeneration}
             FROM performance_schema.events_statements_summary_by_digest s WHERE s.SCHEMA_NAME=DATABASE() AND s.DIGEST IS NOT NULL${predicate}
             ORDER BY ${order} DESC,s.SCHEMA_NAME,s.DIGEST${pagination}) SELECT r.*,
             EXISTS(SELECT 1 FROM performance_schema.events_statements_summary_by_digest overflow_row WHERE overflow_row.DIGEST IS NULL AND overflow_row.COUNT_STAR > 0) AS digest_overflow,
@@ -66,7 +69,7 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1, options: Rea
             key:statsText(row,'key'),database:statsText(row,'database'),...statsShape(statsText(row,'query'), sql => normalizeMysqlStatement(sql, options)),calls:statsCounter(row,'calls'),
             totalTimeMs: statsNumber(row,'total_time_ps')===undefined?undefined:statsNumber(row,'total_time_ps')!/1_000_000_000,rows:statsCounter(row,'rows'),nativeTimeUnit:'picoseconds',
             ...statsOptional('rowsExamined',statsCounter(row,'rows_examined')),
-        })),['reset_marker_unavailable']);
+        })), hasDigestGeneration ? [] : ['reset_marker_unavailable']);
     }
     if(operation.group==='tables') {
         const predicate=relation('t.TABLE_SCHEMA','t.TABLE_NAME'); const pagination=page();
