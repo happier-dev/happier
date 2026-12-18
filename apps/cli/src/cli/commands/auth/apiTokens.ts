@@ -1,5 +1,5 @@
 import { USAGE } from './apiTokensHelp';
-import type { ActionExecuteResult, AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorDeps, AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { StoredCredentials } from '@/persistence';
@@ -383,8 +383,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
       : command === 'revoke' ? 'account.apiTokens.revoke' : null;
     const liveApproval = approvalActionId ? {
-      actionId: approvalActionId, surface: 'cli' as const, signal: signal ?? new AbortController().signal,
-    } : null;
+      actionId: approvalActionId, surface: 'cli', signal: signal ?? new AbortController().signal,
+    } satisfies NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']> : null;
     const requestSignal = liveApproval?.signal ?? signal;
     const executor = createCliActionExecutorFromCredentials({
       credentials,
