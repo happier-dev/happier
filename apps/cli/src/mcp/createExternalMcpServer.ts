@@ -21,7 +21,7 @@ import { readControllerDeploymentDispatch } from '@/session/actions/controllerDe
 import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { readCliActionBoundSessionId, resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveReviewCommentAgentActor, type ReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { createDaemonPluginActionExecutor, readsDaemonNotificationCatalog, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
@@ -226,7 +226,7 @@ export function createExternalMcpServer(params: Readonly<{
             }
             if (notificationOptions) return await requestDaemonPluginActionExecution(request, { ...options, target });
             const context = invocation?.context;
-            const sessionId = request.defaultSessionId === 'cli-global' ? null : request.defaultSessionId;
+            const sessionId = readCliActionBoundSessionId(request.defaultSessionId ?? '');
             const actionTarget = context?.externalActionTarget ?? (sessionId
               ? { kind: 'session' as const, sessionId }
               : { kind: 'machine' as const, machineId: target.machineId });
@@ -245,7 +245,11 @@ export function createExternalMcpServer(params: Readonly<{
         const pluginExecutor = createDaemonPluginActionExecutor({
           base: pinnedBaseExecutor,
           executeInCurrentProcess: (actionId, input, context) => executeAccountPluginAction({
-            host, deps, resolveContext, actionId, input, ...(context ? { context } : {}),
+            host, deps, resolveContext, actionId, input,
+            ...(context ? { context: {
+              ...context,
+              defaultSessionId: readCliActionBoundSessionId(context.defaultSessionId ?? '') ?? undefined,
+            } } : {}),
           }),
           requestPluginActionExecution,
         });
@@ -325,8 +329,7 @@ export function createExternalMcpServer(params: Readonly<{
             const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, input);
             const controlControllerTarget = await resolveManagedControlControllerTarget({ actionId, rawInput: input,
               credentials: params.credentials, serverHttpBaseUrl, ...(context?.signal ? { signal: context.signal } : {}) });
-            const sessionId = context?.defaultSessionId && context.defaultSessionId !== 'cli-global'
-              ? context.defaultSessionId : null;
+            const sessionId = readCliActionBoundSessionId(context?.defaultSessionId ?? '');
             let requestedTarget = context?.externalActionTarget ?? controlControllerTarget ?? undefined;
             if ((actionId === 'workflow.run.start' || actionId === 'machines.command.run' || repositoryWorkflow) && sessionId
               && !(requestedTarget?.kind === 'machine' && requestedTarget.project)) {
