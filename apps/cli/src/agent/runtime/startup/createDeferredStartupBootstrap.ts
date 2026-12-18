@@ -191,6 +191,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
             await args.session.close().catch(() => undefined);
             throw new DeferredStartupAuthorityAttachFailure(error);
         }
+        if (backgroundController.signal.aborted) return;
         await params.onSessionAttached?.(args);
         const pushSender = pushSenderRef.current;
         if (pushSender) {

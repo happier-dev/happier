@@ -28,6 +28,7 @@ import { createNativeAgentSessionWorkStateService } from '@/agent/runtime/regist
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import type { Session } from '@/api/types';
 import { ApiSessionClient, type ApiSessionClientOptions } from './sessionClient';
+import { createSessionSocketTransport } from './connection/createSessionSocketTransport';
 import { createSessionScopedSocketConnection } from './sockets';
 import { SessionFollowRuleSourceOccurrenceV1Schema, evaluateSessionFollowRuleOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -1696,6 +1697,36 @@ describe('ApiSessionClient socket write readiness', () => {
     expect(socket.emitWithAck).toHaveBeenCalledWith('session-runtime-activity-snapshot', {
       sessionId: session.id, mutationId: `runtime-activity-snapshot:${session.id}`, snapshot: { state: 'unknown', activeCount: 0 },
     });
+  });
+
+  it('settles startup publisher admission and disposes after Session socket construction fails', async () => {
+    const session = createPlainSessionFixture({ id: 's-startup-publisher-construction-failed' });
+    const failSocketConstruction = vi.fn(() => { throw new Error('test Session socket construction failed'); });
+    mockIo.mockImplementationOnce(failSocketConstruction);
+    const client = new ApiSessionClient('tok', session, {
+      localMachineId: 'machine-1',
+      metadataAuthority: { kind: 'owner', credentials: { token: 'tok', encryption: null } },
+      durableMutationDeliveryInitiallyActive: false,
+      transport: {
+        serverId: 'socket-readiness-home', serverUrl,
+        createSessionSocketTransport: ({ sessionId, machineId }) => createSessionSocketTransport({
+          token: 'tok', serverUrl, sessionId, machineId, accessKeyBinding: 'preestablished',
+        }),
+      },
+    });
+    let claimFailure: unknown;
+    const claim = client.claimCurrentSessionPublisherAuthorityForStartup().catch(error => { claimFailure = error; });
+    let disposalFailure: unknown;
+    try {
+      expect(failSocketConstruction).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(claimFailure).toMatchObject({
+        code: 'action_failed', retryable: false, event: 'session-runtime-activity-snapshot',
+      }));
+    } finally {
+      await client.close().catch(error => { disposalFailure = error; });
+      await claim;
+    }
+    expect(disposalFailure).toBeUndefined();
   });
 
   it('preserves Home archived refusal at startup publisher admission', async () => {

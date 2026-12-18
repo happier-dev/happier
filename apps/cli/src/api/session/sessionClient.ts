@@ -88,6 +88,7 @@ import { SessionInputDispatchAdmissionError } from './sessionInputDispatchAdmiss
 import type { ACPMessageData, ACPProvider, SessionEventMessage } from './sessionMessageTypes';
 import {
     DEFAULT_MANAGED_CONNECTION_POLICY,
+    readManagedConnectionFailureError,
     type ManagedConnectionState,
     type ManagedConnectionSupervisor,
     type ReadinessProbeResult,
@@ -1100,7 +1101,11 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    private async waitForSessionSocketOnlineForAckWrite(event: SessionSocketAckWriteEvent): Promise<void> {
+    private async waitForSessionSocketOnlineForAckWrite(
+        event: SessionSocketAckWriteEvent,
+        operationSignal?: AbortSignal,
+    ): Promise<void> {
+        operationSignal?.throwIfAborted();
         if (this.isSessionSocketOnlineForAckWrite()) return;
         const signal = this.terminalPendingSettlementOperationAbortController.signal;
         if (this.closed || signal.aborted) {
@@ -1116,13 +1121,14 @@ export class ApiSessionClient extends EventEmitter {
         if (!supervisor) return;
 
         // The transport owns each connect attempt's budget. Offline startup
-        // stays with its reconnect supervisor until online, auth failure or
-        // Session disposal; it is not another failed connect attempt.
+        // stays with its reconnect supervisor until online, terminal failure
+        // or Session disposal; it is not another failed connect attempt.
         await new Promise<void>((resolve, reject) => {
             let settled = false;
             const cleanup = () => {
                 this.off(SESSION_CONNECTION_STATE_EVENT, onStateChange);
                 signal.removeEventListener('abort', onStateChange);
+                operationSignal?.removeEventListener('abort', onStateChange);
             };
             const settle = (fn: () => void) => {
                 if (settled) return;
@@ -1131,6 +1137,10 @@ export class ApiSessionClient extends EventEmitter {
                 fn();
             };
             const check = () => {
+                if (operationSignal?.aborted) {
+                    settle(() => reject(operationSignal.reason));
+                    return;
+                }
                 if (this.isSessionSocketOnlineForAckWrite()) {
                     settle(() => resolve());
                     return;
@@ -1142,6 +1152,11 @@ export class ApiSessionClient extends EventEmitter {
                         message: `${event} session is closed`,
                         retryable: false,
                     })));
+                    return;
+                }
+                const failure = readManagedConnectionFailureError(this.currentConnectionState);
+                if (failure) {
+                    settle(() => reject(Object.assign(failure, { event })));
                     return;
                 }
                 if (this.currentConnectionState.phase === 'auth_failed') {
@@ -1157,6 +1172,7 @@ export class ApiSessionClient extends EventEmitter {
 
             this.on(SESSION_CONNECTION_STATE_EVENT, onStateChange);
             signal.addEventListener('abort', onStateChange);
+            operationSignal?.addEventListener('abort', onStateChange, { once: true });
 
             void ensureSessionConnectionSupervisionActive(supervisor).catch((error) => {
                 settle(() => reject(error));
@@ -2220,6 +2236,7 @@ export class ApiSessionClient extends EventEmitter {
             userScopedAccountUpdates: this.hasOwnerMetadataAuthority(),
             getMetadataSnapshot: () => this.metadata,
             setSessionSocket: (socket) => {
+                if (this.socket !== socket) this.runtimeActivityAcknowledgedConnectionEpoch = undefined;
                 this.socket = socket;
             },
             rpcHandlerManager: this.rpcHandlerManager,
@@ -2363,7 +2380,8 @@ export class ApiSessionClient extends EventEmitter {
         this.releaseProtectedSessionSettings = options.observeProtectedSessionSettings?.(settings => {
             this.receiveProtectedSessionSettings(settings);
         });
-        void this.sessionConnectionSupervisor.start();
+        // The supervisor publishes a failed construction to Session waiters.
+        void this.sessionConnectionSupervisor.start().catch(() => undefined);
         // A recovered request has no in-process Action continuation. Retire it
         // during owner startup, even if the user never invokes another Action.
         const recoveredActionStore = this.hasOwnerMetadataAuthority()
@@ -4422,7 +4440,7 @@ export class ApiSessionClient extends EventEmitter {
             await this.updateRuntimeActivityProjectionOnSocketExact(
                 projection,
                 this.socket,
-                mutationId,
+                { mutationId },
             );
         this.applyRuntimeActivityProjectionFromServer(acknowledged.projection);
         return acknowledged;
@@ -4447,17 +4465,17 @@ export class ApiSessionClient extends EventEmitter {
     private async updateRuntimeActivityProjectionOnSocketExact(
         projection: RuntimeActivityProjectionWrite,
         socket: Socket<ServerToClientEvents, ClientToServerEvents>,
-        mutationId = resolveRuntimeActivitySnapshotMutationId(this.sessionId),
+        options: Readonly<{ mutationId?: string; signal?: AbortSignal }> = {},
     ): Promise<RuntimeActivityProjectionSettlement> {
         const connectionEpoch = this.sessionConnectionEpoch;
         const acknowledged = await updateSessionRuntimeActivityProjectionWithAck({
-            signal: this.socketAckAbortController.signal,
+            signal: options.signal ?? this.socketAckAbortController.signal,
             socket:
                 socket as unknown as Parameters<
                     typeof updateSessionRuntimeActivityProjectionWithAck
                 >[0]['socket'],
             sessionId: this.sessionId,
-            mutationId,
+            mutationId: options.mutationId ?? resolveRuntimeActivitySnapshotMutationId(this.sessionId),
             state: projection.runtimeActivityState,
             runtimeActivityActiveCount: projection.runtimeActivityActiveCount,
             runtimeActivityScheduledWake: projection.runtimeActivityScheduledWake,
@@ -4473,24 +4491,23 @@ export class ApiSessionClient extends EventEmitter {
     private isCurrentPublisherClaimServerContract(
         expected: SessionSyncPendingInputServerContractResult,
     ): boolean {
-        const current = this.sessionSyncPendingInputServerContractResult;
         return (
-            current === expected
-            && current.socket === expected.socket
-            && current.sessionConnectionEpoch
-                === expected.sessionConnectionEpoch
+            this.sessionSyncPendingInputServerContractResult === expected
+            && this.sessionConnectionEpoch === expected.sessionConnectionEpoch
             && this.socket === expected.socket
             && expected.socket.connected === true
         );
     }
 
-    private async waitForPublisherClaimServerContract(): Promise<
+    private async waitForPublisherClaimServerContract(signal?: AbortSignal): Promise<
         SessionSyncPendingInputServerContractResult
     > {
         while (true) {
             await this.waitForSessionSocketOnlineForAckWrite(
                 'session-runtime-activity-snapshot',
+                signal,
             );
+            signal?.throwIfAborted();
             const result = this.sessionSyncPendingInputServerContractResult;
             if (
                 result?.socket === this.socket
@@ -4516,6 +4533,7 @@ export class ApiSessionClient extends EventEmitter {
                 const finish = () => {
                     if (settled) return;
                     settled = true;
+                    signal?.removeEventListener('abort', finish);
                     this.off(
                         SESSION_SYNC_SERVER_CONTRACT_EVENT,
                         onContractResult,
@@ -4530,11 +4548,13 @@ export class ApiSessionClient extends EventEmitter {
                     onContractResult,
                 );
                 this.on(SESSION_CONNECTION_STATE_EVENT, onStateChange);
+                signal?.addEventListener('abort', finish, { once: true });
 
                 const currentResult =
                     this.sessionSyncPendingInputServerContractResult;
                 if (
-                    this.closed
+                    signal?.aborted
+                    || this.closed
                     || this.currentConnectionState.phase !== 'online'
                     || (
                         currentResult?.socket === this.socket
@@ -4550,9 +4570,12 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    async claimCurrentSessionPublisherAuthorityForStartup(): Promise<
+    async claimCurrentSessionPublisherAuthorityForStartup(signal?: AbortSignal): Promise<
         StartupSessionPublisherAuthorityClaimResult
     > {
+        const acknowledgementSignal = signal
+            ? AbortSignal.any([signal, this.socketAckAbortController.signal])
+            : this.socketAckAbortController.signal;
         let projection: RuntimeActivityProjectionWrite | null = null;
         let attempt = 0;
         const recordPhase = (phase: 'server_contract' | 'presence_ack', startedAt: number): void => {
@@ -4564,7 +4587,8 @@ export class ApiSessionClient extends EventEmitter {
         while (true) {
             attempt += 1;
             const contractStartedAt = performance.now();
-            const contract = await this.waitForPublisherClaimServerContract();
+            const contract = await this.waitForPublisherClaimServerContract(signal);
+            signal?.throwIfAborted();
             recordPhase('server_contract', contractStartedAt);
             if (!supportsSessionPublisherAuthorityCheckV1(contract)) {
                 if (!this.isCurrentPublisherClaimServerContract(contract)) {
@@ -4611,8 +4635,10 @@ export class ApiSessionClient extends EventEmitter {
                             ServerToClientEvents,
                             ClientToServerEvents
                         >,
+                        { signal: acknowledgementSignal },
                     );
             } catch (error) {
+                signal?.throwIfAborted();
                 if (!this.isCurrentPublisherClaimServerContract(contract)) {
                     continue;
                 }
@@ -4620,6 +4646,7 @@ export class ApiSessionClient extends EventEmitter {
             } finally {
                 recordPhase('presence_ack', acknowledgementStartedAt);
             }
+            signal?.throwIfAborted();
             if (!this.isCurrentPublisherClaimServerContract(contract)) {
                 continue;
             }
@@ -5293,7 +5320,7 @@ export class ApiSessionClient extends EventEmitter {
     ):
         Promise<SessionMetadataPublisherPreconditionV1 | null> {
         while (true) {
-            const contract = await this.waitForPublisherClaimServerContract();
+            const contract = await this.waitForPublisherClaimServerContract(signal);
             if (!this.isCurrentPublisherClaimServerContract(contract)) {
                 continue;
             }
@@ -5334,9 +5361,17 @@ export class ApiSessionClient extends EventEmitter {
      * single server transaction; ordinary runtime work uses the narrower
      * boolean check below.
      */
-    async readCurrentPublisherPreconditionForStartup():
+    async readCurrentPublisherPreconditionForStartup(signal?: AbortSignal):
         Promise<SessionMetadataPublisherPreconditionV1 | null> {
-        return await this.readCurrentPublisherPrecondition();
+        const operationSignal = signal
+            ? AbortSignal.any([signal, this.terminalPendingSettlementOperationAbortController.signal])
+            : undefined;
+        try {
+            return await this.readCurrentPublisherPrecondition(operationSignal);
+        } catch (error) {
+            signal?.throwIfAborted();
+            throw error;
+        }
     }
 
     async commitRouteModelTransitionDivider(
@@ -5658,13 +5693,18 @@ export class ApiSessionClient extends EventEmitter {
 
     private async closeRegisteredRuntimeActivityPublisher(): Promise<void> {
         await this.durableMutationOutbox.flush('flush');
-        if (!this.socket.connected) return;
+        const socket = this.socket;
+        if (!socket?.connected) return;
+        const contract = this.sessionSyncPendingInputServerContractResult;
+        // Reconnect can acknowledge a publication before exposing the prepared contract.
+        if (this.runtimeActivityAcknowledgedConnectionEpoch !== this.sessionConnectionEpoch
+            && !(contract && this.isCurrentPublisherClaimServerContract(contract) && supportsRuntimeActivityV2(contract))) return;
 
         const request = SessionRuntimeActivityCloseRequestSchema.parse({ sessionId: this.sessionId });
         let raw: unknown;
         try {
             raw = await emitSocketWithAck({
-                socket: this.socket as any,
+                socket: socket as any,
                 event: SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT,
                 timeoutMs: null,
                 payload: request,
@@ -5753,9 +5793,9 @@ export class ApiSessionClient extends EventEmitter {
     prepareForClose(): void {
         this.retireUndispatchedProviderInput();
         this.terminalPendingSettlementOperationAbortController.abort();
-        this.socket.off('disconnect', this.cancelDisconnectedCloseWrites);
-        this.socket.on('disconnect', this.cancelDisconnectedCloseWrites);
-        if (!this.socket.connected) this.cancelDisconnectedCloseWrites();
+        this.socket?.off('disconnect', this.cancelDisconnectedCloseWrites);
+        this.socket?.on('disconnect', this.cancelDisconnectedCloseWrites);
+        if (!this.socket?.connected) this.cancelDisconnectedCloseWrites();
     }
 
     async close() {
@@ -5817,7 +5857,7 @@ export class ApiSessionClient extends EventEmitter {
             this.releaseSignIn?.();
             this.releaseSignIn = null;
             this.deliveredExecutionRunUpdates.clear();
-            closingSocket.off('disconnect', this.cancelDisconnectedCloseWrites);
+            closingSocket?.off('disconnect', this.cancelDisconnectedCloseWrites);
         }
     }
 

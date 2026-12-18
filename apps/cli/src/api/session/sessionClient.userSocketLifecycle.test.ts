@@ -1,10 +1,14 @@
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ApiSessionClient } from './sessionClient';
+
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import {
   type ApiSessionSocketStub,
   createApiSessionSocketStub,
+  createSessionRuntimeActivityHomeStub,
+  resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 
 let sessionSocketStub: ApiSessionSocketStub | null = null;
@@ -80,11 +84,9 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('connects the user-scoped socket when agent user-message callback attaches', async () => {
-    vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
 
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
 
     expect(userSocketStub.connect).toHaveBeenCalledTimes(0);
@@ -95,18 +97,18 @@ describe('ApiSessionClient user socket lifecycle', () => {
     await client.close();
   });
 
-  it('closes the exact session publisher before disconnecting the session socket', async () => {
-    vi.resetModules();
+  it('closes an acknowledged activity publisher before disconnecting the session socket', async () => {
+    const home = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
     sessionSocketStub = createApiSessionSocketStub({
       id: 'session-socket',
       connected: true,
-      emitWithAckResult: { status: 'closed', sessionId: 's1' },
+      emitWithAck: (event, payload) => home.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload),
     });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
 
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
 
+    await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
     await client.close();
 
     expect(sessionSocketStub.emitWithAck).toHaveBeenCalledWith(
@@ -120,23 +122,23 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('accepts an authoritative inactive session when the close acknowledgement is lost', async () => {
-    vi.resetModules();
+    const home = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
     sessionSocketStub = createApiSessionSocketStub({
       id: 'session-socket',
       connected: true,
-      emitWithAck: async (event) => {
+      emitWithAck: async (event, payload) => {
         if (event === 'session-runtime-activity-close') {
           throw new Error('ack lost');
         }
-        return { ok: true };
+        return home.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload);
       },
     });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
     fetchSessionByIdCompatMock.mockResolvedValue({ active: false });
 
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
 
+    await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
     await client.close();
 
     expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith({
@@ -147,11 +149,9 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('keeps the user-scoped socket connected while a user-message callback is attached', async () => {
-    vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
 
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     client.onUserMessage(() => {});
 
@@ -168,10 +168,8 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('disconnects the user socket as soon as metadata-wait demand ends', async () => {
-    vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     const controller = new AbortController();
     const wait = client.waitForMetadataUpdate(controller.signal);
@@ -182,10 +180,8 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('retains the socket until the last concurrent metadata waiter leaves', async () => {
-    vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: true });
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     const first = new AbortController();
     const second = new AbortController();
@@ -201,12 +197,10 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('does not fetch session detail for passive metadata-wait best-effort refreshes', async () => {
-    vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
     fetchSessionByIdCompatMock.mockResolvedValue(null);
 
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     (client as unknown as { metadata: unknown; metadataVersion: number }).metadata = null;
     (client as unknown as { metadata: unknown; metadataVersion: number }).metadataVersion = -1;
@@ -219,11 +213,9 @@ describe('ApiSessionClient user socket lifecycle', () => {
   });
 
   it('emits metadata-updated after storing the fresh metadata snapshot from update-session', async () => {
-    vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
 
-    const { ApiSessionClient } = await import('./sessionClient');
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     const snapshots: Array<string | null> = [];
 

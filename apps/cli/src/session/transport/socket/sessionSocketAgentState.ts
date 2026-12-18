@@ -5,7 +5,7 @@ import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 
 import { createSessionScopedSocket, createSessionScopedSocketConnection, createUserScopedSocketConnection } from '@/api/session/sockets';
 import { acquireSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
-import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, readManagedConnectionFailureError } from '@happier-dev/connection-supervisor';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { SessionMessageContentSchema } from '@/api/types';
@@ -72,6 +72,10 @@ export function observeSessionSocketEvents(
         }
       },
       classifyTransportErrorToProbeResult,
+      onStateChange: state => {
+        const failure = readManagedConnectionFailureError(state);
+        if (failure) handlers.onError(failure);
+      },
       onDisconnected: ({ state, event }) => {
         if (!event.intentional && state.lastConnectedAt !== null) handlers.onDisconnected?.();
       },
@@ -79,7 +83,11 @@ export function observeSessionSocketEvents(
         probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
       )),
     });
-    void supervisor.start().catch(handlers.onError);
+    void supervisor.start().catch(error => {
+      const state = supervisor.getState();
+      // The state listener or the auth callback has delivered terminal failures.
+      if (!state.failure && state.phase !== 'auth_failed' && state.phase !== 'shutting_down') handlers.onError(error);
+    });
     return { dispose: () => supervisor.stop() };
   };
 

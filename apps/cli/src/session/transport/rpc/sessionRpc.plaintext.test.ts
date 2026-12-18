@@ -1,6 +1,8 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { once } from 'node:events';
+import { createServer, type IncomingMessage } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -27,6 +29,7 @@ import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
 
@@ -154,6 +157,22 @@ vi.mock('socket.io-client', () => ({
   }),
 }));
 
+function holdNextRpcAcknowledgement() {
+  const dispatched = Promise.withResolvers<FakeSocket>();
+  configureNextSocket = socket => {
+    socket.ackMode = 'never';
+    socket.onEmit = () => dispatched.resolve(socket);
+  };
+  return async (settlement: Promise<unknown>) => {
+    const socket = await Promise.race([dispatched.promise, settlement.then(outcome => {
+      throw new Error(`Call settled before its RPC was emitted: ${JSON.stringify(outcome)}`);
+    })]);
+    const acknowledge = socket.delayedAck;
+    if (!acknowledge) throw new Error('RPC dispatch did not install its acknowledgement callback');
+    return { socket, acknowledge };
+  };
+}
+
 import { callSessionRpc, readSessionRpcRequestDisposition } from './sessionRpc';
 import { startExecutionRunStream, waitForExecutionRun, watchExecutionRun } from '@/session/services/executionRuns';
 
@@ -213,10 +232,13 @@ describe('execution-run caller authority at the Socket.IO boundary', () => {
   });
 
   it.each([
-    { scope: 'attached', authority: 'account_automation', surface: 'agent' },
-    { scope: 'detached', authority: 'account_automation', surface: 'agent' },
-    { scope: 'attached', authority: 'present_user', surface: 'cli' },
-  ] as const)('preserves $authority from the real Action executor through $scope list RPC', async ({ scope, authority, surface }) => {
+    { scope: 'attached', authority: 'account_automation', surface: 'agent', caller: 'session', expectedAuthority: 'account_automation' },
+    { scope: 'detached', authority: 'account_automation', surface: 'agent', caller: 'session', expectedAuthority: 'account_automation' },
+    { scope: 'attached', authority: 'present_user', surface: 'cli', caller: 'host', expectedAuthority: 'present_user' },
+    { scope: 'attached', authority: 'present_user', surface: 'cli', caller: 'session', expectedAuthority: 'account_automation' },
+  ] as const)('carries $expectedAuthority for the $caller caller stamped $authority through $scope list RPC', async ({
+    scope, authority, surface, caller, expectedAuthority,
+  }) => {
     const sessionId = 'c000000000000000000000000';
     // Only Home HTTP and Socket.IO are replaced; Session resolution, Action
     // options, CLI adapters, codecs and socket admission execute normally.
@@ -247,13 +269,16 @@ describe('execution-run caller authority at the Socket.IO boundary', () => {
     }));
     const result = await executor.execute('execution.run.list', { sessionId: scope === 'attached' ? sessionId : null }, {
       surface, authority, defaultSessionId: sessionId,
-      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, executionRunTargetMachineId: 'voice-machine',
+      actionCaller: caller === 'session'
+        ? { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }
+        : { kind: 'host' },
+      executionRunTargetMachineId: 'voice-machine',
     });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runs: [] } });
     const socketAuth = vi.mocked(io).mock.calls.map((call) => call[1]?.auth);
     expect(socketAuth.length).toBeGreaterThan(0);
     expect(socketAuth.every((auth) => auth !== null && typeof auth === 'object'
-      && (authority === 'account_automation'
+      && (expectedAuthority === 'account_automation'
         ? 'authorityCeiling' in auth && auth.authorityCeiling === 'account_automation'
         : !('authorityCeiling' in auth)))).toBe(true);
   });
@@ -337,40 +362,53 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
       if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
       throw new Error(`Unexpected Home HTTP boundary: ${url}`);
     });
-    let requestSignal: AbortSignal | null | undefined;
-    // The current CLI owner sends Goal Actions to Home; its real SDK and Action
-    // admission stay intact while the external HTTP response remains pending.
-    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-      if (!String(url).endsWith('/v1/actions/session.goal.get')) {
-        throw new Error(`Unexpected Home fetch boundary: ${url}`);
+    // The Node SDK uses Undici. Hold the response at the real Home HTTP boundary.
+    const dispatched = Promise.withResolvers<IncomingMessage>();
+    const closed = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    const home = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      if (request.method !== 'POST' || request.url !== '/v1/actions/session.goal.get') {
+        response.writeHead(404).end();
+        return;
       }
-      requestSignal = init?.signal;
-      return await new Promise<Response>((_resolve, reject) => {
-        requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true });
-      });
+      response.once('close', () => closed.resolve());
+      dispatched.resolve(request);
     });
     const { handleToolsCliCommand } = await import('@/cli/commands/tools');
     const cancellation = new AbortController();
     const interruptListeners = process.listenerCount('SIGINT');
     const previousExitCode = process.exitCode;
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const args = ['tools', 'call', '--source', 'happier', '--tool', 'session_goal_get', '--args-json', '{}', '--session-id', sessionId];
-    let settled = false;
-    const pending = handleToolsCliCommand({ args, rawArgv: ['happier', ...args], terminalRuntime: null,
-      signal: cancellation.signal }).finally(() => { settled = true; });
+    home.listen(0, '127.0.0.1');
+    let pending: Promise<void> | undefined;
     try {
-      await vi.dynamicImportSettled();
-      await vi.waitFor(() => expect(requestSignal).toBeInstanceOf(AbortSignal));
+      await once(home, 'listening');
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Missing local Goal Action fixture address');
+      const invocation = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => handleToolsCliCommand({
+        args, rawArgv: ['happier', ...args], terminalRuntime: null, signal: cancellation.signal,
+      }));
+      pending = invocation;
+      const request = await Promise.race([dispatched.promise, invocation.then(() => {
+        throw new Error(`Goal tool settled before its Home request: ${String(errors.mock.calls[0]?.[0])}`);
+      })]);
+      expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+      let body = '';
+      for await (const chunk of request.setEncoding('utf8')) body += chunk;
+      expect(JSON.parse(body)).toMatchObject({ v: 1, input: { sessionId } });
       cancellation.abort();
-      await pending;
-      expect(settled, 'Tool cancellation must release its Home Action wait').toBe(true);
-      expect(requestSignal?.aborted).toBe(true);
+      await Promise.all([invocation, closed.promise]);
+      expect(requests).toEqual(['POST /v1/actions/session.goal.get']);
+      expect(io).not.toHaveBeenCalled();
       expect(process.listenerCount('SIGINT')).toBe(interruptListeners);
     } finally {
       cancellation.abort();
-      await pending;
+      const stopped = new Promise<void>(resolve => home.close(() => resolve()));
+      home.closeAllConnections();
+      await Promise.all([pending, stopped]);
       process.exitCode = previousExitCode;
-      vi.unstubAllGlobals();
     }
   });
 
@@ -387,37 +425,55 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
       if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
       throw new Error(`Unexpected Home HTTP boundary: ${url}`);
     });
-    configureNextSocket = socket => { socket.ackMode = 'never'; };
     const owner = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
     vi.useFakeTimers();
-    for (const operation of ['set', 'get', 'clear'] as const) {
+    for (const [operation, method] of [
+      ['set', SESSION_RPC_METHODS.SESSION_GOAL_SET],
+      ['get', SESSION_RPC_METHODS.SESSION_GOAL_GET],
+      ['clear', SESSION_RPC_METHODS.SESSION_GOAL_CLEAR],
+    ] as const) {
       const abort = new AbortController();
+      const waitForDispatch = holdNextRpcAcknowledgement();
       let settled = false;
       const result = (operation === 'set'
         ? owner.sessionGoalSet!({ sessionId, objective: 'Finish', signal: abort.signal })
         : operation === 'get'
           ? owner.sessionGoalGet!({ sessionId, signal: abort.signal })
           : owner.sessionGoalClear!({ sessionId, signal: abort.signal }))
-        .then(value => { settled = true; return value; });
-      await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
-      await vi.advanceTimersByTimeAsync(31_000);
-      expect(settled, operation).toBe(false);
-      nextSocket?.delayedAck?.({ ok: true, result: { workState: null } });
-      expect(await result).toEqual({ workState: null });
-      nextSocket = null;
+        .finally(() => { settled = true; });
+      try {
+        const { socket, acknowledge } = await waitForDispatch(result);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(settled, operation).toBe(false);
+        acknowledge({ ok: true, result: { workState: null } });
+        expect(await result).toEqual({ workState: null });
+        expect(socket.emitted).toMatchObject([{ event: 'rpc-call', data: { method: `${sessionId}:${method}`, timeoutMs: null } }]);
+      } finally {
+        abort.abort();
+        await result.catch(() => undefined);
+      }
     }
     const abort = new AbortController();
+    const waitForDispatch = holdNextRpcAcknowledgement();
     const cancelled = owner.sessionGoalGet!({ sessionId, signal: abort.signal });
-    await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
-    const requestId = nextSocket?.emitted[0]?.data.requestId;
-    abort.abort();
-    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
-    expect(nextSocket?.emitted).toContainEqual({ event: 'rpc-cancel', data: { requestId } });
+    try {
+      const { socket } = await waitForDispatch(cancelled);
+      const [call] = socket.emitted;
+      expect(call).toMatchObject({ event: 'rpc-call', data: { method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_GOAL_GET}` } });
+      expect(call.data.requestId).toBeTypeOf('string');
+      abort.abort();
+      await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      expect(socket.emitted.slice(1)).toEqual([{ event: 'rpc-cancel', data: { requestId: call.data.requestId } }]);
+    } finally {
+      abort.abort();
+      await cancelled.catch(() => undefined);
+    }
   });
 });
 
 describe('permission-response lifetime through the CLI Action owner', () => {
   const sessionId = 'c123456789012345678901234';
+  const machineId = 'permission-machine';
   const requestId = 'exec-permission-1';
   const turnId = 'native-turn-permission-1';
 
@@ -429,22 +485,43 @@ describe('permission-response lifetime through the CLI Action owner', () => {
       encryptRaw: async value => encodeBase64(encrypt(key, 'legacy', value)),
       decryptRaw: async value => decrypt(key, 'legacy', decodeBase64(value)),
     } };
-    const metadata = { machineId: 'permission-machine', path: '/repo' };
-    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, active: true,
+    const metadata = { machineId, path: '/repo' };
+    const session = createSessionRecordFixture({ id: sessionId, machineId, encryptionMode: mode, active: true,
       metadata: mode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encrypt(key, 'legacy', metadata)) });
     // Only Home HTTP and Socket.IO are replaced; the Action, target resolution,
     // permission payload producer and response codec remain real.
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
       }
-      if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+      if (String(url).endsWith(`/v1/machines/${machineId}`)) {
+        expect(config?.headers?.Accept).toBe('application/json;happier-machine-projection=host-facts');
+        return { status: 200, data: { machine: {
+          id: machineId, kind: 'persistent', active: true, activeAt: Date.now(),
+          revokedAt: null, replacedByMachineId: null, managedMachineRef: null, managedInputRuntime: null,
+        } } };
+      }
       throw new Error(`Unexpected Home HTTP boundary: ${url}`);
     });
-    configureNextSocket = socket => { socket.ackMode = 'never'; };
+    const dispatch = Promise.withResolvers<FakeSocket>();
+    configureNextSocket = socket => {
+      socket.ackMode = 'never';
+      socket.onEmit = () => dispatch.resolve(socket);
+    };
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       sessionId, ...(mode === 'plain' ? { mode, ctx: null } : { mode, ctx: { encryptionKey: key, encryptionVariant: 'legacy' as const } }) }));
-    return { executor, content, key };
+    const waitForDispatch = async (actionId: 'session.permission.respond' | 'session.user_action.answer',
+      pending: ReturnType<typeof executor.execute>) => {
+      const socket = await Promise.race([dispatch.promise, pending.then(outcome => {
+        throw new Error(`${actionId} settled before RPC dispatch (${outcome.ok ? 'success' : outcome.errorCode})`);
+      })]);
+      expect(socket.emitted).toMatchObject([{ event: 'rpc-call', data: { method: `${sessionId}:${actionId}` } }]);
+      const acknowledge = socket.delayedAck;
+      if (!acknowledge) throw new Error('RPC dispatch did not install an acknowledgement callback');
+      return { socket, packet: socket.emitted[0]!.data, acknowledge };
+    };
+    return { executor, content, key, waitForDispatch };
   }
 
   function respond(executor: ReturnType<typeof createActionExecutor>, actionId: 'session.permission.respond' | 'session.user_action.answer', signal: AbortSignal) {
@@ -471,27 +548,25 @@ describe('permission-response lifetime through the CLI Action owner', () => {
     ['session.permission.respond', 'e2ee'],
     ['session.user_action.answer', 'plain'],
   ] as const)('waits for a delayed exact %s %s receipt without resending', async (actionId, mode) => {
-    const { executor, content } = createPermissionExecutor(mode);
+    const { executor, content, waitForDispatch } = createPermissionExecutor(mode);
     vi.useFakeTimers();
     const cancellation = new AbortController();
     let settled = false;
     const pending = respond(executor, actionId, cancellation.signal).then(result => { settled = true; return result; });
     try {
-      await vi.dynamicImportSettled();
-      await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
+      const { socket, packet, acknowledge } = await waitForDispatch(actionId, pending);
       // The incident's runner acknowledged after 31,759 ms, beyond the CLI's
       // implicit 20-second cutoff and the relay's legacy 30-second default.
       await vi.advanceTimersByTimeAsync(31_759);
       expect(settled, 'A pending permission response is not a failed decision').toBe(false);
-      const packet = nextSocket?.emitted.find(call => call.event === 'rpc-call')?.data;
       const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
       expect(decoded.params).toMatchObject({ id: requestId, approved: true,
         ...(actionId === 'session.permission.respond' ? { turnId } : {}) });
-      nextSocket?.delayedAck?.({ ok: true, result: await socketRpcCodec.encodeResponse(content, undefined, decoded.callId) });
+      acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse(content, undefined, decoded.callId) });
       expect(await pending).toEqual({ ok: true, result: { ok: true }, automationNotices });
       expect(packet.timeoutMs).toBeNull();
-      expect(nextSocket?.emitted.filter(call => call.event === 'rpc-call')).toHaveLength(1);
-      expect(nextSocket?.emitted.some(call => call.event === 'rpc-cancel')).toBe(false);
+      expect(io).toHaveBeenCalledTimes(1);
+      expect(socket.emitted.map(call => call.event)).toEqual(['rpc-call']);
     } finally {
       cancellation.abort();
       await pending;
@@ -500,22 +575,25 @@ describe('permission-response lifetime through the CLI Action owner', () => {
 
   it.each(['session.permission.respond', 'session.user_action.answer'] as const)(
     'retires an unanswered %s wait with typed cancellation and no resend', async actionId => {
-      const { executor } = createPermissionExecutor();
+      const { executor, waitForDispatch } = createPermissionExecutor();
       const cancellation = new AbortController();
       const pending = respond(executor, actionId, cancellation.signal);
-      await vi.dynamicImportSettled();
-      await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
-      const rpcId = nextSocket?.emitted.find(call => call.event === 'rpc-call')?.data.requestId;
-      cancellation.abort();
-      expect(await pending).toMatchObject({ ok: false, errorCode: 'SOCKET_RPC_ABORTED' });
-      expect(nextSocket?.emitted).toContainEqual({ event: 'rpc-cancel', data: { requestId: rpcId } });
-      expect(nextSocket?.emitted.filter(call => call.event === 'rpc-call')).toHaveLength(1);
-      nextSocket?.delayedAck?.({ ok: true, result: null });
+      try {
+        const { socket, packet, acknowledge } = await waitForDispatch(actionId, pending);
+        cancellation.abort();
+        expect(await pending).toMatchObject({ ok: false, errorCode: 'SOCKET_RPC_ABORTED' });
+        acknowledge({ ok: true, result: null });
+        expect(socket.emitted.slice(1)).toEqual([{ event: 'rpc-cancel', data: { requestId: packet.requestId } }]);
+        expect(io).toHaveBeenCalledTimes(1);
+      } finally {
+        cancellation.abort();
+        await pending;
+      }
     },
   );
 
   it.each(['written', 'refused'] as const)('reports an encrypted custom answer when settlement is %s', async settlement => {
-    const { executor, content, key } = createPermissionExecutor('e2ee');
+    const { executor, content, key, waitForDispatch } = createPermissionExecutor('e2ee');
     const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session',
       encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'legacy', logger: () => {} });
     let agentState: AgentState = { requests: { [requestId]: {
@@ -535,44 +613,55 @@ describe('permission-response lifetime through the CLI Action owner', () => {
       updateAgentState: writeState, updateAgentStateRequestSettlement: writeState,
     } as never, { logPrefix: '[Question settlement fixture]' });
 
+    const cancellation = new AbortController();
     const pending = executor.execute('session.user_action.answer', { sessionId, requestId,
       answers: [{ question: 'Revision?', values: [], freeText: 'Fixture revision' }],
-    }, { surface: 'cli', authority: 'present_user' });
-    await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
-    const packet = nextSocket?.emitted.find(call => call.event === 'rpc-call')?.data;
-    const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
-    expect(decoded.params).toMatchObject({ answerDetails: { 'Revision?': { freeText: 'Fixture revision' } } });
-    // Home has authenticated the person. The target handler, storage transition and encrypted reply are real.
-    const response = await rpcHandlerManager.handleRequest({ method: packet.method, params: packet.params,
-      callerAuthority: 'present_user', authorization: { kind: 'session.permission.respond', sessionId,
-        actor: { kind: 'accountUser', accountId: 'fixture-account', relationship: 'owner' } },
-    }, undefined, 'authenticated_home_socket');
-    nextSocket?.delayedAck?.(projectSocketRpcTargetAcknowledgementV1(response));
+    }, { surface: 'cli', authority: 'present_user', signal: cancellation.signal });
+    try {
+      const { packet, acknowledge } = await waitForDispatch('session.user_action.answer', pending);
+      const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
+      expect(decoded.params).toMatchObject({ answerDetails: { 'Revision?': { freeText: 'Fixture revision' } } });
+      // Home has authenticated the person. The target handler, storage transition and encrypted reply are real.
+      const response = await rpcHandlerManager.handleRequest({ method: packet.method, params: packet.params,
+        callerAuthority: 'present_user', authorization: { kind: 'session.permission.respond', sessionId,
+          actor: { kind: 'accountUser', accountId: 'fixture-account', relationship: 'owner' } },
+      }, undefined, 'authenticated_home_socket');
+      acknowledge(projectSocketRpcTargetAcknowledgementV1(response));
 
-    const outcome = await pending;
-    if (settlement === 'written') {
-      expect(outcome).toEqual({ ok: true, result: { ok: true }, automationNotices });
-      expect(agentState.requests?.[requestId]).toBeUndefined();
-      expect(agentState.completedRequests?.[requestId]).toMatchObject({
-        answerDetails: { 'Revision?': { freeText: 'Fixture revision' } },
-      });
-    } else {
-      expect(outcome).toMatchObject({ ok: false, errorCode: 'permission_request_not_found',
-        failureCause: { phase: 'rpc.handler', errorCode: 'permission_request_not_found' } });
-      expect(agentState.requests?.[requestId]).toBeDefined();
-      expect(agentState.completedRequests?.[requestId]).toBeUndefined();
+      const outcome = await pending;
+      if (settlement === 'written') {
+        expect(outcome).toEqual({ ok: true, result: { ok: true }, automationNotices });
+        expect(agentState.requests?.[requestId]).toBeUndefined();
+        expect(agentState.completedRequests?.[requestId]).toMatchObject({
+          answerDetails: { 'Revision?': { freeText: 'Fixture revision' } },
+        });
+      } else {
+        expect(outcome).toMatchObject({ ok: false, errorCode: 'permission_request_not_found',
+          failureCause: { phase: 'rpc.handler', errorCode: 'permission_request_not_found' } });
+        expect(agentState.requests?.[requestId]).toBeDefined();
+        expect(agentState.completedRequests?.[requestId]).toBeUndefined();
+      }
+    } finally {
+      cancellation.abort();
+      await pending;
     }
   });
 
   it.each(['session.permission.respond', 'session.user_action.answer'] as const)(
     'reports a disconnected %s as outcome unknown without resending', async actionId => {
-      const { executor } = createPermissionExecutor();
-      const pending = respond(executor, actionId, new AbortController().signal);
-      await vi.dynamicImportSettled();
-      await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
-      nextSocket?.trigger('disconnect', 'transport close');
-      expect(await pending).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
-      expect(nextSocket?.emitted.filter(call => call.event === 'rpc-call')).toHaveLength(1);
+      const { executor, waitForDispatch } = createPermissionExecutor();
+      const cancellation = new AbortController();
+      const pending = respond(executor, actionId, cancellation.signal);
+      try {
+        const { socket } = await waitForDispatch(actionId, pending);
+        socket.trigger('disconnect', 'transport close');
+        expect(await pending).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+        expect(socket.emitted.map(call => call.event)).toEqual(['rpc-call']);
+        expect(io).toHaveBeenCalledTimes(1);
+      } finally {
+        cancellation.abort();
+        await pending;
+      }
     },
   );
 });
@@ -670,11 +759,10 @@ describe('current-turn cancellation through the CLI Action owner', () => {
       `${home.serverHttpBaseUrl}/v1/account/encryption/currentness`,
       `${home.serverHttpBaseUrl}/v2/sessions/${sessionId}`,
     ]);
-    expect(http.mock.calls[0]?.[1]?.signal).toBe(signal);
-    expect(http.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(http.mock.calls.map(([, config]) => config?.signal && config.signal.aborted)).toEqual([false, false]);
     expect(nextSocket?.emitted.filter(call => call.event === 'rpc-call').map(call => call.data))
       .toEqual([expect.objectContaining({ method: `${sessionId}:abort`, params: { reason: expect.any(String) } })]);
-    expect(vi.mocked(io).mock.calls.at(-1)?.[0]).toBe(home.serverHttpBaseUrl);
+    expect(vi.mocked(io).mock.calls.at(-1)?.[0]).toBe(new URL(home.serverHttpBaseUrl).href);
     expect(vi.mocked(io).mock.calls.at(-1)?.[1]?.auth).toMatchObject({ token: credentials.token,
       ...(authority === 'account_automation' ? { authorityCeiling: 'account_automation' } : {}) });
     if (authority === 'present_user') expect(vi.mocked(io).mock.calls.at(-1)?.[1]?.auth).not.toHaveProperty('authorityCeiling');
@@ -682,15 +770,34 @@ describe('current-turn cancellation through the CLI Action owner', () => {
 
   it('withdraws before RPC dispatch when cancellation occurs during Home resolution', async () => {
     const controller = new AbortController();
-    const http = vi.spyOn(axios, 'get').mockImplementationOnce(async () => {
-      controller.abort();
-      return { status: 200, data: currentness };
+    const currentnessResponse = Promise.withResolvers<{ status: number; data: typeof currentness }>();
+    let httpSignal: AbortSignal | undefined;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (url === `${home.serverHttpBaseUrl}/v1/account/encryption/currentness`) {
+        if (!(config?.signal instanceof AbortSignal)) throw new Error('Currentness HTTP request is not cancellable');
+        httpSignal = config.signal;
+        return await currentnessResponse.promise;
+      }
+      if (url === `${home.serverHttpBaseUrl}/v2/sessions/${sessionId}`) {
+        return { status: 200, data: { session } };
+      }
+      throw new Error(`Unexpected Home HTTP boundary: ${url}`);
     });
-    expect(await harness().executor.execute('session.turn.cancel', { sessionId }, {
+    const pending = harness().executor.execute('session.turn.cancel', { sessionId }, {
       surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId, signal: controller.signal,
-    })).toMatchObject({ ok: false });
-    expect(http.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
-    expect(io).not.toHaveBeenCalled();
+    });
+    try {
+      // The HTTP read is in flight when the Action withdraws its only waiter.
+      await vi.waitFor(() => expect(httpSignal?.aborted).toBe(false));
+      controller.abort();
+      expect(await pending).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(httpSignal?.aborted).toBe(true);
+      expect(io).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      currentnessResponse.resolve({ status: 200, data: currentness });
+      await pending;
+    }
   });
 
   it.each(['session.turn.cancel', 'session.compact'] as const)('carries the admitted external %s proof to the exact payload', async actionId => {
@@ -771,17 +878,17 @@ describe('execution wait transport recovery', () => {
       } };
       throw new Error(`Unexpected Home HTTP boundary: ${url}`);
     });
-    configureNextSocket = socket => { socket.ackMode = 'never'; };
+    const waitForDispatch = holdNextRpcAcknowledgement();
     const credentials = { token: 'wait-token', encryption: null };
     const executor = createActionExecutor(createCliActionDeps({
       token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
     }));
+    const cancellation = new AbortController();
+    const observing = executor.execute('execution.run.wait', {
+      sessionId, runId: 'run-original', timeoutSeconds: 1,
+    }, { surface: 'cli', authority: 'present_user', signal: cancellation.signal });
     try {
-      const observing = executor.execute('execution.run.wait', {
-        sessionId, runId: 'run-original', timeoutSeconds: 1,
-      }, { surface: 'cli', authority: 'present_user' });
-      await vi.dynamicImportSettled();
-      await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
+      await waitForDispatch(observing);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await observing).toMatchObject({ ok: false, errorCode: 'observation_timeout' });
       configureNextSocket = null;
@@ -789,15 +896,35 @@ describe('execution wait transport recovery', () => {
       expect(await executor.execute('execution.run.wait', { sessionId, runId: 'run-original' },
         { surface: 'cli', authority: 'present_user' })).toEqual({ ok: true, result: terminal });
       expect(vi.mocked(io).mock.results.flatMap(result => (result.value as FakeSocket).emitted)
-        .filter(call => call.event === 'rpc-call').map(call => call.data.method))
-        .toEqual([`${sessionId}:execution.run.wait`, `${sessionId}:execution.run.wait`]);
-    } finally { http.mockRestore(); }
+        .filter(call => call.event === 'rpc-call')).toMatchObject([
+        { data: { method: `${sessionId}:execution.run.wait`, params: { runId: 'run-original' } } },
+        { data: { method: `${sessionId}:execution.run.wait`, params: { runId: 'run-original' } } },
+      ]);
+    } finally {
+      cancellation.abort();
+      await observing.catch(() => undefined);
+      http.mockRestore();
+    }
   });
-  it.each(['needs_attention', 'change'] as const)('refuses a terminal-only reply to a %s request', async (condition) => {
+  it.each([
+    { condition: 'change', retentionPolicy: 'ephemeral', timeoutMs: null },
+    { condition: 'needs_attention', retentionPolicy: 'ephemeral', timeoutMs: 1_000 },
+    { condition: 'needs_attention', retentionPolicy: 'resumable', timeoutMs: null },
+  ] as const)('refuses a terminal-only $retentionPolicy reply to $condition with timeout $timeoutMs', async ({
+    condition, retentionPolicy, timeoutMs,
+  }) => {
+    nextRpcAck = { ok: true, result: { ...terminal, result: { run: { ...terminal.result.run, retentionPolicy } } } };
+    await expect(waitForExecutionRun({ token: 'token', sessionId: 'sess_1', mode: 'plain', ctx: null,
+      runId: 'run-original', timeoutMs, condition,
+    })).resolves.toMatchObject({ ok: false, code: 'execution_run_wait_result_invalid' });
+    expect(nextSocket?.emitted.filter((call) => call.event === 'rpc-call').map((call) => call.data.method))
+      .toEqual(['sess_1:execution.run.wait']);
+  });
+  it('accepts a terminal reply to an unbounded attention wait for an ephemeral Run', async () => {
     nextRpcAck = { ok: true, result: terminal };
     await expect(waitForExecutionRun({ token: 'token', sessionId: 'sess_1', mode: 'plain', ctx: null,
-      runId: 'run-original', timeoutMs: null, condition,
-    })).resolves.toMatchObject({ ok: false, code: 'execution_run_wait_result_invalid' });
+      runId: 'run-original', timeoutMs: null, condition: 'needs_attention',
+    })).resolves.toEqual(terminal);
     expect(nextSocket?.emitted.filter((call) => call.event === 'rpc-call').map((call) => call.data.method))
       .toEqual(['sess_1:execution.run.wait']);
   });
@@ -924,6 +1051,28 @@ describe('execution wait transport recovery', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(second).resolves.toEqual(terminal);
     expect(sockets.flatMap((socket) => socket.emitted).some((item) => item.data?.method?.includes('start'))).toBe(false);
+  });
+
+  it('settles an active RPC observation when replacement socket construction fails', async () => {
+    vi.useFakeTimers();
+    configureNextSocket = socket => { socket.ackMode = 'never'; };
+    const controller = new AbortController();
+    let failure: unknown;
+    const observation = callSessionRpc({
+      token: 'token', sessionId: 'sess_1', mode: 'plain', method: SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+      request: { runId: 'run-original' }, reattachOnReconnect: {}, timeoutMs: null, signal: controller.signal,
+    }).catch(error => { failure = error; });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(nextSocket?.delayedAck).toBeTypeOf('function');
+      vi.mocked(io).mockImplementationOnce(() => { throw new Error('test replacement RPC socket failed'); });
+      nextSocket?.trigger('disconnect', 'transport close');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(failure).toMatchObject({ code: 'action_failed', retryable: false });
+    } finally {
+      controller.abort();
+      await observation;
+    }
   });
 
   it('discards a late acknowledgement from the disconnected observation', async () => {

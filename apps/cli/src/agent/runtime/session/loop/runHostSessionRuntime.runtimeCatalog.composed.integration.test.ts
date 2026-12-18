@@ -9623,6 +9623,195 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it.each(['offline', 'pending_ack', 'deferred_ack', 'legacy_contract_discovery'] as const)('ends only the selected watched Session while its startup publisher is %s', async phase => {
+    const [{ EventEmitter }, { startSessionHost }, { endLocalSessionHostSession, watchLocalSessionHostSession },
+      { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, resolveApiSessionSocketDefaultAck },
+      { createSocketTransportAdapter }, { createInitialHostRuntimeActivityMutation }, { createDeferredStartupBootstrap },
+      { bindHostedSessionStop }, { loadSessionClientDurableMutationOutbox },
+      { SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT }] = await Promise.all([
+      import('node:events'), import('@/agent/runtime/lifecycle/sessionHost'), import('@/session/transport/rpc/localSessionRpcChannel'),
+      import('@/testkit/backends/apiSessionSocketHarness'), import('@happier-dev/sync-client'),
+      import('@/agent/runtime/session/activity/createHostRuntimeActivityProjection'),
+      import('@/agent/runtime/startup/createDeferredStartupBootstrap'),
+      import('@/agent/runtime/lifecycle/runnerTerminationHandlers'),
+      import('@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence'),
+      import('@happier-dev/protocol/sessions/runtime/activity/transport'),
+    ]);
+    const testHome = await mkdtemp(join(tmpdir(), 'happier-hosted-publisher-stop-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    env.patch({ HAPPIER_HOME_DIR: testHome });
+    reloadConfiguration();
+    onTestFinished(async () => {
+      env.restore();
+      reloadConfiguration();
+      await rm(testHome, { recursive: true, force: true });
+    });
+    const harness = createHarness(`publisher-stop-${phase}`);
+    const legacy = phase === 'legacy_contract_discovery';
+    const features = FeaturesResponseSchema.parse({
+      features: legacy ? { sharing: { pendingQueueV2: { enabled: true } } } : {},
+      capabilities: {
+        serverIdentity: { serverIdentityId: 'srv_hosted_publisher_stop' },
+        ...(legacy ? {} : { session: { runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } } }),
+      },
+    });
+    const get = vi.isMockFunction(axios.get) ? axios.get.getMockImplementation() : undefined;
+    const home = 'https://hosted-publisher-stop.example';
+    const homeGet = vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
+      if (url === `${home}/v1/auth/ping`) return { status: 200, data: { ok: true } };
+      if (get) return await get(url, ...args);
+      throw new Error('Unexpected request outside the hosted publisher fixture');
+    });
+    onTestFinished(() => homeGet.mockRestore());
+
+    const publisher = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
+    const acknowledge = createDeferred<void>();
+    const releaseLegacyFeatures = createDeferred<void>();
+    const releaseUnsupportedClose = createDeferred<void>();
+    let connectedContractRequested = false;
+    const socket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+      if (legacy && event === SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT) {
+        // Released Home has no handler. Release the fixture only to drain RED.
+        await releaseUnsupportedClose.promise;
+        return { status: 'rejected', reason: 'invalid_request' };
+      }
+      const acknowledgement = publisher.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload);
+      if (event === SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT && phase !== 'offline') await acknowledge.promise;
+      return acknowledgement;
+    } });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      if (url.pathname !== '/v1/features') throw new Error(`Unexpected Home feature request: ${url.pathname}`);
+      if (legacy && url.origin === home && socket.connected) {
+        connectedContractRequested = true;
+        await releaseLegacyFeatures.promise;
+      }
+      return Response.json(features);
+    });
+    onTestFinished(() => fetch.mockRestore());
+    const startConnect = socket.connect.getMockImplementation()!;
+    if (phase === 'offline') socket.connect.mockImplementation(() => socket);
+    const nativeOpener = vi.fn(harness.config.createSessionRuntime!);
+    setSessionRuntimeFactory(harness.config, nativeOpener);
+    const claimTrace = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => claimTrace.mockRestore());
+    const finishSibling = createDeferred<void>();
+    const siblingBound = createDeferred<void>();
+    const stopSibling = vi.fn(async () => { finishSibling.resolve(); });
+    const onSessionAttached = vi.fn();
+    const hostProcess = new EventEmitter();
+    const hostExit = vi.fn();
+    const host = await startSessionHost({ process: hostProcess, exit: hostExit,
+      readTrustedCaller: () => captureProcessBirthWitness(process.pid),
+      runSessionCommand: async ([command]) => {
+        if (command === 'sibling') {
+          bindHostedSessionStop(stopSibling);
+          siblingBound.resolve();
+          return await finishSibling.promise;
+        }
+        const row = createPlainSessionFixture({ id: harness.session.sessionId });
+        const client = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token, row, {
+          localMachineId: 'machine-1', durableMutationDeliveryInitiallyActive: false,
+          initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+            sessionId: row.id, agentRuntimeApplicability: 'supported',
+          })],
+          transport: { serverId: 'hosted-publisher-stop', serverUrl: home,
+            createAccountUpdatesSocket: () => createApiSessionSocketStub() as never,
+            createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket) }),
+          },
+        });
+        // Claim and explicit end run on the same real Session client at Home's
+        // simulated network boundary. Reuse the Host harness for other behavior.
+        harness.session.claimCurrentSessionPublisherAuthorityForStartup = client.claimCurrentSessionPublisherAuthorityForStartup.bind(client);
+        harness.session.endSessionAndClose = client.endSessionAndClose.bind(client);
+        if (phase === 'deferred_ack') {
+          harness.config.startupBootstrap = { create: async () => {
+            const metadata = { ...createTestMetadata({ path: '/repo' }), auggieAllowIndexing: true };
+            const bootstrap = await createDeferredStartupBootstrap({
+              credentials: harness.opts.credentials,
+              startedBy: 'daemon', initialMachineId: 'machine-1', existingSessionId: row.id,
+              machineMetadata: harness.config.machineMetadata,
+              initialMetadata: metadata,
+              createInitializedSessionMetadata: () => ({ metadata, state: { controlledByUser: false } }),
+              uiLogPrefix: harness.config.uiLogPrefix, startupMetadataOverrides: undefined, onSessionAttached,
+              initializeBackendApiContext: async () => ({ machineId: 'machine-1', api: {
+                push: () => null, sessionSyncClient: () => harness.session,
+              } }),
+              deps: { initializeBackendRunSessionFn: async options => {
+                const result = await harness.deps.initializeBackendRunSessionFn(options);
+                return { ...result, reportedSessionId: row.id, attachedToExistingSession: true };
+              } },
+            });
+            bootstrap.session.keepAlive(true, 'remote');
+            return bootstrap;
+          } };
+        }
+        await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      } });
+    const trackingKey = 'selected-publisher';
+    const siblingKey = 'other-command';
+    const running = host.addSession({ trackingKey, argv: ['selected'], env: {}, cwd: '/repo' });
+    const sibling = host.addSession({ trackingKey: siblingKey, argv: ['sibling'], env: {}, cwd: '/repo' });
+    let commandEnd: Awaited<ReturnType<typeof watchLocalSessionHostSession>['ended']> | undefined;
+    try {
+      await vi.waitFor(() => expect(claimTrace).toHaveBeenCalledWith('[Qwen] Startup authority phase', expect.objectContaining({
+        phase: 'publisher_claim', status: 'started', sessionId: harness.session.sessionId,
+      })));
+      if (phase === 'offline') {
+        await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
+        expect(socket.connected).toBe(false);
+        expect(socket.emitWithAck).not.toHaveBeenCalledWith(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, expect.anything());
+      } else if (legacy) {
+        await vi.waitFor(() => expect(connectedContractRequested).toBe(true));
+        expect(socket.connected).toBe(true);
+        expect(socket.emitWithAck).not.toHaveBeenCalledWith(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, expect.anything());
+      } else {
+        await vi.waitFor(() => expect(socket.emitWithAck).toHaveBeenCalledWith(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, expect.anything()));
+      }
+      await siblingBound.promise;
+      // A replacement daemon acquires this watch after the command already exists.
+      const watched = watchLocalSessionHostSession({ hostPid: process.pid, trackingKey });
+      await expect(watched.admitted).resolves.toBe(true);
+      void watched.ended.then(end => { commandEnd = end; });
+      await expect(endLocalSessionHostSession({ hostPid: process.pid, trackingKey }))
+        .resolves.toEqual({ status: 'termination_requested' });
+      await vi.waitFor(() => expect(commandEnd).toMatchObject({ exitCode: 0, notHosted: false }));
+      expect(commandEnd).not.toHaveProperty('failureCause');
+      expect(nativeOpener).not.toHaveBeenCalled();
+      expect(stopSibling).not.toHaveBeenCalled();
+      expect(socket.removeAllListeners).toHaveBeenCalled();
+      expect(socket.connected).toBe(false);
+      const closeRequests = socket.emitWithAck.mock.calls.filter(([event]) => event === SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT);
+      expect(closeRequests).toEqual(legacy || phase === 'offline' ? [] : [
+        [SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, { sessionId: harness.session.sessionId }],
+      ]);
+      const journal = await loadSessionClientDurableMutationOutbox(harness.session.sessionId);
+      expect(journal.filter(mutation => mutation.kind === 'session_end')).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ sessionId: harness.session.sessionId, source: 'session_end' }) }),
+      ]);
+      if (phase === 'deferred_ack') {
+        expect(onSessionAttached).not.toHaveBeenCalled();
+        expect(harness.session.keepAlive).not.toHaveBeenCalledWith(true, 'remote');
+      }
+      expect(host.watchSession(trackingKey)).toBeNull();
+      await expect(watchLocalSessionHostSession({ hostPid: process.pid, trackingKey: siblingKey }).admitted).resolves.toBe(true);
+      expect(hostExit).not.toHaveBeenCalled();
+    } finally {
+      // Release the network gate only after the outcome assertion, including on RED.
+      acknowledge.resolve();
+      releaseUnsupportedClose.resolve();
+      releaseLegacyFeatures.resolve();
+      if (phase === 'offline' && commandEnd === undefined) {
+        socket.connect.mockImplementation(startConnect);
+        startConnect();
+      }
+      finishSibling.resolve();
+      await Promise.all([running, sibling]);
+      hostProcess.emit('SIGTERM');
+      await host.whenEnded;
+    }
+  });
+
   it('attributes a held startup publisher claim before custody and model publication complete', async () => {
     const harness = createHarness();
     const releaseClaim = createDeferred<void>();

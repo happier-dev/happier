@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { AxiosResponse } from 'axios';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+
+const { createSocketIoConnection } = vi.hoisted(() => ({ createSocketIoConnection: vi.fn() }));
+
+vi.mock('socket.io-client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('socket.io-client')>(),
+  io: createSocketIoConnection,
+}));
 
 type SocketHandler = (value: unknown) => void;
 
@@ -330,6 +338,38 @@ describe('waitForIdleViaSocket', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(await observed).toMatchObject({ message: 'idle_observation_cancelled' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('settles a Session observer when replacement socket construction fails', async () => {
+    vi.useFakeTimers();
+    vi.doUnmock('@/api/session/sockets');
+    const { observeSessionSocketEvents } = await import('./sessionSocketAgentState');
+    const socket = createApiSessionSocketStub();
+    createSocketIoConnection.mockReturnValueOnce(socket);
+    const onConnected = vi.fn();
+    const onError = vi.fn();
+    const observation = observeSessionSocketEvents(
+      { token: 'token', sessionId: 'session', serverUrl: 'http://127.0.0.1:3210' },
+      { onConnected, onError },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createSocketIoConnection).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onConnected).toHaveBeenCalledTimes(1);
+
+      createSocketIoConnection.mockImplementationOnce(() => {
+        throw new Error('test replacement observation socket failed');
+      });
+      socket.connected = false;
+      socket.trigger('disconnect', 'transport close');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(createSocketIoConnection).toHaveBeenCalledTimes(2);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'action_failed', retryable: false }));
+    } finally {
+      await observation.dispose();
+      createSocketIoConnection.mockReset();
+    }
   });
 
   it('parks a busy wait and catches missed terminal evidence on socket reconnect', async () => {

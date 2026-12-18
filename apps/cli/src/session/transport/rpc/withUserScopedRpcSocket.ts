@@ -5,7 +5,7 @@ import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-d
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, readManagedConnectionFailureError } from '@happier-dev/connection-supervisor';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { createAuthenticationHttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
 
@@ -289,6 +289,10 @@ export async function withUserScopedRpcSocket<R>(
       probeReadiness: async () => ({ status: 'ready' }),
       classifyTransportErrorToProbeResult,
       onDisconnected: abortCurrent,
+      onStateChange: state => {
+        const failure = readManagedConnectionFailureError(state);
+        if (failure) rejectResult(failure);
+      },
       onConnected: () => {
         const attempt = current;
         if (!attempt) return;

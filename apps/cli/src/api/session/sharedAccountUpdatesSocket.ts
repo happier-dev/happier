@@ -5,6 +5,7 @@ import {
     type ManagedConnectionTransport,
 } from '@happier-dev/connection-supervisor';
 
+import { logger } from '@/ui/logger';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import { INITIAL_SHARED_ACCOUNT_VIEW_CONNECT, type AccountUpdatesSocket } from './client/transport/sessionClientTransport';
@@ -83,7 +84,9 @@ export function openAccountUpdatesSocket(key: string, create: CreateSocket): Acc
                     view.emitLocal('connect', hasConnected ? [] : [INITIAL_SHARED_ACCOUNT_VIEW_CONNECT]);
                 }
             });
-            else if (shared.attached.size === 1) void shared.supervisor.start();
+            else if (shared.attached.size === 1) void shared.supervisor.start().catch(() => {
+                logger.debug('[API] Account update socket failed to start');
+            });
             return view;
         },
         disconnect() {

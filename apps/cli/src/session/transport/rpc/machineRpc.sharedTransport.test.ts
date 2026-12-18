@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -61,20 +62,23 @@ vi.mock('socket.io-client', () => ({
   }),
 }));
 
-const axiosGet = vi.hoisted(() => vi.fn());
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
-    get: (...args: unknown[]) => axiosGet(...args),
-    post: vi.fn(),
-    request: vi.fn(),
-  },
-}));
-
 import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition, withSharedMachineRpcTransport } from './machineRpc';
 import { acquireSharedUserScopedSocket, withSharedUserScopedSocket, withUserScopedRpcSocket } from './withUserScopedRpcSocket';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
+
+const originalAdapter = axios.defaults.adapter;
+const homeGet = vi.fn<(url: string) => Promise<{ status: number; data: unknown }>>();
+
+beforeEach(() => {
+  homeGet.mockImplementation(async url => { throw new Error(`Unexpected GET ${url}`); });
+  axios.defaults.adapter = async config => {
+    const url = axios.getUri(config);
+    if (config.method !== 'get') throw new Error(`Unexpected ${config.method} ${url}`);
+    const reply = await homeGet(url);
+    return { ...reply, statusText: 'OK', headers: {}, config };
+  };
+});
 
 afterEach(() => {
   ioCalls.length = 0;
@@ -82,11 +86,12 @@ afterEach(() => {
   nextConnectError = null;
   closeCount = 0;
   emitCalls = [];
-  axiosGet.mockReset();
+  homeGet.mockReset();
+  axios.defaults.adapter = originalAdapter;
 });
 
 function installPlainMachineMock() {
-  axiosGet.mockImplementation(async (url: string) => {
+  homeGet.mockImplementation(async url => {
     if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (url.endsWith('/v1/machines/machine-1')) {
       return {
@@ -133,7 +138,7 @@ describe('withSharedMachineRpcTransport', () => {
 
     // Only one Socket.IO connection and one machine metadata resolution across both RPCs.
     expect(ioCalls).toHaveLength(1);
-    expect(axiosGet.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/machine-1'))).toHaveLength(1);
+    expect(homeGet.mock.calls.filter(([url]) => url.endsWith('/v1/machines/machine-1'))).toHaveLength(1);
     expect(emitCalls.map(call => call.event)).toEqual([SOCKET_RPC_EVENTS.CALL, SOCKET_RPC_EVENTS.CALL]);
     expect(closeCount).toBeGreaterThanOrEqual(1);
 
@@ -146,7 +151,7 @@ describe('withSharedMachineRpcTransport', () => {
       serverUrl: 'https://home.test',
     });
     expect(ioCalls).toHaveLength(2);
-    expect(axiosGet.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/machine-1'))).toHaveLength(2);
+    expect(homeGet.mock.calls.filter(([url]) => url.endsWith('/v1/machines/machine-1'))).toHaveLength(2);
   });
 
   it('isolates pooled sockets across different runWithServerHttpBaseUrl contexts when serverUrl is omitted', async () => {
@@ -169,11 +174,12 @@ describe('withSharedMachineRpcTransport', () => {
     });
 
     // Each server context must open its own socket and resolve its own machine metadata.
-    expect(ioCalls).toHaveLength(2);
-    expect(ioCalls[0]).toEqual(expect.arrayContaining(['https://home-a.test']));
-    expect(ioCalls[1]).toEqual(expect.arrayContaining(['https://home-b.test']));
-    expect(axiosGet.mock.calls.map(([url]) => String(url))).toContain('https://home-a.test/v1/machines/machine-1');
-    expect(axiosGet.mock.calls.map(([url]) => String(url))).toContain('https://home-b.test/v1/machines/machine-1');
+    expect(ioCalls).toEqual([
+      ['https://home-a.test/', expect.any(Object)],
+      ['https://home-b.test/', expect.any(Object)],
+    ]);
+    expect(homeGet.mock.calls.map(([url]) => url)).toContain('https://home-a.test/v1/machines/machine-1');
+    expect(homeGet.mock.calls.map(([url]) => url)).toContain('https://home-b.test/v1/machines/machine-1');
   });
 
   it('evicts failed connect entries, translates Home connect RpcError with notSent disposition, and recovers on subsequent calls', async () => {

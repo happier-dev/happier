@@ -105,7 +105,7 @@ export function createManagedConnectionSupervisor(
     if (transport) await disposeTransport(transport, params);
   }
 
-  async function establishConnection(params: { initial?: boolean; attempt: number }): Promise<void> {
+  async function establishConnection(params: { initial?: boolean; attempt: number }): Promise<{ error: unknown } | undefined> {
     const localGeneration = ++generation;
     clearRetryTimer();
     if (currentTransport) {
@@ -148,7 +148,22 @@ export function createManagedConnectionSupervisor(
       }
     }
 
-    const transport = config.createTransport();
+    let transport: ManagedConnectionTransport;
+    try {
+      transport = config.createTransport();
+    } catch (error) {
+      const classified = classifyTransportError(config, error);
+      // A local construction failure cannot be repaired by network backoff.
+      // Keep constructor details out of the state shared by observers.
+      const probe = { ...classified, errorMessage: 'Connection transport construction failed' };
+      await applyExternallyReportedProbeResult(
+        probe.status === 'server_unreachable' && !probe.failure
+          ? { ...probe, failure: { code: 'action_failed', retryable: false } }
+          : probe,
+        { generation: localGeneration },
+      );
+      return { error };
+    }
     currentTransport = transport;
     const markTransportConnected = observeTransport(transport, localGeneration, params);
 
@@ -485,22 +500,24 @@ export function createManagedConnectionSupervisor(
       }
 
       const run = async (): Promise<void> => {
-        if (isStarted && !isStopped) {
-          if (
-            state.phase === 'online'
-            || state.phase === 'connecting'
-            || (state.phase === 'offline' && state.nextRetryAt !== null)
-          ) {
-            return;
-          }
-          reconnectAttempt = 0;
-          await establishConnection({ initial: config.probeBeforeInitialConnect === true, attempt: 0 });
+        const alreadyStarted = isStarted && !isStopped;
+        if (alreadyStarted && (
+          state.phase === 'online'
+          || state.phase === 'connecting'
+          || (state.phase === 'offline' && state.nextRetryAt !== null)
+        )) {
           return;
         }
         isStarted = true;
         isStopped = false;
         reconnectAttempt = 0;
-        await establishConnection({ initial: true, attempt: 0 });
+        const failure = await establishConnection({
+          initial: !alreadyStarted || config.probeBeforeInitialConnect === true,
+          attempt: 0,
+        });
+        // Explicit callers may own fallback or cleanup on a constructor throw.
+        // Automatic reconnect has already published the failure to its observers.
+        if (failure) throw failure.error;
       };
 
       const promise = run();

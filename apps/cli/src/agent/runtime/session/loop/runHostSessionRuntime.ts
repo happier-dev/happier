@@ -1101,6 +1101,7 @@ async function runHostedSessionRuntime(
     }
   };
   const startupRegistrationLifetime = new AbortController();
+  const startupStop = new AbortController();
   let sessionAccountRuntime: RetainedAccountExecutionRuntime | undefined;
   let workerUpdatePublication: ReturnType<typeof createHostWorkerUpdatePublication> | null = null;
   let currentSessionPresentationHost: CurrentSessionPresentationHost | null = null;
@@ -1124,6 +1125,7 @@ async function runHostedSessionRuntime(
   };
   const requestRuntimeStop = (): Promise<void> => {
     runtimeStopRequested = true;
+    startupStop.abort();
     dispatchRuntimeStop();
     return runtimeStopCompletion;
   };
@@ -1854,6 +1856,7 @@ async function runHostedSessionRuntime(
   };
   const terminalizeBeforeAgentAdmission = async (): Promise<boolean> => {
     if (!runtimeStopRequested) return false;
+    modelTransitionRpc.settle(null);
     try {
       await publishStartupSkillNotices?.();
       await session.endSessionAndClose();
@@ -1876,7 +1879,8 @@ async function runHostedSessionRuntime(
     );
     const publisherAuthority =
       await traceStartupAuthority('publisher_claim', claimedSession,
-        () => claimedSession.claimCurrentSessionPublisherAuthorityForStartup());
+        () => claimedSession.claimCurrentSessionPublisherAuthorityForStartup(startupStop.signal));
+    startupStop.signal.throwIfAborted();
     if (!claimedSession.hasCommittedLaunchSnapshot) {
       await traceStartupAuthority('required_snapshot', claimedSession,
         () => claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' }));
@@ -1886,7 +1890,7 @@ async function runHostedSessionRuntime(
       takeoverAdmissionPublisherPrecondition =
         publisherAuthority.status === 'claimed'
           ? await traceStartupAuthority('takeover_publisher_precondition', claimedSession,
-            () => claimedSession.readCurrentPublisherPreconditionForStartup())
+            () => claimedSession.readCurrentPublisherPreconditionForStartup(startupStop.signal))
           : null;
       if (!takeoverAdmissionPublisherPrecondition) {
         throw Object.assign(
@@ -1947,16 +1951,22 @@ async function runHostedSessionRuntime(
     return publisherAuthority;
   };
 
+  const prepareClaimedSession = async (claimedSession: ApiSessionClient): Promise<void> => {
+    claimedSessionForAuthorityPreparation = claimedSession;
+    const preparation = establishClaimedSessionCustody(claimedSession);
+    claimedSessionAuthorityPreparation = preparation;
+    try {
+      await preparation;
+    } catch (error) {
+      if (!startupStop.signal.aborted || error !== startupStop.signal.reason) throw error;
+      // Keep the real client for semantic End and drop deferred work before it can drain.
+      startupBootstrapCancel?.();
+    }
+  };
+
   try {
     if (deferredStartupStart) {
-      await deferredStartupStart({
-        prepareSession: async (claimedSession) => {
-          claimedSessionForAuthorityPreparation = claimedSession;
-          const preparation = establishClaimedSessionCustody(claimedSession);
-          claimedSessionAuthorityPreparation = preparation;
-          await preparation;
-        },
-      });
+      await deferredStartupStart({ prepareSession: prepareClaimedSession });
       deferredStartupStart = null;
       const attachedSession = claimedSessionForAuthorityPreparation;
       if (!attachedSession) {
@@ -1968,10 +1978,7 @@ async function runHostedSessionRuntime(
       initialSessionId = session.sessionId;
       hostOwnsSessionConstructionCleanup = true;
     } else {
-      claimedSessionForAuthorityPreparation = session;
-      const preparation = establishClaimedSessionCustody(session);
-      claimedSessionAuthorityPreparation = preparation;
-      await preparation;
+      await prepareClaimedSession(session);
     }
     if (await terminalizeBeforeAgentAdmission()) return;
     recordStartupPhase('session_custody');

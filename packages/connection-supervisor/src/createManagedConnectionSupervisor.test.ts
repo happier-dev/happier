@@ -129,6 +129,45 @@ describe('createManagedConnectionSupervisor', () => {
     }
   });
 
+  it.each(['plain failure', 'typed refusal', 'concurrent Stop'] as const)(
+    'settles a thrown transport factory and allows explicit recovery (%s)', async scenario => {
+      vi.useFakeTimers();
+      const { transport } = createTransportHarness();
+      const refusal = { code: 'credential_request_redirect_refused', retryable: false, status: 307 } as const;
+      const error = new Error('test transport constructor failed');
+      if (scenario === 'typed refusal') Object.assign(error, refusal);
+      const createTransport = vi.fn(() => transport).mockImplementationOnce(() => { throw error; });
+      const supervisor = createManagedConnectionSupervisor({
+        ...DEFAULT_MANAGED_CONNECTION_POLICY,
+        createTransport,
+        probeReadiness: async () => ({ status: 'ready' }),
+      });
+      try {
+        const start = supervisor.start();
+        const stopped = scenario === 'concurrent Stop' ? supervisor.stop() : undefined;
+        await expect(start).rejects.toBe(error);
+        if (stopped) {
+          await stopped;
+          expect(supervisor.getState()).toMatchObject({ phase: 'shutting_down', nextRetryAt: null });
+          expect(supervisor.getState()).not.toHaveProperty('failure');
+        } else {
+          expect(supervisor.getState()).toMatchObject({
+            phase: 'offline', nextRetryAt: null,
+            failure: scenario === 'typed refusal' ? refusal : { code: 'action_failed', retryable: false },
+          });
+          expect(supervisor.getState().lastErrorMessage).not.toContain(error.message);
+        }
+        await vi.runOnlyPendingTimersAsync();
+        expect(createTransport).toHaveBeenCalledTimes(1);
+        await supervisor.start();
+        expect(supervisor.getState().phase).toBe('online');
+        expect(supervisor.getState()).not.toHaveProperty('failure');
+      } finally {
+        await supervisor.stop();
+        vi.useRealTimers();
+      }
+    });
+
   it('resets backoff on explicit transport success without cancelling an offline retry', async () => {
     vi.useFakeTimers();
     const harness = createTransportHarness();
