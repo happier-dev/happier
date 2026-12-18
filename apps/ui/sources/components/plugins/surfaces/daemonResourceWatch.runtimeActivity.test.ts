@@ -96,6 +96,48 @@ describe('daemon Resource watch follows runtime activity', () => {
         globalWithDocument.document = originalDocument;
     });
 
+    it('backs off after repeated admitted streams close before delivering a change and cancels on disposal', async () => {
+        vi.useFakeTimers();
+        const resource = {
+            hostRead: 'machines.services.list',
+            input: { serverId: 'srv_home', machineId: 'machine-1', environmentId: 'environment-1' },
+        } as const;
+        const opens: number[] = [];
+        const startedAt = Date.now();
+        let nextDigest = DIGEST_A;
+        let deliverProgress = false;
+        const client = createPluginContextualResourceWatchClient({
+            resource: { machineId: 'machine-1', serverId: 'srv_home', hostResource: resource },
+            subscriptionIdPrefix: 'short-stream',
+            transport: { follow: async (_machine, options) => {
+                opens.push(Date.now() - startedAt);
+                options.onOpen(nextDigest);
+                if (deliverProgress) {
+                    deliverProgress = false;
+                    nextDigest = DIGEST_B;
+                    options.onEvent({ version: 1, subscriptionId: options.subscriptionId, kind: 'invalidated', digest: nextDigest });
+                }
+                // A transport failure after admission leaves the stream's last digest known and is retryable.
+                return { supported: false, reason: 'error' };
+            } },
+        });
+        const events: unknown[] = [];
+        try {
+            const subscription = await client.watchResource(resource, event => events.push(event));
+            try {
+                await vi.advanceTimersByTimeAsync(5_000);
+                expect(opens).toEqual([0, 250, 1_250, 3_750]);
+                expect(events).toEqual([]);
+                deliverProgress = true;
+                await vi.advanceTimersByTimeAsync(4_000);
+                expect(opens).toEqual([0, 250, 1_250, 3_750, 8_750, 9_000]);
+                expect(events).toEqual([expect.objectContaining({ kind: 'invalidated', digest: DIGEST_B })]);
+            } finally { subscription.dispose(); }
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(opens).toHaveLength(6);
+        } finally { vi.useRealTimers(); }
+    });
+
     it('releases its parked long poll at hide, issues nothing while hidden, and re-opens on return', async () => {
         const leases = createUserRequestLeaseOwner();
         const daemon = createDaemon(leases);

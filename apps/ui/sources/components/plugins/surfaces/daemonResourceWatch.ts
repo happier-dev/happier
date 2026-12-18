@@ -420,7 +420,6 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     const current = PluginUiArtifactDigestV1Schema.safeParse(digest);
                                     if (!current.success) throw new Error('Invalid host Resource watch digest');
                                     admitted = true;
-                                    failures = 0;
                                     const changed = opened && current.data !== watch.lastDigest;
                                     watch.lastDigest = current.data;
                                     if (changed) watch.deliver(invalidatedEvent(watch.subscriptionId, current.data));
@@ -443,6 +442,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                         }
                                         return;
                                     }
+                                    // An admission alone may be followed immediately by another transport failure.
+                                    if (event.kind === 'invalidated' || event.kind === 'pages') failures = 0;
                                     if (event.kind === 'invalidated') watch.lastDigest = event.digest;
                                     if (usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
                                         watch.lastDigest = event.pages[0]!.digest;
