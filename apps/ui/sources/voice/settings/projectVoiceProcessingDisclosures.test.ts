@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 
 import {
   readLocalConversationVoiceSettings,
@@ -104,9 +105,16 @@ describe('projectVoiceProcessingDisclosures', () => {
     }));
     const text = disclosureText(disclosures.find(entry => entry.providerIds.includes(providerId))?.disclosure);
     expect(text).toMatch(/audio and conversation content/iu);
-    expect(text).toMatch(/bridge and its third-party speech and model providers/iu);
-    expect(text).toMatch(/end-to-end encryption/iu);
     expect(text).toMatch(/directly to OpenAI over WebRTC/iu);
+    expect(text).toMatch(/custom endpoint sends audio and conversation content directly to the selected Provider connection/iu);
+    expect(text).toMatch(/context, tool definitions, and tool results/iu);
+  });
+
+  it('discloses the hosted bridge and its processors for Happier Voice', () => {
+    const disclosures = projectVoiceProcessingDisclosures(voiceSettingsParse({ providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID }));
+    const text = disclosureText(disclosures.find(entry => entry.providerIds.includes(HAPPIER_HOSTED_VOICE_PROVIDER_ID))?.disclosure);
+    expect(text).toMatch(/voice bridge and its speech and model providers/iu);
+    expect(text).toMatch(/end-to-end encryption/iu);
     expect(text).toMatch(/context, tool definitions, and tool results/iu);
   });
 
