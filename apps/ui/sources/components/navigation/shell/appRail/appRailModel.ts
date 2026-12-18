@@ -200,7 +200,7 @@ export function resolveAppRailEntryColumn(entry: AppRailEntry): AppShellShownCol
 }
 
 export type AppShellLocation = Readonly<{
-    /** The open destination. */
+    /** The destination that owns the enclosing section. */
     current: CompactAppDestination | null;
     /** The enclosing section, including while a Session is focused in it. */
     railEntryId: string | null;
@@ -210,6 +210,15 @@ export type AppShellLocation = Readonly<{
     column: AppShellColumn;
 }>;
 
+function resolveDestinationRailEntryId(
+    catalog: readonly CompactAppDestination[],
+    destination: CompactAppDestination | null,
+): string | null {
+    const placement = destination?.placement;
+    if (placement?.kind !== 'column') return destination?.id ?? null;
+    return catalog.find((entry) => entry.kind === 'builtin' && entry.column === placement.column)?.id ?? null;
+}
+
 /** The shell's one answer to "where am I": everything the rail, the column and the peek show. */
 export function resolveAppShellLocation(
     catalog: readonly CompactAppDestination[],
@@ -217,16 +226,14 @@ export function resolveAppShellLocation(
     focusedPathname: string = pathname,
 ): AppShellLocation {
     const current = resolveCurrentAppDestination(catalog, pathname);
-    if (current === null) return { current: null, railEntryId: null, selectedRailEntryId: null, column: NO_COLUMN };
     const focusedRoute = matchWorkspaceDestinationRoute(focusedPathname)?.routeKey;
     const sessionFocused = focusedRoute === 'session/[id]' || focusedRoute?.startsWith('session/[id]/') === true;
-    if (current.placement.kind === 'column') {
-        const columnId = current.placement.column;
-        const owner = catalog.find((destination) => destination.kind === 'builtin' && destination.column === columnId);
-        const railEntryId = owner?.id ?? null;
-        return { current, railEntryId, selectedRailEntryId: sessionFocused ? null : railEntryId, column: builtinAppShellColumn(columnId) };
-    }
-    return { current, railEntryId: current.id, selectedRailEntryId: sessionFocused ? null : current.id, column: resolveAppRailEntryColumn(current) ?? NO_COLUMN };
+    const railEntryId = resolveDestinationRailEntryId(catalog, current);
+    const selectedRailEntryId = sessionFocused ? null : focusedPathname === pathname ? railEntryId
+        : resolveDestinationRailEntryId(catalog, resolveCurrentAppDestination(catalog, focusedPathname));
+    const column = current?.placement.kind === 'column' ? builtinAppShellColumn(current.placement.column)
+        : (current && resolveAppRailEntryColumn(current)) ?? NO_COLUMN;
+    return { current, railEntryId, selectedRailEntryId, column };
 }
 
 /** Rail pins reorder the shared pin order, including pins that only appear in the Sessions list. */

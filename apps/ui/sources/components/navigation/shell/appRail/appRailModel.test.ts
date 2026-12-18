@@ -233,6 +233,23 @@ describe('app rail model', () => {
         expect(at('/artifacts/artifact-1')).toEqual(['artifacts', 'artifacts', 'none']);
     });
 
+    it('selects the focused destination while the sidebar keeps its enclosing section', () => {
+        const pluginPage = page('triage', { kind: 'rail' });
+        const destinations = catalog([pluginPage, page('notes', SESSIONS_COLUMN)]);
+        const focused = (pathname: string) => resolveAppShellLocation(destinations, '/', pathname);
+
+        expect(focused(pluginPage.routePath)).toMatchObject({
+            railEntryId: 'sessions',
+            column: { kind: 'builtin', id: 'sessions' },
+            selectedRailEntryId: pluginPage.id,
+        });
+        expect(focused('/artifacts/artifact-1').selectedRailEntryId).toBe('artifacts');
+        expect(focused('/plugins/acme.notes/notes/today').selectedRailEntryId).toBe('sessions');
+        expect(focused('/session/abc').selectedRailEntryId).toBeNull();
+        expect(focused('/runs').selectedRailEntryId).toBeNull();
+        expect(focused('/').selectedRailEntryId).toBe('sessions');
+    });
+
     it('keeps a cold app-page route out of the Store and addressable while the plugin catalog is pending', () => {
         const pending = catalog([]);
         const declared = page('triage');
