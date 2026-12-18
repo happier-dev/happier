@@ -28,7 +28,8 @@ import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
-import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 
@@ -384,11 +385,16 @@ export function registerPolarSessions(
             return reply.code(400).send({ error: "invalid_amount" });
         }
         if (isVoicePack) {
-            const quota = await inReadSnapshot(tx => readHostedVoiceQuota(tx, request.userId, requestEnv, new Date()));
-            if ((!quota.ok && quota.error === "plan_config_unavailable") || (quota.ok && !quota.packCheckoutReady)) {
-                return reply.code(503).send({ error: "provider_unavailable" });
+            const entitlement = await inReadSnapshot(tx => readHostedAccountLimitsInTx(tx, request.userId, requestEnv));
+            if (!entitlement.ok) {
+                if (entitlement.error === "plan_config_unavailable") {
+                    return reply.code(503).send({ error: "provider_unavailable" });
+                }
+                return reply.code(404).send({ error: "checkout_unavailable" });
             }
-            if (!quota.ok || !quota.balance.canPurchaseTopUp) return reply.code(404).send({ error: "checkout_unavailable" });
+            const { packCheckoutReady, packOffers } = resolveHostedVoicePackOffers(requestEnv, entitlement);
+            if (!packCheckoutReady) return reply.code(503).send({ error: "provider_unavailable" });
+            if (packOffers.length === 0) return reply.code(404).send({ error: "checkout_unavailable" });
         }
         if (isBackupVault) {
             destination.pathname = new URL(DEFAULT_PLAN_RETURN_URL).pathname;

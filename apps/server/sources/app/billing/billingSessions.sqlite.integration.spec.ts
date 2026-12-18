@@ -123,6 +123,61 @@ describe("authenticated billing sessions", () => {
         }
     });
 
+    it("opens Voice Pack checkout without reading Voice usage or credits", async () => {
+        const voicePackProduct = "897b5f06-d925-45a8-8de7-af2815372d03";
+        const plans = readPlansConfig(env);
+        if (!plans.ok || !plans.config) throw new Error("Missing test plans configuration");
+        harness.resetEnv({
+            ...env,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...plans.config, plans: plans.config.plans.map(plan => ({
+                ...plan, limits: { ...plan.limits, voiceMinutesPerMonth: 60 },
+            })) }),
+            POLAR_WEBHOOK_SECRET: "fixture-whsec",
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+                { minutes: 200, polarProductId: voicePackProduct, amountMinor: 1200, currency: "usd" },
+            ] }),
+            VOICE_BRIDGE_WS_URL: undefined,
+            VOICE_BRIDGE_SIGNING_SECRET: "test-signing-secret",
+            VOICE_BRIDGE_INTERNAL_SECRET: "test-internal-secret",
+        });
+        const account = await db.account.create({ data: {
+            publicKey: randomUUID(), encryptionMode: "plain", plan: "plus", planSource: "polar",
+            planEndsAt: new Date(Date.now() + 86_400_000),
+        } });
+        const checkoutId = randomUUID();
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            if (new URL(String(input)).pathname !== "/v1/checkouts/" || init?.method !== "POST") {
+                throw new Error("Unexpected provider request");
+            }
+            expect(JSON.parse(String(init.body)).products).toEqual([voicePackProduct]);
+            return Response.json({ url: checkoutUrl, id: checkoutId });
+        });
+        await withAuthenticatedTestApp(app => billingRoutes(app, { fetchImpl }), async app => {
+            const openPack = () => app.inject({ method: "POST", url: "/v1/billing/checkout",
+                headers: { "x-test-user-id": account.id },
+                payload: { product: "voice_pack:200", returnUrl: "https://app.happier.dev/settings/plan" } });
+            const unavailable = await openPack();
+            expect(unavailable.statusCode, unavailable.body).toBe(503);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            process.env.VOICE_BRIDGE_WS_URL = "wss://voice.example.test/v1/realtime";
+            const meteringReads: string[] = [];
+            const stop = observeSqliteRequests({ before: ({ model, rawSql }) => {
+                if (model === "UsageGrant" || model === "VoicePackCreditEntry") meteringReads.push(model);
+                if (rawSql?.includes('"VoiceConversation"') || rawSql?.includes('"VoiceSessionLease"')) meteringReads.push("voice usage");
+            } });
+            const allowed = await Promise.resolve(openPack()).finally(stop);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json()).toEqual({ url: checkoutUrl, checkoutId });
+            await db.account.update({ where: { id: account.id }, data: { planVoiceBillingBlocked: true } });
+            const blocked = await openPack();
+            expect(blocked.statusCode, blocked.body).toBe(404);
+            expect(blocked.json()).toEqual({ error: "checkout_unavailable" });
+            expect(fetchImpl).toHaveBeenCalledOnce();
+            expect(meteringReads).toEqual([]);
+        });
+    });
+
     it("opens yearly Plus only on the web with a mapped Polar product", async () => {
         const yearlyProductId = "160d15a4-5c0c-45aa-9076-4e280c57c6bf";
         const checkoutId = "26986242-df36-4f09-8c80-ede0d69891a3";
