@@ -233,7 +233,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 : observations.lastReceivedAt === null ? 'waiting_for_first_data' : 'receiving';
             return { ...status, coverage: retainedCoverage, ...observations, ...writeStatus, environmentReadiness };
         },
-        async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1, signal?: AbortSignal) {
+        async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1,
+            signal?: AbortSignal): Promise<Extract<database.DatabaseCaptureQueriesListResultV1, { ok: true }>> {
             const selection = { ...input.page, since: input.since, until: input.until,
                 traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember };
             if ('queryView' in input) {
