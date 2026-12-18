@@ -639,7 +639,7 @@ export const designActions = {
         // The Work's Project, written the way `work/create` writes it; null unlinks the Work from its Project.
         projectKey: z.optional(z.nullable(designId)), projectSourceId: z.optional(designId),
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
+        const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const { breakpoints: previous, ...rest } = basis.work;
         const breakpoints = input.breakpoints === undefined ? previous : input.breakpoints;
         if ('repoSaveBasis' in basis && (input.projectKey !== undefined || input.projectSourceId !== undefined)) {
@@ -706,7 +706,7 @@ export const designActions = {
     [ids.pages]: action(ids.pages, 'Update Design pages', z.strictObject({
         ...mutation, roots: z.array(designId), nodes: z.record(designId, DesignPageNodeV1Schema),
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
+        const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
     }),
@@ -722,7 +722,7 @@ export const designActions = {
             parentId: z.union([designId, z.null()]).optional(),
         }),
     ]), true, async (input, context) => {
-        const basis = await readMutation(context, input);
+        const basis = await readMutation(context, input, 'fromWork' in input ? undefined : { prepareSnapshotRewrite: true });
         if ('fromWork' in input) {
             const source = await openWork(context, input.fromWork.ref);
             const copied = copyDesignFrames(basis.work, source, {
@@ -763,7 +763,7 @@ export const designActions = {
     [ids.viewports]: action(ids.viewports, 'Update Design viewports', z.strictObject({
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
+        const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const previous = new Map(basis.work.viewports.map(viewport => [viewport.id, viewport]));
         const changed = new Set(input.viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
             .map(viewport => viewport.id));
@@ -774,7 +774,7 @@ export const designActions = {
     [ids.modes]: action(ids.modes, 'Update Design modes', z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,
     }), true, async (input, context) => {
-        const basis = await readMutation(context, input);
+        const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const previous = new Map(basis.work.themeModes.map(mode => [mode.id, mode]));
         const changed = new Set(input.themeModes.filter(mode => !pluginJsonValuesEqual(mode, previous.get(mode.id))).map(mode => mode.id));
         return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
@@ -867,7 +867,7 @@ export const designActions = {
             if (media?.rewriteSnapshot) return saveDesignPackageContent(context, artifact, media.rewriteSnapshot(snapshot));
             return saveDesignSnapshotContent(context, artifact, snapshot);
         }
-        const basis = decodeDesignWorkContent(artifact, bytes);
+        const basis = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkModeTokens(basis.work, input.modeId, input.tokens, artifact.revision.bodyVersion + 1));
     }),
     [ids.code]: action(ids.code, 'Read Design code', z.union([

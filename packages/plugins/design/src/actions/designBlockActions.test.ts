@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -89,6 +89,35 @@ function setup() {
     }
     return { rows, seed, invoke, readWork, context };
 }
+
+it('writes the verified media as one payload when renaming a packaged Work', async () => {
+    const { rows, seed, context } = setup();
+    const secondImage = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71, 2));
+    const work = makeWork('<img alt="Logo">', image.assetId);
+    const snapshot = { ...work, assets: [...work.assets, secondImage.assetId] };
+    seed('target', snapshot, encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [image, secondImage] }));
+
+    const writes: { target: Uint8Array; offset: number; length: number }[] = [];
+    const set = Uint8Array.prototype.set;
+    // Observe writes to the returned package while keeping the platform operation and binary path real.
+    const written = vi.spyOn(Uint8Array.prototype, 'set').mockImplementation(function (this: Uint8Array, value, offset = 0) {
+        writes.push({ target: this, offset, length: value.length });
+        set.call(this, value, offset);
+    });
+    try {
+        await designActions[DESIGN_ACTION_IDS.update].run({ ref: ref('target'), expectedRevision: revision, title: 'Renamed' }, context);
+    } finally {
+        written.mockRestore();
+    }
+
+    const bytes = rows.get('target')!.bytes!;
+    expect(writes.filter(write => write.target === bytes && write.offset > 0).map(write => write.length))
+        .toEqual([image.bytes.length + secondImage.bytes.length]);
+    const saved = decodeDesignPackageV1(bytes);
+    expect(saved.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    expect(saved.assets.get(secondImage.assetId)?.bytes).toEqual(secondImage.bytes);
+    expect(JSON.parse(saved.snapshot)).toEqual(snapshot);
+});
 
 it('retains the packaged System images when changing tokens and inserts a library image into a Work', async () => {
     const { rows, seed, invoke, readWork, context } = setup();
