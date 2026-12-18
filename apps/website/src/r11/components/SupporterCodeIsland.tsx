@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { readSupporterCodesForCheckout, SUPPORTER_CODE_PATTERN } from '../engines/supporterCheckout';
+import { readSupporterCodeCandidates, SUPPORTER_CODE_PATTERN } from '../engines/supporterCheckout';
 
 /**
- * Polar's success URL carries a checkout ID. Hand off only codes stored by checkouts started in this tab.
+ * A checkout return can offer the codes saved in this tab. The URL cannot identify one of them.
  * The app verifies the code against the settled purchase when the buyer explicitly applies it.
  */
 export { SUPPORTER_CODE_PATTERN };
@@ -16,7 +16,7 @@ function readCodes(): string[] {
   const checkoutIds = new URLSearchParams(window.location.search).getAll('checkout_id');
   if (checkoutIds.length !== 1 || !POLAR_CHECKOUT_ID_PATTERN.test(checkoutIds[0] ?? '')) return [];
   try {
-    return readSupporterCodesForCheckout(checkoutIds[0]!);
+    return readSupporterCodeCandidates();
   } catch {
     // Private windows and blocked storage throw; the page still thanks them.
     return [];
@@ -38,7 +38,7 @@ function SupporterCode({ code }: { code: string }) {
   return (
     <div className="tcode__item">
       <div className="sheet tcode__sheet">
-        <span className="tcode__label">Your supporter code</span>
+        <span className="tcode__label">Saved supporter code</span>
         <div className="tcode__row">
           <code className="mono">{code}</code>
           <button
@@ -51,7 +51,7 @@ function SupporterCode({ code }: { code: string }) {
           </button>
         </div>
         <p className="tcode__hint">
-          Keep this code private. Anyone who has it can apply your purchase.
+          Keep this code private. Anyone who has it can apply the purchase associated with it.
         </p>
       </div>
       <div className="actions">

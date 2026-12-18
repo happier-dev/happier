@@ -1,9 +1,6 @@
-// Codes of the checkouts this tab started and no return has claimed yet, oldest first, space-separated.
-// Kept per tab (sessionStorage). Polar's return carries only its checkout ID (a Checkout Link's success URL
-// can't carry our reference), so a return can claim a code only when exactly one is pending. With several
-// pending the page offers them all and the app's apply decides which was paid; no code is ever dropped.
+// Codes of checkouts started in this tab, oldest first and space-separated.
 export const SUPPORTER_CODE_STORAGE_KEY = 'happier.supporterCode';
-const CLAIMED_SUPPORTER_CODE_KEY_PREFIX = `${SUPPORTER_CODE_STORAGE_KEY}:`;
+const LEGACY_CHECKOUT_CODE_KEY_PREFIX = `${SUPPORTER_CODE_STORAGE_KEY}:`;
 
 // SupporterCodeV1Schema (packages/protocol/src/plans/supporterV1.ts). SupporterCodeIsland.test.tsx checks the two agree.
 export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
@@ -13,16 +10,17 @@ function readPendingCodes(): string[] {
     return stored.split(' ').filter((code) => SUPPORTER_CODE_PATTERN.test(code));
 }
 
-/** The codes for a Polar checkout ID that has already been validated, newest first; throws when storage is blocked. */
-export function readSupporterCodesForCheckout(checkoutId: string): string[] {
-    const claimedKey = `${CLAIMED_SUPPORTER_CODE_KEY_PREFIX}${checkoutId.toLowerCase()}`;
-    const claimed = window.sessionStorage.getItem(claimedKey);
-    if (claimed !== null) return SUPPORTER_CODE_PATTERN.test(claimed) ? [claimed] : [];
-    const pending = readPendingCodes();
-    if (pending.length !== 1) return pending.reverse();
-    window.sessionStorage.setItem(claimedKey, pending[0]!);
-    window.sessionStorage.removeItem(SUPPORTER_CODE_STORAGE_KEY);
-    return pending;
+/** Recover tab-local candidates. Only signed Apply determines which checkout was paid. */
+export function readSupporterCodeCandidates(): string[] {
+    const candidates = new Set(readPendingCodes().reverse());
+    const storage = window.sessionStorage;
+    for (let index = 0; index < storage.length; index += 1) {
+        const key = storage.key(index);
+        if (!key?.startsWith(LEGACY_CHECKOUT_CODE_KEY_PREFIX)) continue;
+        const code = storage.getItem(key);
+        if (code && SUPPORTER_CODE_PATTERN.test(code)) candidates.add(code);
+    }
+    return [...candidates];
 }
 
 // A Checkout Link is public. Polar credentials and per-visitor codes are never part of site configuration.

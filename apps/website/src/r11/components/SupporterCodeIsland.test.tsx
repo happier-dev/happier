@@ -76,29 +76,41 @@ describe('/thanks supporter code', () => {
     await unmount();
   });
 
-  it("keeps a finished checkout's code on its return page after a later checkout starts", async () => {
-    const first = await mountWith(VALID);
-    expect(first.container.querySelector('code')?.textContent).toBe(VALID);
-    await first.unmount();
-
-    // The visitor starts a second checkout through the real Plans form, then abandons it.
+  it('keeps the tab-owned code available after reading an uncorrelated checkout return', async () => {
     const form = document.createElement('form');
     form.innerHTML = '<button type="submit" data-polar-checkout="https://buy.polar.sh/fixture-once">Buy</button>';
     document.body.append(form);
     const destinations: string[] = [];
-    mountSupporterCheckout(form, (url) => destinations.push(url));
+    const unbind = mountSupporterCheckout(form, (url) => destinations.push(url));
     form.dispatchEvent(new SubmitEvent('submit', { cancelable: true, submitter: form.querySelector('button') }));
-    const second = new URL(destinations[0]!).searchParams.get('reference_id');
-    expect(second).toMatch(SUPPORTER_CODE_PATTERN);
-    expect(second).not.toBe(VALID);
+    unbind();
+    const code = new URL(destinations[0]!).searchParams.get('reference_id');
+    expect(code).toMatch(SUPPORTER_CODE_PATTERN);
 
-    const reloaded = await mountWith(undefined);
-    expect(reloaded.container.querySelector('code')?.textContent).toBe(VALID);
-    await reloaded.unmount();
+    const thanks = await mountWith(undefined);
+    expect(thanks.container.querySelector('code')?.textContent).toBe(code);
+    await thanks.unmount();
+    // Rendering a candidate cannot consume the tab's recovery state. Happier verifies the purchase on Apply.
+    expect(window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY)).toBe(code);
+    expect(window.sessionStorage.length).toBe(1);
 
-    const secondReturn = await mountWith(undefined, '?checkout_id=7d1e0f52-3a4b-4c5d-8e9f-0a1b2c3d4e5f');
-    expect(secondReturn.container.querySelector('code')?.textContent).toBe(second);
-    await secondReturn.unmount();
+    const realReturn = await mountWith(undefined, '?checkout_id=7d1e0f52-3a4b-4c5d-8e9f-0a1b2c3d4e5f');
+    expect(realReturn.container.querySelector('code')?.textContent).toBe(code);
+    await realReturn.unmount();
+  });
+
+  it('recovers legacy tab codes independently of the return ID', async () => {
+    const newerCode = '11111111111111111111111111111111';
+    const actualReturn = '?checkout_id=7d1e0f52-3a4b-4c5d-8e9f-0a1b2c3d4e5f';
+    window.sessionStorage.setItem(`${SUPPORTER_CODE_STORAGE_KEY}:${CHECKOUT_ID}`, VALID);
+    window.sessionStorage.setItem(`${SUPPORTER_CODE_STORAGE_KEY}:duplicate`, newerCode);
+    window.sessionStorage.setItem(`${SUPPORTER_CODE_STORAGE_KEY}:invalid`, 'invalid');
+
+    for (const search of [actualReturn, `?checkout_id=${CHECKOUT_ID}`]) {
+      const page = await mountWith(newerCode, search);
+      expect([...page.container.querySelectorAll('code')].map((code) => code.textContent)).toEqual([newerCode, VALID]);
+      await page.unmount();
+    }
   });
 
   it.each([
