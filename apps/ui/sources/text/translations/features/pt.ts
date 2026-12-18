@@ -3128,6 +3128,10 @@ type Copy = Shared_accountEncryptionRecoveryTranslations.Copy;
 const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const pt: Copy = {
+    encryptionModeDescription: "Criptografa o conteúdo da sua conta antes de enviá-lo ao seu Home.",
+    enableEncryptionConfirmTitle: "Ativar a criptografia de ponta a ponta",
+    enableEncryptionConfirmSummary: "O conteúdo da sua conta será criptografado. Guarde a chave de recuperação para abrir o conteúdo criptografado em outro dispositivo.",
+    enableEncryptionRecoveryKeyRequired: "Digite sua chave de recuperação para ativar a criptografia de ponta a ponta. A chave fica neste dispositivo.",
     rotatedE2eeReenableUnavailable: "Ainda não é possível reativar a criptografia de ponta a ponta nesta conta.",
     encryptionSetupRequiredForSharedReaders: "A encriptação de ponta a ponta está ativa. Algumas pessoas precisam concluir a configuração da encriptação antes de abrir o conteúdo partilhado.",
     encryptionConversionLinksRetained: "A criptografia não foi alterada. Revogue os links nos controles de compartilhamento de cada artefato e tente novamente. Seu conteúdo permanece inalterado. Crie novos links após a conversão.",

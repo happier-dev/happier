@@ -727,7 +727,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             return { secret: secret.slice(), ...(locator ? { locator } : {}) };
         }
         const requestedScopeKey = scopeKeyRef.current;
-        const entered = await presentAccountRecoveryKeyEntry();
+        const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.nativePassword.recoveryKeyRequired'));
         if (!entered) return null;
         if (!mountedRef.current || scopeKeyRef.current !== requestedScopeKey) {
             entered.secret.fill(0);

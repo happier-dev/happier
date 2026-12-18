@@ -3171,6 +3171,10 @@ type Copy = Shared_accountEncryptionRecoveryTranslations.Copy;
 const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const fr: Copy = {
+    encryptionModeDescription: "Chiffre le contenu de ton compte avant son envoi à ton Home.",
+    enableEncryptionConfirmTitle: "Activer le chiffrement de bout en bout",
+    enableEncryptionConfirmSummary: "Le contenu de ton compte sera chiffré. Garde ta clé de récupération pour ouvrir le contenu chiffré sur un autre appareil.",
+    enableEncryptionRecoveryKeyRequired: "Saisis ta clé de récupération pour activer le chiffrement de bout en bout. La clé reste sur cet appareil.",
     rotatedE2eeReenableUnavailable: "Tu ne peux pas encore réactiver le chiffrement de bout en bout pour ce compte.",
     encryptionSetupRequiredForSharedReaders: "Le chiffrement de bout en bout est activé. Certaines personnes doivent terminer la configuration du chiffrement pour ouvrir le contenu partagé.",
     encryptionConversionLinksRetained: "Le chiffrement n’a pas changé. Révoque les liens dans les options de partage de chaque artefact, puis réessaie. Ton contenu reste inchangé. Crée de nouveaux liens après la conversion.",

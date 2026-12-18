@@ -148,6 +148,18 @@ export function isAccountEncryptionDowngradeSettingsInvocationV1(input: unknown)
     && parsed.data.input?.kind === 'account_encryption_mode_convert' && parsed.data.input.toMode === 'plain';
 }
 
+/** The enable review carries the outcome and recovery consequence in place of its raw operands. */
+export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
+  const parsed = SettingsDeclarationActionInputSchemasV1['settings.invoke'].safeParse(input);
+  if (!parsed.success || readBuiltInSettingDeclarationV1(parsed.data.anchor)?.anchor !== 'account.encryptionMode'
+    || parsed.data.input?.kind !== 'account_encryption_mode_convert' || parsed.data.input.toMode !== 'e2ee') return null;
+  return {
+    titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
+    summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
+    summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.',
+  } as const;
+}
+
 /** Action inputs select an existing declaration; they cannot supply their own safety. */
 export function readBuiltInSettingsWriteSafetyV1(input: unknown): 'safe' | 'danger' {
   const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;
@@ -223,6 +235,8 @@ export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsD
   const declaration = readDeclaration(parsed.data.anchor);
   if (!declaration) return null;
   if (actionId === 'settings.invoke') {
+    const authoredReview = readAccountEncryptionConversionApprovalCopyV1(parsed.data);
+    if (authoredReview) return authoredReview.summary;
     const collectionDeletion = readCollectionSpaceDeletionApprovalV1(parsed.data);
     if (collectionDeletion) return collectionDeletion.summary;
     if (isAccountEncryptionDowngradeSettingsInvocationV1(parsed.data)) {

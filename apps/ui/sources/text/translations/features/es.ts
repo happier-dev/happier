@@ -3029,6 +3029,10 @@ type Copy = Shared_accountEncryptionRecoveryTranslations.Copy;
 const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const es: Copy = {
+    encryptionModeDescription: "Cifra el contenido de tu cuenta antes de enviarlo a tu Home.",
+    enableEncryptionConfirmTitle: "Activar el cifrado de extremo a extremo",
+    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo.",
+    enableEncryptionRecoveryKeyRequired: "Introduce tu clave de recuperación para activar el cifrado de extremo a extremo. La clave permanece en este dispositivo.",
     rotatedE2eeReenableUnavailable: "Aún no puedes volver a activar el cifrado de extremo a extremo en esta cuenta.",
     encryptionSetupRequiredForSharedReaders: "El cifrado de extremo a extremo está activado. Algunas personas deben terminar de configurar el cifrado para poder abrir el contenido compartido.",
     encryptionConversionLinksRetained: "No se ha cambiado el cifrado. Revoca los enlaces en los controles para compartir de cada artefacto y vuelve a intentarlo. Tu contenido no ha cambiado. Crea enlaces nuevos después de la conversión.",

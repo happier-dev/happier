@@ -342,31 +342,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                 {encryptionAccountOptOutEnabled && (
                     <ItemGroup title={t('terminal.encryption')}>
                         <SettingRow
-                            setting={ACCOUNT_SETTINGS.settings.requireE2ee}
-                            rightElement={
-                                <Switch
-                                    testID="settings-account-client-encryption-requirement-switch"
-                                    value={effectiveClientEncryptionRequirement === 'require_e2ee'}
-                                    disabled={
-                                        accountEncryptionModeLoading
-                                        || accountEncryptionModeSaving
-                                        || accountEncryptionMode == null
-                                    }
-                                    onValueChange={async (enabled) => {
-                                        if (enabled && accountEncryptionMode !== 'e2ee') {
-                                            await Modal.alertAsync(
-                                                t('settingsAccount.requireE2eeNeedsEncryptionTitle'),
-                                                t('settingsAccount.requireE2eeNeedsEncryptionDescription'),
-                                            );
-                                            return;
-                                        }
-                                        await setSetting(ACCOUNT_SETTINGS.settings.requireE2ee, enabled);
-                                    }}
-                                />
-                            }
-                            showChevron={false}
-                        />
-                        <SettingRow
                             testID="settings-account-encryption-mode"
                             setting={ACCOUNT_SETTINGS.settings.encryptionMode}
                             // While the mode is read the switch waits disabled; no "Loading…" value.
@@ -472,6 +447,31 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             await Modal.alertAsync(t('common.error'), genericFailure);
                                             announceAccessibilityMessage(t('common.error'));
                                         }
+                                    }}
+                                />
+                            }
+                            showChevron={false}
+                        />
+                        <SettingRow
+                            setting={ACCOUNT_SETTINGS.settings.requireE2ee}
+                            rightElement={
+                                <Switch
+                                    testID="settings-account-client-encryption-requirement-switch"
+                                    value={effectiveClientEncryptionRequirement === 'require_e2ee'}
+                                    disabled={
+                                        accountEncryptionModeLoading
+                                        || accountEncryptionModeSaving
+                                        || accountEncryptionMode == null
+                                    }
+                                    onValueChange={async (enabled) => {
+                                        if (enabled && accountEncryptionMode !== 'e2ee') {
+                                            await Modal.alertAsync(
+                                                t('settingsAccount.requireE2eeNeedsEncryptionTitle'),
+                                                t('settingsAccount.requireE2eeNeedsEncryptionDescription'),
+                                            );
+                                            return;
+                                        }
+                                        await setSetting(ACCOUNT_SETTINGS.settings.requireE2ee, enabled);
                                     }}
                                 />
                             }

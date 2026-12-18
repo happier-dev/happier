@@ -171,6 +171,20 @@ describe('the shared Action approval presentation owner', () => {
             anchor: binding.anchor, input: { ...basis, operation: 'bind' },
         } }).title).not.toBe(chosen.title);
     });
+    it('reviews turning on encryption by its consequence without operation operands', () => {
+        const actionArgs = { anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } };
+        const input = { actionId: 'settings.invoke', kind: 'confirmation' as const, actionArgs };
+        expect(presentActionApproval(input)).toMatchObject({
+            title: 'Turn on end-to-end encryption',
+            confirmLabel: 'Turn on end-to-end encryption',
+            summary: expect.stringContaining('recovery key'),
+        });
+        expect(describeApprovalActionFields(input).rows).toContainEqual(expect.objectContaining({ path: 'input', technical: true }));
+
+        const other = { ...input, actionArgs: { anchor: 'account.settingsHistory',
+            input: { kind: 'account_settings_history_purge', versions: [3] } } };
+        expect(describeApprovalActionFields(other).rows.some(row => row.path.startsWith('input'))).toBe(true);
+    });
     it.each(['en', 'fr'] as const)('names turning encryption off in the title and button, and keeps its consequence (%s)', async language => {
         await preloadTranslations(language);
         setPreferredLanguageFromSettings(language);

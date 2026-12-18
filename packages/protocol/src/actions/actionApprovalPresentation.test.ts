@@ -140,8 +140,7 @@ describe('approval field presentation', () => {
     expect(readOperation({ kind: 'account_encryption_mode_convert', toMode: 'plain' })).toMatchObject({ technical: true,
       // Each value carries the mark too: the card drops the values of a row that is only marked itself.
       entries: [{ label: 'Kind', technical: true }, { label: 'To mode', value: expect.stringMatching(/plain/i), technical: true }] });
-    // Its summary only names the setting, so the direction stays in view.
-    expect(readOperation({ kind: 'account_encryption_mode_convert', toMode: 'e2ee' })).not.toHaveProperty('technical');
+    expect(readOperation({ kind: 'account_encryption_mode_convert', toMode: 'e2ee' })).toMatchObject({ technical: true });
     expect(readOperation({ kind: 'diagnostics_enabled', enabled: false })).not.toHaveProperty('technical');
   });
 

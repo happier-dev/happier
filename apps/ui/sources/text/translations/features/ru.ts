@@ -3145,6 +3145,10 @@ type Copy = Shared_accountEncryptionRecoveryTranslations.Copy;
 const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const ru: Copy = {
+    encryptionModeDescription: "Шифрует содержимое аккаунта перед отправкой на ваш Home.",
+    enableEncryptionConfirmTitle: "Включить сквозное шифрование",
+    enableEncryptionConfirmSummary: "Содержимое вашего аккаунта будет зашифровано. Сохраните ключ восстановления, чтобы открывать зашифрованное содержимое на другом устройстве.",
+    enableEncryptionRecoveryKeyRequired: "Введите ключ восстановления, чтобы включить сквозное шифрование. Ключ останется на этом устройстве.",
     rotatedE2eeReenableUnavailable: "Для этого аккаунта пока нельзя снова включить сквозное шифрование.",
     encryptionSetupRequiredForSharedReaders: "Сквозное шифрование включено. Некоторым участникам нужно завершить настройку шифрования, прежде чем они смогут открыть общий контент.",
     encryptionConversionLinksRetained: "Шифрование не изменено. Отзови ссылки в настройках общего доступа каждого артефакта и попробуй снова. Содержимое не изменилось. После преобразования создай новые ссылки.",

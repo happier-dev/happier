@@ -3092,6 +3092,10 @@ type Copy = Shared_accountEncryptionRecoveryTranslations.Copy;
 const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const ja: Copy = {
+    encryptionModeDescription: "アカウントのコンテンツを Home に送信する前に暗号化します。",
+    enableEncryptionConfirmTitle: "エンドツーエンド暗号化を有効にする",
+    enableEncryptionConfirmSummary: "アカウントのコンテンツが暗号化されます。別のデバイスで暗号化されたコンテンツを開くには、復旧キーを保管してください。",
+    enableEncryptionRecoveryKeyRequired: "エンドツーエンド暗号化を有効にするには、リカバリーキーを入力してください。キーはこのデバイスに保存されます。",
     rotatedE2eeReenableUnavailable: "このアカウントでは、まだエンドツーエンド暗号化を再び有効にできません。",
     encryptionSetupRequiredForSharedReaders: "エンドツーエンド暗号化を有効にしました。一部の共有相手は、暗号化の設定を完了するまで共有コンテンツを開けません。",
     encryptionConversionLinksRetained: "暗号化は変更されていません。各アーティファクトの共有設定でリンクを無効にしてから、もう一度お試しください。コンテンツは変更されていません。変換後に新しいリンクを作成してください。",

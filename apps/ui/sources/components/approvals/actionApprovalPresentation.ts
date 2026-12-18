@@ -28,7 +28,7 @@ import { presentLocalServiceControlApproval, readLocalServiceControlSubject } fr
 import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
-import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { isAccountEncryptionDowngradeSettingsInvocationV1, readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -253,6 +253,15 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const subject = spec.id === HOME_HUB_LAYOUT_UPDATE_ACTION_ID ? null
         : teamMember ? `${teamMember.accountName} · ${teamMember.teamName}`
         : createdMachineName?.kind === 'value' ? createdMachineName.value : commandTitle ?? input.subject;
+    const settingsReview = spec.id === 'settings.invoke' ? readAccountEncryptionConversionApprovalCopyV1(input.actionArgs) : null;
+    if (settingsReview) {
+        const title = t(settingsReview.titleKey);
+        return {
+            title,
+            summary: t(settingsReview.summaryKey),
+            confirmLabel: input.kind === 'confirmation' ? title : resolveActionConfirmVerb(undefined),
+        };
+    }
     // Turning encryption off is named as itself, never as the generic settings operation that carries it.
     const encryptionOff = spec.id === 'settings.invoke' && isAccountEncryptionDowngradeSettingsInvocationV1(input.actionArgs)
         ? t('settingsAccount.turnOffEncryption') : null;

@@ -3147,6 +3147,10 @@ type Copy = Shared_accountEncryptionRecoveryTranslations.Copy;
 const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const de: Copy = {
+    encryptionModeDescription: "Verschlüsselt deine Kontoinhalte, bevor sie an dein Home gesendet werden.",
+    enableEncryptionConfirmTitle: "Ende-zu-Ende-Verschlüsselung aktivieren",
+    enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen.",
+    enableEncryptionRecoveryKeyRequired: "Gib deinen Wiederherstellungsschlüssel ein, um die Ende-zu-Ende-Verschlüsselung zu aktivieren. Der Schlüssel bleibt auf diesem Gerät.",
     rotatedE2eeReenableUnavailable: "Du kannst die Ende-zu-Ende-Verschlüsselung für dieses Konto noch nicht wieder aktivieren.",
     encryptionSetupRequiredForSharedReaders: "Die Ende-zu-Ende-Verschlüsselung ist aktiv. Manche Personen müssen die Verschlüsselung noch einrichten, bevor sie geteilte Inhalte öffnen können.",
     encryptionConversionLinksRetained: "Die Verschlüsselung wurde nicht geändert. Widerrufe die Links in den Freigabeeinstellungen jedes Artefakts und versuche es erneut. Deine Inhalte sind unverändert. Erstelle nach der Umstellung neue Links.",

@@ -236,7 +236,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 // refusal can distinguish rotation before we ask for a different key.
                 await prepareRetainedRecipient();
                 requireCurrentScope();
-                const entered = await presentAccountRecoveryKeyEntry();
+                const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
                 try {
                     requireCurrentScope();
                     if (!entered || entered.locator) throw error;
