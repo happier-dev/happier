@@ -14,7 +14,7 @@ import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/over
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
-import { formatCronSentence, lowerTriggerSentenceStart, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatCronSentence, formatTriggerSummary, lowerTriggerSentenceStart, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
 import {
     buildTriggerDefinition,
     readDeviceTimeZone,
@@ -215,7 +215,12 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const promptMissing = !here && controls !== undefined && controls.readPrompt().trim().length === 0;
     const thisSessionEntry = here && triggerWhen !== null ? buildNewSessionInitialAutomation(triggerWhen, thenSend) : null;
     const complete = here ? thisSessionEntry !== null : definition !== null && !promptMissing;
-    const whenWords = resolved === null || triggerWhen === null ? null : describeNewSessionAutomationWhen(resolved, triggerWhen);
+    const oncePreview = triggerWhen?.kind === 'schedule' && triggerWhen.once !== undefined
+        ? thisSessionEntry?.trigger ?? definition ?? buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null })
+        : null;
+    const whenWords = oncePreview?.kind === 'schedule' && oncePreview.schedule.kind === 'once'
+        ? lowerTriggerSentenceStart(formatTriggerSummary(oncePreview))
+        : resolved === null || triggerWhen === null ? null : describeNewSessionAutomationWhen(resolved, triggerWhen);
     const summary = refusal ?? (whenWords === null ? t('workflows.triggers.popover.invalidSchedule')
         : promptMissing ? word('writePromptFirst')
             : here ? t('workflows.triggers.composerSentence.summaryHere', { when: whenWords })

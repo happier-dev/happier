@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatOnceScheduleInstant } from '@/components/workflows/triggers/triggerSchedule';
 import type { NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 
 import type { NewSessionAutomationControls } from '../hooks/screenModel/useNewSessionAutomationCreation';
@@ -62,6 +64,35 @@ async function openMenu(screen: Awaited<ReturnType<typeof renderChip>>['screen']
 }
 
 describe('NewSessionAutomationSentence', () => {
+    it.each([
+        { hour: 8, minute: 55, dueDay: 17 },
+        { hour: 9, minute: 5, dueDay: 18 },
+    ])('previews the next Once date at $hour:$minute for both targets', async ({ hour, minute, dueDay }) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(2026, 11, 17, hour, minute));
+        try {
+            const { screen } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
+            const scheduledAt = new Date(2026, 11, dueDay, 9).getTime();
+            const onceLabel = formatOnceScheduleInstant(scheduledAt);
+            await openMenu(screen, 'new-session-automation-when');
+            await screen.pressByTestIdAsync('new-session-automation-when:once');
+            await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-when')?.props.accessibilityLabel)
+                .toContain('composerSentence.once'));
+            expect.soft(screen.findHostByTestId('new-session-automation-summary')?.props.children).toContain(onceLabel);
+
+            await openMenu(screen, 'new-session-automation-in');
+            await screen.pressByTestIdAsync('new-session-automation-in:here');
+            await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-then')).not.toBeNull());
+            await openMenu(screen, 'new-session-automation-when');
+            await screen.pressByTestIdAsync('new-session-automation-when:once');
+            await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-when')?.props.accessibilityLabel)
+                .toContain('composerSentence.once'));
+            expect(screen.findHostByTestId('new-session-automation-summary')?.props.children).toContain(onceLabel);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('adds a new-session automation that the composer creates on Send, and nothing starts now', async () => {
         const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
         expect(screen.getTextContent()).toContain('composerSentence.runThisPrompt');
@@ -77,8 +108,11 @@ describe('NewSessionAutomationSentence', () => {
         const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
         await openMenu(screen, 'new-session-automation-when');
         await screen.pressByTestIdAsync('new-session-automation-when:weekly');
+        await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-weekday')).not.toBeNull());
         await openMenu(screen, 'new-session-automation-weekday');
         await screen.pressByTestIdAsync('new-session-automation-weekday:4');
+        await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-weekday')?.props.accessibilityLabel)
+            .toContain(weekdayName(4)));
         await act(async () => screen.changeTextByTestId('new-session-automation-time', '14:17'));
         expect(screen.findHostByTestId('new-session-automation-time')?.props.value).toBe('14:17');
         const thursday = [{ definition: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '17 14 * * 4' } } }];
