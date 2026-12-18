@@ -201,6 +201,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
 
+    function publishCommittedChange(environmentId: string): void {
+        try { publishChange?.(environmentId); }
+        catch { log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_watch_publish_failed' }); }
+    }
+
     async function admitPublic(input: PublicRequest, options?: Readonly<{ readIngestEpoch?: boolean }>) {
         const supplied = input.authorization === undefined ? input.key : /^Bearer (\S+)$/iu.exec(input.authorization)?.[1];
         const key = DeploymentEventsPublicKeyV1Schema.safeParse(supplied);
@@ -517,10 +522,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
             }
-            if (confirmed > 0) {
-                try { publishChange?.(environmentId); }
-                catch { log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_watch_publish_failed' }); }
-            }
+            if (confirmed > 0) publishCommittedChange(environmentId);
             return accepted === undefined ? storeUnavailable : { status: 200, body: { ok: true, accepted } };
         } finally {
             try {
@@ -600,7 +602,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'names': return await run(schemas.names.input, input => clickhouse.listCatalog({ ...input, kind: 'names' }));
                 case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties' }));
                 case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents(input));
-                case 'deleteActor': return await run(schemas.deleteActor.input, ({ partition, actorId }) => clickhouse.deleteActor(partition, actorId));
+                case 'deleteActor': return await run(schemas.deleteActor.input, async ({ partition, actorId, environmentId }) => {
+                    const result = await clickhouse.deleteActor(partition, actorId);
+                    if (result.deleted > 0) publishCommittedChange(environmentId);
+                    return result;
+                });
                 case 'funnel': return await runWithSnapshot(
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {

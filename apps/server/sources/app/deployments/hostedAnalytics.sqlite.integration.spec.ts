@@ -1428,7 +1428,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(0);
     });
 
-    it('wakes demanded browser and daemon hosted Analytics reads after first ingest without waking other tabs', async () => {
+    it('wakes demanded browser and daemon hosted Analytics reads after ingest and actor erasure', async () => {
+        process.env.HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST = '2';
         await start();
         const stopSocket = startSocket(app);
         const address = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -1469,6 +1470,29 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: watch.subscriptionId }));
             await vi.waitFor(() => expect(daemonRefreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: daemonWatch.subscriptionId }));
             expect((await query({ ...f, token: daemonToken })).json()).toMatchObject({ ok: true, result: { totalEvents: 1 } });
+            refreshed.mockClear();
+            daemonRefreshed.mockClear();
+
+            const removed = await query(f, f, 'deleteActor');
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json()).toMatchObject({ ok: true, result: { deleted: 1 } });
+            expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+            await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: watch.subscriptionId }));
+            await vi.waitFor(() => expect(daemonRefreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: daemonWatch.subscriptionId }));
+            expect((await query({ ...f, token: daemonToken })).json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+            refreshed.mockClear();
+            daemonRefreshed.mockClear();
+
+            const repeated = await query(f, f, 'deleteActor');
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(repeated.json()).toMatchObject({ ok: true, result: { deleted: 0 } });
+            const restored = await ingest(f, {}, [{ name: 'checkout', actorId, id: randomUUID() }]);
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(restored.json()).toMatchObject({ ok: true, accepted: 1 });
+            await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: watch.subscriptionId }));
+            await vi.waitFor(() => expect(daemonRefreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: daemonWatch.subscriptionId }));
+            expect(refreshed).toHaveBeenCalledTimes(1);
+            expect(daemonRefreshed).toHaveBeenCalledTimes(1);
             expect(unrequestedWake).not.toHaveBeenCalled();
         } finally {
             for (const socket of [view, daemon, otherTab, outsider]) socket.disconnect();
