@@ -22,7 +22,6 @@ import { enableOwnServerPostgresqlStatisticsForHost } from './ownServer/dataRole
 import { withOwnServerDataQueryNativeForHost } from './ownServer/dataQueryNative';
 import { openOwnServerDatabaseConnectionForHost } from './ownServer/databaseConnection';
 import { acquireOwnServerMountedDataServiceForHost, readOwnServerDataServiceDeploymentForHost, resolveOwnServerDataQueryDefinitionForHost } from './ownServer/dataQueryScope';
-import { isNativeDeploymentDatabaseStatisticsSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -250,8 +249,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const target = request.target;
         const signedAccess = readSignedAccess(target, operation);
         if (target.kind === 'deployment_service') {
-            if (request.operation === 'stats.enable'
-                && (!isNativeDeploymentDatabaseStatisticsSetupV1(read) || signedAccess?.nativeStatisticsSetup !== true)) {
+            if (request.operation === 'stats.enable' && signedAccess?.nativeStatisticsSetup !== true) {
                 return refuse('deployment_target_role_unavailable');
             }
             const admission = await readEnvironment({ kind: 'environment', environment: target.environment }, undefined, { nativeMember: true });

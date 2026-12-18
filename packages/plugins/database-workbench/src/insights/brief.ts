@@ -2,6 +2,7 @@ import { databaseStatementSummary } from './presentation.js';
 import { browserExceptionSetupReferenceV1 } from './browserSetup.js';
 import { formatCount, formatDuration, formatMoment } from '../ui/surface/insights/format.js';
 import type {
+    DatabaseCaptureFindingDetailV1,
     DatabaseFindingBaselineV1,
     DatabaseFindingBriefBuildInputV1,
     DatabaseStatsObservationV1,
@@ -19,6 +20,11 @@ import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 
 type SourceFinding = Extract<ReturnType<typeof DatabaseInsightSourceOperationSchemasV1.detailResult.parse>, { ok: true }>['finding'];
 type CaptureFinding = NonNullable<Extract<DatabaseCaptureTraceGetResultV1, { ok: true }>['findings']>[number];
+
+function hasCaptureVerification(finding: SourceFinding | CaptureFinding): finding is DatabaseCaptureFindingDetailV1 {
+    return 'verification' in finding;
+}
+
 type SourceBriefInput = Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>;
 type SelectedFinding = Readonly<{
     sourceInput: Omit<SourceBriefInput, 'baseline'>;
@@ -122,7 +128,7 @@ export function buildDatabaseFindingBriefV1(
     const selectedSource = 'sourceInput' in finding;
     if (selectedSource || 'title' in finding) {
         const detail = selectedSource ? finding.finding : finding;
-        const verification = 'verification' in detail ? detail.verification : undefined;
+        const verification = hasCaptureVerification(detail) ? detail.verification : undefined;
         const before = selectedSource ? finding.baseline : undefined;
         return findingBrief([
             `Investigate the ${verification ? 'capture' : 'database'} finding “${detail.title}” and propose the smallest justified improvement.`,
