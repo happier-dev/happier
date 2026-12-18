@@ -2020,6 +2020,8 @@ describe('createSessionModelTransitionCoordinator', () => {
     let observe!: (modelId?: string | null) => void;
     const launched = authorized(provider('pc_work', 'old'));
     const launchedMetadata = launched.sessionBindingMetadata!;
+    const launchedModel = launchedMetadata.model;
+    if (!launchedModel) throw new Error('Expected the Provider launch fixture to have a model');
     const effort = (values: readonly string[]) => [{ id: 'reasoning_effort', name: 'Effort', type: 'select',
       currentValue: values[0]!, options: values.map(value => ({ value, name: value })) }];
     const refreshedBasis = change === 'its runtime binding basis changes'
@@ -2027,12 +2029,12 @@ describe('createSessionModelTransitionCoordinator', () => {
       : launchedMetadata.runtimeBindingBasis!;
     const refreshedMetadata: SessionProviderBindingMetadataV1 = {
       ...launchedMetadata,
-      model: { ...launchedMetadata.model, modelOptions: effort(['none', 'low', 'medium', 'high']) },
+      model: { ...launchedModel, modelOptions: effort(['none', 'low', 'medium', 'high']) },
       runtimeBindingBasis: refreshedBasis,
       ...(change === 'its binding security fingerprint changes' ? { bindingSecurityFingerprint: 'security:changed' } : {}),
     };
     const launchedWithOptions: AuthorizedSessionModelTransitionTarget = (() => {
-      const metadata = { ...launchedMetadata, model: { ...launchedMetadata.model, modelOptions: effort(['low', 'medium', 'high']) } };
+      const metadata = { ...launchedMetadata, model: { ...launchedModel, modelOptions: effort(['low', 'medium', 'high']) } };
       return { ...launched, sessionBindingMetadata: metadata,
         providerBinding: projectAgentSessionProviderBindingV1({ metadata, materialization: { v: 1, kind: 'spawnEnv' } }) };
     })();
@@ -2057,7 +2059,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       if (expected === 'applied') {
         if (applied.status !== 'applied') throw new Error(`Expected the refreshed target to be confirmed, got ${JSON.stringify(applied)}`);
         expect(applied.target).toBe(refreshed);
-        expect(applied.target.sessionBindingMetadata?.model.modelOptions?.[0]?.options).toHaveLength(4);
+        expect(applied.target.sessionBindingMetadata?.model?.modelOptions?.[0]?.options).toHaveLength(4);
         const [published, evidence] = harness.publishActive.mock.lastCall ?? [];
         expect(published).toBe(refreshed);
         expect(evidence).toBe('runtime_readback');

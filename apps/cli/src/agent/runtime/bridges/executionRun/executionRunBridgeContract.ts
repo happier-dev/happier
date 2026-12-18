@@ -6,6 +6,7 @@ import type {
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 export type ExecutionRunObservedInputTurn = Readonly<{
   occurrenceId: string;
@@ -93,7 +94,7 @@ export interface ExecutionRunHostBridgeContract {
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
   /** The parent's applied Agent, or its typed refusal, for a Run that inherits it. */
   readAppliedBackendTarget?(sessionId: string): Promise<Readonly<
-    | { status: 'applied'; backendTarget: NonNullable<ExecutionRunManagerStartParams['backendTarget']> }
+    | { status: 'applied'; backendTarget: BackendTargetRefV2 }
     | { status: 'unavailable'; failureCause?: ActionFailureCauseV1 }
   >>;
   start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
