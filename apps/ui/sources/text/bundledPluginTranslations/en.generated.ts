@@ -1783,6 +1783,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.lastGapStoreBusy": "The latest gap occurred while Capture was saving another batch.",
   "plugins.database.capture.likelyNPlusOne": "Likely N+1",
   "plugins.database.capture.lost": "{count} observations were missed",
+  "plugins.database.capture.maybeRestart": "If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing.",
   "plugins.database.capture.moreStatements": "Show more",
   "plugins.database.capture.noLikelyNPlusOne": "No likely N+1 queries in this request",
   "plugins.database.capture.noQueries": "No queries in this window",

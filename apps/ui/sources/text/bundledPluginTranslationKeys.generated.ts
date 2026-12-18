@@ -1781,6 +1781,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.lastGapStoreBusy'
     | 'plugins.database.capture.likelyNPlusOne'
     | 'plugins.database.capture.lost'
+    | 'plugins.database.capture.maybeRestart'
     | 'plugins.database.capture.moreStatements'
     | 'plugins.database.capture.noLikelyNPlusOne'
     | 'plugins.database.capture.noQueries'
@@ -7734,6 +7735,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.lastGapStoreBusy",
   "plugins.database.capture.likelyNPlusOne",
   "plugins.database.capture.lost",
+  "plugins.database.capture.maybeRestart",
   "plugins.database.capture.moreStatements",
   "plugins.database.capture.noLikelyNPlusOne",
   "plugins.database.capture.noQueries",

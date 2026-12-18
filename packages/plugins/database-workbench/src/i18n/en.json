@@ -22,6 +22,7 @@
   "plugins.database.capture.incomplete": "Capture coverage is incomplete ({reason}).",
   "plugins.database.capture.lost": "{count} observations were missed",
   "plugins.database.capture.lastGapStoreBusy": "The latest gap occurred while Capture was saving another batch.",
+  "plugins.database.capture.maybeRestart": "If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing.",
   "plugins.database.capture.off": "Capture is off",
   "plugins.database.capture.on": "Capture is on",
   "plugins.database.capture.pending": "Waiting for approval.",

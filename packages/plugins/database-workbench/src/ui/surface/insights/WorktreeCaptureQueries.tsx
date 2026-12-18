@@ -139,7 +139,13 @@ function NoCapturedQueries({ source, enabled, refresh }: Readonly<{
 }>) {
   const t = usePluginTranslation();
   const [execution, setExecution] = React.useState<PluginActionExecution | null>(null);
-  if (enabled !== false) return <ContentInset><Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} /></ContentInset>;
+  if (enabled !== false) return <ContentInset><Stack gap="small">
+    <Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} />
+    {enabled ? <Text tone="secondary" value={t(
+      'plugins.database.capture.maybeRestart',
+      'If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing.',
+    )} /> : null}
+  </Stack></ContentInset>;
   const { serverId, machineId, projectId } = source;
   const configure = projectNativeJsonValueForTransport({ project: { serverId, machineId, projectId }, enabled: true });
   return <ContentInset>

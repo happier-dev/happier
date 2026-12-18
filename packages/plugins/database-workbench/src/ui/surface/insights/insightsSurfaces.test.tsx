@@ -278,6 +278,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(configure.mock.calls[0]?.[0].input).toEqual({ project: { serverId, machineId, projectId: target.projectKey }, enabled: true });
       expect(await page.getByText('No queries in this window')).toBeTruthy();
+      expect(await page.queryByText('If a service is still running from before Capture was turned on, restart it in Dev servers to start capturing.')).toBeDefined();
     } finally { await page.dispose(); }
   });
 
