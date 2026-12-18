@@ -41,7 +41,7 @@ export type GuardRuntimeInput = Readonly<{
   /** Incumbent inventory/native ownership invalidations. Enabled only while this rule runs. */
   subscribe(listener: () => void): () => void;
   /** `changed` for the planning tick (owners reread only what their pushes changed); fresh when omitted. */
-  readFacts(signal?: AbortSignal, scope?: LiveWorkReadScopeV1): Promise<GuardFacts>;
+  readFacts(signal?: AbortSignal, scope?: LiveWorkReadScopeV1, demand?: 'idle-only'): Promise<GuardFacts>;
   policyWork?: GuardPolicyWork;
   stop(candidate: GuardCandidate | IdleSessionCandidate, signal: AbortSignal): Promise<Readonly<{ status: 'stopped' } | { status: 'failed'; reason: string }>>;
   notice(candidate: GuardCandidate | IdleSessionCandidate, state: SessionGuardNoticeStateV1, signal?: AbortSignal): Promise<boolean>;
@@ -282,7 +282,9 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
           let currentFacts: GuardFacts | undefined;
           if (needsFacts && !skipCalmFactRead) {
             factsDirty = false;
-            currentFacts = observeFacts(await input.readFacts(signal, 'changed'));
+            // Only the idle timer can discard the exclusion reason. Memory and verification need full facts.
+            const demand = memoryPolicy.enabled || verification ? undefined : 'idle-only';
+            currentFacts = observeFacts(await input.readFacts(signal, 'changed', demand));
             factsDirty ||= currentFacts.ownership.status !== 'ok';
           }
           if (signal.aborted) break;

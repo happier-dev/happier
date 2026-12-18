@@ -67,7 +67,7 @@ type LiveRootIndexEntry = Readonly<{ start: HappierProcessRoot['start']; ownerKe
 const EMPTY_LIVE_ROOTS: readonly LiveRootIndexEntry[] = [];
 const EMPTY_INVENTORY_ITEMS: readonly LiveWorkInventoryV1['items'][number][] = [];
 
-function indexInventoryByOwner(inventory: LiveWorkInventoryV1): Readonly<{
+export function indexInventoryByOwner(inventory: LiveWorkInventoryV1): Readonly<{
   itemsByOwner: ReadonlyMap<unknown, readonly LiveWorkInventoryV1['items'][number][]>;
   hasUnknownState: boolean;
 }> {

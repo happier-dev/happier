@@ -38,6 +38,23 @@ export function readSessionActivityEligibility(tracked: TrackedSession, inventor
   return readSessionLiveWorkEligibility(inventory.items.filter(item => item.ownerRef === tracked));
 }
 
+// Aggregate unknown coverage may belong to another Session or Machine owner.
+// Only this runner's four-category observation can replace the initial activity read.
+function observedSessionActivity(items?: LiveWorkInventoryV1['items']): LiveWorkInventoryV1 | undefined {
+  return items && (['session', 'input', 'agents', 'attention'] as const)
+    .every(category => items.some(item => item.category === category))
+    ? { items, coverage: items.some(item => item.state === 'unknown') ? 'unknown' : 'complete' }
+    : undefined;
+}
+
+/** Idle planning may exclude a runner from activity alone, never admit one or explain it to a viewer. */
+export function readIdleSessionExclusion(items?: LiveWorkInventoryV1['items']) {
+  const observed = observedSessionActivity(items);
+  if (observed?.coverage !== 'complete') return undefined;
+  const activity = readSessionLiveWorkEligibility(observed.items);
+  return activity.eligible ? undefined : activity;
+}
+
 export async function readCurrentSessionEligibility(input: Readonly<{
   access: Parameters<typeof withTrackedSessionRpc>[0];
   /** Initial exact-owner observation only; post-draft activity is always read again. */
@@ -71,13 +88,7 @@ export async function readCurrentSessionEligibility(input: Readonly<{
           credentials: access.credentials, signal: input.access.signal, operationContext,
         });
       };
-      const items = input.inventory?.items.filter(item => item.ownerRef === input.access.tracked);
-      // Aggregate unknown coverage may belong to another Session or Machine
-      // owner. Only this runner's complete four-category observation is reused.
-      const observed = items && (['session', 'input', 'agents', 'attention'] as const)
-        .every(category => items.some(item => item.category === category))
-        ? { items, coverage: items.some(item => item.state === 'unknown') ? 'unknown' as const : 'complete' as const }
-        : undefined;
+      const observed = observedSessionActivity(input.inventory?.items.filter(item => item.ownerRef === input.access.tracked));
       const preliminary = await evaluateSessionEligibility({ tracked: input.access.tracked,
         inventory: observed ?? await activity.read(), resume, draft: { status: 'absent' }, readAcpCatalogSnapshot });
       if (!preliminary.eligible) return preliminary;

@@ -38,7 +38,9 @@ import { processRef } from '../processes/view/processRef';
 import { createIdleTerminalPolicy } from './idleTerminalPolicy';
 import { createIdleTerminalPolicyFixture } from './idleTerminalPolicy.testkit';
 import { createDaemonGuard, type DaemonGuard } from './createDaemonGuard';
-import { evaluateSessionEligibility } from './sessionEligibility';
+import { evaluateSessionEligibility, readCurrentSessionEligibility } from './sessionEligibility';
+import axios from 'axios';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { TrackedSession } from '../types';
 import { SessionGuardNoticeStateV1Schema, type SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -79,7 +81,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         readPolicy(): MachineGuardPolicyV1;
         ownership: ReturnType<typeof createProcessOwnershipRuntime>;
         createPolicyWork(activityLog: ActivityLog): GuardPolicyWork & Readonly<{ refreshOnTick(): void; stop(): void }>;
-    }>, idleSession: boolean | 'memory' = false, recipientAccountId?: string, monitoringIntervalMs = 60_000) {
+    }>, idleSession: boolean | 'memory' | 'pending' = false, recipientAccountId?: string, monitoringIntervalMs = 60_000) {
         let guard: DaemonGuard | undefined;
         let pressure: 'critical' | 'calm' = projectService ? 'calm' : 'critical';
         let available = 100;
@@ -164,7 +166,8 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         }); await sampler.start(); cleanup.push(() => sampler.stop());
         const summary = createMachineResourceSummary({ sampler, nowMs: Date.now, readNearlyFull: () => null,
             onError: error => { throw error; } }); cleanup.push(() => summary.stop());
-        const workspaceSession: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(idleSession ? 1001 : 2001), pid: idleSession ? 1001 : 2001, happySessionId: 'workspace-session',
+        const workspaceSession: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(idleSession ? 1001 : 2001), pid: idleSession ? 1001 : 2001,
+            happySessionId: idleSession === 'pending' ? 'c1234567890123456789012345' : 'workspace-session',
             processStartTimeMs: 123450, startedBy: 'daemon', spawnOptions: { directory: '/project/nested' },
             ...(recipientAccountId ? { requesterWorkAttributionV1: { ...target, accountId: recipientAccountId } } : {}) };
         const sessionProducer = createSessionLiveWorkProducer({
@@ -173,6 +176,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
             readActivity: async () => {
                 activityReads++;
                 await activityReadBoundary?.();
+                if (idleSession === 'pending' && working) return { session: 'active', input: 'active', agents: 'settled', attention: 'settled' };
                 return { session: working ? 'active' : 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: epoch };
             },
         });
@@ -215,6 +219,11 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         const projectFacts = createReadGuardFacts({ readBrowsers: () => [], trackedSessions: () => idleSession ? [workspaceSession] : [], readInventory: scope => inventory.read(scope),
             readServiceTargets: () => serviceOwner?.readResourceTargets() ?? [], readSessionEligibility: async (tracked, liveWork) => {
                 if (!idleSession) throw new Error('No owned Session root');
+                if (idleSession === 'pending') return readCurrentSessionEligibility({ inventory: liveWork, access: {
+                    tracked, credentials: { token: 'fixture', encryption: null }, custodianAccountId: requester.accountId,
+                    serverId: target.serverId, machineId: target.machineId, serverHttpBaseUrl: 'https://home.test',
+                    isTrackedCurrent: () => present,
+                } });
                 return (await evaluateSessionEligibility({ tracked, inventory: liveWork, draft: { status: 'absent' }, resume: {
                     sessionId: tracked.happySessionId!, rawSession: { machineId: target.machineId, path: '/project' },
                     metadata: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' } }, machineId: target.machineId, path: '/project', flavor: 'codex', codexSessionId: 'native' },
@@ -230,11 +239,11 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
                         processStartTimeMs: row.start.startTimeMs, censusRow: row, command: 'vite', processOwnership: 'self' as const }])) });
             } });
         // startDaemon's composition: the scope reaches both inventory reads.
-        const readFacts = async (owners: GuardFacts['ownership'], readSignal?: AbortSignal, scope?: 'changed'): Promise<GuardFacts> => {
+        const readFacts = async (owners: GuardFacts['ownership'], readSignal?: AbortSignal, scope?: 'changed', demand?: 'idle-only'): Promise<GuardFacts> => {
             factsReads++;
             await factsReadBoundary?.();
             return projectService || idleSession
-            ? projectFacts({ ownership: owners, inventory: await inventory.read(scope), signal: readSignal, scope }) : ({ ownership: owners,
+            ? projectFacts({ ownership: owners, inventory: await inventory.read(scope), signal: readSignal, scope, demand }) : ({ ownership: owners,
             inventory: await inventory.read(scope), targets: owners.status === 'ok' ? owners.roots.map(root => ({
                 kind: 'browser', root, ownerRef: root, label: 'private browser', idle: true, settledAt: epoch - 60000,
                 wayBack: [{ label: 'reopen', actionId: 'browser.view.open', input: {} }],
@@ -336,6 +345,44 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         f.sessionChanged();
         await vi.advanceTimersByTimeAsync(60000); await f.drain();
         expect(f.activityReads).toBe(reads + 1);
+        expect(f.stops).toBe(0);
+    });
+
+    it('skips Session transport only for idle planning already blocked by live work, preserving Pending for viewers, candidates and pressure', async () => {
+        const f = await setup(undefined, true, false, undefined, 'pending');
+        const reads = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+            } };
+            return { status: 200, data: { session: createSessionRecordFixture({
+                id: 'c1234567890123456789012345', metadata: JSON.stringify({ machineId: target.machineId, path: '/project' }),
+                metadataLayoutVersion: 0, encryptionMode: 'plain', pendingCount: 1, pendingVersion: 1,
+            }) } };
+        });
+        const enable = async (memory: boolean) => {
+            const current = f.policy.read();
+            if (current.status !== 'ready') throw new Error('Policy fixture unavailable');
+            expect(await f.policy.set({ expectedRevision: current.revision, patch: { guard: {
+                idleSessions: { enabled: true, afterMs: 360000, warnBeforeMs: 300000 }, memoryGuard: { enabled: memory },
+            } } })).toMatchObject({ status: 'applied' });
+            await f.drain();
+        };
+        f.working(true);
+        await enable(false);
+        expect(f.activityReads).toBeGreaterThan(0);
+        const idleReads = reads.mock.calls.length;
+        // No settlement time makes local activity_unknown rank first. Only fresh Pending reports working.
+        expect((await f.guard.watch.readView(requester)).idle).toMatchObject([{ status: 'kept', reason: 'working' }]);
+        expect(idleReads).toBe(0);
+        reads.mockClear();
+        f.working(false);
+        await f.drain();
+        expect(reads.mock.calls.some(([url]) => url.includes('/v2/sessions/'))).toBe(true);
+        f.working(true);
+        await f.drain();
+        reads.mockClear();
+        await enable(true);
+        expect(reads.mock.calls.some(([url]) => url.includes('/v2/sessions/'))).toBe(true);
         expect(f.stops).toBe(0);
     });
 

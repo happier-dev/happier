@@ -73,6 +73,20 @@ async function fixture() {
 }
 
 describe('Guard canonical owner fact projection', () => {
+  it('refreshes an incomplete idle observation even when a sibling runner supplies the missing category', async () => {
+    const f = await fixture();
+    const reader = createReadGuardFacts({ trackedSessions: () => [f.tracked], readBrowsers: () => [],
+      readServices: async () => f.services, readInventory: () => f.activity.read(), readSessionEligibility: f.eligibility });
+    const inventory: LiveWorkInventoryV1 = { coverage: 'complete', items: [
+      { ownerRef: f.tracked, category: 'session', state: 'active', attribution: { kind: 'unknown' } },
+      { ownerRef: f.tracked, category: 'input', state: 'settled', attribution: { kind: 'unknown' } },
+      { ownerRef: f.tracked, category: 'agents', state: 'settled', attribution: { kind: 'unknown' } },
+      { ownerRef: { ...f.tracked }, category: 'attention', state: 'settled', attribution: { kind: 'unknown' } },
+    ] };
+    const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: 'idle-only' });
+    expect(facts.targets.find(target => target.kind === 'session')?.eligibility).toMatchObject({ eligible: true });
+  });
+
   it('carries only a real Session title, never a private directory or an English fallback', async () => {
     const f = await fixture();
     const metadata = f.tracked.happySessionMetadataFromLocalWebhook!;
@@ -367,6 +381,7 @@ describe('Guard canonical owner fact projection', () => {
     }));
 
     let trackedReads = 0;
+    let activityReads = 0;
     let serviceTargetReads = 0;
     let rootReads = 0;
     const countReads = <T>(items: T[], bump: () => void) => new Proxy(items, {
@@ -394,13 +409,16 @@ describe('Guard canonical owner fact projection', () => {
       readInventory: async () => inventory,
       readSessionEligibility: async () => ({ eligible: false, reasons: ['active'] }) as unknown as Awaited<ReturnType<typeof evaluateSessionEligibility>>,
     });
+    const activity = rawTracked.flatMap(ownerRef => (['session', 'input', 'agents', 'attention'] as const).map(category =>
+      ({ ownerRef, category, state: 'active' as const, attribution: { kind: 'unknown' as const } })));
     const facts = await reader({
       ownership: { ...ownership, roots: countReads([...ownership.roots], () => { rootReads += 1; }) },
-      inventory,
+      inventory: { ...inventory, items: countReads(activity, () => { activityReads++; }) }, scope: 'changed', demand: 'idle-only',
     });
     expect(facts.targets).toHaveLength(sessionCount + serviceCount + browserCount);
     // Linear indexing: each collection is indexed once rather than rescanned quadratically.
     expect(trackedReads).toBeLessThanOrEqual(sessionCount * 2);
+    expect(activityReads).toBeLessThanOrEqual(activity.length);
     expect(serviceTargetReads).toBeLessThanOrEqual(serviceCount * 2);
     expect(rootReads).toBeLessThanOrEqual(rawRoots.length * 2);
   });

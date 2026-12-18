@@ -8,7 +8,7 @@ import type { KeepAwake } from '@/integrations/keepAwake';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 
 import { createActivityLog, type ActivityLog } from './activityLog';
-import type { GuardSessionHost } from './guardPlanner';
+import type { GuardFacts, GuardOwnership, GuardSessionHost } from './guardPlanner';
 import { createGuardRuntime, type GuardPolicyWork, type GuardRuntimeInput } from './guardRuntime';
 import { createGuardStatePublication, type GuardStatePublication } from './guardStatePublication';
 import { createGuardWatch, type GuardWatchInput, type GuardViewRequester } from './view/guardWatch';
@@ -27,7 +27,7 @@ export type DaemonGuardInput = Readonly<{
     summary: Pick<MachineResourceSummary, 'setGuardState' | 'reportAutomaticAction'>;
     ownership: GuardWatchInput['ownership'];
     inventory: Pick<ManagedActivityInventory, 'subscribeFacts'>;
-    readFacts: GuardWatchInput['readFacts'];
+    readFacts(ownership: GuardOwnership, ...args: Parameters<GuardRuntimeInput['readFacts']>): Promise<GuardFacts>;
     readIdleSessionHost?(signal: AbortSignal): Promise<GuardSessionHost | undefined>;
     readLeftBehind: GuardWatchInput['readLeftBehind'];
     readTarget: GuardWatchInput['readTarget'];
@@ -103,7 +103,7 @@ export async function createDaemonGuard(input: DaemonGuardInput): Promise<Daemon
                 listener();
             });
         }, subscribe: subscribeFacts, policyWork,
-        readFacts: async (runtimeSignal, scope) => {
+        readFacts: async (runtimeSignal, scope, demand) => {
             const signal = runtimeSignal ?? lifetime.signal;
             let facts: Awaited<ReturnType<DaemonGuardInput['readFacts']>> | undefined;
             // Retire only this reader; incumbent ownership/inventory publishers remain live.
@@ -115,7 +115,7 @@ export async function createDaemonGuard(input: DaemonGuardInput): Promise<Daemon
                 });
                 signal.throwIfAborted();
                 const [observed, sessionHost] = await Promise.all([
-                    input.readFacts(ownership, signal, scope),
+                    input.readFacts(ownership, signal, scope, demand),
                     ownership.status === 'ok' && readPolicy().memoryGuard.enabled ? input.readIdleSessionHost?.(signal) : undefined,
                 ]);
                 facts = sessionHost ? { ...observed, sessionHost } : observed;

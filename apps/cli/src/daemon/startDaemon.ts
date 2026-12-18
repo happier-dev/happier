@@ -3304,7 +3304,7 @@ export async function startDaemon(
       trackedSessions: () => trackedSessionsByKey.values(),
       readInventory: scope => managedActivity.read(scope),
       readSessionEligibility: async (tracked, inventory, signal) =>
-        // Eligibility consumes current Session record facts (resume id, Pending), so each tick reads them fresh.
+        // Every potential candidate and every viewer needs current Session record facts (resume id, Pending).
         withGuardAccess(tracked, access => readCurrentSessionEligibility({ access, inventory }), signal),
     });
     const readGuardPolicy = () => readAdmittedDaemonGuardPolicy(machineResourcesPolicy?.read());
@@ -3346,7 +3346,7 @@ export async function startDaemon(
       ownership: processOwnershipRuntime, inventory: managedActivity,
       readIdleSessionHost: guardSources.readIdleSessionHost,
       // The planning tick reads only runners whose pushed live-work changed; actions confirm fresh.
-      readFacts: async (ownership, signal, scope) => guardFacts({ ownership, inventory: await managedActivity.read(scope), signal, scope }),
+      readFacts: async (ownership, signal, scope, demand) => guardFacts({ ownership, inventory: await managedActivity.read(scope), signal, scope, demand }),
       readTarget: () => {
         const target = machineResourceTarget();
         if (!target) throw new Error('machine_target_unavailable');
