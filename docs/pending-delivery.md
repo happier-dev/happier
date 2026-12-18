@@ -177,7 +177,10 @@ transcript acceptance, and echo suppression. In development source it accounts
 for native paste wrappers, line endings, and Claude's expansion of each pasted
 tab to four spaces (observed in Claude Code 2.1.316). A replay seed containing
 tab-indented history must therefore correlate with the provider's space-expanded
-prompt; other indentation and content differences remain distinct.
+prompt. Identity also accounts for the zero-width space, word joiner, and byte
+order mark that Claude Code 2.1.346 removed from pastes, and for its removal of
+joiners in ASCII text. Joiners in emoji and non-ASCII text remain significant.
+These rules compare identity and leave the submitted prompt intact.
 
 An in-flight Claude unified-terminal steer stays pending while Claude holds it in
 its native queue. `UserPromptSubmit` can fire at enqueue and does not prove that

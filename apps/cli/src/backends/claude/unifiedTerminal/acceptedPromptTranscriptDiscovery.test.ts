@@ -206,6 +206,28 @@ describe('createClaudeUnifiedAcceptedPromptTranscriptDiscovery', () => {
     expect(discovery.findMatchingTranscript([{ ...peer, uuid: 'human-prompt', origin: { kind: 'human' } }])).not.toBeNull();
   });
 
+  it('settles an idle Pending paste whose native transcript drops zero-width characters', () => {
+    const discovery = createClaudeUnifiedAcceptedPromptTranscriptDiscovery({
+      acceptedPromptWindowMs: 5_000,
+      nowMs: () => 2_000,
+    });
+    const message = 'Compare A\u200bB A\u200cB A\u200dB A\u2060B A\ufeffB\nKeep 👩\u200d💻 and ک\u200cت';
+    const content = '<pasted_content id="9b65">\nCompare AB AB AB AB AB\nKeep 👩\u200d💻 and ک\u200cت\n</pasted_content id="9b65">';
+    discovery.recordAcceptedPrompt({ message, deliveryIdentity: { localIds: ['pasted-pending'] } });
+    const row = {
+      type: 'user', uuid: 'claude-native-paste', timestamp: new Date(2_050).toISOString(),
+      message: { role: 'user', content },
+    } satisfies RawJSONLines;
+
+    expect(discovery.findMatchingTranscript([{
+      ...row, uuid: 'different-emoji', message: { ...row.message, content: content.replace('👩\u200d💻', '👩💻') },
+    }])).toBeNull();
+    expect(discovery.findMatchingTranscript([{
+      ...row, uuid: 'different-joiner', message: { ...row.message, content: content.replace('ک\u200cت', 'کت') },
+    }])).toBeNull();
+    expect(discovery.claimMatchingTranscript([row])?.deliveryIdentity).toEqual({ localIds: ['pasted-pending'] });
+  });
+
   it('retains one exact authenticated hook echo identity after the accepted batch correlation retires', () => {
     const discovery = createClaudeUnifiedAcceptedPromptTranscriptDiscovery({
       acceptedPromptWindowMs: 5_000,

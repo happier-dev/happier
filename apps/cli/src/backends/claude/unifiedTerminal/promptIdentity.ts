@@ -18,6 +18,10 @@ const CLAUDE_PASTED_CONTENT_MARKER_LINE = /^<(\/?)pasted_content id="([^"]*)">$/
 
 export function normalizeClaudeUnifiedPromptIdentityText(value: string): string {
   const lines = value
+    // Claude 2.1.346 drops these paste characters before hooks and JSONL. It also drops
+    // joiners in ASCII text, but can preserve them in emoji and non-ASCII scripts.
+    .replace(/[\u200b\u2060\ufeff]/gu, '')
+    .replace(/(?<=^|[\x00-\x7f])[\u200c\u200d]+(?=$|[\x00-\x7f])/gu, '')
     .replace(/\r\n?/g, '\n')
     // Claude's native paste editor expands each tab to four spaces before hooks and JSONL.
     // Keep every acceptance and echo consumer on this same provider identity rule.
