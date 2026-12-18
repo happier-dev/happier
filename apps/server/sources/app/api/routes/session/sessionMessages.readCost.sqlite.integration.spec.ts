@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionTranscriptObservationProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -27,7 +29,7 @@ describe('Session message page read cost contract (SQLite integration)', () => {
         await harness?.close();
     });
 
-    it('reads Session once (no duplicate publication read) and avoids O(page) redundant Zod parses', async () => {
+    it('reads Session once, batches reactions and authors, and avoids per-message Zod parses', async () => {
         const owner = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Reader', username: 'reader-cost' },
         });
@@ -69,20 +71,53 @@ describe('Session message page read cost contract (SQLite integration)', () => {
             });
             expect(warmup.statusCode, warmup.body).toBe(200);
 
+            const readPage = async (size: number, afterSeq?: number) => {
+                const cursor = afterSeq === undefined ? '' : `&afterSeq=${afterSeq}`;
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                    method: 'GET',
+                    url: `/v1/sessions/${session.id}/messages?scope=main&limit=50${cursor}`,
+                    headers,
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                const body = result.json();
+                expect(body.messages).toHaveLength(size);
+                expect(summary).toBeDefined();
+                const selects = (table: string) => (summary!.sqlFingerprints ?? [])
+                    .filter(fp => fp.verb === 'SELECT' && fp.table === table)
+                    .reduce((total, fp) => total + fp.count, 0);
+                const diag = `sql=${summary!.sqlCount} orm=${summary!.ormCount} tx=${summary!.txCount} fp=${JSON.stringify(summary!.sqlFingerprints)}`;
+                expect(selects('Session'), diag).toBe(1);
+                expect(selects('MessageReaction'), diag).toBe(size === 0 ? 0 : 1);
+                return { body, accounts: selects('Account'), sql: summary!.sqlCount, orm: summary!.ormCount, diag };
+            };
+            const empty = await readPage(0, 50);
+            const agent = await readPage(1, 49);
+            const mixed = await readPage(50);
+            const costs = `agent sql=${agent.sql} orm=${agent.orm}, mixed sql=${mixed.sql} orm=${mixed.orm}`;
+            expect(agent.sql, costs).toBeLessThanOrEqual(11);
+            expect(agent.orm, costs).toBeLessThanOrEqual(6);
+            expect(agent.accounts, costs).toBe(empty.accounts);
+            // The sole extra query for 25 authenticated messages loads their shared author.
+            expect(mixed.accounts, costs).toBe(agent.accounts + 1);
+            expect(mixed.sql, costs).toBe(agent.sql + 1);
+            expect(mixed.orm, costs).toBe(agent.orm + 1);
+            expect(agent.body.messages[0].reactions).toBeUndefined();
+            const identity = { targetKind: 'session_message' as const, targetId: agent.body.messages[0].id, actorId: owner.id };
+            const reaction = { kind: 'unicode' as const, emoji: '👍' };
+            const fact = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+                encryptedPayload: { t: 'plain' as const, v: reaction } };
+            await db.messageReaction.create({ data: fact });
+
             const refSpy = vi.spyOn(MessageActionReferenceV1Schema, 'safeParse');
             const provSpy = vi.spyOn(SessionTranscriptObservationProvenanceV1Schema, 'safeParse');
-            const actorSpy = vi.spyOn(SessionMessageAccountActorV1Schema, 'parse');
+            const actorSpy = vi.spyOn(getResolvedLazyDefinitionValue(SessionMessageAccountActorV1Schema), 'parse');
             try {
-                const { result: response, summary } = await captureSqlTelemetry(() =>
-                    app.inject({
-                        method: 'GET',
-                        url: `/v1/sessions/${session.id}/messages?scope=main&limit=50`,
-                        headers,
-                    }),
-                );
-                expect(response.statusCode, response.body).toBe(200);
-                const body = response.json();
-                expect(body.messages).toHaveLength(50);
+                const { body, accounts, sql, orm, diag } = await readPage(50);
+                expect(body.messages).toContainEqual(expect.objectContaining({ id: identity.targetId, reactions: [fact] }));
+                const withReaction = `${costs}, with reaction ${diag}`;
+                expect(accounts, withReaction).toBe(mixed.accounts);
+                expect(sql, withReaction).toBe(mixed.sql);
+                expect(orm, withReaction).toBe(mixed.orm);
                 expect(body.messages[0].messageActionReference).toMatchObject({
                     v: 1,
                     sessionId: session.id,
@@ -91,16 +126,6 @@ describe('Session message page read cost contract (SQLite integration)', () => {
                 expect(userMessages).toHaveLength(25);
                 expect(userMessages[0].accountActor).toMatchObject({ v: 1, accountId: owner.id });
 
-                expect(summary).toBeDefined();
-                const sessionSelects = (summary!.sqlFingerprints ?? [])
-                    .filter(fp => fp.verb === 'SELECT' && fp.table === 'Session')
-                    .reduce((total, fp) => total + fp.count, 0);
-
-                const diag = `sql=${summary!.sqlCount} orm=${summary!.ormCount} tx=${summary!.txCount} fp=${JSON.stringify(summary!.sqlFingerprints)}`;
-                // Single Session read (no duplicate loadSessionTranscriptPublication SELECT).
-                expect(sessionSelects, diag).toBe(1);
-                expect(summary!.sqlCount, diag).toBeLessThanOrEqual(11);
-                expect(summary!.ormCount, diag).toBeLessThanOrEqual(6);
                 // Zero per-row Zod safeParse on locally constructed action references and null provenance.
                 expect(refSpy).toHaveBeenCalledTimes(0);
                 expect(provSpy).toHaveBeenCalledTimes(0);
