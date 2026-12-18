@@ -15,11 +15,7 @@ export type R11PageBootName =
     | 'enterprise';
 
 const BOOT_LOADERS: Record<Exclude<R11PageBootName, 'features'>, () => Promise<unknown>> = {
-    home: async () => {
-        await import('../pages/headline.js');
-        await import('../pages/home.js');
-        await import('../engines/thread.js');
-    },
+    home: () => import('../pages/homeBoot.js'),
     why: () => import('../pages/why.js'),
     plans: () => import('../pages/plans.js'),
     store: () => import('../pages/store.js'),
