@@ -68,7 +68,9 @@ worker() {
   # Hold the selected pair until Metro has bound and Serve has claimed HTTPS.
   # Each lane can prepare independently and only contends for a candidate pair.
   local serve_config
-  for https_port in {9480..9499}; do
+  # The pair range is only an ingress namespace; each candidate is checked for a
+  # listener and an existing Serve claim, so a wider range cannot collide.
+  for https_port in {9480..9599}; do
     metro_port=$((https_port + 10000))
     exec 9>"$target_home/app-seats/port-$https_port.lock"
     flock -n 9 || continue
