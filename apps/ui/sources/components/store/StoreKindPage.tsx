@@ -1176,8 +1176,6 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   // The one catalog the route narrows to names a failed read that carries no source of its own.
   const narrowed = directoryState.state?.filters.source;
   const catalogId = narrowed?.include.length === 1 && narrowed.exclude.length === 0 ? narrowed.include[0]! : null;
-  const ownCatalog = useSourceCatalog(undefined, props.sourceTitle === null);
-  const catalogTitle = props.sourceTitle ?? ownCatalog.sourceTitle;
   const onClear = props.onClear ?? (() => clearQuery(''));
   const onOpenChange = React.useCallback(
     (key: string | null) => rows.find((row) => row.key === key)?.open(),
@@ -1254,6 +1252,9 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
       await Promise.all(reads.map(read => read.onRetry()));
     },
   }));
+  const needsSourceNames = props.sourceTitle === null && failures.some(failure => Boolean(failure.sourceId || catalogId));
+  const ownCatalog = useSourceCatalog(undefined, needsSourceNames);
+  const catalogTitle = props.sourceTitle ?? ownCatalog.sourceTitle;
   const empty = !props.list.loading && rows.length === 0;
   const section = props.emptyState !== undefined;
   return (

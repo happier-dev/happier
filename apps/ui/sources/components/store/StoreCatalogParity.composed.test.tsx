@@ -1189,7 +1189,7 @@ it('brings back every kind of a catalog that was down with one Retry in Search',
     expect(outages()).toHaveLength(0);
 });
 
-it('reads the Account’s catalogs once for a cold kind page’s search and filter fields, beside its own kind’s chips', async () => {
+async function observeSourceListDispatches(): Promise<string[]> {
     const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const reads: string[] = [];
     const createExecute = actionFrontDoor.createFrontDoorActionExecute;
@@ -1202,6 +1202,42 @@ it('reads the Account’s catalogs once for a cold kind page’s search and filt
         }, { prepare: execute.prepare, confirmed: execute.confirmed });
     });
     onTestFinished(() => observation.mockRestore());
+    return reads;
+}
+
+it('reads the fallback catalog only after a Directory source fails', async () => {
+    const { sourceId } = await setup('directory-source-names', 'botTemplate');
+    const { Directory } = await import('./StoreKindPage');
+    const reads = await observeSourceListDispatches();
+    const row = { key: 'local', title: 'Local template', description: null, mark: null, group: 'local', open: () => {} };
+    const rows = [row];
+    const onRetry = vi.fn(async () => {});
+    let showFailure = () => {};
+    function TestDirectory() {
+        const [failed, setFailed] = React.useState(false);
+        showFailure = () => setFailed(true);
+        return <Directory kind="bot" rows={rows} groups={[]} query="" sourceTitle={null}
+            list={{ loading: false, hasNextPage: false,
+                sourceFailures: failed ? [{ sourceId, message: 'Unavailable', onRetry }] : [] }} />;
+    }
+    const { screen } = await renderStoreRoute({ view: 'kind', kind: 'bot' }, <TestDirectory />);
+    await flushHookEffects();
+    expect(screen.getTextContent()).toContain(row.title);
+    expect(reads).toEqual([]);
+
+    await act(async () => showFailure());
+    await waitForHomeGovernance(() => {
+        const outages = screen.findAllByType(RegistrySourcesUnavailable).flatMap(line => line.props.failures);
+        expect(outages).toEqual([expect.objectContaining({ key: sourceId })]);
+        expect(reads).toEqual(['{}']);
+    });
+    await screen.pressByTestIdAsync('store.kind.bot.failure.retry');
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(screen.getTextContent()).toContain(row.title);
+});
+
+it('reads the Account’s catalogs once for a cold kind page’s search and filter fields, beside its own kind’s chips', async () => {
+    const reads = await observeSourceListDispatches();
     await renderStarterPage('cold-source-reads');
     const byInput = Object.fromEntries([...new Set(reads)].map(input => [input, reads.filter(read => read === input).length]));
     // The directories below name catalogs from the search's own read. The Account list is read by the search, its filter
