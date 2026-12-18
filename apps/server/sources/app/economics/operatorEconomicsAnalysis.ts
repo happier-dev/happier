@@ -3,14 +3,26 @@ import {
     type HomeEconomicsAnalysisV1,
 } from '@happier-dev/protocol/home/economics';
 
+import {
+    AlwaysOnAddOnV1Schema, NATIVE_PLAN_STORES_V1, readPlanStoreProductId,
+} from '@happier-dev/protocol/plans/accountPlanV1';
+
+import { isBackupVaultProductKind, listMappedPolarAccountPlanProducts } from '@/app/billing/polarProductFacts';
+import { listBackupVaultPolarProductIds, readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
+import { readPlansConfig } from '@/app/plans/plansConfig';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-import { projectOperatorEconomicsSubjects, readOperatorEconomicsOverview, readOperatorEconomicsPeriodInTx, type OperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { readCohortSignupsInTx } from './operatorEconomicsCohorts';
+import { projectOperatorEconomicsSubjects, readOperatorEconomicsOverview, readOperatorEconomicsPeriodInTx } from './operatorEconomicsRead';
 
-type Revenue = Omit<OperatorEconomicsPeriod['revenue'][number], 'accountId'>;
 type Subjects = ReturnType<typeof projectOperatorEconomicsSubjects>;
+type Subject = NonNullable<ReturnType<Subjects['get']>>;
+type Revenue = Omit<Subject['revenue'][number], 'product'>;
+type Product = NonNullable<Subject['revenue'][number]['product']>;
+type CostFacts = Pick<Subject, 'cost' | 'costsPartial'>;
 type RankedAccount = Extract<HomeEconomicsAnalysisV1, { view: 'accounts' }>['accounts'][number];
 
 function compareCostsToRevenue(subjects: Subjects, rankedAccounts?: RankedAccount[]) {
@@ -41,64 +53,191 @@ function compareCostsToRevenue(subjects: Subjects, rankedAccounts?: RankedAccoun
     return { accountsAboveRevenue, payingAccountsAboveRevenue, incomparableAccounts, accountsWithPartialCosts, feesEstimated };
 }
 
-async function groupByAccountFact(
-    tx: Tx, subjects: Subjects, view: 'byPlan' | 'cohorts',
-) {
+type PlanGroup = Extract<HomeEconomicsAnalysisV1, { view: 'byPlan' }>['groups'][number];
+type CohortGroup = Extract<HomeEconomicsAnalysisV1, { view: 'cohorts' }>['groups'][number];
+type GroupKey = Pick<PlanGroup, 'key' | 'attribution'>;
+type GroupTotals = Omit<PlanGroup, 'revenue'> & { revenue: Map<string, Revenue> };
+
+function emptyGroup(identity: GroupKey): GroupTotals {
+    return { ...identity, observedAccounts: 0, accountsWithPositiveRevenue: 0,
+        revenue: new Map(), recordedCostCents: null, costsPartial: false };
+}
+
+function addToGroup(group: GroupTotals, accountId: string | null, revenue: readonly Revenue[], costFacts?: CostFacts) {
+    if (accountId !== null) {
+        group.observedAccounts += 1;
+        if (revenue.some(row => row.grossCents > 0)) group.accountsWithPositiveRevenue += 1;
+    }
+    if (costFacts?.cost) group.recordedCostCents = (group.recordedCostCents ?? 0) + costFacts.cost.totalCents;
+    group.costsPartial ||= costFacts?.costsPartial ?? true;
+    for (const row of revenue) {
+        const previous = group.revenue.get(row.currency);
+        group.revenue.set(row.currency, previous ? {
+            currency: row.currency,
+            grossCents: previous.grossCents + row.grossCents,
+            feeCents: previous.feeCents + row.feeCents,
+            netCents: previous.netCents + row.netCents,
+            feeEstimated: previous.feeEstimated || row.feeEstimated,
+        } : row);
+    }
+}
+
+function finishGroup(group: GroupTotals): PlanGroup {
+    return { ...group, revenue: [...group.revenue.values()].sort((a, b) => a.currency.localeCompare(b.currency)) };
+}
+
+async function readObservedAccounts(tx: Tx, subjects: ReadonlyMap<string | null, Subject>) {
     const accountIds = [...subjects.keys()].filter((id): id is string => id !== null);
-    const groupKeys = new Map<string, string | null>();
+    const accounts = new Map<string, { plan: string | null; createdAt: Date }>();
     for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 0 })) {
         // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One set read per provider bind-limit chunk.
         const rows = await tx.account.findMany({ where: { id: { in: [...ids] } },
             select: { id: true, plan: true, createdAt: true } });
-        for (const row of rows) {
-            groupKeys.set(row.id, view === 'byPlan' ? row.plan : row.createdAt.toISOString().slice(0, 7));
+        for (const { id, ...account } of rows) accounts.set(id, account);
+    }
+    return accounts;
+}
+
+function readPlanGroupResolver(env: NodeJS.ProcessEnv) {
+    const read = readPlansConfig(env);
+    const config = read.ok ? read.config : null;
+    const plans = config?.plans ?? [];
+    const polarPlans = new Map(plans.map(plan => [plan.id, plan.id]));
+    if (config?.teams) {
+        polarPlans.set('team', 'team');
+        if (config.teams.polarProductId) polarPlans.set(config.teams.polarProductId, 'team');
+    }
+    for (const { productId, planId } of listMappedPolarAccountPlanProducts(config)) polarPlans.set(productId, planId);
+    const addOns = new Map<string, string>([['supporter', 'supporter']]);
+    for (const id of Object.values(config?.supporter?.polarProductIds ?? {})) {
+        if (id) addOns.set(id, 'supporter');
+    }
+    for (const key of AlwaysOnAddOnV1Schema.options) {
+        addOns.set(key, key);
+        const id = config?.alwaysOn?.[key].polarProductId;
+        if (id) addOns.set(id, key);
+    }
+    const vault = readBackupVaultConfig(env);
+    if (vault.ok && vault.config) {
+        for (const id of listBackupVaultPolarProductIds(vault.config)) addOns.set(id, 'backup_vault');
+    }
+    const voice = readVoicePacksConfig(env);
+    if (voice.ok) {
+        for (const pack of voice.config?.packs ?? []) addOns.set(pack.polarProductId, 'voice_pack');
+    }
+    const nativePlans = new Map<string, string | null>();
+    for (const plan of plans) {
+        for (const price of plan.prices) {
+            for (const store of NATIVE_PLAN_STORES_V1) {
+                const productId = readPlanStoreProductId(price, store);
+                if (productId) {
+                    const previousPlan = nativePlans.get(productId);
+                    nativePlans.set(productId, previousPlan === undefined || previousPlan === plan.id ? plan.id : null);
+                }
+            }
         }
     }
-    const groups = new Map<string | null, {
-        key: string | null; observedAccounts: number; accountsWithPositiveRevenue: number;
-        revenue: Map<string, Revenue>; recordedCostCents: number | null; costsPartial: boolean;
-    }>();
-    for (const subject of subjects.values()) {
-        const key = subject.accountId ? groupKeys.get(subject.accountId) ?? null : null;
-        const group = groups.get(key) ?? { key, observedAccounts: 0, accountsWithPositiveRevenue: 0,
-            revenue: new Map<string, Revenue>(), recordedCostCents: null, costsPartial: false };
-        if (subject.accountId) group.observedAccounts += 1;
-        if (subject.paying) group.accountsWithPositiveRevenue += 1;
-        if (subject.cost) group.recordedCostCents = (group.recordedCostCents ?? 0) + subject.cost.totalCents;
-        group.costsPartial ||= subject.costsPartial;
-        for (const revenue of subject.revenue) {
-            const previous = group.revenue.get(revenue.currency);
-            group.revenue.set(revenue.currency, previous ? {
-                currency: revenue.currency,
-                grossCents: previous.grossCents + revenue.grossCents,
-                feeCents: previous.feeCents + revenue.feeCents,
-                netCents: previous.netCents + revenue.netCents,
-                feeEstimated: previous.feeEstimated || revenue.feeEstimated,
-            } : revenue);
+    return (product: Product | undefined, currentPlan: string | null | undefined): GroupKey => {
+        const key = product?.featureKey;
+        if (key && product?.provider === 'polar') {
+            const plan = polarPlans.get(key);
+            if (plan) return { key: plan, attribution: 'paymentPlan' };
+            const addOn = addOns.get(key) ?? (isBackupVaultProductKind(key) ? 'backup_vault' : undefined);
+            if (addOn) return { key: addOn, attribution: 'addOn' };
         }
+        const native = key && product?.provider === 'revenuecat' ? nativePlans.get(key) : undefined;
+        return native
+            ? { key: native, attribution: 'paymentPlan' }
+            : { key: currentPlan ?? null, ...(currentPlan !== undefined ? { attribution: 'currentPlan' } : {}) };
+    };
+}
+
+async function groupByPlan(tx: Tx, subjects: ReadonlyMap<string | null, Subject>, env: NodeJS.ProcessEnv): Promise<PlanGroup[]> {
+    const accounts = await readObservedAccounts(tx, subjects);
+    const resolveGroup = readPlanGroupResolver(env);
+    const groups = new Map<string, GroupTotals>();
+    function groupFor(identity: GroupKey) {
+        const id = JSON.stringify([identity.key, identity.attribution]);
+        const group = groups.get(id) ?? emptyGroup(identity);
+        groups.set(id, group);
+        return group;
+    }
+    for (const subject of subjects.values()) {
+        const { accountId, revenue, cost } = subject;
+        const currentPlan = accountId === null ? undefined : accounts.get(accountId)?.plan;
+        type Assigned = { revenue: Revenue[]; costFacts?: CostFacts };
+        const assigned = new Map<GroupTotals, Assigned>();
+        for (const { product, ...row } of revenue) {
+            const group = groupFor(resolveGroup(product, currentPlan));
+            const bucket: Assigned = assigned.get(group) ?? { revenue: [] };
+            bucket.revenue.push(row);
+            assigned.set(group, bucket);
+        }
+        if (cost) {
+            const group = groupFor(resolveGroup(undefined, currentPlan));
+            const bucket: Assigned = assigned.get(group) ?? { revenue: [] };
+            bucket.costFacts = subject;
+            assigned.set(group, bucket);
+        }
+        for (const [group, assignedFacts] of assigned) addToGroup(group, accountId, assignedFacts.revenue, assignedFacts.costFacts);
+    }
+    return [...groups.values()].sort((a, b) => (a.key ?? '').localeCompare(b.key ?? '')
+        || (a.attribution ?? '').localeCompare(b.attribution ?? '')).map(finishGroup);
+}
+
+async function groupByCohort(tx: Tx, subjects: ReadonlyMap<string | null, Subject>, fromDay: string, toDay: string): Promise<CohortGroup[]> {
+    const accounts = await readObservedAccounts(tx, subjects);
+    const groups = new Map<string | null, GroupTotals>();
+    let firstMonth = fromDay.slice(0, 7);
+    for (const subject of subjects.values()) {
+        const { accountId, revenue } = subject;
+        const account = accountId === null ? undefined : accounts.get(accountId);
+        const key = account?.createdAt.toISOString().slice(0, 7) ?? null;
+        if (key !== null && key < firstMonth) firstMonth = key;
+        const group = groups.get(key) ?? emptyGroup({ key });
+        addToGroup(group, accountId, revenue, subject);
         groups.set(key, group);
     }
-    return [...groups.values()]
-        .sort((a, b) => (a.key ?? '').localeCompare(b.key ?? ''))
-        .map(group => ({ ...group, revenue: [...group.revenue.values()].sort((a, b) => a.currency.localeCompare(b.currency)) }));
+    const signups = await readCohortSignupsInTx(tx, firstMonth, toDay);
+    for (const month of signups.keys()) {
+        if (!groups.has(month)) groups.set(month, emptyGroup({ key: month }));
+    }
+    return [...groups.values()].sort((a, b) => (a.key ?? '').localeCompare(b.key ?? '')).map(group => {
+        const counts = group.key !== null ? signups.get(group.key) : undefined;
+        return {
+            ...finishGroup(group),
+            ...counts,
+            // The ledger records money, and the current entitlement cannot recover past access and renewals.
+            churnedAccounts: counts?.convertedAccounts === 0 ? 0 : null,
+        };
+    });
 }
 
 /** Projects the admitted tab from the same corrected period facts as Account detail and CSV.
  * Account rankings include their display profiles from the same read snapshot.
  */
-export async function readOperatorEconomicsAnalysis(input: HomeEconomicsAnalysisInputV1): Promise<HomeEconomicsAnalysisV1> {
+export function readOperatorEconomicsAnalysis(
+    input: HomeEconomicsAnalysisInputV1 & { view: 'byPlan' | 'cohorts' }, env: NodeJS.ProcessEnv,
+): Promise<Extract<HomeEconomicsAnalysisV1, { view: 'byPlan' | 'cohorts' }>>;
+export function readOperatorEconomicsAnalysis(
+    input: HomeEconomicsAnalysisInputV1, env: NodeJS.ProcessEnv,
+): Promise<HomeEconomicsAnalysisV1>;
+export async function readOperatorEconomicsAnalysis(
+    input: HomeEconomicsAnalysisInputV1, env: NodeJS.ProcessEnv,
+): Promise<HomeEconomicsAnalysisV1> {
     const { fromDay, toDay, view } = input;
     if (view === 'overview') {
         const { accountsWithPositiveRevenue } = await readOperatorEconomicsOverview(fromDay, toDay);
         return { view, accountsWithPositiveRevenue };
     }
     return await inReadSnapshot(async tx => {
-        const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined);
+        const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined, view === 'byPlan');
         const subjects = projectOperatorEconomicsSubjects(period);
         switch (view) {
             case 'byPlan':
+                return { view, groups: await groupByPlan(tx, subjects, env) };
             case 'cohorts':
-                return { view, groups: await groupByAccountFact(tx, subjects, view) };
+                return { view, groups: await groupByCohort(tx, subjects, fromDay, toDay) };
             case 'accounts': {
                 const accounts: RankedAccount[] = [];
                 const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts);

@@ -633,6 +633,15 @@ status uses the period's positive gross revenue, even when fees absorb it.
 The period reader also projects whether the UTC month is open or the ledger
 has a pending verified movement in the period. CSV includes the cost
 coverage mask and reports a zero total only when cost measurement is complete.
+By Plan uses the recorded product from verified settled movements when it can
+identify the payment plan or add-on. Rows attributed to the Account's current
+plan are labelled as such, including Account service costs. Cohorts count
+retained Accounts by their UTC signup month and count their first positive
+settled payment before the selected period end. Cohort churn is unavailable
+where retained access and renewal facts are insufficient. CSV for either tab
+uses the same group projection. The owner-wide default export still provides
+account-level period facts and fixed costs.
+
 Home Economics admission requires an active Home owner and the server's
 paid-plans decision.
 

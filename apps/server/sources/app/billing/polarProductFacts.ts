@@ -69,7 +69,10 @@ export function readPolarAccountPlanFacts(
 
 function isIdentifiedBackupVaultProduct(item: PolarOrder | PolarSubscription, config: BackupVaultConfig | null): boolean {
     if (resolveBackupVaultTierByProductId(config, item.product_id ?? undefined)) return true;
-    const kind = productKind(item);
+    return isBackupVaultProductKind(productKind(item));
+}
+
+export function isBackupVaultProductKind(kind: string | null): boolean {
     return kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind);
 }
 

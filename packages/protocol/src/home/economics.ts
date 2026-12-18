@@ -65,13 +65,23 @@ export const HomeEconomicsAnalysisInputV1Schema = z.strictObject({
     view: z.enum(['overview', 'byPlan', 'cohorts', 'accounts', 'alerts']),
 });
 
-const economicsGroup = z.strictObject({
+const economicsGroupFields = {
     key: z.nullable(z.string()),
     observedAccounts: count,
     accountsWithPositiveRevenue: count,
     revenue: z.array(z.strictObject(revenueTotals)),
     recordedCostCents: z.nullable(cents),
     costsPartial: z.boolean(),
+};
+const byPlanGroup = z.strictObject({
+    ...economicsGroupFields,
+    attribution: z.optional(z.enum(['paymentPlan', 'currentPlan', 'addOn'])),
+});
+const cohortGroup = z.strictObject({
+    ...economicsGroupFields,
+    signupAccounts: z.optional(count),
+    convertedAccounts: z.optional(count),
+    churnedAccounts: z.optional(z.nullable(count)),
 });
 const rankedAccount = z.strictObject({
     accountId: z.string(),
@@ -87,8 +97,8 @@ const rankedAccount = z.strictObject({
 /** Observed period facts. Costs and comparable Account losses are denominated in USD. */
 export const HomeEconomicsAnalysisV1Schema = z.discriminatedUnion('view', [
     z.strictObject({ view: z.literal('overview'), accountsWithPositiveRevenue: count }),
-    z.strictObject({ view: z.literal('byPlan'), groups: z.array(economicsGroup) }),
-    z.strictObject({ view: z.literal('cohorts'), groups: z.array(economicsGroup) }),
+    z.strictObject({ view: z.literal('byPlan'), groups: z.array(byPlanGroup) }),
+    z.strictObject({ view: z.literal('cohorts'), groups: z.array(cohortGroup) }),
     z.strictObject({ view: z.literal('accounts'), accounts: z.array(rankedAccount), incomparableAccounts: count }),
     z.strictObject({ view: z.literal('alerts'), accountsAboveRevenue: count, payingAccountsAboveRevenue: count,
         incomparableAccounts: count, accountsWithPartialCosts: count, feesEstimated: z.boolean() }),
@@ -96,6 +106,12 @@ export const HomeEconomicsAnalysisV1Schema = z.discriminatedUnion('view', [
 
 export type HomeEconomicsAnalysisInputV1 = z.infer<typeof HomeEconomicsAnalysisInputV1Schema>;
 export type HomeEconomicsAnalysisV1 = z.infer<typeof HomeEconomicsAnalysisV1Schema>;
+
+export const HomeEconomicsCsvInputV1Schema = z.strictObject({
+    ...periodDates,
+    view: z.optional(z.enum(['byPlan', 'cohorts'])),
+});
+export type HomeEconomicsCsvInputV1 = z.infer<typeof HomeEconomicsCsvInputV1Schema>;
 
 export const HomeEconomicsCsvV1Schema = z.strictObject({ fileName: z.string(), csv: z.string() });
 

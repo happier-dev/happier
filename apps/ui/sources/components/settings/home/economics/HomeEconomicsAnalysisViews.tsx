@@ -15,7 +15,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
@@ -24,10 +24,9 @@ import {
   type HomeEconomicsAnalysisRead,
 } from './useHomeEconomicsAnalysis';
 
-type Group = Extract<
-  HomeEconomicsAnalysisV1,
-  { view: 'byPlan' }
->['groups'][number];
+type PlanGroup = Extract<HomeEconomicsAnalysisV1, { view: 'byPlan' }>['groups'][number];
+type CohortGroup = Extract<HomeEconomicsAnalysisV1, { view: 'cohorts' }>['groups'][number];
+type Group = PlanGroup & CohortGroup;
 const DASH = '—';
 const NO_GROUPS: readonly Group[] = Object.freeze([]);
 
@@ -46,10 +45,25 @@ function groupCost(group: Group, locale: string): string {
   return group.costsPartial ? `≈${cost}` : cost;
 }
 
-/**
- * By plan and Cohorts (lab `aeEcon-P`/`-C`): the month's Accounts grouped by their recorded plan or by the month they
- * signed up, with how many paid, what they brought in and what they cost. Observed facts only.
- */
+function addOnTitle(key: string | null) {
+  switch (key) {
+    case 'backup_vault': return t('planSurface.addOnVaultTitle');
+    case 'supporter': return t('planSurface.addOnSupporterTitle');
+    case 'voice_pack': return t('planSurface.addOnVoiceTitle');
+    case 'managedServers': return t('planSurface.addOnServerTitle');
+    case 'serverMonitors': return t('homeGovernance.economics.addOnMonitorsTitle');
+    default: return key ?? DASH;
+  }
+}
+
+function cohortCells({ signupAccounts, convertedAccounts, churnedAccounts }: CohortGroup, locale: string) {
+  const conversion = signupAccounts && convertedAccounts !== undefined
+    ? formatWithCachedNumberFormatter(convertedAccounts / signupAccounts, locale, { style: 'percent', maximumFractionDigits: 1 })
+    : DASH;
+  return [signupAccounts ?? DASH, conversion, churnedAccounts ?? t('homeGovernance.economics.churnUnavailable')];
+}
+
+/** Reuse the comparison table for observed plan revenue and signup cohorts. */
 export function HomeEconomicsGroups(
   props: Readonly<{
     month: HomeEconomicsMonth;
@@ -68,16 +82,20 @@ export function HomeEconomicsGroups(
       : NO_GROUPS;
   const byPlan = view === 'byPlan';
   const testID = byPlan ? 'home-economics-by-plan' : 'home-economics-cohorts';
-  const label = (key: string | null) =>
-    byPlan
-      ? homeBillingPlanTitle(key, null)
-      : key === null
-        ? t('homeGovernance.economics.cohortUnknown')
-        : formatWithCachedDateTimeFormatter(
-            Date.parse(`${key}-01T00:00:00Z`),
-            locale,
-            { month: 'long', year: 'numeric', timeZone: 'UTC' },
-          );
+  const label = ({ key, attribution }: Group) => {
+    if (byPlan) {
+      if (attribution === 'addOn') return `${addOnTitle(key)} · ${t('homeGovernance.economics.addOnBasis')}`;
+      const title = key === null && attribution === undefined ? DASH : homeBillingPlanTitle(key, null);
+      return attribution === 'currentPlan' ? `${title} · ${t('planSurface.currentPlan')}` : title;
+    }
+    return key === null
+      ? t('homeGovernance.economics.cohortUnknown')
+      : formatWithCachedDateTimeFormatter(
+          Date.parse(`${key}-01T00:00:00Z`),
+          locale,
+          { month: 'long', year: 'numeric', timeZone: 'UTC' },
+        );
+  };
   const columns = React.useMemo<HappierDataColumn[]>(
     () => [
       {
@@ -85,11 +103,14 @@ export function HomeEconomicsGroups(
           ? t('homeGovernance.economics.colPlan')
           : t('homeGovernance.economics.colCohort'),
       },
-      {
-        label: t('homeGovernance.economics.colAccounts'),
-        priority: 'secondary',
-      },
-      { label: t('homeGovernance.economics.colPaying'), priority: 'secondary' },
+      ...(byPlan ? [
+        { label: t('homeGovernance.economics.colAccounts'), priority: 'secondary' as const },
+        { label: t('homeGovernance.economics.colPaying'), priority: 'secondary' as const },
+      ] : [
+        { label: t('homeGovernance.economics.colSignups'), priority: 'secondary' as const },
+        { label: t('homeGovernance.economics.colConversion'), priority: 'primary' as const },
+        { label: t('homeGovernance.economics.colChurn'), priority: 'primary' as const },
+      ]),
       { label: t('homeGovernance.economics.colRevenue'), priority: 'primary' },
       { label: t('homeGovernance.economics.colCost'), priority: 'primary' },
     ],
@@ -139,11 +160,10 @@ export function HomeEconomicsGroups(
           theme={pluginTheme}
           label={header.title}
           columns={columns}
-          rowIds={groups.map((group) => group.key ?? 'none')}
+          rowIds={groups.map((group) => JSON.stringify([group.key, group.attribution]))}
           rows={groups.map((group) => [
-            label(group.key),
-            group.observedAccounts,
-            group.accountsWithPositiveRevenue,
+            label(group),
+            ...(byPlan ? [group.observedAccounts, group.accountsWithPositiveRevenue] : cohortCells(group, locale)),
             groupRevenue(group, locale),
             groupCost(group, locale),
           ])}

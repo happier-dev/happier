@@ -85,7 +85,7 @@ import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_AC
   HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
   HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
   HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1, HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, HOME_BILLING_RESYNC_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
-import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
+import { HomeEconomicsCsvInputV1Schema, HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
   HomeEconomicsAnalysisInputV1Schema, HomeEconomicsAnalysisV1Schema,
   HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
   HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema,
@@ -282,7 +282,7 @@ function createHomeGovernanceActionSpecs() {
     description: 'Export the Home’s revenue and costs for a selected period as a Home owner.',
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'csv', 'export'], path: '/v1/home/economics/csv',
-    inputSchema: HomeEconomicsOverviewInputV1Schema, outputSchema: HomeEconomicsCsvV1Schema,
+    inputSchema: HomeEconomicsCsvInputV1Schema, outputSchema: HomeEconomicsCsvV1Schema,
   }),
   homeDomainActionRow({
     id: HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, approval: { result: 'required' },

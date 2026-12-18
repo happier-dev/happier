@@ -12,13 +12,17 @@ import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
 
 export type OperatorEconomicsPeriod = Readonly<HomeEconomicsPeriodV1>;
 
-type RevenueTotal = OperatorEconomicsPeriod['revenue'][number];
+type RevenueTotal = OperatorEconomicsPeriod['revenue'][number] & {
+    product?: { provider: string; featureKey: string | null };
+};
 type CostTotal = OperatorEconomicsPeriod['costs'][number];
 type FixedCost = OperatorEconomicsPeriod['fixedCosts'][number];
 type SqlNumericValue = number | bigint | string | null;
 type RevenueGroupRow = {
     accountId?: string | null;
     currency: string | null;
+    provider?: string;
+    featureKey?: string | null;
     feeEstimated: SqlNumericValue;
     grossCents: SqlNumericValue;
     feeCents: SqlNumericValue;
@@ -28,7 +32,10 @@ type RevenueGroupRow = {
     pendingRevenue: SqlNumericValue;
 };
 /** Currency totals hide who paid, so the Home-wide read carries the count beside them. */
-type OperatorEconomicsPeriodRead = OperatorEconomicsPeriod & Readonly<{ accountsWithPositiveRevenue?: number }>;
+type OperatorEconomicsPeriodRead = Omit<OperatorEconomicsPeriod, 'revenue'> & Readonly<{
+    revenue: RevenueTotal[];
+    accountsWithPositiveRevenue?: number;
+}>;
 
 const costAmounts = { voiceCents: true, analyticsCents: true, growthCents: true,
     alwaysOnCents: true, sandboxCents: true, storageCents: true,
@@ -73,6 +80,7 @@ async function readPeriod(
 
 export async function readOperatorEconomicsPeriodInTx(
     tx: Tx, fromDay: string, toDay: string, accountId: string | null | undefined,
+    groupByProduct = false,
 ): Promise<OperatorEconomicsPeriodRead> {
     const start = dayBounds(fromDay).start;
     const end = dayBounds(toDay).start;
@@ -86,7 +94,7 @@ export async function readOperatorEconomicsPeriodInTx(
     const periodDays = (end.getTime() - start.getTime()) / 86_400_000;
     const revenueGroups = await readRevenueGroupsInTx(tx, start, end, accountId, {
         fromDay, toDay, days: periodDays,
-    });
+    }, groupByProduct);
     const now = new Date();
     const year = now.getUTCFullYear();
     const month = now.getUTCMonth();
@@ -109,11 +117,14 @@ export async function readOperatorEconomicsPeriodInTx(
     for (const group of revenueGroups) {
         if (group.currency === null) continue;
         const visibleId = visibleAccountId(overview ? null : (group.accountId ?? null));
-        const key = `${visibleId ?? ''}\0${group.currency}`;
+        const product = group.provider === undefined ? undefined
+            : { provider: group.provider, featureKey: group.featureKey ?? null };
+        const key = product ? JSON.stringify([visibleId, group.currency, product]) : `${visibleId ?? ''}\0${group.currency}`;
         const previous = revenue.get(key);
         revenue.set(key, {
             accountId: visibleId,
             currency: group.currency,
+            ...(product ? { product } : {}),
             grossCents: (previous?.grossCents ?? 0) + sqlNumber(group.grossCents),
             feeCents: (previous?.feeCents ?? 0) + sqlNumber(group.feeCents),
             netCents: (previous?.netCents ?? 0) + sqlNumber(group.netCents),
@@ -197,14 +208,23 @@ async function readRevenueGroupsInTx(
     end: Date,
     accountId: string | null | undefined,
     period: Readonly<{ fromDay: string; toDay: string; days: number }>,
+    groupByProduct: boolean,
 ): Promise<RevenueGroupRow[]> {
     const { sql, identifier: id, dialect } = storageSql();
     const overview = accountId === null;
     const startYm = start.getUTCFullYear() * 12 + (start.getUTCMonth() + 1);
     const endYm = end.getUTCFullYear() * 12 + (end.getUTCMonth() + 1);
     const accountFilter = accountId ? sql.sql`AND ${id('accountId')} = ${accountId}` : sql.empty;
-    const accountCol = sql.sql`${id('accountId')},`;
-    const groupBy = sql.sql`${id('accountId')}, ${id('currency')}`;
+    const productCols = groupByProduct ? sql.sql`${id('provider')}, ${id('featureKey')},` : sql.empty;
+    const dimensionCols = sql.sql`${id('accountId')}, ${productCols}`;
+    const groupBy = sql.sql`${dimensionCols} ${id('currency')}`;
+    const sourceProduct = sql.sql`COALESCE(movement.${id('featureKey')}, (
+        SELECT purchase.${id('featureKey')} FROM ${id('BillingRevenueEntry')} AS purchase
+        WHERE purchase.${id('id')} = movement.${id('relatedEntryId')}
+    ))`;
+    const sourceDimensions = groupByProduct
+        ? sql.sql`${id('accountId')}, ${id('provider')}, ${sourceProduct} AS ${id('featureKey')},`
+        : dimensionCols;
 
     const startVal = dialect === 'sqlite'
         ? sql.sql`${start.getTime()}`
@@ -269,7 +289,7 @@ async function readRevenueGroupsInTx(
             return sql.sql`
                 base_d AS MATERIALIZED (
                     SELECT
-                        ${accountCol}
+                        ${sourceDimensions}
                         ${id('currency')},
                         ${id('feeEstimated')},
                         ${id('grossCents')},
@@ -287,7 +307,7 @@ async function readRevenueGroupsInTx(
                         date(CASE WHEN typeof(${id('recognitionEndsAt')}) = 'text'
                             THEN unixepoch(${id('recognitionEndsAt')})
                             ELSE ${id('recognitionEndsAt')} / 1000 END, 'unixepoch') AS pu_d
-                    FROM ${id('BillingRevenueEntry')}
+                    FROM ${id('BillingRevenueEntry')} AS movement
                     WHERE ${id('recognitionEndsAt')} > ${startVal}
                       AND ${id('recognitionStartsAt')} < ${endVal}
                       AND ${id('recognitionEndsAt')} > ${id('recognitionStartsAt')}
@@ -296,7 +316,7 @@ async function readRevenueGroupsInTx(
                 ),
                 base AS MATERIALIZED (
                     SELECT
-                        ${accountCol}
+                        ${dimensionCols}
                         ${id('currency')},
                         ${id('feeEstimated')},
                         ${id('grossCents')},
@@ -319,7 +339,7 @@ async function readRevenueGroupsInTx(
                 ),
                 b0 AS MATERIALIZED (
                     SELECT
-                        ${accountCol}
+                        ${dimensionCols}
                         ${id('currency')},
                         ${id('feeEstimated')},
                         ${id('grossCents')},
@@ -340,7 +360,7 @@ async function readRevenueGroupsInTx(
                 ),
                 b1 AS MATERIALIZED (
                     SELECT
-                        ${accountCol}
+                        ${dimensionCols}
                         ${id('currency')},
                         ${id('feeEstimated')},
                         ${id('grossCents')},
@@ -362,7 +382,7 @@ async function readRevenueGroupsInTx(
                 ),
                 progress AS MATERIALIZED (
                     SELECT
-                        ${accountCol}
+                        ${dimensionCols}
                         ${id('currency')},
                         ${id('feeEstimated')},
                         ${id('grossCents')},
@@ -425,7 +445,7 @@ async function readRevenueGroupsInTx(
         return sql.sql`
             adjusted AS ${materialized}(
                 SELECT
-                    ${accountCol}
+                    ${sourceDimensions}
                     ${id('currency')},
                     ${id('feeEstimated')},
                     ${id('grossCents')},
@@ -441,7 +461,7 @@ async function readRevenueGroupsInTx(
                     CASE WHEN ${endVal} >= ${id('recognitionEndsAt')} THEN 0
                          WHEN ${endVal} < ${boundaryOf(id('recognitionStartsAt'), mEnd0)}
                          THEN ${mEnd0} - 1 ELSE ${mEnd0} END AS m_end
-                FROM ${id('BillingRevenueEntry')}
+                FROM ${id('BillingRevenueEntry')} AS movement
                 WHERE ${id('recognitionEndsAt')} > ${startVal}
                   AND ${id('recognitionStartsAt')} < ${endVal}
                   AND ${id('recognitionEndsAt')} > ${id('recognitionStartsAt')}
@@ -450,7 +470,7 @@ async function readRevenueGroupsInTx(
             ),
             progress AS ${materialized}(
                 SELECT ${noMerge('adjusted')}
-                    ${accountCol}
+                    ${dimensionCols}
                     ${id('currency')},
                     ${id('feeEstimated')},
                     ${id('grossCents')},
@@ -471,24 +491,29 @@ async function readRevenueGroupsInTx(
     ) THEN 1 ELSE 0 END AS ${id('pendingRevenue')}`;
     return await tx.$queryRaw<RevenueGroupRow[]>(sql.sql`
         WITH ${progressCtes},
-        revenue_arms AS (
-            SELECT
-                ${accountCol}
-                ${id('currency')},
-                MAX(CASE WHEN ${id('feeEstimated')} THEN 1 ELSE 0 END) AS ${id('feeEstimated')},
-                SUM(${id('grossCents')}) AS ${id('grossCents')},
-                SUM(${id('feeCents')}) AS ${id('feeCents')},
-                SUM(${id('netCents')}) AS ${id('netCents')}
-            FROM ${id('BillingRevenueEntry')}
+        immediate_movements AS (
+            SELECT ${sourceDimensions} ${id('currency')},
+                ${id('feeEstimated')}, ${id('grossCents')}, ${id('feeCents')}, ${id('netCents')}
+            FROM ${id('BillingRevenueEntry')} AS movement
             WHERE ${id('recognitionEndsAt')} IS NULL
               AND ${id('occurredAt')} >= ${startVal}
               AND ${id('occurredAt')} < ${endVal}
               AND ${id('kind')} <> ${PENDING_POLAR_REFUND_REVERSAL}
               ${accountFilter}
+        ),
+        revenue_arms AS (
+            SELECT
+                ${dimensionCols}
+                ${id('currency')},
+                MAX(CASE WHEN ${id('feeEstimated')} THEN 1 ELSE 0 END) AS ${id('feeEstimated')},
+                SUM(${id('grossCents')}) AS ${id('grossCents')},
+                SUM(${id('feeCents')}) AS ${id('feeCents')},
+                SUM(${id('netCents')}) AS ${id('netCents')}
+            FROM immediate_movements
             GROUP BY ${groupBy}
             UNION ALL
             SELECT ${noMerge('progress')}
-                ${accountCol}
+                ${dimensionCols}
                 ${id('currency')},
                 MAX(CASE WHEN ${id('feeEstimated')} THEN 1 ELSE 0 END) AS ${id('feeEstimated')},
                 SUM(${roundAccumulated(id('grossCents'), sql.raw('to_frac'))} - ${roundAccumulated(id('grossCents'), sql.raw('from_frac'))}) AS ${id('grossCents')},
@@ -499,7 +524,7 @@ async function readRevenueGroupsInTx(
         ),
         revenue_accounts AS ${materialized}(
             SELECT
-                ${accountCol}
+                ${dimensionCols}
                 ${id('currency')},
                 MAX(${id('feeEstimated')}) AS ${id('feeEstimated')},
                 SUM(${id('grossCents')}) AS ${id('grossCents')},
@@ -548,7 +573,7 @@ async function readRevenueGroupsInTx(
 }
 
 /** Account facts for analysis, derived after the period reader reconciles daily costs and late Voice. */
-export function projectOperatorEconomicsSubjects(period: OperatorEconomicsPeriod) {
+export function projectOperatorEconomicsSubjects(period: OperatorEconomicsPeriodRead) {
     type Subject = {
         accountId: string | null;
         revenue: Omit<RevenueTotal, 'accountId'>[];

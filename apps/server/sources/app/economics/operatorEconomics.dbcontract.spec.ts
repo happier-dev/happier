@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { recordVerifiedPolarOrdersInTx } from '@/app/billing/revenueLedger';
+import { inTx } from '@/storage/inTx';
 import { db, initDbMysql, initDbPostgres } from '@/storage/db';
 import { recordDriverStatements } from '@/testkit/driverStatements';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { materializeDailyAccountCosts, measuredStorageCost, measuredVoice } from './operatorCosts';
+import { readOperatorEconomicsAnalysis } from './operatorEconomicsAnalysis';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 
@@ -102,6 +105,61 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
             } finally {
                 await db.billingRevenueEntry.deleteMany({ where: { accountId: missing.id } });
                 await db.accountDailyCostRollup.deleteMany({ where: { accountId: measured.id } });
+                await db.account.deleteMany({ where: { id: { in: accountIds } } });
+            }
+        });
+
+        it('counts signups with no ledger rows and retains annual payment-plan attribution', async () => {
+            const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+            const createdAt = new Date('2042-06-02T00:00:00Z');
+            const [paid, free] = await Promise.all([createdAt, createdAt].map(signup =>
+                db.account.create({ data: { publicKey: randomUUID(), plan: 'pro', createdAt: signup } })));
+            const accountIds = [paid.id, free.id];
+            try {
+                if (provider === 'sqlite') {
+                    // Migrated SQLite schemas have used this date encoding in DEFAULT CURRENT_TIMESTAMP.
+                    await db.$executeRaw`UPDATE "Account" SET "createdAt" = ${'2042-06-02 00:00:00'} WHERE "id" = ${free.id}`;
+                }
+                const orderId = randomUUID();
+                await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [{
+                    id: orderId, customer_id: paid.id, customer: { external_id: paid.id },
+                    metadata: { reference_id: paid.id }, paid: true, status: 'paid',
+                    subscription_id: randomUUID(), net_amount: 12000, currency: 'usd',
+                    created_at: '2042-07-01T00:00:00Z',
+                    product: { metadata: { happier_kind: 'plus', happier_interval: 'year' } },
+                    items: [{ amount: 12000, start_timestamp: '2042-07-01T00:00:00Z', end_timestamp: '2043-07-01T00:00:00Z' }],
+                }], paid.id, env));
+                const unconverted = await readOperatorEconomicsAnalysis({
+                    view: 'cohorts', fromDay: '2042-06-01', toDay: '2042-07-01',
+                }, env);
+                expect(unconverted.groups).toEqual(expect.arrayContaining([expect.objectContaining({
+                    key: '2042-06', signupAccounts: 2, convertedAccounts: 0, churnedAccounts: 0,
+                })]));
+                await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [{
+                    id: randomUUID(), customer_id: paid.id, customer: { external_id: paid.id },
+                    metadata: { reference_id: paid.id }, paid: true, status: 'paid',
+                    net_amount: 300, currency: 'usd', created_at: '2042-08-05T00:00:00Z',
+                    product: { metadata: { happier_kind: 'pro' } },
+                }], paid.id, env));
+                const input = { fromDay: '2042-08-01', toDay: '2042-09-01' };
+                const converted = await readOperatorEconomicsAnalysis({ view: 'cohorts', ...input }, env);
+                expect(converted.groups).toEqual(expect.arrayContaining([expect.objectContaining({
+                    key: '2042-06', signupAccounts: 2, convertedAccounts: 1, churnedAccounts: null,
+                    revenue: [expect.objectContaining({ currency: 'usd', grossCents: 1300 })],
+                })]));
+                const byPlan = await readOperatorEconomicsAnalysis({ view: 'byPlan', ...input }, env);
+                expect(byPlan.groups).toEqual(expect.arrayContaining([
+                    expect.objectContaining({
+                        key: 'plus', attribution: 'paymentPlan',
+                        revenue: [expect.objectContaining({ currency: 'usd', grossCents: 1000 })],
+                    }),
+                    expect.objectContaining({
+                        key: 'pro', attribution: 'paymentPlan',
+                        revenue: [expect.objectContaining({ currency: 'usd', grossCents: 300 })],
+                    }),
+                ]));
+            } finally {
+                await db.billingRevenueEntry.deleteMany({ where: { accountId: { in: accountIds } } });
                 await db.account.deleteMany({ where: { id: { in: accountIds } } });
             }
         });

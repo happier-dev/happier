@@ -207,6 +207,15 @@ Earlier strict development readers require a matching 0.3 Home and reader for
 the enriched result. The request, stored data and released 0.2 contracts are
 unchanged.
 
+## Home Economics cohort and plan groups (unreleased 0.3)
+
+The grouped analysis adds optional attribution and cohort counts. A current
+app can still read group rows from earlier development Homes. New grouped
+CSV requests use a view selector. An earlier Home accepts the existing
+period-only input. Deploy matching Home and App revisions to use group
+metrics and group CSV. The Account signup date index is additive across the
+three database providers.
+
 ## Home Economics paying Account count (unreleased 0.3)
 
 The signed Economics overview read counts the Accounts with positive revenue in

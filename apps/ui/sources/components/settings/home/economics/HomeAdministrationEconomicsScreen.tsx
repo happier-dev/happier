@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
+import type { HomeEconomicsCsvInputV1, HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
 import {
   AlignedStatementList,
   AlignedStatementRow,
@@ -163,7 +163,8 @@ function EconomicsHeaderActions(props: Readonly<{
           disabled={!context.mutationsAvailable || context.approvalPending}
           onPress={() => showFixedCostSheet({ context, month, entry: null, onChanged: props.onFixedCostsChanged })} />
       ) : costs || place.tab === 'alerts' ? null : (
-        <EconomicsExport key={month.key} context={context} resolveMonth={props.resolveExportMonth} />
+        <EconomicsExport key={month.key} context={context} resolveMonth={props.resolveExportMonth}
+          view={place.tab === 'byPlan' || place.tab === 'cohorts' ? place.tab : undefined} />
       )}
     </View>
   );
@@ -329,9 +330,10 @@ const EconomicsBody = React.memo(function EconomicsBody(
   );
 });
 
-function EconomicsExport({ context, resolveMonth }: Readonly<{
+function EconomicsExport({ context, resolveMonth, view }: Readonly<{
   context: HomeAdministrationContext;
   resolveMonth: () => HomeEconomicsMonth;
+  view?: HomeEconomicsCsvInputV1['view'];
 }>) {
   const inFlight = React.useRef<AbortController | null>(null);
   const [working, setWorking] = React.useState(false);
@@ -347,7 +349,7 @@ function EconomicsExport({ context, resolveMonth }: Readonly<{
     setWorking(true);
     try {
       const read = await fetchHomeEconomicsCsv({
-        scope: context.scope, period: { fromDay, toDay }, signal: controller.signal,
+        scope: context.scope, period: { fromDay, toDay, ...(view ? { view } : {}) }, signal: controller.signal,
       });
       if (!isCurrent()) return;
       if (read.kind !== 'ready') {

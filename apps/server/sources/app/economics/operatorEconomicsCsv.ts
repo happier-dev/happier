@@ -1,6 +1,6 @@
 import { buildUsageCsvDocument } from '@happier-dev/protocol/usage/usageExport';
 
-import { hasCompleteCostMeasurement, measuredStorageCost, measuredVoice } from '@happier-dev/protocol/home/economics';
+import { hasCompleteCostMeasurement, measuredStorageCost, measuredVoice, type HomeEconomicsAnalysisV1 } from '@happier-dev/protocol/home/economics';
 import type { OperatorEconomicsPeriod } from './operatorEconomicsRead';
 
 /** Record each service cost once, on its USD row, even when revenue spans several currencies. */
@@ -35,6 +35,39 @@ export function buildOperatorEconomicsCsv(period: OperatorEconomicsPeriod): stri
     for (const row of period.fixedCosts) {
         rows.push(['', row.currency, '', '', '', '', '', '', '', '', '', '', '', '', '', '',
             row.monthKey, row.category, row.amountCents]);
+    }
+    return buildUsageCsvDocument(rows);
+}
+
+/** Project the same admitted group rows as the console. Record counts and costs once per group. */
+export function buildOperatorEconomicsGroupCsv(analysis: Extract<HomeEconomicsAnalysisV1, { view: 'byPlan' | 'cohorts' }>): string {
+    type CsvRow = (string | number)[];
+    const totals = ['currency', 'grossCents', 'feeCents', 'netCents', 'feeEstimated', 'recordedCostCents', 'costsPartial'];
+    const rows: CsvRow[] = [analysis.view === 'cohorts'
+        ? ['cohortMonth', 'signupAccounts', 'convertedAccounts', 'churnedAccounts', ...totals]
+        : ['planOrAddOn', 'attribution', 'observedAccounts', 'accountsWithPositiveRevenue', ...totals]];
+    function append(prefix: CsvRow, repeated: CsvRow, group: typeof analysis.groups[number]) {
+        const recordedCosts = [group.recordedCostCents ?? '', String(group.costsPartial)];
+        if (group.revenue.length === 0) {
+            rows.push([...prefix, '', '', '', '', '', ...recordedCosts]);
+            return;
+        }
+        for (const [index, revenue] of group.revenue.entries()) {
+            rows.push([...(index === 0 ? prefix : repeated), revenue.currency, revenue.grossCents, revenue.feeCents,
+                revenue.netCents, String(revenue.feeEstimated), ...(index === 0 ? recordedCosts : ['', ''])]);
+        }
+    }
+    if (analysis.view === 'cohorts') {
+        for (const group of analysis.groups) {
+            const key = group.key ?? '';
+            append([key, group.signupAccounts ?? '', group.convertedAccounts ?? '', group.churnedAccounts ?? 'unavailable'],
+                [key, '', '', ''], group);
+        }
+    } else {
+        for (const group of analysis.groups) {
+            const identity = [group.key ?? '', group.attribution ?? ''];
+            append([...identity, group.observedAccounts, group.accountsWithPositiveRevenue], [...identity, '', ''], group);
+        }
     }
     return buildUsageCsvDocument(rows);
 }

@@ -11,9 +11,11 @@ import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativ
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
-import { hasYearlyPlusProductTag } from './polarProductFacts';
+import { hasYearlyPlusProductTag, productKind } from './polarProductFacts';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
+export const SETTLED_POLAR_ORDER = 'order';
+export const SETTLED_REVENUECAT_PURCHASE = 'purchase';
 export const PENDING_POLAR_REFUND_REVERSAL = 'refund_reversal_pending';
 
 function reversedRefundAmounts(debit: { grossCents: number; feeCents: number; feeEstimated: boolean; netCents: number }) {
@@ -44,11 +46,6 @@ function verifiedMillis(value: number | undefined): Date | null {
     return Number.isFinite(date.getTime()) ? date : null;
 }
 
-function featureKey(order: PolarOrder): string | null {
-    const kind = order.product?.metadata?.happier_kind;
-    return typeof kind === 'string' ? kind : null;
-}
-
 /** `customer` is the reconciled ref's proof. Without it only the order's nested external ID can attribute it. */
 function verifiedOrderAccountId(order: PolarOrder, customer?: PolarCustomerProof): string | null {
     const customerVerified = (externalCustomerId: string) => isPolarOrderOfCustomer(
@@ -56,7 +53,7 @@ function verifiedOrderAccountId(order: PolarOrder, customer?: PolarCustomerProof
     const teamId = order.metadata?.team_id;
     const referenceId = order.metadata?.reference_id;
     const candidateId = typeof teamId === 'string'
-        ? featureKey(order) === 'team' && customerVerified(teamCustomerId(teamId)) ? order.metadata?.billing_account_id : null
+        ? productKind(order) === 'team' && customerVerified(teamCustomerId(teamId)) ? order.metadata?.billing_account_id : null
         : typeof referenceId === 'string' && customerVerified(referenceId) ? referenceId : null;
     return typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId) ? candidateId : null;
 }
@@ -77,6 +74,10 @@ function readVerifiedAnnualPeriod(order: PolarOrder) {
     return period;
 }
 
+function polarRevenueProductKey(order: PolarOrder): string | null {
+    return productKind(order) ?? order.product_id ?? null;
+}
+
 function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null, customer?: PolarCustomerProof) {
     const grossCents = verifiedOrderAmount(order);
     const currency = verifiedCurrency(order.currency);
@@ -92,14 +93,14 @@ function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | nul
         id: `polar:order:${order.id}`,
         accountId,
         provider: 'polar' as const,
-        kind: 'order' as const,
+        kind: SETTLED_POLAR_ORDER,
         externalId: order.id,
         grossCents,
         feeCents,
         feeEstimated: !feeMeasured,
         netCents: grossCents - feeCents,
         currency,
-        featureKey: featureKey(order),
+        featureKey: polarRevenueProductKey(order),
         occurredAt,
     };
 }
@@ -206,7 +207,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
                 id: reversalId, accountId: debit ? debit.accountId : orderEntry.accountId, provider: 'polar',
                 kind: debit ? 'refund_reversed' : PENDING_POLAR_REFUND_REVERSAL, externalId: refund.id,
                 relatedEntryId: debit ? id : orderEntryId, currency, occurredAt,
-                featureKey: debit ? debit.featureKey : featureKey(order),
+                featureKey: debit ? debit.featureKey : polarRevenueProductKey(order),
                 ...(debit ? reversedRefundAmounts(debit) : { grossCents: 0, netCents: 0 }),
             }, update: {}, select: { id: true } });
             return;
@@ -216,7 +217,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             id, accountId: orderEntry.accountId, provider: 'polar', kind: 'refund', externalId: refund.id,
             relatedEntryId: orderEntryId, disputeId: refund.dispute?.id ?? null,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
-            currency, featureKey: featureKey(order), occurredAt,
+            currency, featureKey: polarRevenueProductKey(order), occurredAt,
         }, update: {}, select: {
             accountId: true, relatedEntryId: true, currency: true, grossCents: true,
             feeCents: true, feeEstimated: true, netCents: true, featureKey: true,
@@ -263,7 +264,7 @@ export async function recordVerifiedPolarDispute(
             id, accountId: orderEntry.accountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
             relatedEntryId: `polar:order:${order.id}`, disputeId: dispute.id,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
-            currency, featureKey: featureKey(order), occurredAt,
+            currency, featureKey: polarRevenueProductKey(order), occurredAt,
         }, update: {}, select: { id: true } });
         return revokedOrderId;
     });
@@ -289,7 +290,7 @@ export async function recordVerifiedPolarTeamOrders(
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
-        if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
+        if (order.metadata?.team_id !== teamId || productKind(order) !== 'team') continue;
         const entry = buildVerifiedPolarOrderEntry(order, verifiedOrderAccountId(order, customer), customer);
         if (entry) entries.push(entry);
     }
@@ -359,7 +360,7 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             ? 'first' : chain && event.type === 'RENEWAL' ? 'renewal' : null;
         const entry = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: presentAccountId, provider: 'revenuecat',
-            kind: isPurchase ? 'purchase' : isRefund ? 'refund' : 'refund_reversed', externalId: event.id!,
+            kind: isPurchase ? SETTLED_REVENUECAT_PURCHASE : isRefund ? 'refund' : 'refund_reversed', externalId: event.id!,
             providerTransactionId: transactionId, relatedEntryId, providerPurchasedAt: isPurchase ? null : purchaseTime,
             grossCents, feeCents, feeEstimated: true, netCents: grossCents - feeCents,
             currency, featureKey: nativeReferral?.productId ?? event.product_id ?? null, occurredAt,
@@ -406,7 +407,7 @@ async function findRevenueCatPurchaseInTx(tx: Tx, transaction: Readonly<{
     provider: string; providerTransactionId: string; currency: string;
 }>, purchasedAt: Date | null): Promise<string | null> {
     const purchases = await tx.billingRevenueEntry.findMany({ where: {
-        ...transaction, kind: 'purchase', ...(purchasedAt ? { occurredAt: purchasedAt } : {}),
+        ...transaction, kind: SETTLED_REVENUECAT_PURCHASE, ...(purchasedAt ? { occurredAt: purchasedAt } : {}),
     }, take: 2, select: { id: true } });
     return purchases.length === 1 ? purchases[0]!.id : null;
 }
@@ -425,7 +426,7 @@ async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: st
     });
     if (!attribution) return;
     const chainPurchases = {
-        provider: 'revenuecat', kind: 'purchase', accountId, nativeReferralChain: chain, featureKey: productId,
+        provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, accountId, nativeReferralChain: chain, featureKey: productId,
         currency: 'usd',
     };
     const receipts = await tx.billingRevenueEntry.findMany({

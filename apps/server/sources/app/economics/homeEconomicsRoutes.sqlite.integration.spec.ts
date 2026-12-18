@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -28,14 +30,16 @@ import { registerHomeEconomicsRoutes } from './homeEconomicsRoutes';
 import { refreshPriorDayVoiceCosts } from './operatorCosts';
 
 async function settleOrder(params: {
-    accountId: string; day: string; currency: string; grossCents: number; feeCents: number;
+    accountId: string; day: string; currency: string; grossCents: number; feeCents: number; productKind?: string; productId?: string;
 }) {
-    const { accountId, day, currency, grossCents, feeCents } = params;
+    const { accountId, day, currency, grossCents, feeCents, productKind, productId } = params;
     await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [{
         id: randomUUID(), customer_id: accountId, customer: { external_id: accountId },
         metadata: { reference_id: accountId }, paid: true, status: 'paid',
         net_amount: grossCents, currency, platform_fee_amount: feeCents, platform_fee_currency: currency,
         created_at: `${day}T12:00:00Z`,
+        ...(productId ? { product_id: productId } : {}),
+        ...(productKind ? { product: { metadata: { happier_kind: productKind } } } : {}),
     }], accountId, { HAPPIER_PLANS__CONFIG: 'cloud' }));
 }
 
@@ -111,10 +115,10 @@ describe('owner Economics period read on SQLite', () => {
             expect(await analyze('alerts')).toMatchObject({ view: 'alerts', accountsAboveRevenue: 1,
                 payingAccountsAboveRevenue: 1, incomparableAccounts: 1, accountsWithPartialCosts: 1 });
             for (const [view, key] of [['byPlan', 'pro'], ['cohorts', '2027-01']] as const) {
-                expect(await analyze(view)).toMatchObject({ groups: expect.arrayContaining([{
+                expect(await analyze(view)).toMatchObject({ groups: expect.arrayContaining([expect.objectContaining({
                     key, observedAccounts: 1, accountsWithPositiveRevenue: 1, recordedCostCents: 225, costsPartial: false,
                     revenue: [{ currency: 'usd', grossCents: 120, feeCents: 20, netCents: 100, feeEstimated: false }],
-                }]) });
+                })]) });
             }
             expect(missing.costs).toMatchObject({ totalCents: 225, measuredMask: 0 });
             // Export before opening detail so the period CSV must populate both Accounts independently.
@@ -288,6 +292,92 @@ describe('owner Economics period read on SQLite', () => {
             expect(await analyze('alerts')).toMatchObject({
                 view: 'alerts', accountsAboveRevenue: 2, payingAccountsAboveRevenue: 2, incomparableAccounts: 1,
             });
+        } finally { await app.close(); }
+    });
+
+    it('counts cohort signups without payments and applies the same cutoff in the tab and export', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const fromDay = '2028-07-01';
+        const toDay = '2028-08-01';
+        const [converted, later] = await Promise.all(['02', '03', '04'].map(day => db.account.create({ data: {
+            publicKey: randomUUID(), createdAt: new Date(`2028-07-${day}T00:00:00Z`),
+        } })));
+        await settleOrder({ accountId: converted.id, day: '2028-07-10', currency: 'usd', grossCents: 500, feeCents: 500,
+            productKind: 'plus' });
+        await settleOrder({ accountId: later.id, day: toDay, currency: 'usd', grossCents: 650, feeCents: 50,
+            productKind: 'plus' });
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const request = (operation: 'analysis' | 'csv', end = toDay) => app.inject({
+            method: 'POST', url: `/v1/home/economics/${operation}`,
+            headers: { 'x-test-user-id': owner.id }, payload: { fromDay, toDay: end, view: 'cohorts' },
+        });
+        try {
+            const first = await request('analysis');
+            const extended = await request('analysis', '2028-08-02');
+            const csv = await request('csv');
+            expect(first.statusCode, first.body).toBe(200);
+            expect(extended.statusCode, extended.body).toBe(200);
+            expect(first.json().groups).toEqual(expect.arrayContaining([expect.objectContaining({
+                key: '2028-07', signupAccounts: 3, convertedAccounts: 1, churnedAccounts: null,
+            })]));
+            expect(extended.json().groups).toEqual(expect.arrayContaining([expect.objectContaining({
+                key: '2028-07', signupAccounts: 3, convertedAccounts: 2, churnedAccounts: null,
+            })]));
+            expect(csv.statusCode, csv.body).toBe(200);
+            expect(HomeEconomicsCsvV1Schema.parse(csv.json()).csv).toMatch(/^2028-07,3,1,unavailable(?:,|$)/m);
+        } finally { await app.close(); }
+    });
+
+    it('groups revenue by recorded payment plan and separates fallbacks and add-ons', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const payer = await db.account.create({ data: { publicKey: randomUUID(), plan: 'plus' } });
+        const day = '2028-09-11';
+        const vaultProductId = randomUUID();
+        const sharedPlanProductId = randomUUID();
+        const cloud = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+        const plans = cloud.plans.map(plan => ({ ...plan, prices: plan.prices.map(price => ({
+            ...price, polarProductId: sharedPlanProductId,
+        })) }));
+        await settleOrder({ accountId: payer.id, day, currency: 'usd', grossCents: 2000, feeCents: 100,
+            productId: sharedPlanProductId });
+        await db.account.update({ where: { id: payer.id }, data: { plan: 'pro' } });
+        await settleOrder({ accountId: payer.id, day, currency: 'usd', grossCents: 2500, feeCents: 125,
+            productKind: 'pro' });
+        await settleOrder({ accountId: payer.id, day, currency: 'usd', grossCents: 300, feeCents: 20 });
+        await settleOrder({ accountId: payer.id, day, currency: 'usd', grossCents: 500, feeCents: 50,
+            productId: vaultProductId });
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, {
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...cloud, plans }),
+            HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({ v: 1, tiers: [{
+                id: 'vault_100gb', storageBytes: 100_000_000_000, polarProductId: vaultProductId, amountMinor: 500, currency: 'usd',
+            }] }),
+        });
+        try {
+            const result = await app.inject({
+                method: 'POST', url: '/v1/home/economics/analysis', headers: { 'x-test-user-id': owner.id },
+                payload: { fromDay: '2028-09-01', toDay: '2028-10-01', view: 'byPlan' },
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json().groups).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'plus', attribution: 'paymentPlan',
+                    revenue: [expect.objectContaining({ currency: 'usd', grossCents: 2000 })] }),
+                expect.objectContaining({ key: 'pro', attribution: 'paymentPlan',
+                    revenue: [expect.objectContaining({ currency: 'usd', grossCents: 2500 })] }),
+                expect.objectContaining({ key: 'pro', attribution: 'currentPlan',
+                    revenue: [expect.objectContaining({ currency: 'usd', grossCents: 300 })] }),
+                expect.objectContaining({ key: 'backup_vault', attribution: 'addOn',
+                    revenue: [expect.objectContaining({ currency: 'usd', grossCents: 500 })] }),
+            ]));
+            const csv = await app.inject({
+                method: 'POST', url: '/v1/home/economics/csv', headers: { 'x-test-user-id': owner.id },
+                payload: { fromDay: '2028-09-01', toDay: '2028-10-01', view: 'byPlan' },
+            });
+            expect(csv.statusCode, csv.body).toBe(200);
+            const exported = HomeEconomicsCsvV1Schema.parse(csv.json()).csv;
+            expect(exported).toMatch(/^plus,paymentPlan,1,1,usd,2000,100,1900,false,/m);
+            expect(exported).toMatch(/^backup_vault,addOn,1,1,usd,500,50,450,false,/m);
         } finally { await app.close(); }
     });
 

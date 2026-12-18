@@ -197,6 +197,45 @@ describe('HomeAdministrationEconomicsScreen', () => {
     });
   });
 
+  it('shows cohort conversion and unavailable churn before exporting those cohorts', async () => {
+    const home = await addHome();
+    const exportPath = '/v1/home/economics/csv';
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, ANALYSIS_PATH, { body: { view: 'cohorts', groups: [{
+      key: '2027-06', observedAccounts: 1, accountsWithPositiveRevenue: 1,
+      revenue: [], recordedCostCents: null, costsPartial: false,
+      signupAccounts: 4, convertedAccounts: 1, churnedAccounts: null,
+    }] } });
+    harness.answer(home, exportPath, { status: 500, body: {} });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:cohorts');
+    await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-cohorts-table'); });
+    const row = textUnder(screen.findByTestId('home-economics-cohorts-table'));
+    expect(row).toContain('25%');
+    expect(row).toContain('homeGovernance.economics.churnUnavailable');
+    await press(screen, 'home-economics-export');
+    expect(harness.requestsFor(exportPath).map(request => request.input)).toEqual([
+      { fromDay: '2027-06-01', toDay: '2027-06-15', view: 'cohorts' },
+    ]);
+  });
+
+  it('labels current-plan fallback and add-on rows separately from recorded plan revenue', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const [sample] = ANALYSIS.byPlan.groups;
+    harness.answer(home, ANALYSIS_PATH, { body: { view: 'byPlan', groups: [
+      { ...sample, key: 'plus', attribution: 'paymentPlan' },
+      { ...sample, key: 'plus', attribution: 'currentPlan' },
+      { ...sample, key: 'backup_vault', attribution: 'addOn' },
+    ] } });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:byPlan');
+    await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-by-plan-table'); });
+    const table = textUnder(screen.findByTestId('home-economics-by-plan-table'));
+    expect(table).toContain('planSurface.currentPlan');
+    expect(table).toContain('homeGovernance.economics.addOnBasis');
+  });
+
   it('lets an owner save a new rate version against the version read from the Home', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });
@@ -518,7 +557,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
         expect(Modal.alert).toHaveBeenCalledTimes(1);
       });
       expect(harness.requestsFor(exportPath).map(request => request.input))
-        .toEqual([{ fromDay: '2027-07-01', toDay: '2027-07-03' }]);
+        .toEqual([{ fromDay: '2027-07-01', toDay: '2027-07-03', view: 'byPlan' }]);
     } finally { clock.mockRestore(); }
   });
 

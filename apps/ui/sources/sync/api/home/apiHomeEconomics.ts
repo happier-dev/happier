@@ -12,6 +12,7 @@ import {
   type HomeEconomicsAnalysisV1,
   type HomeEconomicsOverviewInputV1,
   type HomeEconomicsOverviewV1,
+  type HomeEconomicsCsvInputV1,
   type HomeEconomicsCsvV1,
   type HomeEconomicsPeriodInputV1,
   type HomeEconomicsPeriodV1,
@@ -50,7 +51,7 @@ export async function fetchHomeEconomicsAnalysis(params: EconomicsRequest<HomeEc
   return await fetchEconomics(params, HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HomeEconomicsAnalysisV1Schema);
 }
 
-export async function fetchHomeEconomicsCsv(params: EconomicsRequest<HomeEconomicsOverviewInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsCsvV1>> {
+export async function fetchHomeEconomicsCsv(params: EconomicsRequest<HomeEconomicsCsvInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsCsvV1>> {
   return await fetchEconomics(params, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, HomeEconomicsCsvV1Schema);
 }
 

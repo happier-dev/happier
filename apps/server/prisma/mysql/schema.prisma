@@ -270,6 +270,7 @@ model Account {
     DiscussionReadStates          DiscussionReadState[]
     AccountSessionReadStates      AccountSessionReadState[]
     @@index([plan, planEndsAt])
+    @@index([createdAt])
 }
 
 model AccountLegalAcceptance {

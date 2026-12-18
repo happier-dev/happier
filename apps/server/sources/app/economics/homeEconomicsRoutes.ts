@@ -8,7 +8,7 @@ import {
     HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1,
     HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
 } from '@happier-dev/protocol/home/governance';
-import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
+import { HomeEconomicsCsvInputV1Schema, HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
     HomeEconomicsAnalysisInputV1Schema, HomeEconomicsAnalysisV1Schema,
     HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
     HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema, HomeEconomicsFixedCostsReadInputV1Schema,
@@ -27,7 +27,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 import { readOperatorEconomicsAnalysis } from './operatorEconomicsAnalysis';
 import { applyOperatorCostRates, readOperatorCostRateHistory } from './operatorCosts';
-import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
+import { buildOperatorEconomicsCsv, buildOperatorEconomicsGroupCsv } from './operatorEconomicsCsv';
 import { applyOperatorFixedCost, readOperatorFixedCosts } from './operatorFixedCosts';
 
 const errorSchema = z.object({ error: z.string() });
@@ -43,7 +43,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (!authorized) return { status: 403, error: 'home_governance_forbidden' } as const;
         const effectiveEnv = await readHomeEffectiveEnv({ env, request });
         if (!isServerFeatureEnabledForRequest('plans.paid', effectiveEnv)) return { status: 404, error: 'not_found' } as const;
-        return { status: 200 } as const;
+        return { status: 200, effectiveEnv } as const;
     }
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -82,11 +82,11 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         }
         const access = await admitEconomicsRead(request);
         if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        return await reply.send(await readOperatorEconomicsAnalysis(request.body));
+        return await reply.send(await readOperatorEconomicsAnalysis(request.body, access.effectiveEnv));
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
-        schema: { body: HomeEconomicsOverviewInputV1Schema,
+        schema: { body: HomeEconomicsCsvInputV1Schema,
             response: { 200: HomeEconomicsCsvV1Schema, ...responses } },
         config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
@@ -95,9 +95,12 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         }
         const access = await admitEconomicsRead(request);
         if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        const { fromDay, toDay } = request.body;
-        const period = await readOperatorEconomicsPeriod(fromDay, toDay);
-        return await reply.send({ fileName: `economics-${fromDay}-to-${toDay}.csv`, csv: buildOperatorEconomicsCsv(period) });
+        const { fromDay, toDay, view } = request.body;
+        const fileName = `economics-${view ? view + '-' : ''}${fromDay}-to-${toDay}.csv`;
+        const csv = view
+            ? buildOperatorEconomicsGroupCsv(await readOperatorEconomicsAnalysis({ fromDay, toDay, view }, access.effectiveEnv))
+            : buildOperatorEconomicsCsv(await readOperatorEconomicsPeriod(fromDay, toDay));
+        return await reply.send({ fileName, csv });
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,

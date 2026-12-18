@@ -234,7 +234,7 @@ describe('operator cost sources on SQLite', () => {
         }
         try {
             await materializeDailyAccountCosts(cloudEnv, exportDay);
-            expect(await readCostCells(noVault.id)).toEqual({ voice: '', storage: '0', total: '0' });
+            expect(await readCostCells(noVault.id)).toEqual({ voice: '', storage: '0', total: '' });
             await db.accountDailyCostRollup.create({ data: {
                 accountId: noVault.id, dayKey: '2026-03-04', measuredMask: 6,
             } });
