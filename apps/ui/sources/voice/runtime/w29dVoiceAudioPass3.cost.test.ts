@@ -236,6 +236,70 @@ describe('W29-D Pass 3 UI voice audio & transport cost contracts', () => {
     await capture.stop();
   });
 
+  it('uploads 384,044 bytes of mono 16 kHz PCM16 for a 12-second 48 kHz stereo recording', async () => {
+    const { Platform } = await import('react-native');
+    const originalOs = Platform.OS;
+    (Platform as { OS: string }).OS = 'web';
+    const left = new Float32Array(12 * 48_000).fill(0.5);
+    const right = new Float32Array(left.length);
+    vi.stubGlobal('OfflineAudioContext', undefined);
+    vi.stubGlobal('AudioContext', class MockAudioContext {
+      decodeAudioData = async () => ({
+        numberOfChannels: 2,
+        sampleRate: 48_000,
+        duration: 12,
+        getChannelData: (channel: number) => channel === 0 ? left : right,
+      });
+    });
+    try {
+      const { prepareDaemonVoiceInferenceSttSource } = await import('../input/prepareDaemonVoiceInferenceSttSource');
+      const prepared = await prepareDaemonVoiceInferenceSttSource({
+        uri: 'blob:https://example.test/recording',
+        webBlob: new Blob(['fixture'], { type: 'audio/webm' }),
+      });
+      if (prepared.source.kind !== 'web') throw new Error('Expected web recording');
+      const wav = new DataView(await prepared.source.file.arrayBuffer());
+      expect(wav.byteLength).toBe(384_044);
+      expect(wav.getUint32(24, true)).toBe(16_000);
+      expect(wav.getUint16(22, true)).toBe(1);
+      expect(wav.getInt16(44, true)).toBe(8192);
+    } finally {
+      (Platform as { OS: string }).OS = originalOs;
+    }
+  });
+
+  it.each([
+    { sampleRate: 48_000, expectedPcm: [16384] },
+    { sampleRate: 8_000, expectedPcm: [16384, 16384, 0, 0, 0, 0] },
+  ])('preserves finite PCM samples next to NaN during fallback resampling from $sampleRate Hz', async ({ sampleRate, expectedPcm }) => {
+    const { Platform } = await import('react-native');
+    const originalOs = Platform.OS;
+    (Platform as { OS: string }).OS = 'web';
+    const samples = new Float32Array([0.5, NaN, 0]);
+    vi.stubGlobal('OfflineAudioContext', undefined);
+    vi.stubGlobal('AudioContext', class MockAudioContext {
+      decodeAudioData = async () => ({
+        numberOfChannels: 1,
+        sampleRate,
+        duration: samples.length / sampleRate,
+        getChannelData: () => samples,
+      });
+    });
+    try {
+      const { prepareDaemonVoiceInferenceSttSource } = await import('../input/prepareDaemonVoiceInferenceSttSource');
+      const prepared = await prepareDaemonVoiceInferenceSttSource({
+        uri: 'blob:https://example.test/recording',
+        webBlob: new Blob(['fixture'], { type: 'audio/webm' }),
+      });
+      if (prepared.source.kind !== 'web') throw new Error('Expected web recording');
+      const wav = new DataView(await prepared.source.file.arrayBuffer());
+      const pcm = Array.from({ length: (wav.byteLength - 44) / 2 }, (_, index) => wav.getInt16(44 + 2 * index, true));
+      expect(pcm).toEqual(expectedPcm);
+    } finally {
+      (Platform as { OS: string }).OS = originalOs;
+    }
+  });
+
   it('avoids copying mono Float32Array samples during web STT WAV pretranscoding', async () => {
     const { Platform } = await import('react-native');
     const originalOs = Platform.OS;

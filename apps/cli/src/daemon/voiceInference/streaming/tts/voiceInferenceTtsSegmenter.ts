@@ -16,36 +16,47 @@ export type SegmentTextForDaemonTtsOptions = Readonly<{
   maxSegmentChars?: number;
 }>;
 
-const DEFAULT_FIRST_SEGMENT_MAX_CHARS = 160;
+const DEFAULT_FIRST_SEGMENT_MAX_CHARS = 48;
 const DEFAULT_MAX_SEGMENT_CHARS = 260;
 
 function hashText(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 16);
 }
 
-function findBreakAtOrBefore(value: string, maxEnd: number, minEnd: number): number {
-  for (let index = Math.min(maxEnd - 1, value.length - 1); index >= minEnd; index -= 1) {
+function findSegmentBreak(value: string, start: number, preferredEnd: number, maxSegmentChars: number): number {
+  const minEnd = start + Math.max(16, Math.floor((preferredEnd - start) * 0.35));
+  for (let index = preferredEnd - 1; index >= minEnd; index -= 1) {
     if (isSpeechSentenceBoundary(value, index)) {
-      return Math.min(maxEnd, speechSentenceEnd(value, index));
+      const end = speechSentenceEnd(value, index);
+      if (end <= preferredEnd) return end;
     }
   }
-  for (let index = Math.min(maxEnd - 1, value.length - 1); index >= minEnd; index -= 1) {
+  for (let index = preferredEnd - 1; index >= minEnd; index -= 1) {
     if (isSpeechClauseBoundary(value, index)) {
-      return Math.min(maxEnd, speechSentenceEnd(value, index));
+      const end = speechSentenceEnd(value, index);
+      if (end <= preferredEnd) return end;
     }
   }
-  for (let index = Math.min(maxEnd - 1, value.length - 1); index >= minEnd; index -= 1) {
-    if (/\s/u.test(value[index] ?? '')) {
+  // Whitespace has already been normalized. A short prefix still makes a valid segment.
+  for (let index = preferredEnd - 1; index > start; index -= 1) {
+    if (value[index] === ' ') {
       return index;
     }
   }
-  return speechTextEndAtOrBefore(value, Math.min(maxEnd, value.length));
+
+  // A leading token can exceed the first segment's preferred budget and still fit whole.
+  const tokenStart = value[start] === ' ' ? start + 1 : start;
+  const tokenLimit = Math.min(value.length, tokenStart + maxSegmentChars);
+  let end = preferredEnd;
+  while (end < tokenLimit && value[end] !== ' ') end += 1;
+  return end === value.length || value[end] === ' ' ? end : speechTextEndAtOrBefore(value, preferredEnd);
 }
 
 function findFirstSentenceBoundary(value: string, start: number, maxEnd: number): number | null {
   for (let index = start; index < Math.min(maxEnd, value.length); index += 1) {
     if (isSpeechSentenceBoundary(value, index)) {
-      return Math.min(maxEnd, speechSentenceEnd(value, index));
+      const end = speechSentenceEnd(value, index);
+      return end <= maxEnd ? end : null;
     }
   }
   return null;
@@ -101,8 +112,7 @@ export function segmentTextForDaemonTts(
       break;
     }
 
-    const minEnd = cursor + Math.max(16, Math.floor(limit * 0.35));
-    const breakEnd = findBreakAtOrBefore(source, cursor + limit, minEnd);
+    const breakEnd = findSegmentBreak(source, cursor, cursor + limit, maxSegmentChars);
     const range = trimRange(source, cursor, breakEnd);
     if (range.text) {
       ranges.push(range);

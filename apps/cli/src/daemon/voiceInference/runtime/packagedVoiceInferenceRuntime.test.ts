@@ -376,6 +376,36 @@ describe('packagedVoiceInferenceRuntime', () => {
         ]);
     });
 
+    it.each([
+        { hostCpus: 2, override: undefined, expected: 2 },
+        { hostCpus: 11, override: undefined, expected: 5 },
+        { hostCpus: 64, override: undefined, expected: 8 },
+        { hostCpus: 64, override: '3', expected: 3 },
+        { hostCpus: 11, override: 'invalid', expected: 5 },
+    ])('configures Kokoro CPU threads ($hostCpus CPUs, override $override)', async ({ hostCpus, override, expected }) => {
+        const input = await createKokoroFixture();
+        vi.doMock('node:os', async (importOriginal) => ({
+            ...await importOriginal<typeof import('node:os')>(),
+            availableParallelism: () => hostCpus,
+        }));
+        vi.stubEnv('HAPPIER_VOICE_INFERENCE_KOKORO_NUM_THREADS', override);
+        const construct = vi.fn();
+        vi.doMock('sherpa-onnx-node', () => ({
+            OfflineTts: class MockOfflineTts {
+                constructor(config: unknown) { construct(config); }
+            },
+        }));
+        try {
+            const { voiceInferenceRuntimeEngine } = await import('./packagedVoiceInferenceRuntime');
+            await voiceInferenceRuntimeEngine.warmModel?.(input);
+            expect(construct).toHaveBeenCalledWith(expect.objectContaining({
+                model: expect.objectContaining({ numThreads: expected, provider: 'cpu' }),
+            }));
+        } finally {
+            vi.doUnmock('node:os');
+        }
+    });
+
     it('uses the declared Kokoro frontend and speaker for synthesis and priming', async () => {
         const input = await createKokoroFixture();
         const manifest = {

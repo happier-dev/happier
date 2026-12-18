@@ -436,6 +436,11 @@ daemon policy, and both honor explicit opt-outs.
 Starting the daemon does not download speech models or start an inference process;
 models are installed explicitly and loaded when used.
 
+In 0.3 development, the daemon sizes Kokoro's CPU thread pool to half of its
+available logical CPUs, rounded down and bounded to 2–8 threads. Set
+`HAPPIER_VOICE_INFERENCE_KOKORO_NUM_THREADS` in the daemon environment to use
+a specific thread count from 1 through the number of available logical CPUs.
+
 You can configure:
 
 - **Execution** (Machine; device is not selectable on web)

@@ -595,7 +595,11 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     };
   }
 
-  async function warmRuntimeForPack(packId: string, signal?: AbortSignal | null, source?: RuntimePackSource): Promise<WarmRuntimeHandle> {
+  async function warmRuntimeForPack(
+    packId: string,
+    signal?: AbortSignal | null,
+    backgroundWarmup?: Readonly<{ source: RuntimePackSource | undefined }>,
+  ): Promise<WarmRuntimeHandle> {
     const warmSignal = signal
       ? AbortSignal.any([stopScopedController.signal, signal])
       : stopScopedController.signal;
@@ -603,7 +607,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     await raceWithAbort(recoverPacks(), warmSignal);
     try {
       const warmRuntime = await warmupCoordinator.warm(packId, async () => {
-        const admittedSource = source ?? await readRuntimePackSource(packId);
+        const admittedSource = backgroundWarmup?.source ?? await readRuntimePackSource(packId);
         const { publicEntry, catalogEntry } = admittedSource;
         throwIfWarmAborted(warmSignal);
         claimRuntimePackSource(packId, admittedSource);
@@ -628,17 +632,18 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
           // A native call can return a late ordinary success after its cancellation signal. Do not
           // publish that stale runtime; cancellation owns the terminal fact and cleanup below.
           throwIfWarmAborted(warmSignal);
-          // Prime the loaded engine once so the first real utterance does not pay cold-start
-          // latency. Best-effort: priming failures must not block readiness (the model is
-          // loaded and usable). Cancellation still propagates as a real abort.
-          try {
-            await loadedRuntime.primeModel?.({ packId, packDir, manifest, runtimeDescriptor, supportArtifacts, signal: warmSignal });
-          } catch (error) {
-            if (warmSignal.aborted || isVoiceInferenceRuntimeInvalidatingError(error)) {
-              throw error;
+          if (backgroundWarmup) {
+            // Reserve dummy inference for explicit warm-up. Ordinary prime failures
+            // leave the loaded model usable, while cancellation still retires it.
+            try {
+              await loadedRuntime.primeModel?.({ packId, packDir, manifest, runtimeDescriptor, supportArtifacts, signal: warmSignal });
+            } catch (error) {
+              if (warmSignal.aborted || isVoiceInferenceRuntimeInvalidatingError(error)) {
+                throw error;
+              }
             }
+            throwIfWarmAborted(warmSignal);
           }
-          throwIfWarmAborted(warmSignal);
           if (publicEntry && loadedRuntime.warmModel) {
             await publicModelPacks!.recordLoaded(packId);
           }
@@ -1093,7 +1098,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       // receiver's preflight behind its entire lifetime. The warmup owner coalesces
       // loading; the shared lease retains the model and serializes native compute.
       await withModelUse(normalizedPackId, () => concurrencyCoordinator.runExclusive(normalizedPackId, async () => {
-        await warmRuntimeForPack(normalizedPackId, warmSignal, source);
+        await warmRuntimeForPack(normalizedPackId, warmSignal, { source });
       }, { signal: warmSignal }));
     },
   };

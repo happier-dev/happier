@@ -1175,7 +1175,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     });
 
-    await expect(lifecycle.warmRuntimeForPack(manifest.packId)).rejects.toMatchObject({
+    await expect(lifecycle.warmModelPack(manifest.packId)).rejects.toMatchObject({
       code,
     });
     expect(releasedPackIds).toEqual([manifest.packId]);
@@ -1222,9 +1222,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       runtimeLoader: async () => runtime,
     });
 
-    await expect(lifecycle.warmRuntimeForPack(manifest.packId)).resolves.toMatchObject({
-      runtime,
-    });
+    await expect(lifecycle.warmModelPack(manifest.packId)).resolves.toBeUndefined();
     expect(releasedPackIds).toEqual([]);
     await expect(lifecycle.getStatus()).resolves.toMatchObject({
       serviceState: 'ready',
@@ -1280,7 +1278,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     });
 
-    const warmFailure = await lifecycle.warmRuntimeForPack(manifest.packId, cancellation.signal)
+    const warmFailure = await lifecycle.warmModelPack(manifest.packId, cancellation.signal)
       .then(() => null)
       .catch((error: unknown) => error);
     const failedStatus = await lifecycle.getStatus();
@@ -1300,7 +1298,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     });
     expect(failedStatus.models[0]).not.toHaveProperty('loadedArtifactBytes');
 
-    await lifecycle.warmRuntimeForPack(manifest.packId);
+    await lifecycle.warmModelPack(manifest.packId);
     expect(warmAttempts).toBe(2);
     expect(primeAttempts).toBe(2);
     expect(releasedPackIds).toEqual([manifest.packId]);

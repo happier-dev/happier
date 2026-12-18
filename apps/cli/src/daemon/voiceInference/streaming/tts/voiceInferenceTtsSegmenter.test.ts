@@ -3,6 +3,24 @@ import { describe, expect, it } from 'vitest';
 import { segmentTextForDaemonTts } from './voiceInferenceTtsSegmenter';
 
 describe('segmentTextForDaemonTts', () => {
+  it('limits the first synthesis to 48 characters while keeping the 260-character follow-up budget', () => {
+    const text = 'word '.repeat(80).trim();
+    const segments = segmentTextForDaemonTts(text);
+    expect(segments[0]?.text.length).toBe(44);
+    expect(segments[1]?.text.length).toBe(254);
+    expect(segments.map(({ text }) => text).join(' ')).toBe(text);
+  });
+
+  it.each([
+    ['Open', 'recordings/2026/december/session-archive/final-review-full-transcript.wav'],
+    ['', 'https://example.com/recordings/final-review-full-transcript?format=audio'],
+  ])('keeps a token longer than the default first-segment budget intact after %j', (prefix, token) => {
+    const text = [prefix, token, 'then continue.'].filter(Boolean).join(' ');
+    expect(segmentTextForDaemonTts(text).map(({ text }) => text)).toEqual(
+      prefix ? [prefix, `${token} then continue.`] : [token, 'then continue.'],
+    );
+  });
+
   it('keeps Unicode code points intact when a configured segment budget is odd', () => {
     const text = '😀'.repeat(40);
     const segments = segmentTextForDaemonTts(text, { preferredFirstSegmentMaxChars: 25, maxSegmentChars: 25 });
@@ -12,7 +30,7 @@ describe('segmentTextForDaemonTts', () => {
   });
   it('keeps files, URL schemes, queries, times and abbreviations intact', () => {
     const text = 'Open index.ts at https://example.com/a?b=yes at 10:30, e.g. with Dr. Smith. Then continue.';
-    expect(segmentTextForDaemonTts(text).map((segment) => segment.text)).toEqual([
+    expect(segmentTextForDaemonTts(text, { preferredFirstSegmentMaxChars: 160 }).map((segment) => segment.text)).toEqual([
       'Open index.ts at https://example.com/a?b=yes at 10:30, e.g. with Dr. Smith.',
       'Then continue.',
     ]);

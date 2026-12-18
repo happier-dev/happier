@@ -1,4 +1,5 @@
 import type { DaemonVoiceInferenceNormalizationDecision } from '@happier-dev/protocol/daemon/voiceInference';
+import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 import { Platform } from 'react-native';
 
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
@@ -22,21 +23,7 @@ function createDaemonDecodeNormalizationDecision(): DaemonVoiceInferenceNormaliz
     };
 }
 
-function getWebAudioContextCtor(): null | (new () => {
-    decodeAudioData: (audioData: ArrayBuffer) => Promise<{
-        numberOfChannels: number;
-        sampleRate: number;
-        getChannelData: (channel: number) => Float32Array;
-    }>;
-    close?: () => Promise<void> | void;
-}) {
-    return ((globalThis as any).AudioContext ?? (globalThis as any).webkitAudioContext ?? null) as any;
-}
-
-function mixAudioBufferToMono(audioBuffer: {
-    numberOfChannels: number;
-    getChannelData: (channel: number) => Float32Array;
-}): Float32Array {
+function mixAudioBufferToMono(audioBuffer: AudioBuffer): Float32Array {
     const channelCount = Math.max(1, audioBuffer.numberOfChannels);
     const reference = audioBuffer.getChannelData(0);
     if (channelCount === 1) return reference;
@@ -50,8 +37,45 @@ function mixAudioBufferToMono(audioBuffer: {
     return mixed;
 }
 
+async function resampleToMono(audio: AudioBuffer, sampleRate: number): Promise<Float32Array> {
+    if (audio.sampleRate === sampleRate) {
+        return mixAudioBufferToMono(audio);
+    }
+
+    const length = Math.ceil(audio.duration * sampleRate);
+    if (typeof globalThis.OfflineAudioContext === 'function') {
+        const offline = new OfflineAudioContext(1, length, sampleRate);
+        const source = offline.createBufferSource();
+        source.buffer = audio;
+        source.connect(offline.destination);
+        source.start();
+        return (await offline.startRendering()).getChannelData(0);
+    }
+
+    const mono = mixAudioBufferToMono(audio);
+    const result = new Float32Array(length);
+    const ratio = audio.sampleRate / sampleRate;
+    for (let index = 0; index < length; index += 1) {
+        const position = index * ratio;
+        const leftIndex = Math.floor(position);
+        const left = mono[leftIndex]!;
+        if (position === leftIndex) {
+            result[index] = Number.isFinite(left) ? left : 0;
+            continue;
+        }
+        const right = mono[Math.min(leftIndex + 1, mono.length - 1)]!;
+        if (!Number.isFinite(left)) {
+            result[index] = Number.isFinite(right) ? right : 0;
+        } else {
+            result[index] = Number.isFinite(right) ? left + (right - left) * (position - leftIndex) : left;
+        }
+    }
+    return result;
+}
+
 async function maybePretranscodeWebBlobToWav(blob: Blob): Promise<File | null> {
-    const AudioContextCtor = getWebAudioContextCtor();
+    const browser = globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext };
+    const AudioContextCtor = browser.AudioContext ?? browser.webkitAudioContext;
     if (!AudioContextCtor) {
         return null;
     }
@@ -60,11 +84,9 @@ async function maybePretranscodeWebBlobToWav(blob: Blob): Promise<File | null> {
     try {
         audioContext = new AudioContextCtor();
         const decoded = await audioContext.decodeAudioData(await blob.arrayBuffer());
-        const monoSamples = mixAudioBufferToMono(decoded);
-        const wavBytes = encodeWavPcm16({
-            samples: monoSamples,
-            sampleRate: decoded.sampleRate,
-        });
+        const sampleRate = VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz;
+        const samples = await resampleToMono(decoded, sampleRate);
+        const wavBytes = encodeWavPcm16({ samples, sampleRate });
         return new File([wavBytes], 'recording.wav', { type: 'audio/wav' });
     } catch {
         return null;

@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { recordVoiceEndpointDecision } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 
@@ -323,9 +324,15 @@ async function createTtsRuntime(input: VoiceInferenceRuntimeSynthesizeInput): Pr
     const [model, voices, tokens, dataDir, lexiconPath] = await assertPathsExist(pathChecks);
     const lexicon = lexiconPath ?? '';
 
+    const hostCpus = availableParallelism();
+    const threadOverride = Number(process.env.HAPPIER_VOICE_INFERENCE_KOKORO_NUM_THREADS);
+    const numThreads = Number.isSafeInteger(threadOverride) && threadOverride > 0 && threadOverride <= hostCpus
+        ? threadOverride
+        : Math.max(2, Math.min(8, Math.floor(hostCpus / 2)));
+
     const runtime = new OfflineTts({
         model: {
-            numThreads: 2,
+            numThreads,
             provider: 'cpu',
             kokoro: {
                 model,
@@ -650,9 +657,7 @@ export const voiceInferenceRuntimeEngine = {
         throw createVoiceInferenceError('runtime_unavailable');
     },
     primeModel: async (input) => {
-        // Run one tiny dummy inference pass on the warmed runtime so the first real
-        // utterance does not pay native cold-start latency. Reuses the cached runtime
-        // (warmModel already loaded it), so this is cheap and idempotent.
+        // Explicit background warm-up can run a short inference after loading the model.
         throwIfAborted(input.signal);
         if (String(input.manifest?.kind ?? '') === 'tts_sherpa') {
             const { runtime } = await createTtsRuntime({

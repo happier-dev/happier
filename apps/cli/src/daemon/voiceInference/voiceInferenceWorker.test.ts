@@ -812,7 +812,7 @@ describe('voiceInferenceWorker', () => {
         vi.useRealTimers();
     });
 
-    it('primes the loaded engine once on warm so the first utterance avoids cold-start latency', async () => {
+    it.each([false, true])('primes only on explicit warm (warm first: %s)', async (warmFirst) => {
         const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
         const homeDir = await createHomeDir();
         await serveSinglePack({ packId, kind: 'tts_sherpa', model: 'kokoro', modelBytes: Buffer.from('tts-model') });
@@ -842,9 +842,10 @@ describe('voiceInferenceWorker', () => {
         });
 
         await worker.installModel({ packId });
-        // Explicit warm primes the model before any utterance.
-        await worker.warmModelPack(packId);
-        expect(primeCalls).toEqual([packId]);
+        if (warmFirst) {
+            await worker.warmModelPack(packId);
+            expect(primeCalls).toEqual([packId]);
+        }
 
         await worker.synthesizeTts({
             requestId: 'tts-1',
@@ -855,10 +856,11 @@ describe('voiceInferenceWorker', () => {
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
 
-        // Priming happens once (warm is singleflighted) and strictly before the first synth.
-        expect(primeCalls).toEqual([packId]);
-        expect(orderedCalls).toEqual([`warm:${packId}`, `prime:${packId}`, 'synth']);
         await worker.stop();
+        expect(primeCalls).toEqual(warmFirst ? [packId] : []);
+        expect(orderedCalls).toEqual(warmFirst
+            ? [`warm:${packId}`, `prime:${packId}`, 'synth']
+            : [`warm:${packId}`, 'synth']);
     });
 
     it('keeps the model ready when priming fails so a best-effort prime never blocks readiness', async () => {
