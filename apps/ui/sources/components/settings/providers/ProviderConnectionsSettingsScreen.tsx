@@ -346,7 +346,9 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     // A revealed page owns its controls; populated homes retain the column's single filter owner.
     useClaimProviderCollectionPane(rail ? null : !home || Boolean(availabilityPresentation) || empty || (!data && Boolean(error) && !loading));
     const draftOpen = pathname === NEW_PROVIDER_ROUTE;
-    const openAdd = () => { openProviderAddModal({ onAdd: navigate }); };
+    const initialTarget = providerTarget.selection.initialTarget;
+    const openAdd = () => { openProviderAddModal({ onAdd: navigate, initialTarget }); };
+    const connectContribution = (contributionKey: string) => navigate(newProviderRoute(contributionKey, { machine: initialTarget }));
     const addMenu = (
         <SettingAnchor setting={PROVIDERS_SETTINGS.settings.add}>
             <SettingAnchor setting={PROVIDERS_SETTINGS.settings.custom}>
@@ -490,7 +492,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
                     />
                 ) : null}
                 onAdd={openAdd}
-                onConnect={(contributionKey) => navigate(newProviderRoute(contributionKey))}
+                onConnect={connectContribution}
             >
                 <SettingSection section={PROVIDERS_SETTINGS.sectionRefs.connections}
                     answersFor={[PROVIDERS_SETTINGS.sectionRefs.local]}>
@@ -605,7 +607,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
                 <ProviderConnectShelf
                     available={data.available}
                     onAdd={openAdd}
-                    onConnect={(contributionKey) => navigate(newProviderRoute(contributionKey))}
+                    onConnect={connectContribution}
                 />
             ) : null}
         </SettingsCollectionPage>

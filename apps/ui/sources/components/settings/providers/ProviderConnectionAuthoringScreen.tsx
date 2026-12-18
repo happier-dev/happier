@@ -11,6 +11,7 @@ import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/m
 import type { DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
 import { chooseProviderGatewayContributionV1, readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { isProviderContributionAuthoringMachineRequiredV1 } from '@happier-dev/protocol/providers/connections/creationV1';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { createProviderGateway, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, type ProviderGatewayDraftConfiguration } from '@/providers/connection/gatewayConfiguration';
@@ -163,6 +164,7 @@ type ProviderCustomConnectionEdit = Readonly<{
 export type ProviderConnectionAuthoringScreenProps = Readonly<{
     candidateId?: string;
     displayName?: string;
+    initialTarget?: MachineAdministrationTargetV1;
     edit?: ProviderCustomConnectionEdit;
     /** Collection callers settle the same acknowledged create without a Providers jump. */
     onCreated?: (connectionId: string) => void;
@@ -198,9 +200,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     // Managed gateway drafts author slots/placement, never Saved Secret credentials.
     const savedSecretCatalog = useSavedSecretCatalog(props.managedDeployment ? { scope: null } : undefined);
-    const providerTarget = useProviderSettingsTarget(
-        props.renderManagedDeployment ? { rows: 'choices' } : undefined,
-    );
+    const providerTarget = useProviderSettingsTarget({
+        rows: props.renderManagedDeployment ? 'choices' : undefined,
+        initialTarget: props.initialTarget,
+    });
     const {
         machineId,
         resolveCurrentTarget,

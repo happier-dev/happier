@@ -110,6 +110,8 @@ export type MachineAdministrationTargetSelectionV1 = Readonly<{
     inventoryStatus?: MachineInventoryReadStatus;
     state: MachineAdministrationTargetStateV1;
     selectedTarget: MachineAdministrationTargetV1 | null;
+    /** Explicit target intent to carry into a presentation opened outside the current route. */
+    initialTarget?: MachineAdministrationTargetV1;
     /**
      * Whether Account-owned settings may be composed with the selected
      * target. Daemon inspection can still address a foreign server, but
@@ -275,6 +277,7 @@ export function useMachineAdministrationTargetSelection(
         setInitialTargetIntentState(released);
     }, [initialTargetKey]);
     const initialTargetPending = initialTargetKey !== undefined && !initialTargetIntent.current.applied;
+    const activeInitialTarget = initialTargetPending ? initialTarget : null;
     const storedTarget = initialTargetPending ? initialTarget : selectedTarget;
     const selectionRevisionRef = React.useRef<MachineAdministrationSelectionRevisionState>({
         selectionKey,
@@ -410,6 +413,7 @@ export function useMachineAdministrationTargetSelection(
         inventoryStatus,
         state: targetState,
         selectedTarget: storedTarget,
+        ...(activeInitialTarget ? { initialTarget: activeInitialTarget } : {}),
         selectedTargetServerMatchesActiveAccount,
         canExecute: enabled && resolveScopedTarget(storedTarget) !== null,
         selectTarget,
@@ -417,6 +421,7 @@ export function useMachineAdministrationTargetSelection(
         resolveExecutionTarget,
         ...(choicesSource ? { choicesSource } : {}),
     }), [
+        activeInitialTarget,
         enabled,
         inventoryStatus,
         candidates,

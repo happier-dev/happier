@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { projectAvailableProviderContributionsV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
 import { CapabilityAddDetailAction, CapabilityAddModalBody, openCapabilityAddModalHost, type CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
@@ -31,7 +32,10 @@ type ProviderAddRow = Readonly<{ kind: 'contribution'; key: string; provider: Pr
     | Readonly<{ kind: 'found'; key: string; found: ProviderCollectionFoundRow;
         /** The found server's provider in the catalog: its details say what it needs, works with and holds. */
         contribution: Readonly<{ provider: ProviderAvailableContribution; detail: ProviderDeclarationDetail }> | null }>;
-type ProviderAddParams = Readonly<{ onAdd: (href: string) => void }>;
+type ProviderAddParams = Readonly<{
+    onAdd: (href: string) => void;
+    initialTarget?: MachineAdministrationTargetV1;
+}>;
 const TEST_ID = 'providers.add';
 
 /** Every Provider Add entry uses the capability picker; setup remains the existing authoring owner. */
@@ -45,7 +49,8 @@ function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedP
     const { theme } = useUnistyles();
     const { enabled } = useProviderFeatureAvailability();
     const accountLifetime = useRetireProviderStateOnAccountChange(onClose);
-    const target = useProviderSettingsTarget();
+    const target = useProviderSettingsTarget({ initialTarget: params.initialTarget });
+    const initialTarget = target.selection.initialTarget;
     const localDiscoveryEnabled = useFeatureEnabled('providers.localDiscovery');
     const query = useProviderConnections({ enabled: enabled && target.accountAddressAvailable,
         machineId: target.machineId, serverId: target.accountServerId });
@@ -88,7 +93,9 @@ function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedP
             { key: 'browse', label: t('settingsProvidersCollection.menuCatalogCategory'), icon: 'magnifying-glass', kind: 'catalog' },
             // A custom endpoint is set up in the dialog by the one authoring owner; saving opens the new provider.
             { key: 'custom', label: t('settingsProvidersCollection.customEndpoint'), icon: 'plus', kind: 'input',
-                renderBody: () => <ProviderConnectionAuthoringScreen onCreated={connectionId => navigate(providerConnectionDetailRoute(connectionId))} onDiscard={onClose} /> },
+                renderBody: () => <ProviderConnectionAuthoringScreen initialTarget={initialTarget}
+                    onCreated={connectionId => navigate(providerConnectionDetailRoute(connectionId, { machine: initialTarget }))}
+                    onDiscard={onClose} /> },
         ],
         catalog: { query: search, onQueryChange: setSearch, searchPlaceholder: t('settingsProviders.searchPlaceholder'),
             items: rows, itemKey: row => row.key, loading: query.loading && available.length === 0,
@@ -129,7 +136,10 @@ function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedP
                 ...(row.kind === 'found' && row.found.kind === 'installation' && !row.found.installation.managedStartAvailable
                     ? { disabledReason: description(row) ?? t('settingsProviders.local.installedNotRunning') } : {}),
                 onPress: async () => {
-                    if (row.kind === 'contribution') { navigate(newProviderRoute(row.provider.contributionKey)); return null; }
+                    if (row.kind === 'contribution') {
+                        navigate(newProviderRoute(row.provider.contributionKey, { machine: initialTarget }));
+                        return null;
+                    }
                     const result = row.found.kind === 'candidate'
                         ? await foundContinuation.connectDetectedCandidate(row.found.candidate)
                         : await foundContinuation.startLocalInstallation(row.found.installation);

@@ -132,11 +132,12 @@ export function useProviderGatewayMachineRows(scope: ServerAccountScope | null, 
  * machine the user chose rather than each screen re-deriving its own.
  */
 export function useProviderSettingsTarget(
-    options?: Readonly<{ rows?: 'choices' | 'selected' }>,
+    options?: Readonly<{ rows?: 'choices' | 'selected'; initialTarget?: MachineAdministrationTargetV1 }>,
 ): ProviderSettingsTargetV1 {
     const route = useLocalSearchParams<{ machineId?: string | string[]; serverIdentityId?: string | string[] }>();
-    const initialTarget = React.useMemo(() => readMachineAdministrationTargetRouteParams(route),
+    const routeTarget = React.useMemo(() => readMachineAdministrationTargetRouteParams(route),
         [route.machineId, route.serverIdentityId]);
+    const initialTarget = options?.initialTarget ?? routeTarget;
     const selection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers,
         initialTarget || options?.rows

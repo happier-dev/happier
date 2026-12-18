@@ -244,11 +244,13 @@ export function providerConnectionDetailRoute(connectionId: string, options: Rea
 export function newProviderRoute(contributionKey: string | null, seed?: Readonly<{
     candidateId?: string;
     displayName?: string | null;
+    machine?: MachineAdministrationTargetV1;
 }>): string {
     const params: Array<readonly [string, string]> = [];
     if (contributionKey) params.push(['contributionKey', contributionKey]);
     if (seed?.candidateId) params.push(['candidateId', seed.candidateId]);
     if (seed?.displayName) params.push(['displayName', seed.displayName]);
+    if (seed?.machine) params.push(...Object.entries(buildMachineAdministrationTargetRouteParams(seed.machine)));
     const query = params.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     return `/(app)/settings/providers/new${query ? `?${query}` : ''}`;
 }

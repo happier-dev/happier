@@ -24,6 +24,7 @@ export function useProviderFoundContinuation(input: Readonly<{
     navigate: (href: string) => void;
 }>): ProviderFoundContinuation {
     const { machineId, resolveCurrentTarget, accountServerId: serverId, accountAddressAvailable } = input.target;
+    const machine = input.target.selection.initialTarget;
     const mutation = useProviderConnectionMutation({ resolveTarget: resolveCurrentTarget, serverId,
         initiatingLifetime: accountAddressAvailable ? undefined : null, refresh: input.refresh });
     const [selectionError, setSelectionError] = React.useState<ProviderErrorV1 | null>(null);
@@ -38,7 +39,9 @@ export function useProviderFoundContinuation(input: Readonly<{
             }));
             return null;
         }
-        const openAuthoringDraft = (displayName: string | null) => input.navigate(newProviderRoute(candidate.contributionKey, { candidateId, displayName }));
+        const openAuthoringDraft = (displayName: string | null) => input.navigate(newProviderRoute(
+            candidate.contributionKey, { candidateId, displayName, machine },
+        ));
         if (candidate.connection.status === 'requires_named_connection') {
             openAuthoringDraft(t('settingsProviders.local.defaultConnectionName', { provider: candidate.providerName }));
             return null;
@@ -47,7 +50,7 @@ export function useProviderFoundContinuation(input: Readonly<{
         const result = await mutation.run({ action: 'enableDetected', machineId, connectionId, candidateId,
             displayName: null, savedSecretId: null }, providerCandidatePendingKey(candidate));
         if (result?.status === 'error' && result.error.code === 'provider_secret_missing') {
-            if (candidate.connection.status === 'matched') input.navigate(providerConnectionDetailRoute(candidate.connection.connectionId));
+            if (candidate.connection.status === 'matched') input.navigate(providerConnectionDetailRoute(candidate.connection.connectionId, { machine }));
             else openAuthoringDraft(null);
             mutation.clearError();
         }

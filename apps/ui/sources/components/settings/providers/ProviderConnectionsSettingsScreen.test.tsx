@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { CollectionDraftTitleScope, useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -640,6 +641,52 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const key = catalog.itemKey(catalog.items[0]);
         expect(details.findByTestId(`providers.add:detail:${key}:needs`)).not.toBeNull();
         expect(details.findByTestId(`providers.add:detail:${key}:works-with`)).not.toBeNull();
+    });
+
+    it('finds Ollama in Add when only the opening route names the Machine', async () => {
+        await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
+        await account.selectMachine(account.serverId, null);
+        const candidate = {
+            v: 1 as const, machineId: machine.id, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
+            endpointTemplateId: 'native', normalizedEndpointUrl: 'http://127.0.0.1:11434/',
+            candidateId: 'discovery-candidate:v1:route-machine', evidence: { kind: 'attributed_listener' as const },
+            ownership: 'adopted' as const, connection: { status: 'enable_default' as const },
+        };
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async request =>
+            createProviderConnectionsDescribeFixture({
+                connections: [],
+                discoveryCandidates: request.machineId === candidate.machineId ? [candidate] : [],
+            }));
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'providers', pathname: '/settings/providers', focused: true, visible: true, isFocused: () => true,
+                navigation: { push: routerPush, replace: routerReplace, back: vi.fn() },
+                ref: { kind: 'settings', params: {
+                    pageId: 'providers', machineId: machine.id, serverIdentityId: 'srv_provider_list',
+                } },
+            }}>
+                <ProviderConnectionsSettingsScreen />
+            </DestinationInstanceContext.Provider>,
+        );
+        await waitForHomeGovernance(() => expect(providerConnectionReads().some(read => read.machineId === machine.id)).toBe(true));
+        const trigger = screen.findByTestId('settings-providers-invitation-add')
+            ? 'settings-providers-invitation-add'
+            : 'settings-providers-add';
+        const picker = await openProviderPicker(screen, trigger);
+        const findCandidate = () => picker.config().catalog.items.find((row: { kind: string }) => row.kind === 'found');
+        await waitForHomeGovernance(() => expect(findCandidate()).toMatchObject({ found: { candidate } }));
+        run.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: machine.id }) });
+        await picker.select(findCandidate().key);
+        await picker.modal.pressByTestIdAsync('providers.add:primary');
+        expect(run).toHaveBeenCalledWith(
+            expect.objectContaining({ action: 'enableDetected', machineId: machine.id, candidateId: candidate.candidateId }),
+            expect.any(String),
+        );
+        await waitForHomeGovernance(() => expect(
+            picker.modal.findByTestId('provider-error:provider_authorization_changed'),
+        ).not.toBeNull());
+        expect(picker.onClose).not.toHaveBeenCalled();
     });
 
     it('reviews a detected Provider with the selected Machine, declared models and unchecked availability', async () => {
