@@ -11639,17 +11639,23 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(contributed).not.toHaveBeenCalled();
     });
 
-    // A document an agent wrote chose the Action and its input, so a click inside it is the agent's request. The declared
-    // `presentUserUi` policy answers only for the person in the app; Actions that never ask keep working from a document.
+    // A person's press on their own Board is their decision, whoever last edited the Board (Board items record no author):
+    // it follows the person's policy, so the declared `presentUserUi` exemption applies and nothing asks again. A viewer
+    // pressing a Board in a Session someone else owns follows their own "HTML others can change" policy. Session HTML an
+    // agent runs, and an agent caller, keep the automation policy; Actions that never ask keep working from a document.
     it.each([
-        ['board_button', 'channels', 'binding/update-v1', true],
-        ['board_button', 'scm-github', 'github/releases/draft-edit', true],
-        ['board_button', 'channels', 'binding/read-v1', false],
-        ['html', 'channels', 'binding/update-v1', true],
-        ['html', 'scm-github', 'github/releases/draft-edit', true],
-        ['html', 'channels', 'binding/read-v1', false],
-        ['own_page', 'channels', 'binding/update-v1', true],
-    ] as const)('settles a press in %s on the %s Action %s for who chose it (asks: %s)', async (from, plugin, localId, asks) => {
+        ['board_button', 'channels', 'binding/update-v1', 'runs'],
+        ['board_button', 'scm-github', 'github/releases/draft-edit', 'runs'],
+        ['board_button', 'channels', 'binding/read-v1', 'runs'],
+        ['board_button_agent_caller', 'channels', 'binding/update-v1', 'asks'],
+        ['board_button_agent_caller', 'scm-github', 'github/releases/draft-edit', 'asks'],
+        ['board_button_viewer_off', 'channels', 'binding/update-v1', 'refused'],
+        ['board_button_viewer_allowed', 'channels', 'binding/update-v1', 'runs'],
+        ['html', 'channels', 'binding/update-v1', 'asks'],
+        ['html', 'scm-github', 'github/releases/draft-edit', 'asks'],
+        ['html', 'channels', 'binding/read-v1', 'runs'],
+        ['own_page', 'channels', 'binding/update-v1', 'asks'],
+    ] as const)('settles a press in %s on the %s Action %s for who chose it (%s)', async (from, plugin, localId, outcome) => {
         const { PLUGIN_MANIFEST } = plugin === 'channels' ? await import('../../../../../../packages/plugins/channels/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -11682,8 +11688,16 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl, serverIdentityId: 'srv_client_action',
             accountId: home.accountId, machineId, installationId: 'document-fixture-installation', actionId: 'action.invoke',
             tokenEpoch: 0, requesterInvocation: 'optional', execute: value => settle((value as { input?: unknown }).input) });
+        const viewerMode = from.startsWith('board_button_viewer_') ? from.slice('board_button_viewer_'.length) : null;
         network.setHttpResponder(async (url, init) => {
             const request = new URL(String(url));
+            if (viewerMode && request.origin === home.serverUrl && request.pathname === '/v2/account/settings'
+                && (init?.method ?? 'GET') === 'GET') {
+                const actionsSettingsV1 = normalizeActionsSettingsV1({ v: 1, actions: {},
+                    callerSurfacePolicies: { foreign_session_html: viewerMode === 'off' ? { 'action.invoke': 'allowed' }
+                        : { [formatQualifiedPluginActionId(identity)]: viewerMode } } });
+                return Response.json({ content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 });
+            }
             return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
         });
 
@@ -11706,16 +11720,35 @@ describe('present-user confirmation for daemon-target Actions', () => {
             });
             onTestFinished(() => { controller.dispose(); });
             press = () => controller.handleRequest({ requestId: 'document-press', method: 'executeAction', payload: { action: identity, input } });
-        } else if (from === 'board_button') {
-            const [{ publishCommittedAppShellPluginUiProjection }, { useSessionBoardHostActionBindings }, { createSessionBoardHostActionResolver }] =
-                await Promise.all([
+        } else if (from.startsWith('board_button')) {
+            const [{ publishCommittedAppShellPluginUiProjection }, { useSessionBoardHostActionBindings }, { createSessionBoardHostActionResolver },
+                { createSessionFixture }, { createFrontDoorActionExecute }, { retirePresentationNotice }] = await Promise.all([
                     import('@/components/appShell/plugins/committedPluginUiProjection'),
                     import('@/components/sessions/board/useSessionBoardHostActionBindings'),
                     import('@/components/sessions/board/sessionBoardHostActions'),
+                    import('@/dev/testkit/fixtures/sessionFixtures'),
+                    import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+                    import('@/components/sessions/presentation/presentationNotices'),
                 ]);
+            // The viewer owns the Board's Session, or can only edit someone else's. The viewer's choice for that audience is
+            // the plugin Action's own row, as the Action settings page saves it; the generic `action.invoke` row allowing
+            // everything does not stand in for it.
+            const previous = getStorage().getState();
+            onTestFinished(() => { getStorage().setState(previous); retirePresentationNotice(); });
+            getStorage().setState(state => ({
+                sessions: { ...state.sessions, 'session-1': createSessionFixture({ id: 'session-1', serverId: home.id,
+                    accessLevel: viewerMode ? 'edit' : 'owner' }) },
+            }));
+            retirePresentationNotice();
+            // An agent caller supplies its own automation authority; the Board never decides authority itself.
+            const execute: Parameters<typeof useSessionBoardHostActionBindings>[0]['execute'] = from === 'board_button_agent_caller'
+                ? (actionId, actionInput, context) => createFrontDoorActionExecute()(actionId, actionInput,
+                    { ...context, authority: 'account_automation' })
+                : undefined;
             let button: ReturnType<ReturnType<typeof createSessionBoardHostActionResolver>> = null;
             const Button = () => {
-                const binding = useSessionBoardHostActionBindings({ serverId: home.id, sessionId: 'session-1', enabled: true })('item-1');
+                const binding = useSessionBoardHostActionBindings({ serverId: home.id, sessionId: 'session-1', enabled: true,
+                    ...(execute ? { execute } : {}) })('item-1');
                 button = createSessionBoardHostActionResolver(binding)({ kind: 'action', hostAction: 'action.invoke', input: { action: identity, input } });
                 return null;
             };
@@ -11739,9 +11772,14 @@ describe('present-user confirmation for daemon-target Actions', () => {
         }
 
         const refusal = await press().then(() => null, (error: unknown) => error);
-        expect(shown, JSON.stringify(refusal)).toHaveBeenCalledTimes(asks ? 1 : 0);
-        expect(effects).toEqual(asks ? [] : [input]);
-        if (!asks) return;
+        expect(shown, JSON.stringify(refusal)).toHaveBeenCalledTimes(outcome === 'asks' ? 1 : 0);
+        expect(effects).toEqual(outcome === 'runs' ? [input] : []);
+        if (outcome === 'refused') {
+            const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+            expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
+            return;
+        }
+        if (outcome !== 'asks') return;
         confirms = true;
         await press();
         expect(shown).toHaveBeenCalledTimes(2);
