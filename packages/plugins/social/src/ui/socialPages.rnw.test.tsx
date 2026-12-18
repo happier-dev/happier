@@ -9,10 +9,17 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
+import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS } from '../actionIds.js';
 import * as social from '../manifest.js';
+import { scheduledPosts } from '../postRecords.js';
+import { activateAccount as activateSeoAccount } from '../../../seo/src/accountRuntime.js';
+import { keywordLists } from '../../../seo/src/keywords.js';
+import * as seo from '../../../seo/src/manifest.js';
+import { SEO_ACTION_IDS } from '../../../seo/src/seoActionIds.js';
 import {
   createPluginTestkit,
   createPluginUiTestkit,
@@ -1679,6 +1686,95 @@ describe('Growth → Social → New post', () => {
     expect(socialComposerParts({ ...base, media: [LAUNCH_CARD] })).toEqual([{ text: base.text, media: [LAUNCH_CARD] }]);
     expect(socialComposerParts({ ...base, media: [] })).toEqual([{ text: base.text }]);
     expect(socialComposerParts(base)).toEqual([{ text: base.text }]);
+  });
+
+  it('attaches an Account Keyword List to a new campaign and reopens it after an edit', async () => {
+    const requesterAccount = { accountId: 'publisher' };
+    const inScope = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.PLUGIN_MANIFEST.id }).collection;
+    const foreign = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.PLUGIN_MANIFEST.id }).collection;
+    const library = await createPluginTestkit({ manifest: seo.PLUGIN_MANIFEST, module: { ...seo.plugin, activateAccount: activateSeoAccount } });
+    mediaHosts.push(library);
+    const seoOptions = { surface: 'ui' as const, requesterAccount, services: {
+      storage: { account: { collection: () => inScope } as PluginAccountStorageScope },
+    } };
+    const foreignOptions = { ...seoOptions, requesterAccount: { accountId: 'other-publisher' }, services: {
+      storage: { account: { collection: () => foreign } as PluginAccountStorageScope },
+    } };
+    const saved = await library.invokeAction(SEO_ACTION_IDS.keywordsSave, { name: 'Release phrasing', terms: [] }, seoOptions) as { list: { id: string } };
+    await library.invokeAction(SEO_ACTION_IDS.keywordsSave, { name: 'Foreign phrasing', terms: [] }, foreignOptions);
+    await expect(library.invokeAction(SEO_ACTION_IDS.keywordsSave, {
+      listId: saved.list.id, name: 'Unauthorized edit', terms: [],
+    }, foreignOptions)).rejects.toMatchObject({ code: 'seo_keyword_list_not_found' });
+
+    const postRows = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
+    const automation = { automationId: 'campaign-run', revision: 1, enabled: true, missedSchedules: [], project: lumenProject };
+    const queue = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => postRows } },
+      actions: { async execute(id: string, _input: unknown, options?: ActionExecutionOptions) {
+        if (id === 'workflow.trigger.add') return { set: automation };
+        if (id === 'workflow.trigger.list') return { sets: [automation] };
+        if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+          options?.cloudSocialPost?.openedPage?.({ rows: [] });
+          return { count: 0 };
+        }
+        throw new PluginError({ code: 'action_unavailable' });
+      } },
+      connectedAccounts: { async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+        token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
+      }) } }; } },
+      http: { async request() { throw new Error('Scheduling must not contact the provider'); } },
+    } as never });
+    mediaHosts.push(queue);
+    const scheduleOptions = { surface: 'ui' as const, requesterAccount,
+      chosenMachine: { machineId: lumenProject.machineId, installationId: 'installation' } };
+    const approvalInputs: JsonValue[] = [];
+    const page = await liveComposer(['x'], () => { throw new Error('Bypassed scheduling'); }, {}, {
+      'action.spec.get': () => ({}),
+      [SEO_ACTION_IDS.keywordsList]: input => library.invokeAction(SEO_ACTION_IDS.keywordsList, (input ?? {}) as JsonValue, seoOptions),
+      [SOCIAL_ACTIONS.scheduledList]: async () => {
+        const history = await queue.invokeAction(SOCIAL_ACTIONS.scheduledList, {}, scheduleOptions) as { items: unknown[] };
+        return { items: [...queuedFrom(lumenProject)().items, ...history.items], nextCursor: null };
+      },
+      [SOCIAL_ACTIONS.schedule]: input => {
+        approvalInputs.push(input as JsonValue);
+        return { kind: 'approval_request_created', artifactId: 'review', actionId: 'happier.social/actions/post-schedule' };
+      },
+    });
+    await enterText('Campaign tag', 'new-campaign');
+    await vi.waitFor(async () => expect(await page.queryByRole('checkbox', { name: 'Release phrasing' })).toBeDefined());
+    await page.press(await page.getByRole('checkbox', { name: 'Release phrasing' }));
+    expect(await page.queryByRole('checkbox', { name: 'Foreign phrasing' })).toBeUndefined();
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    expect(approvalInputs).toEqual([expect.objectContaining({ campaign: 'new-campaign', keywordListIds: [saved.list.id] })]);
+    await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
+      .resolves.toMatchObject({ items: [] });
+    await queue.invokeAction(SOCIAL_ACTIONS.schedule, approvalInputs[0]!, scheduleOptions);
+    await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
+      .resolves.toMatchObject({ items: [{ campaign: 'new-campaign', keywordListIds: [saved.list.id] }] });
+    await library.invokeAction(SEO_ACTION_IDS.keywordsSave, { listId: saved.list.id, name: 'Updated phrasing', terms: [] }, seoOptions);
+
+    await page.dispose();
+    mounted.splice(mounted.indexOf(page), 1);
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const reopened = await mountNative(surface, { executeAction: ({ action, input }) => {
+      if (action === 'connectedServices.accounts.list') {
+        return { accounts: [{ account: { ref: accountFor('x'), displayName: 'x', status: 'connected' } }] };
+      }
+      if (action === 'action.spec.get') return {};
+      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.keywordsList) {
+        return library.invokeAction(SEO_ACTION_IDS.keywordsList, (input ?? {}) as JsonValue, seoOptions);
+      }
+      if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+        return queue.invokeAction(SOCIAL_ACTIONS.scheduledList, (input ?? {}) as JsonValue, scheduleOptions);
+      }
+      return null;
+    } });
+    await reopened.press(await reopened.findByRole('button', { name: 'New post' }));
+    await enterText('Campaign tag', 'new-campaign');
+    await vi.waitFor(async () => expect(await reopened.queryByRole('checkbox', {
+      name: 'Updated phrasing', state: { checked: true },
+    })).toBeDefined());
   });
 
   it('carries a known campaign tag with its Keyword Lists', async () => {

@@ -185,6 +185,8 @@
   "plugins.social.compose.designVisual.description": "Make the image in Happier Design. Send to Social there opens a new post with it attached.",
   "plugins.social.compose.designMissing": "Happier Design isn’t installed, so Design visual isn’t available.",
   "plugins.social.compose.campaign": "Campaign tag",
+  "plugins.social.compose.keywordListPicker": "Keyword Lists",
+  "plugins.social.compose.retryKeywordLists": "Retry loading Keyword Lists",
   "plugins.social.compose.keywords.missing": "Happier SEO isn’t installed, so this draft uses no Keyword Lists.",
   "plugins.social.compose.keywords": "{count} Keyword Lists",
   "plugins.social.compose.keywords.description": "Agents drafting for {campaign} use these words.",

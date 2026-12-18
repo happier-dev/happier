@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
@@ -142,6 +142,29 @@ const OPTIONAL_PLUGIN_PROBES = {
   analytics: 'happier.telemetry/actions/events/referral-channels',
 } as const;
 type OptionalPluginName = keyof typeof OPTIONAL_PLUGIN_PROBES;
+
+const seoKeywordsList = parseQualifiedPluginActionId(OPTIONAL_PLUGIN_PROBES.seo)!;
+export async function readCampaignKeywordLists(host: PluginUiHostApi, signal: AbortSignal) {
+  const items: { id: string; name: string }[] = [];
+  let cursor: string | null = null;
+  do {
+    signal.throwIfAborted();
+    const page: JsonValue = await host.executeAction(seoKeywordsList, cursor ? { cursor } : {}, { signal });
+    if (!page || typeof page !== 'object' || Array.isArray(page) || !('items' in page)
+      || !Array.isArray(page.items) || !('nextCursor' in page)
+      || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) {
+      throw new PluginError({ code: 'social_keyword_lists_unavailable' });
+    }
+    for (const list of page.items) {
+      if (!list || typeof list !== 'object' || Array.isArray(list) || typeof list.id !== 'string' || typeof list.name !== 'string') {
+        throw new PluginError({ code: 'social_keyword_lists_unavailable' });
+      }
+      items.push({ id: list.id, name: list.name });
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return items;
+}
 
 async function readOptionalPlugins(host: PluginUiHostApi, signal: AbortSignal) {
   const probe = async (id: string): Promise<SocialOptionalPlugin> => {

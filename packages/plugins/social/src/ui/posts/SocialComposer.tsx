@@ -4,6 +4,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/conne
 import {
   Badge,
   Button,
+  Checkbox,
   Heading,
   Item,
   ItemGroup,
@@ -14,6 +15,7 @@ import {
   Text,
   TextField,
   Toggle,
+  usePluginHostApi,
   usePluginUiFocusTarget,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
@@ -30,7 +32,7 @@ import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { nativeProvider } from '../../providerRegistry.js';
 import type { SocialComposeMedia } from '../../composeLaunch.js';
 import type { StoredAttachment } from '../../postRecords.js';
-import type { HostedCredentialChoice } from '../surfaceData.js';
+import { readCampaignKeywordLists, useSocialRead, type HostedCredentialChoice } from '../surfaceData.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
 import {
@@ -245,6 +247,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const previewRequest = useRef<AbortController | null>(null);
   useEffect(() => () => previewRequest.current?.abort(), []);
   const [campaign, setCampaign] = useState('');
+  const [keywordSelection, setKeywordSelection] = useState<{ campaign: string; ids: readonly string[] }>();
+  const host = usePluginHostApi();
+  const tag = campaign.trim();
+  const [keywordLists, reloadKeywordLists] = useSocialRead(host, tag && props.seo === 'available' ? readCampaignKeywordLists : null);
   const [when, setWhen] = useState<'now' | 'schedule'>('now');
   const scheduleTime = useSocialScheduleTime(clock.now + 3_600_000);
   const [busy, setBusy] = useState(false);
@@ -307,15 +313,17 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const designWarnings = media.some(attachment => attachment.designChecks?.length);
   const preview =
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
-  const tag = campaign.trim();
   const known = props.campaigns.find((entry) => entry.tag === tag);
+  const choices = keywordLists?.status === 'fulfilled' ? keywordLists.value : undefined;
+  const selectedKeywordLists = keywordSelection?.campaign === tag ? keywordSelection.ids : known?.keywordListIds ?? [];
+  const attachedKeywordLists = choices ? selectedKeywordLists.filter(id => choices.some(list => list.id === id)) : selectedKeywordLists;
   const scheduledAt = when === 'schedule' ? scheduleTime.instant : null;
   const draft: SocialComposerDraft = {
     text: text.trim(),
     accounts: chosen.map((target) => targetAccount(target.account)),
     ...(tag === '' ? {} : { campaign: tag }),
-    ...(known && known.keywordListIds.length > 0 && props.seo === 'available'
-      ? { keywordListIds: known.keywordListIds }
+    ...(attachedKeywordLists.length > 0 && props.seo === 'available'
+      ? { keywordListIds: attachedKeywordLists }
       : {}),
     scheduledAt,
     ...(scheduledAt !== null && project ? { project } : {}),
@@ -647,11 +655,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               'Happier SEO isn\u2019t installed, so this draft uses no Keyword Lists.',
             )}
           />
-        ) : known && known.keywordListIds.length > 0 ? (
+        ) : null}
+        {tag && props.seo === 'available' && attachedKeywordLists.length > 0 ? (
           <Row gap="xsmall" align="center" testID="social.compose.keywords">
             <Badge>
               {t('plugins.social.compose.keywords', '{count} Keyword Lists', {
-                count: known.keywordListIds.length,
+                count: attachedKeywordLists.length,
               })}
             </Badge>
             <Text
@@ -664,6 +673,22 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               )}
             />
           </Row>
+        ) : null}
+        {tag && choices?.length ? (
+          <ItemGroup title={t('plugins.social.compose.keywordListPicker', 'Keyword Lists')}>
+            {choices.map(({ id, name }) => (
+              <Checkbox key={id} label={name} checked={attachedKeywordLists.includes(id)}
+                onChange={checked => setKeywordSelection({
+                  campaign: tag,
+                  ids: checked ? [...attachedKeywordLists, id] : attachedKeywordLists.filter(selectedId => selectedId !== id),
+                })}
+              />
+            ))}
+          </ItemGroup>
+        ) : null}
+        {tag && keywordLists?.status === 'rejected' ? (
+          <Button variant="secondary" title={t('plugins.social.compose.retryKeywordLists', 'Retry loading Keyword Lists')}
+            onPress={reloadKeywordLists} />
         ) : null}
       </Stack>
       <ItemGroup

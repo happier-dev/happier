@@ -4200,6 +4200,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.homeDelivery.description'
     | 'plugins.social.compose.images'
     | 'plugins.social.compose.include'
+    | 'plugins.social.compose.keywordListPicker'
     | 'plugins.social.compose.keywords'
     | 'plugins.social.compose.keywords.description'
     | 'plugins.social.compose.keywords.missing'
@@ -4232,6 +4233,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.removeMedia'
     | 'plugins.social.compose.removed'
     | 'plugins.social.compose.retry'
+    | 'plugins.social.compose.retryKeywordLists'
     | 'plugins.social.compose.schedule'
     | 'plugins.social.compose.scheduled'
     | 'plugins.social.compose.text'
@@ -10154,6 +10156,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.homeDelivery.description",
   "plugins.social.compose.images",
   "plugins.social.compose.include",
+  "plugins.social.compose.keywordListPicker",
   "plugins.social.compose.keywords",
   "plugins.social.compose.keywords.description",
   "plugins.social.compose.keywords.missing",
@@ -10186,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.removeMedia",
   "plugins.social.compose.removed",
   "plugins.social.compose.retry",
+  "plugins.social.compose.retryKeywordLists",
   "plugins.social.compose.schedule",
   "plugins.social.compose.scheduled",
   "plugins.social.compose.text",
