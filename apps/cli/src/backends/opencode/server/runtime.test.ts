@@ -17084,6 +17084,49 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => settlement).toBe('rejected');
         expect(runtime.canSteerPrompt()).toBe(false);
         expect(sentAgentMessagesOfType(session, 'turn_aborted')).toHaveLength(0);
+
+        // 5. If OpenCode emits V2 session.execution.interrupted while the interrupt HTTP response times out,
+        // cancelActiveTurnForInterrupt still rejects (withholding replacement send), while the old turn
+        // settles cleanly as cancelled rather than opencode_idle_without_terminal_assistant failure.
+        runtime.beginTurn();
+        const turn2Promise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'second long task', localId: 'local-interrupt-outcome-u2' });
+        let turn2Settlement: 'pending' | 'resolved' | 'rejected' = 'pending';
+        let turn2Error: unknown = null;
+        void turn2Promise.then(
+          () => {
+            turn2Settlement = 'resolved';
+          },
+          (err) => {
+            turn2Settlement = 'rejected';
+            turn2Error = err;
+          },
+        );
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+        const turn2Token = runtime.getActiveTurnToken();
+        const cancelTurnCallsBefore = session.sessionTurnLifecycle.cancelTurn.mock.calls.length;
+        const failTurnCallsBefore = session.sessionTurnLifecycle.failTurn.mock.calls.length;
+
+        client.sessionAbort.mockImplementationOnce(() => {
+          const interrupted = normalizeOpenCodeV2Event('session.execution.interrupted', {
+            sessionID: 'ses_1',
+            reason: 'user_interrupt',
+          });
+          void client.__emit({
+            directory: '/tmp',
+            payload: { type: interrupted.type, properties: interrupted.properties },
+          });
+          return new Promise<void>(() => {});
+        });
+        await expect(runtime.cancelActiveTurnForInterrupt({ expectedTurnToken: turn2Token }))
+          .rejects.toThrow(/did not confirm/i);
+        await expect.poll(() => turn2Settlement).toBe('rejected');
+        expect(turn2Error).toBeInstanceOf(Error);
+        expect((turn2Error as Error).name).toBe('AbortError');
+        expect(String(turn2Error)).toMatch(/interrupted/i);
+        expect(session.sessionTurnLifecycle.cancelTurn.mock.calls.length).toBe(cancelTurnCallsBefore + 1);
+        expect(session.sessionTurnLifecycle.failTurn.mock.calls.length).toBe(failTurnCallsBefore);
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);

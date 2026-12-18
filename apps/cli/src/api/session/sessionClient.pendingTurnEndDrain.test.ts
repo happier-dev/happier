@@ -4786,6 +4786,101 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(materializeNextMock).toHaveBeenCalledTimes(1);
   });
 
+  it('retains and retries a transiently failed interrupt_and_send pre-acceptance block on the next drain before considering later Pending rows', async () => {
+    const deliveryState = { mode: 'provider' as const, unresolved: true };
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 2,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    blockPendingDeliveryMock
+      .mockRejectedValueOnce(new Error('temporary block failure'))
+      .mockResolvedValueOnce({
+        pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 },
+      });
+    listDeliveryStatusesMock.mockResolvedValue([
+      { localId: 'retry-interrupt-m1', status: 'delivering' },
+    ]);
+    materializeNextMock
+      .mockResolvedValueOnce({
+        didMaterialize: true,
+        localId: 'retry-interrupt-m1',
+        didWrite: true,
+        pendingQueueState: { known: true, pendingCount: 2, pendingVersion: 2 },
+        message: {
+          id: 'm-retry-interrupt-1',
+          seq: 91,
+          localId: 'retry-interrupt-m1',
+          messageRole: 'user',
+          providerAction: 'interrupt_and_send',
+          deliveryState,
+          content: {
+            t: 'plain',
+            v: {
+              role: 'user',
+              content: { type: 'text', text: 'interrupt replacement' },
+              localId: 'retry-interrupt-m1',
+              meta: { source: 'ui', sentFrom: 'web' },
+            },
+          },
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      })
+      .mockResolvedValueOnce({
+        didMaterialize: true,
+        localId: 'retry-interrupt-m2',
+        didWrite: true,
+        pendingQueueState: { known: true, pendingCount: 0, pendingVersion: 4 },
+        message: {
+          id: 'm-retry-interrupt-2',
+          seq: 92,
+          localId: 'retry-interrupt-m2',
+          messageRole: 'user',
+          deliveryState,
+          content: {
+            t: 'plain',
+            v: {
+              role: 'user',
+              content: { type: 'text', text: 'later pending row' },
+              localId: 'retry-interrupt-m2',
+              meta: { source: 'ui', sentFrom: 'web' },
+            },
+          },
+          createdAt: 1001,
+          updatedAt: 1001,
+        },
+      });
+
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'retry-interrupt-m1',
+    });
+
+    // First block attempt fails transiently: claim stays retained and shouldAttemptPendingMaterialization is false.
+    await expect(client.blockPendingMessageDelivery({
+      localIds: ['retry-interrupt-m1'],
+      reason: 'provider_rejected_before_acceptance',
+    })).resolves.toBe(true);
+    expect(client.shouldAttemptPendingMaterialization()).toBe(false);
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(1);
+
+    // Next drain retries the exact failed interrupt-rejection block, succeeds, and materializes m2.
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'retry-interrupt-m2',
+    });
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(2);
+    expect(blockPendingDeliveryMock).toHaveBeenNthCalledWith(2, {
+      token: 'tok',
+      sessionId: 's1',
+      localId: 'retry-interrupt-m1',
+      reason: 'provider_rejected_before_acceptance',
+    });
+    expect(materializeNextMock).toHaveBeenCalledTimes(2);
+  });
+
   it('retires a stale blocked-delivery claim after exact authoritative absence without manufacturing acceptance', async () => {
     const deliveryState = { mode: 'provider' as const, unresolved: true };
     const client = await createClient({

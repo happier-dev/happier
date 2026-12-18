@@ -684,6 +684,10 @@ export class ApiSessionClient extends EventEmitter {
     // ambiguity. Serialize those writes per exact claim so a later weaker report observes the
     // already-settled claim instead of overwriting the durable reason.
     private readonly canonicalPendingDeliveryBlockWritesByLocalId = new Map<string, Promise<boolean>>();
+    private readonly pendingCanonicalDeliveryBlockRetriesByLocalId = new Map<string, Readonly<{
+        reason: PendingQueueDeliveryBlockedReason;
+        providerEffect?: 'none';
+    }>>();
     private readonly agentQueueEchoSuppressedLocalIds = new Set<string>();
     private readonly agentQueueDeliveredLocalIds = new Set<string>();
     private readonly explicitUserRecoveryDecisionsByLocalId = new Map<string, Promise<ExplicitUserRecoveryDecision>>();
@@ -1731,6 +1735,7 @@ export class ApiSessionClient extends EventEmitter {
         let didClear = false;
         if (this.canonicalPendingDeliveryByLocalId.delete(localId)) didClear = true;
         if (this.serverBlockedCanonicalPendingDeliveryLocalIds.delete(localId)) didClear = true;
+        this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
         if (this.providerInputTerminalOutcomeByLocalId.delete(localId)) didClear = true;
         if (this.providerInputUncertainLocalIds.delete(localId)) didClear = true;
         const hadMaterializedLocalId = this.hasMaterializedLocalId(localId);
@@ -2066,6 +2071,7 @@ export class ApiSessionClient extends EventEmitter {
             const didRequeueConditionalSteer =
                 settlementReason === 'conditional_steer_unavailable'
                 && result.usedLegacySteeringUnavailableFallback !== true;
+            this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
             if (didRequeueConditionalSteer) {
                 this.clearCanonicalPendingDeliveryLocalState(localId);
                 this.clearAgentQueueDeliveryAttempt(localId);
@@ -2110,9 +2116,49 @@ export class ApiSessionClient extends EventEmitter {
                     error: serializeAxiosErrorForLog(error),
                 });
             if (this.recordTerminalCanonicalPendingDeliveryMiss(localId, 'block', error)) {
+                this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
                 return false;
             }
+            const liveClaim = this.canonicalPendingDeliveryByLocalId.get(localId);
+            if (
+                !this.closed
+                && liveClaim?.providerAction === 'interrupt_and_send'
+                && settlementReason === 'provider_rejected_before_acceptance'
+                && this.providerInputTerminalOutcomeByLocalId.get(localId) !== 'accepted'
+                && !this.acceptedProviderInputLocalIds.has(localId)
+            ) {
+                if (!this.pendingCanonicalDeliveryBlockRetriesByLocalId.has(localId)) {
+                    logger.warnFile('[pendingQueue] Interrupt-rejection block failed transiently; retaining for retry on next drain', {
+                        sessionId: this.sessionId,
+                        localId,
+                        reason: settlementReason,
+                    });
+                }
+                this.pendingCanonicalDeliveryBlockRetriesByLocalId.set(localId, {
+                    reason: settlementReason,
+                    ...(opts.providerEffect ? { providerEffect: opts.providerEffect } : {}),
+                });
+            }
             return opts.canonicalOnly && wasCanonical;
+        }
+    }
+
+    private async retryPendingCanonicalDeliveryBlocks(): Promise<void> {
+        if (this.closed || this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) return;
+        for (const [localId, retry] of [...this.pendingCanonicalDeliveryBlockRetriesByLocalId.entries()]) {
+            if (this.closed) return;
+            if (
+                !this.canonicalPendingDeliveryByLocalId.has(localId)
+                || this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
+                || this.acceptedProviderInputLocalIds.has(localId)
+            ) {
+                this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+                continue;
+            }
+            await this.blockPendingQueueDeliveryLocalId(localId, retry.reason, {
+                canonicalOnly: true,
+                ...(retry.providerEffect ? { providerEffect: retry.providerEffect } : {}),
+            });
         }
     }
 
@@ -2122,6 +2168,7 @@ export class ApiSessionClient extends EventEmitter {
             return true;
         }
         await this.reconcileCanonicalPendingDeliveriesFromList([...this.canonicalPendingDeliveryByLocalId.keys()]);
+        await this.retryPendingCanonicalDeliveryBlocks();
         return !this.hasMaterializationBlockingCanonicalPendingDelivery();
     }
 
@@ -5723,6 +5770,7 @@ export class ApiSessionClient extends EventEmitter {
         if (terminalOutcome === 'accepted') {
             // Exact provider acceptance supersedes any earlier ambiguity/pre-effect block write
             // that failed and was parked for retry. A late failure must not resurrect that block.
+            this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
             this.acceptedProviderInputLocalIds.add(localId);
             this.scheduleAcceptedCanonicalPendingDeliveryResolution(
                 localId,
@@ -6201,6 +6249,7 @@ export class ApiSessionClient extends EventEmitter {
         this.canonicalPendingDeliveryByLocalId.clear();
         this.serverBlockedCanonicalPendingDeliveryLocalIds.clear();
         this.canonicalPendingDeliveryBlockWritesByLocalId.clear();
+        this.pendingCanonicalDeliveryBlockRetriesByLocalId.clear();
         this.committedUserMessageSeqTracker.clear();
         this.agentQueueEchoSuppressedLocalIds.clear();
         this.agentQueueDeliveredLocalIds.clear();
