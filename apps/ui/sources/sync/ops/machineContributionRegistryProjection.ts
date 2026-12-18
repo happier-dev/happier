@@ -10,7 +10,7 @@ import { confirmOwnUiRefusal } from './actions/executeMachineActionAtDaemon';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, isScmReviewWorkspaceMaterializationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, type DaemonPluginSettingsSnapshot, type DaemonPluginSettingsMutation, type DaemonPluginSettingsSetResponse, type DaemonPluginSecretStatusResponse, type DaemonPluginSecretSetResponse, type DaemonPluginSecretDeleteResponse, type DaemonPluginStructuredMessageActionExecuteResponse, type DaemonPluginActionFormConnectedAccountOptionsResolveRequest, type DaemonPluginActionFormConnectedAccountOptionsResolveResponse, type DaemonPluginActionSchemasReadRequest, type DaemonPluginActionSchemasReadResponse, type DaemonPluginUiResourceReadRequest, type DaemonPluginUiResourceReadResponse, type DaemonPluginUiResourceWatchOpenRequest, type DaemonPluginUiResourceWatchOpenResponse, type DaemonPluginUiResourceWatchNextRequest, type DaemonPluginUiResourceWatchNextResponse, type DaemonPluginUiResourceWatchCloseRequest, type DaemonContributionRegistryProjectionAutomationEligibleEventsV1, type DaemonPluginUiComposerSurfaceCatalogEntryV1, type DaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -20,6 +20,7 @@ import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/
 import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { FilesystemUploadOutputSchema, type FileUploadSourceV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { observeActionOperation, observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
 import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, readEnvironmentTelemetryActionCarrier, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DaemonPluginTargetedSourceDeclarationV1, DaemonPluginUiResourceDeclarationsByPluginIdV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1261,6 +1262,7 @@ export async function machinePluginStructuredMessageActionExecute(
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
             if (!serverId) return { supported: false, reason: 'error' };
             const account = await captureLazyActionAccountContext(serverId, opts.signal);
+            let stopObservingCheckoutApproval: (() => void) | undefined;
             try {
                 if (opts.accountLifetime && account.accountId !== opts.accountLifetime.scope.accountId) {
                     return { supported: false, reason: 'error' };
@@ -1292,6 +1294,30 @@ export async function machinePluginStructuredMessageActionExecute(
                 if (mounted && !invocation) return {
                     supported: true, result: { ok: false, code: 'plugin_selected_action_input_unavailable' },
                 };
+                const { onApprovalPending } = opts;
+                const onSignedTransportIssued = () => {
+                    onIssued();
+                    if (!mountedHostedUiAction || !opts.operation || !onApprovalPending || stopObservingCheckoutApproval) return;
+                    const { scope } = account.accountLifetime;
+                    // The native child can wait for its Ask while the signed reply still owns the parent's result.
+                    const unsubscribe = subscribeActionOperationByRequestId({ ...scope, requestId,
+                        onUpdate: operation => {
+                            if (operation.actionId !== payload.qualifiedActionId || operation.requestId !== requestId
+                                || operation.scope.machineId !== machineId || operation.scope.accountId !== scope.accountId
+                                || operation.state !== 'running' || operation.progress?.kind !== 'phase'
+                                || opts.signal?.aborted || opts.isCurrent?.() === false || !account.accountLifetime.isCurrent()) return;
+                            const approval = operation.progress.approval;
+                            if (approval && isScmReviewWorkspaceMaterializationActionIdV1(approval.actionId)) {
+                                onApprovalPending(approval.artifactId);
+                            }
+                        },
+                    });
+                    const retirement = account.accountLifetime.onRetire(unsubscribe);
+                    stopObservingCheckoutApproval = () => {
+                        retirement.dispose();
+                        unsubscribe();
+                    };
+                };
                 let result = await executeOriginalAccountMachineAction({ account, actionId: ACTION_INVOKE_ACTION_ID_V1,
                     requestId, machineId, authority, input: actionInput,
                     ...(pluginInvocation ? { pluginInvocation } : {}),
@@ -1301,17 +1327,22 @@ export async function machinePluginStructuredMessageActionExecute(
                         } } : {}),
                     } } : {}),
                     ...(opts.signal ? { signal: opts.signal } : {}),
-                    ...(opts.timeoutMs == null ? {} : { timeoutMs: opts.timeoutMs }), onTransportIssued: onIssued });
-                if (opts.onApprovalPending) {
-                    result = await resumeActionExecutionResult({ result, actionId: 'action.invoke', actionInput,
+                    ...(opts.timeoutMs == null ? {} : { timeoutMs: opts.timeoutMs }), onTransportIssued: onSignedTransportIssued });
+                stopObservingCheckoutApproval?.();
+                stopObservingCheckoutApproval = undefined;
+                if (onApprovalPending) {
+                    result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
                         requestId, scope: account.accountLifetime.scope, signal: opts.signal,
-                        onApprovalPending: opts.onApprovalPending });
+                        onApprovalPending });
                 } else if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
                     return { supported: true, result: { ok: false, code: 'approval_request_created' } };
                 }
                 if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown' };
                 return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
-            } finally { account.dispose(); }
+            } finally {
+                stopObservingCheckoutApproval?.();
+                account.dispose();
+            }
         }
         const response = await machineRpcWithServerScope<unknown, typeof machineRequest>({
             machineId,

@@ -1188,6 +1188,171 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
         expect(outcome).toEqual({ ok: true, result: { saved: mount === 'own active mount' } });
     });
 
+it('presents the checkout Ask from a confirmed mounted Start while its signed reply waits for the linked Session', async () => {
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createActionApprovalContinuationObserver } = await import('@/components/approvals/actionApprovalContinuation');
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { consumeActionOperationSnapshotPush } = await import('@/sync/domains/actionOperations/consumeActionOperationSnapshotPush');
+    const { createActionOperationStore } = await import('../../../../../cli/src/daemon/actionOperations/actionOperationStore');
+    const { createActionOperationRunner } = await import('../../../../../cli/src/daemon/actionOperations/actionOperationRunner');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const home = rpcHomes.get('server-client-action')!;
+    const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
+    const scope = { accountId: lifetime.scope.accountId, machineId: 'mounted-start-machine' };
+    const installationId = 'mounted-start-installation';
+    const identity = { pluginId: CALLER_PLUGIN_ID, localId: 'sessions/start-entry-v1' };
+    const actionId = buildQualifiedPluginContributionKey(identity);
+    const requestId = 'mounted-start-team-pr-42';
+    const declaration = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity),
+        scopes: ['global'], dangerLevel: 'writesLocal', confirmation: { title: 'Start a session on this entry?' },
+        confirmationWhen: { presentUserUi: true },
+        operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
+    });
+    const caller = mountedCallerBinding({ machineId: scope.machineId });
+    const mountedBinding = { ...caller, sourceCustody: TARGET_SOURCE_CUSTODY };
+    const approval = ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created',
+        artifactId: 'materialization-ask-for-pr-42', actionId: 'scm.reviewWorkspace.materializePrepared' });
+    const input = { entryId: '42', checkout: '/team/repo' };
+    const relation = { entryId: '42', sessionId: 'session-linked-after-checkout' };
+    const store = createActionOperationStore();
+    const runner = createActionOperationRunner({ store, resolveAction: id => ({ actionId: id,
+        title: 'Start a session on an entry', operation: declaration.operation }) });
+    let releaseCheckout!: () => void;
+    const checkoutDecision = new Promise<void>(resolve => { releaseCheckout = resolve; });
+    let observeProgress!: () => void;
+    const progressPublished = new Promise<void>(resolve => { observeProgress = resolve; });
+    const linked: typeof relation[] = [];
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+        serverIdentityId: 'srv_client_action', accountId: scope.accountId, machineId: scope.machineId, installationId,
+        actionId: 'action.invoke', tokenEpoch: 0,
+        async execute(value, context) {
+            expect(value).toMatchObject({ action: identity, input });
+            expect(context.pluginInvocation).toEqual({ kind: 'mountedPluginSurface', mountedBinding });
+            expect(context.invocation.presentUserConfirmation).toMatchObject({ actionId: 'action.invoke', requestId });
+            const outcome = await runner.observe({ actionId, requestId, input, scope, response: 'terminal', execute: async operation => {
+                operation.updateProgress({ phase: 'waiting_for_approval', label: 'Waiting for approval', approval });
+                operation.operationAcceptance?.accept(approval);
+                observeProgress();
+                await checkoutDecision;
+                linked.push(relation);
+                return { ok: true, result: { type: 'linked', ...relation } };
+            } });
+            if (!outcome.ok) throw new Error(outcome.errorCode);
+            return outcome.result;
+        },
+    });
+    accountBrowserRelay.enabled = true;
+    onTestFinished(() => { accountBrowserRelay.enabled = false; });
+    network.setHttpResponder(async (url, init) => {
+        const request = new URL(String(url));
+        return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+        id: scope.machineId, accountId: scope.accountId, machine: {
+            activeAt: Date.now(), access: boundary.machine.access, installationId,
+            installationPublicKey: boundary.machine.installationPublicKey,
+        },
+    })]);
+    daemonRpc.mockImplementation(async request => {
+        if (request.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+            return store.list({ ...scope, ...(request.payload as { requestIdentity?: { actionId: string; requestId: string } }) });
+        }
+        if (request.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+            const { operationId, waitForTerminal } = request.payload as { operationId: string; waitForTerminal?: boolean };
+            const snapshot = waitForTerminal ? await runner.waitForTerminal(scope, operationId) : store.get(scope, operationId);
+            return snapshot ? { kind: 'found', operation: snapshot } : { kind: 'not_found' };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+            expect(request.payload).toMatchObject({ qualifiedActionId: actionId,
+                expectedOccurrenceId: declaration.occurrenceId });
+            return { ok: true, inputSchema: { type: 'object' } };
+        }
+        return answerActionSchemasRead(request);
+    });
+    const pendingApproval = createActionApprovalContinuationObserver({ onExecuted() {} });
+    const presented: string[] = [];
+    const stopRecording = pendingApproval.subscribe(() => {
+        const next = pendingApproval.getSnapshot().approval;
+        if (next) presented.push(next.artifactId);
+    });
+    let confirmations = 0;
+    const dispatchAbort = new AbortController();
+    const dispatch = dispatchPluginSurfaceAction({ action: identity, input, actionRequestId: requestId,
+        signal: dispatchAbort.signal,
+        activeMountedUi: true, callerPluginId: caller.pluginId, callerContributionLocalId: caller.contributionLocalId,
+        callerBinding: mountedBinding, actionAccountLifetime: lifetime,
+        requestCurrentIntent: async ({ fingerprint }) => {
+            expect(store.list(scope).items).toEqual([]);
+            confirmations++;
+            return { status: 'approved', fingerprint };
+        },
+        contributedAction: { ...scope, serverId: home.id, accountLifetime: lifetime,
+            onApprovalPending: pendingApproval.requestApproval }, resolveContributedAction: () => declaration,
+    });
+    let dispatchResult: Awaited<typeof dispatch> | undefined;
+    let dispatchError: unknown;
+    void dispatch.then(result => { dispatchResult = result; }, error => { dispatchError = error; });
+    const dispatchEvidence = () => JSON.stringify({ dispatchResult, error: String(dispatchError ?? ''),
+        http: network.httpRequests.map(request => [request.method, new URL(request.url).pathname]),
+        rpc: network.requests.map(request => request.method) });
+    try {
+        await Promise.race([progressPublished, dispatch.then(result => {
+            throw new Error(`Start settled before publishing the checkout Ask: ${JSON.stringify(result)}`);
+        })]);
+        expect(store.list(scope).items[0]?.progress, dispatchEvidence()).toMatchObject({ approval });
+        expect(confirmations).toBe(1);
+        const snapshot = store.list(scope).items[0]!;
+        const otherAccountId = 'different-account-on-the-same-home';
+        const unrelated = { ...snapshot, operationId: '26f2ec00-4dfa-4c8f-a41b-f577b09a01bb',
+            scope: { ...snapshot.scope, accountId: otherAccountId },
+            progress: { kind: 'phase' as const, phase: 'waiting_for_approval', label: 'Waiting for approval',
+                approval: { ...approval, artifactId: 'ask-for-the-other-account' } },
+        };
+        await consumeActionOperationSnapshotPush({ accountId: otherAccountId, accountEncryptionMode: 'plain',
+            sourceServerId: lifetime.scope.serverId,
+            update: { type: 'action-operation-updated', machineId: scope.machineId, content: { t: 'plain', v: unrelated } },
+            readSnapshot: async () => ({ kind: 'found', operation: unrelated }),
+        });
+        expect(pendingApproval.getSnapshot().approval).toBeNull();
+        const otherRequest = { ...snapshot, operationId: 'b0f3dfe4-a288-4977-8cb9-555195c4834b',
+            requestId: 'different-mounted-start-request',
+            progress: { kind: 'phase' as const, phase: 'waiting_for_approval', label: 'Waiting for approval',
+                approval: { ...approval, artifactId: 'ask-for-the-other-request' } },
+        };
+        await consumeActionOperationSnapshotPush({ accountId: scope.accountId, accountEncryptionMode: 'plain',
+            sourceServerId: lifetime.scope.serverId,
+            update: { type: 'action-operation-updated', machineId: scope.machineId, content: { t: 'plain', v: otherRequest } },
+            readSnapshot: async () => ({ kind: 'found', operation: otherRequest }),
+        });
+        expect(presented).toEqual([]);
+        await consumeActionOperationSnapshotPush({ accountId: scope.accountId, accountEncryptionMode: 'plain',
+            sourceServerId: lifetime.scope.serverId,
+            update: { type: 'action-operation-updated', machineId: scope.machineId, content: { t: 'plain', v: snapshot } },
+            readSnapshot: async operationId => {
+                const read = store.get(scope, operationId);
+                return read ? { kind: 'found', operation: read } : { kind: 'not_found' };
+            },
+        });
+        expect(linked).toEqual([]);
+        expect(pendingApproval.getSnapshot().approval?.artifactId).toBe(approval.artifactId);
+        releaseCheckout();
+        expect(await dispatch, dispatchEvidence()).toEqual({ ok: true, result: { type: 'linked', ...relation } });
+        expect(linked).toEqual([relation]);
+        expect(presented).toEqual([approval.artifactId]);
+    } finally {
+        stopRecording();
+        releaseCheckout();
+        dispatchAbort.abort();
+        lifetime.retire();
+        pendingApproval.dispose();
+        actionOperationStore.reset();
+    }
+});
+
+
 it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
   'settles a mounted Workbench Preview through the Action front door (%s)', async mount => {
     const [
