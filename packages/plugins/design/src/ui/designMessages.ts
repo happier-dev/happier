@@ -16,11 +16,16 @@ export function errorMessage(error: unknown, fallback: string) {
 /** The host's words for a refused Action. */
 export type PresentDesignFailure = (error: PluginError, signal: AbortSignal) => Promise<string | undefined>;
 
-export function presentDesignActionFailure(hostApi: PluginUiHostApi, cause: PluginError, signal: AbortSignal) {
-    if (typeof hostApi.presentActionFailure !== 'function') return;
+export function presentDesignActionFailure(
+    hostApi: Partial<Parameters<typeof presentActionFailure>[0]>, cause: PluginError, signal: AbortSignal,
+) {
+    if (typeof hostApi.presentActionFailure !== 'function' || typeof hostApi.version !== 'function') return;
     const message = readableDesignMessage(cause.data.message);
     const requestId = readPluginErrorRequestIdV1(cause);
-    return presentActionFailure(hostApi, {
+    return presentActionFailure({
+        version: hostApi.version.bind(hostApi),
+        presentActionFailure: hostApi.presentActionFailure.bind(hostApi),
+    }, {
         ok: false, errorCode: cause.code,
         ...(message === undefined ? {} : { message }),
         ...(requestId === undefined ? {} : { requestId }),

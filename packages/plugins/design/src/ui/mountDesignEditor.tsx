@@ -152,7 +152,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'selectActionInput' | 'executeAction' | 'watchContext'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext'>>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
