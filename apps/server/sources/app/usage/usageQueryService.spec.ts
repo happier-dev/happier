@@ -885,7 +885,7 @@ describe('captured usage query projection', () => {
         });
         const dailyRaw = projectUsageAnalytics(snapshot, daily);
         expect(results[0]?.series?.[0]?.tokens.total).toBe(17);
-        expect(results[0]?.engineTimeline?.[0]?.leaders[0]?.tokens.total).toBe(17);
+        expect(results[0]?.engineTimeline?.[0]?.leaders[0]?.tokens?.total).toBe(17);
         expect(results[1]?.activity?.calendarDays?.[0]?.eventCount).toBe(1);
         const activityCalendar = results[1]?.summary?.accountingCalendar;
         expect(activityCalendar?.value.days).not.toHaveLength(0);
