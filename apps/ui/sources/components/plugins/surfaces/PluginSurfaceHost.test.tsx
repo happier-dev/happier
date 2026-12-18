@@ -9032,7 +9032,8 @@ describe('PluginSurfacePlacementHost', () => {
 
     it('retries and reissues an exact browser Artifact capability without remounting the surface', async () => {
         await pluginSurfaceAccountLifetime.assertRequestAuthority();
-        vi.useFakeTimers();
+        // IndexedDB owns real setImmediate tasks; fake only the capability clock.
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         vi.setSystemTime(new Date('2026-08-14T10:00:00.000Z'));
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const previousWindow = (globalThis as any).window;
@@ -9291,12 +9292,18 @@ describe('PluginSurfacePlacementHost', () => {
                 frameUrl.searchParams.get('happierBridgeNonce'),
             );
 
+            const mountedLifetime = pluginSurfaceAccountLifetime.value;
+            expect(mountedLifetime?.isCurrent()).toBe(true);
             await act(async () => {
-                pluginSurfaceAccountLifetime.retire();
+                if (!surfaceConnection) throw new Error('Expected the mounted Home connection');
+                await surfaceConnection.dispose();
+                surfaceConnection = null;
             });
             await flushHookEffects({ cycles: 6 });
+            expect(mountedLifetime?.isCurrent()).toBe(false);
             expect(screen.root.findAllByType('iframe')).toHaveLength(0);
         } finally {
+            vi.useRealTimers();
             pendingInitialIssue.resolve(Response.json({ error: 'browser_artifact_temporarily_unavailable' }, { status: 503 }));
             standardCleanup();
             (globalThis as any).window = previousWindow;
