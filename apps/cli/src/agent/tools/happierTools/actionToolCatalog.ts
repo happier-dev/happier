@@ -64,13 +64,7 @@ type ActionToolCatalogAvailability = ActionSurfaceAvailability & Readonly<{
 
 // The name-to-id lookup needs only declared bindings. Full tool projections
 // resolve schemas for the same bindings when a caller actually needs them.
-const readBuiltInActionToolIds = memoizeActionSpecValue(() => {
-  const byToolName = new Map<string, ActionId>();
-  for (const [toolName, id] of listActionSpecMcpToolBindings()) {
-    if (!byToolName.has(toolName)) byToolName.set(toolName, id);
-  }
-  return byToolName;
-});
+const readBuiltInActionToolIds = memoizeActionSpecValue(() => new Map(listActionSpecMcpToolBindings()));
 
 const readBuiltInActionIdSet = memoizeActionSpecValue(() => new Set<string>(readBuiltInActionToolIds().values()));
 

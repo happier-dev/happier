@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { HomeIdentityConnectionListInputV1Schema } from '@happier-dev/protocol/home/identity';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from './createChangeTitleToolHandler';
@@ -40,6 +41,31 @@ function expectActionDisabled(result: HappierBuiltInToolDispatchResult): void {
 }
 
 describe('built-in Happier tools', () => {
+  it.each(['agent', 'mcp'] as const)('advertises the same Home identity schema that the named tool executes on %s', async (surface) => {
+    const actionId = 'home.identity.connections.list';
+    const toolName = 'teams_identity_connections_list';
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { toolExposureModes: { [surface]: 'direct' } },
+    } });
+    const args = { v: 1 };
+    const homeResult = { items: [], eligibleProviders: [] };
+    const homeDomainAction = vi.fn(async () => homeResult);
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), homeDomainAction });
+    const { executeActionByToolName } = createActionToolExecutorBridge({ executor, surface, actionsSettings });
+
+    const result = await dispatchBuiltInHappierTool({
+      toolName, args, surface, actionsSettings,
+      deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+    });
+    expect(result).toEqual({ ok: true, result: homeResult });
+    expect(homeDomainAction).toHaveBeenCalledWith(expect.objectContaining({ actionId }));
+
+    const advertised = listBuiltInHappierTools({ surface, actionsSettings }).find(tool => tool.name === toolName);
+    expect(advertised?.actionId).toBe(actionId);
+    expect(advertised?.inputSchema).toBe(HomeIdentityConnectionListInputV1Schema);
+    expect(HomeIdentityConnectionListInputV1Schema.safeParse({ ...args, teamId: 'other-team' }).success).toBe(false);
+  });
+
   it.each([
     { cancelled: false, expectedCode: 'unsupported_action' },
     { cancelled: true, expectedCode: 'cancelled' },

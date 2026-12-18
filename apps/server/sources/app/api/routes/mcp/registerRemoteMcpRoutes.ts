@@ -181,13 +181,7 @@ function getRawMcpBindingIndex(): ReadonlyMap<string, ActionId> {
     if (cachedRawBindingIndex !== null) {
         return cachedRawBindingIndex;
     }
-    const byToolName = new Map<string, ActionId>();
-    for (const [toolName, actionId] of listActionSpecMcpToolBindings()) {
-        if (!byToolName.has(toolName)) {
-            byToolName.set(toolName, actionId);
-        }
-    }
-    cachedRawBindingIndex = byToolName;
+    cachedRawBindingIndex = new Map(listActionSpecMcpToolBindings());
     return cachedRawBindingIndex;
 }
 

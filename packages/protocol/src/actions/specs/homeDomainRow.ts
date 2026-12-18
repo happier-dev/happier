@@ -81,7 +81,8 @@ type HomeDomainActionRowInput<
    */
   agent?: boolean;
   mcp?: boolean;
-  mcpToolName?: string;
+  /** null keeps the MCP Action surface available by Action ID without a named tool. */
+  mcpToolName?: string | null;
   voiceClientToolName?: string;
   inputHints?: PreNormalizedActionSpec['inputHints'];
   projectObservationInput?: PreNormalizedActionSpec['projectObservationInput'];
@@ -116,7 +117,7 @@ export function homeDomainActionRow<
 > {
   const isExternalMcpRead = spec.safety === 'safe' && spec.sideEffectClass === 'read'
     && HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1.has(spec.id);
-  const mcpToolName = spec.mcp === false ? undefined
+  const mcpToolName = spec.mcp === false || spec.mcpToolName === null ? undefined
     : spec.mcpToolName ?? (spec.mcp === true || isExternalMcpRead ? spec.id.replaceAll('.', '_') : undefined);
   // Authored fields describe the domain's safe approval reading. Schema
   // completion is input grammar, not a demand to disclose bearers, versions,

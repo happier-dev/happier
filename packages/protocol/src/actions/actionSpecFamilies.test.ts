@@ -48,12 +48,14 @@ describe('Action spec family routing', () => {
     }
   });
 
-  it('lists named MCP tool bindings exactly as the catalog declares them', () => {
+  it('projects exactly one named MCP binding per alias from the catalog declarations', () => {
     const expected = listActionSpecBindingDeclarations().flatMap(({ id, bindings }) => {
       const name = bindings?.mcpToolName?.trim();
       return name ? [[name, id]] : [];
     });
     expect(listActionSpecMcpToolBindings(), REGENERATE).toEqual(expected);
+    const names = listActionSpecMcpToolBindings().map(([name]) => name);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   it('lists UI placement ids exactly as the normalized catalog declares them', () => {

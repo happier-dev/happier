@@ -94,10 +94,12 @@ function homeIdentityActionRow(id: HomeIdentityActionIdV1): HomeIdentityActionRo
       ...command, path: ['home', ...command.path.slice(1)],
     })) ?? [], acceptsServerId: true, requiresServerId: true },
     inputHints: { fields: source.inputHints?.fields.filter((field) => field.path !== 'teamId') ?? [] },
-    ...(metadata.bindings ? { bindings: {
+    bindings: {
       ...metadata.bindings,
-      ...(metadata.bindings.sdkMethod ? { sdkMethod: metadata.bindings.sdkMethod.replace('teams.', 'home.') } : {}),
-    } } : {}),
+      // The named tool has always routed to Home, under its original Team-prefixed name.
+      mcpToolName: source.id.replaceAll('.', '_'),
+      ...(metadata.bindings?.sdkMethod ? { sdkMethod: metadata.bindings.sdkMethod.replace('teams.', 'home.') } : {}),
+    },
   };
 }
 

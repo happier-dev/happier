@@ -248,11 +248,13 @@ function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRo
 function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRowInput>(
   input: TInput,
 ): HomeDomainActionRow<TInput['id'], TInput['inputSchema'], TInput['outputSchema'], 'account_automation' | 'present_user'> {
+  const isIdentity = TEAM_IDENTITY_ACTION_IDS_V1.some(id => id === input.id);
   const approvalPresentation = input.approvalPresentation ?? (
-    TEAM_IDENTITY_ACTION_IDS_V1.some(id => id === input.id) ? identityApprovalPresentation
+    isIdentity ? identityApprovalPresentation
       : TEAM_DIRECTORY_ACTION_IDS_V1.some(id => id === input.id) ? directoryApprovalPresentation : undefined
   );
-  const row = homeDomainActionRow({ ...input, agent: true, mcp: true, approvalPresentation });
+  // Home identity owns the legacy named tools. Team identity remains callable by Action ID.
+  const row = homeDomainActionRow({ ...input, agent: true, mcp: true, mcpToolName: isIdentity ? null : undefined, approvalPresentation });
   const presentUser = input.presentUser ?? input.sideEffectClass !== 'read';
   if (!presentUser) return row;
   return {
