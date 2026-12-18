@@ -52,8 +52,8 @@ import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAdmittedTemplateAcceptedVersionsInTx, writeAdmittedTemplateAcceptedVersionInTx } from './artifactTemplateAcceptedVersionStorage';
-import { artifactFolderAccessSqlPredicate, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx,
-    resolveArtifactSharedFolderAccess } from './artifactSharedFolderStorage';
+import { admitArtifactListFolderInTx, artifactFolderAccessSqlPredicate, readReadableArtifactFolderIdsInTx,
+    type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 import { readTeamArtifactPagePositionsInTx, resolveTeamArtifactScopeInTx } from './artifactTeamResourceQuery';
 import { DEPLOYMENT_NOTICE_INDEXED_KIND_PREFIX_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import type { ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -199,6 +199,7 @@ export type ArtifactCandidateAccess = Readonly<{
     received: readonly Prisma.ArtifactWhereInput[];
     disjointReceivedBindings?: number;
     folderIds?: readonly string[];
+    admittedFolder?: ArtifactSharedFolderPath;
 }>;
 
 /** Index-servable access for ordered inventory pages and their counts (see the grant owner). */
@@ -833,7 +834,11 @@ function artifactListFixedBindings(input: Parameters<typeof listArtifactHeadersF
 
 async function resolveArtifactListCandidateAccessInTx(tx: Tx, input: ArtifactListInput) {
     if (input.sharedWithTeamId === undefined) {
-        return { kind: 'ordinary' as const, access: await readArtifactCandidateAccessInTx(tx, input.actorAccountId) };
+        const admittedFolder = await admitArtifactListFolderInTx(tx, input.actorAccountId, input.sharedFolderId);
+        const access = admittedFolder
+            ? { ...readArtifactCandidateAccess(input.actorAccountId), folderIds: [admittedFolder[0].id], admittedFolder }
+            : await readArtifactCandidateAccessInTx(tx, input.actorAccountId);
+        return { kind: 'ordinary' as const, access };
     }
     const scope = await resolveTeamArtifactScopeInTx(tx, { ...input, sharedWithTeamId: input.sharedWithTeamId });
     if (!scope.ok) throw Object.assign(new Error(scope.error), { code: scope.error });
@@ -895,14 +900,9 @@ type ArtifactListInput = Readonly<{
 /** Batch list projection preserves the endpoint's existing keyset and page size without per-row queries. */
 export async function listArtifactHeadersForCallerInTx(tx: Tx, input: ArtifactListInput,
     candidateAccess?: ArtifactListCandidateAccess): Promise<ArtifactInventoryItemForCaller[]> {
-    if (input.sharedFolderId !== undefined) {
-        const path = (await readArtifactSharedFolderPathsInTx(tx, [input.sharedFolderId], input.actorAccountId)).get(input.sharedFolderId);
-        if (!path || !resolveArtifactSharedFolderAccess(path, input.actorAccountId)) {
-            throw Object.assign(new Error('Artifact folder not found'), { code: 'artifact_folder_not_found' });
-        }
-    }
-    if (input.approvalSessionIds?.length === 0) return [];
+    if (input.approvalSessionIds?.length === 0 && input.sharedFolderId === undefined) return [];
     const candidate = candidateAccess ?? await resolveArtifactListCandidateAccessInTx(tx, input);
+    if (input.approvalSessionIds?.length === 0) return [];
     if (candidate.kind === 'ordinary') return listArtifactHeaderWithAccessInTx(tx, input, candidate.access);
 
     const items: ArtifactInventoryItemForCaller[] = [];
@@ -914,6 +914,7 @@ export async function listArtifactHeadersForCallerInTx(tx: Tx, input: ArtifactLi
         const ids = positions.map(position => position.id);
         const access: ArtifactCandidateAccess = {
             owned: null, received: [{ id: { in: ids } }], disjointReceivedBindings: ids.length,
+            admittedFolder: candidate.scope.admittedFolder,
         };
         const scopes = new Map(positions.map(position => [position.id, position.sharingScope]));
         const rows = await listArtifactHeaderWithAccessInTx(tx, window, access, ids);
@@ -995,7 +996,7 @@ async function listBrowserArtifactHeadersMysqlInTx(tx: Tx, input: Parameters<typ
             WHERE a.\`deletedAt\` IS NULL AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(true))}
                 AND ${teamPageIds
                     ? sql`a.\`id\` IN (${prismaRuntime.join([...teamPageIds])})`
-                    : sql`(${access} OR ${artifactFolderAccessSqlPredicate(input.actorAccountId)})`} AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
+                    : sql`(${access} OR ${artifactFolderAccessSqlPredicate(input.actorAccountId, candidateAccess.admittedFolder)})`} AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
                 ${input.audience === 'received' ? sql`AND a.\`accountId\` <> ${input.actorAccountId}` : prismaRuntime.empty}
                 ${input.ownerAccountId === undefined ? prismaRuntime.empty : sql`AND a.\`accountId\` = ${input.ownerAccountId}`}
                 ${input.sharedFolderId === undefined ? prismaRuntime.empty : sql`AND a.\`sharedFolderId\` = ${input.sharedFolderId}`}
@@ -1053,7 +1054,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 body: !input.unclassified && input.includeBody === true, bodyVersion: true, provenance: true,
                 publicShare: { select: { expiresAt: true } },
             } });
-        for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId)) {
+        for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId, undefined, undefined, candidateAccess.admittedFolder)) {
             // MySQL's retained column collation is case-insensitive. Indexed SQL
             // narrows candidates; exact literal membership precedes private opening.
             if (storedKinds && (row.kind === null || (!storedKinds.has(row.kind)
@@ -1135,7 +1136,8 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     }
     const direct = resourceGrantSharedPageSqlPredicate({ actorAccountId: input.actorAccountId,
         resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
-    const inherited = artifactFolderAccessSqlPredicate(input.actorAccountId);
+    const inherited = artifactFolderAccessSqlPredicate(input.actorAccountId,
+        input.candidateAccess.kind === 'ordinary' ? input.candidateAccess.access.admittedFolder : undefined);
     const received = count(sql.sql`(${direct} OR (a.${name('accountId')} <> ${input.actorAccountId} AND ${inherited}))`);
     const statement = access?.owned == null ? received : sql.sql`SELECT SUM(n) AS n FROM (
         ${count(sql.sql`a.${name('accountId')} = ${input.actorAccountId}`)} UNION ALL ${received}) coverage`;

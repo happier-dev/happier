@@ -26,6 +26,7 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { readArtifactAudienceForPublicationInTx } from './artifactGrantStorageAdapter';
@@ -140,9 +141,30 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await move(folderOnly.id, null)).statusCode).toBe(200);
             const listFolder = (actor: { id: string }, folderId: string) =>
                 request(actor, 'GET', `/v1/artifacts?sharedFolderId=${encodeURIComponent(folderId)}&kinds=${encodeURIComponent(JSON.stringify(['markdown']))}`);
-            const folderRead = await listFolder(reader, child);
+            const observeFolderRead = async (read: () => ReturnType<typeof listFolder>) => {
+                const folderWalks: string[] = [];
+                const stopObserving = observePrismaRequests(db, { before({ rawSql }) {
+                    if (rawSql?.includes('WITH RECURSIVE ancestors')) folderWalks.push('ancestor path');
+                    if (rawSql && /SELECT ["`]id["`] FROM ["`]ArtifactSharedFolder["`] WHERE ["`]accountId["`] =/.test(rawSql)) {
+                        folderWalks.push('actor-wide readable folders');
+                    }
+                } });
+                return { response: await read().finally(stopObserving), folderWalks };
+            };
+            const { response: folderRead, folderWalks } = await observeFolderRead(() => listFolder(reader, child));
             expect(folderRead.statusCode, folderRead.body).toBe(200);
-            expect(folderRead.json()).toMatchObject({ sharedFolderId: child, items: [{ id: item.id }] });
+            expect(folderRead.json()).toMatchObject({
+                sharedFolderId: child, items: [{ id: item.id, access: 'comment' }], coverage: { unclassifiedCount: 0 },
+            });
+            expect.soft(folderWalks).toEqual(['ancestor path']);
+            const teamFolder = await observeFolderRead(() => request(direct, 'GET',
+                `/v1/artifacts?sharedWithTeamId=${team.id}&teamResourceKind=otherArtifacts&sharedFolderId=${child}`));
+            expect(teamFolder.response.statusCode, teamFolder.response.body).toBe(200);
+            expect(teamFolder.response.json()).toMatchObject({
+                sharedFolderId: child, items: [{ id: item.id, access: 'comment', sharedWithTeamScope: 'team' }],
+                coverage: { unclassifiedCount: 0 },
+            });
+            expect(teamFolder.folderWalks).toEqual(['ancestor path']);
             expect((await listFolder(reader, root)).json()).toMatchObject({ sharedFolderId: root, items: [] });
             const forbiddenFolder = await listFolder(stranger, child);
             expect(forbiddenFolder.statusCode).toBe(404);
@@ -409,6 +431,12 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await request('GET', `/v1/artifacts/${item.id}`, undefined, existing.id)).statusCode).toBe(409);
             expect((await request('GET', '/v1/artifacts?audience=received&unclassified=coarse', undefined, reader.id)).json())
                 .toMatchObject({ items: [], coverage: { unclassifiedCount: 0 } });
+            const unclassifiedFolder = `/v1/artifacts?sharedFolderId=${id}&unclassified=coarse`;
+            expect((await request('GET', unclassifiedFolder, undefined, reader.id)).json())
+                .toMatchObject({ sharedFolderId: id, items: [], coverage: { unclassifiedCount: 0 } });
+            expect((await request('GET', unclassifiedFolder, undefined, existing.id)).json())
+                .toMatchObject({ sharedFolderId: id, items: [{ id: item.id, access: 'view',
+                    availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], coverage: { unclassifiedCount: 1 } });
             const afterLegacy = await readerCursor();
             expect(afterLegacy).toBeGreaterThan(beforeLegacy);
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: item.id,

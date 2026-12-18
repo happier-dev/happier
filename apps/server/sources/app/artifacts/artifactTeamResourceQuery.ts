@@ -10,7 +10,8 @@ import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effecti
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { artifactAccessSqlPredicate } from './artifactGrantStorageAdapter';
 import { artifactFolderKindSqlPredicate } from './artifactFolderKindPolicy';
-import { artifactFolderAccessSqlPredicate, artifactFolderDescendantIdsSql } from './artifactSharedFolderStorage';
+import { admitArtifactListFolderInTx, artifactFolderAccessSqlPredicate, artifactFolderDescendantIdsSql,
+    type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 import { artifactOrdinarySqlPredicate } from './artifactClassification';
 
 type TeamArtifactQuery = Readonly<{
@@ -22,7 +23,7 @@ type TeamArtifactQuery = Readonly<{
 type QueryFailure = Readonly<{ ok: false; error: ProjectSourcesFailureV1['error'] }>;
 
 /** Exact Team grant candidates use the existing principal and folder policies. */
-function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
+function teamArtifactCandidatesSql(input: TeamArtifactQuery, admittedFolder?: ArtifactSharedFolderPath) {
     const { sql: runtime, identifier: id, mysql, dialect } = storageSql();
     const sql = runtime.sql;
     const col = (alias: string, name: string) => sql`${id(alias)}.${id(name)}`;
@@ -96,7 +97,7 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
             JOIN ${id('Team')} t ON sg.${teamIdCol} = t.${id('id')} WHERE t.${id('id')} = ${input.sharedWithTeamId}
                 AND sg.${id('archivedAt')} IS NULL AND t.${id('archivedAt')} IS NULL`,
     };
-    const scope = artifactAccessSqlPredicate(input.actorAccountId);
+    const scope = artifactAccessSqlPredicate(input.actorAccountId, admittedFolder);
     const kind = artifactFolderKindSqlPredicate();
     const folderItems = (principalKind: 'team' | 'group') => sql`SELECT a.${id('id')} AS ${id('artifactId')}, ${principalKind} AS ${id('principalKind')}
         FROM ${id('Artifact')} a WHERE a.${id('sharedFolderId')} IN (${artifactFolderDescendantIdsSql(roots[principalKind])})
@@ -118,7 +119,7 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
         ) g
         JOIN ${id('Artifact')} a ON a.${id('id')} = g.${id('artifactId')}
         WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
-            AND ${artifactFolderAccessSqlPredicate(input.actorAccountId)}`;
+            AND ${artifactFolderAccessSqlPredicate(input.actorAccountId, admittedFolder)}`;
     return sql`${direct} UNION ALL ${folderItems('team')} UNION ALL ${folderItems('group')} UNION ALL ${directItemsAdmittedByFolder}`;
 }
 
@@ -169,12 +170,14 @@ function artifactTeamBucketSql(documentIds?: TeamArtifactSql): Readonly<Record<A
 
 export async function resolveTeamArtifactScopeInTx(tx: Tx, input: TeamArtifactQuery & {
     teamResourceKind?: ArtifactTeamResourceKindV1;
-}): Promise<Readonly<{ ok: true; candidates: TeamArtifactSql; bucket?: TeamArtifactSql }> | QueryFailure> {
+    sharedFolderId?: string;
+}): Promise<Readonly<{ ok: true; candidates: TeamArtifactSql; bucket?: TeamArtifactSql; admittedFolder?: ArtifactSharedFolderPath }> | QueryFailure> {
     const kind = input.teamResourceKind;
     const documents = kind === 'projectDocuments' || kind === 'prompts' ? await sourceContextDocumentIdsSqlInTx(tx, input) : null;
     if (documents && !documents.ok) return documents;
+    const admittedFolder = await admitArtifactListFolderInTx(tx, input.actorAccountId, input.sharedFolderId);
     return {
-        ok: true, candidates: teamArtifactCandidatesSql(input),
+        ok: true, candidates: teamArtifactCandidatesSql(input, admittedFolder), admittedFolder,
         ...(kind === undefined ? {} : { bucket: artifactTeamBucketSql(documents?.ids)[kind] }),
     };
 }

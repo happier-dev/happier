@@ -91,6 +91,16 @@ export function resolveArtifactSharedFolderAccess(path: ArtifactSharedFolderPath
     }, actorAccountId);
 }
 
+/** Admit an exact list selector and pass its folder facts to paging and coverage. */
+export async function admitArtifactListFolderInTx(tx: Tx, actorAccountId: string, folderId?: string): Promise<ArtifactSharedFolderPath | undefined> {
+    if (folderId === undefined) return;
+    const path = (await readArtifactSharedFolderPathsInTx(tx, [folderId], actorAccountId)).get(folderId);
+    if (!path || !resolveArtifactSharedFolderAccess(path, actorAccountId)) {
+        throw Object.assign(new Error('Artifact folder not found'), { code: 'artifact_folder_not_found' });
+    }
+    return path;
+}
+
 /** Parent and content membership indexes drive descendant selection in every inventory. */
 export function artifactFolderDescendantIdsSql(roots: StorageSql): StorageSql {
     const { sql, identifier: name } = storageSql();
@@ -113,7 +123,10 @@ export async function readReadableArtifactFolderIdsInTx(tx: Tx, actorAccountId: 
     return (await tx.$queryRaw<{ id: string }[]>(readableArtifactFolderIdsSql(actorAccountId))).map(row => row.id);
 }
 
-export function artifactFolderAccessSqlPredicate(actorAccountId: string): StorageSql {
+export function artifactFolderAccessSqlPredicate(actorAccountId: string, admittedPath?: ArtifactSharedFolderPath): StorageSql {
     const { sql, identifier: name } = storageSql();
-    return sql.sql`(a.${name('sharedFolderId')} IN (${readableArtifactFolderIdsSql(actorAccountId)}) AND ${artifactFolderKindSqlPredicate()})`;
+    const folder = sql.sql`a.${name('sharedFolderId')}`;
+    const inScope = admittedPath ? sql.sql`${folder} = ${admittedPath[0].id}`
+        : sql.sql`${folder} IN (${readableArtifactFolderIdsSql(actorAccountId)})`;
+    return sql.sql`(${inScope} AND ${artifactFolderKindSqlPredicate()})`;
 }

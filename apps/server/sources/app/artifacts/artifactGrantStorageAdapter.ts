@@ -110,9 +110,10 @@ export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAc
 export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath }>;
 
 /** Link receipt custody uses this same folder enrichment before adding Source readers. */
-export async function withArtifactFoldersInTx<T extends Pick<StoredArtifactAudienceFacts, 'sharedFolderId'>>(tx: Tx, rows: readonly T[], membershipAccounts?: string | readonly string[]) {
-    const folderIds = rows.flatMap(row => row.sharedFolderId === null ? [] : [row.sharedFolderId]);
-    const folders = await readArtifactSharedFolderPathsInTx(tx, folderIds, membershipAccounts);
+export async function withArtifactFoldersInTx<T extends Pick<StoredArtifactAudienceFacts, 'sharedFolderId'>>(tx: Tx, rows: readonly T[],
+    membershipAccounts?: string | readonly string[], admittedPath?: ArtifactSharedFolderPath) {
+    const folders = admittedPath ? new Map([[admittedPath[0].id, admittedPath]])
+        : await readArtifactSharedFolderPathsInTx(tx, rows.flatMap(row => row.sharedFolderId === null ? [] : [row.sharedFolderId]), membershipAccounts);
     return rows.map(row => ({ ...row, folderPath: row.sharedFolderId === null ? undefined : folders.get(row.sharedFolderId) }));
 }
 
@@ -130,8 +131,9 @@ export function artifactEnvelopeUsesAccountRecipient(key: Readonly<{
 export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array;
     keyEnvelopes?: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array; encryptedProvenanceDataKey?: Uint8Array | null }>[] }>(
     tx: Tx, rows: readonly T[], actorAccountId?: string, projectSourceId?: string, audienceAccountIds?: readonly string[],
+    admittedPath?: ArtifactSharedFolderPath,
 ) {
-    const enriched = await withArtifactFoldersInTx(tx, rows, actorAccountId ?? audienceAccountIds);
+    const enriched = await withArtifactFoldersInTx(tx, rows, actorAccountId ?? audienceAccountIds, admittedPath);
     const rowsWithReaders = await withArtifactSourceReadersInTx(tx, enriched, actorAccountId, projectSourceId);
     const admitted: Array<(typeof rowsWithReaders)[number] & { currentRecipient?: CurrentAccountResourceRecipient }> = rowsWithReaders;
     if (!actorAccountId || !admitted.some(row => row.accountId !== actorAccountId
@@ -169,9 +171,9 @@ export function resolveArtifactInheritedAudienceAccessFromFacts(row: ArtifactWit
     return strongest;
 }
 
-export function artifactAccessSqlPredicate(actorAccountId: string): ReturnType<typeof prismaRuntime.sql> {
+export function artifactAccessSqlPredicate(actorAccountId: string, admittedFolder?: ArtifactSharedFolderPath): ReturnType<typeof prismaRuntime.sql> {
     const direct = resourceGrantAccessSqlPredicate({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
-    return prismaRuntime.sql`(${direct} OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
+    return prismaRuntime.sql`(${direct} OR ${artifactFolderAccessSqlPredicate(actorAccountId, admittedFolder)})`;
 }
 
 /** Admit an exact identity set through the same live grant and Artifact lifecycle predicates. */
