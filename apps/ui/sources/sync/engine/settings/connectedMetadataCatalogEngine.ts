@@ -9,6 +9,7 @@ import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orche
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 
+type CatalogDemand = 'presentation' | 'all';
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; displayOnly?: boolean }>;
 const targetFor = (scope: ServerAccountScope): Target => ({ key: `connected-metadata:${serverAccountScopeKeySuffix(scope)}`, serverId: scope.serverId, scope });
 const publicationGuards = new Map<string, () => void>();
@@ -79,7 +80,7 @@ function acquireFullDemand(target: Target): () => void {
         else fullDemand.set(target.key, remaining);
     };
 }
-export function observeConnectedMetadataCatalog(scope: ServerAccountScope, demand: 'presentation' | 'all' = 'all'): () => void {
+export function observeConnectedMetadataCatalog(scope: ServerAccountScope, demand: CatalogDemand = 'all'): () => void {
     const target = targetFor(scope);
     const release = demand === 'all' ? acquireFullDemand(target) : undefined;
     const unobserve = loader.observe(target);
@@ -89,14 +90,14 @@ export function retainAcknowledgedConnectedMetadataCatalog(scope: ServerAccountS
     // The successful write supplies the row. Keep its change subscription without creating a reader.
     loader.retain(targetFor(scope)).release();
 }
-export async function readConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, signal?: AbortSignal) {
+export async function readConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, signal?: AbortSignal, demand: CatalogDemand = 'all') {
     const target = { ...targetFor(scope), displayOnly: true };
-    const release = acquireFullDemand(target);
+    const release = demand === 'all' ? acquireFullDemand(target) : undefined;
     const retention = loader.retain(target);
     try {
         await loader.readIfNeeded(target, signal);
         return getConnectedMetadataCatalog(scope);
-    } finally { retention.release(); release(); }
+    } finally { retention.release(); release?.(); }
 }
 export function refreshConnectedMetadataCatalog(scope: ServerAccountScope): Promise<void> {
     const target = targetFor(scope);

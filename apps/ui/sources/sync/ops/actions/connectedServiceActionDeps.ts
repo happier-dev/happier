@@ -293,7 +293,7 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                             const catalog = account.prepareRequest || account.credentialAuthorityKind === 'api_token'
                                 ? await readConnectedMetadataCatalogInContext(account, signal, undefined, false)
                                 : await (await import('@/sync/engine/settings/connectedMetadataCatalogEngine'))
-                                    .readConnectedMetadataCatalogSnapshot(account.accountLifetime.scope, signal);
+                                    .readConnectedMetadataCatalogSnapshot(account.accountLifetime.scope, signal, 'presentation');
                             assertCurrent();
                             return isConnectedPresentationCatalogUsableV1(catalog.presentation) ? readConnectedSubscriptionMonthlyPriceV1(catalog.presentation, input.source.ref) : undefined;
                         },

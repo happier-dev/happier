@@ -5,7 +5,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { buildConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostRecordV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -53,6 +53,50 @@ describe('catalog mutation acknowledgement', () => {
             await vi.waitFor(() => expect(getConnectedMetadataCatalog(scope).acknowledgementsRevision).toBe(4));
             expect(reads.filter(route => route === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)).toHaveLength(1);
         } finally { stopFull?.(); stopLabels?.(); context.dispose(); await account.dispose(); }
+    });
+
+    it('shares the observed presentation row with finite presentation demand and refreshes once on revision change', async () => {
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        const { observeConnectedMetadataCatalog, readConnectedMetadataCatalogSnapshot } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const accountId = 'account-catalog-presentation';
+        const reads: string[] = [];
+        let revision = 4;
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://catalog-presentation.example.test',
+            accountId, request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) {
+                    reads.push(path);
+                    return Response.json({ status: 'present', revision, content: { t: 'plain', v: { v: 1, entries: [] } } });
+                }
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
+            } });
+        const context = await captureLazyActionAccountContext(account.home.id);
+        const scope = context.accountLifetime.scope;
+        let stop: (() => void) | undefined;
+        try {
+            await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+            retainAccountSettingsRawSnapshot(scope, 7, {});
+            stop = observeConnectedMetadataCatalog(scope, 'presentation');
+            await vi.waitFor(() => expect(getConnectedMetadataCatalog(scope).presentationRevision).toBe(4));
+            const readPresentation = () => readConnectedMetadataCatalogSnapshot(scope, undefined, 'presentation');
+            await expect(readPresentation()).resolves.toMatchObject({ presentationRevision: 4 });
+            expect.soft(reads).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
+
+            const beforeChange = reads.length;
+            revision++;
+            publishHomeAccountChange(scope.serverId, [CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1], {
+                changeKinds: ['account'], entityRevisions: { [CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1]: revision }, feedPageConsumed: true,
+            });
+            await vi.waitFor(() => expect(getConnectedMetadataCatalog(scope).presentationRevision).toBe(5));
+            await expect(readPresentation()).resolves.toMatchObject({ presentationRevision: 5 });
+            expect(reads.slice(beforeChange)).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
+        } finally { stop?.(); context.dispose(); await account.dispose(); }
     });
 
     it('serves a finite metadata read and leaves legacy Settings maintenance to the first observer', async () => {
