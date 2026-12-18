@@ -215,7 +215,10 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
   const { stackBaseDir, stackEnvPath } = resolveRemoteStackStatePaths(target, options);
   const sourceRoot = join(stackBaseDir, 'source-runtime');
   await mkdir(sourceRoot, { recursive: true });
-  await writeFile(stackEnvPath, `HAPPIER_STACK_REPO_DIR=${target.repoDir}\n`);
+  await writeFile(stackEnvPath, `HAPPIER_STACK_REPO_DIR=${target.repoDir}\nHAPPIER_STACK_COMMITTED_TOOLING_REPO=${fixture.path('old-worker-tooling')}\n`);
+  const controllerEnv = fixture.path('controller.env');
+  await writeFile(controllerEnv, `HAPPIER_STACK_COMMITTED_TOOLING_REPO=${fixture.path('controller-tooling')}\n`);
+  options.env.HAPPIER_STACK_ENV_FILE = controllerEnv;
   async function control(root, witness) {
     const launcher = join(root, 'apps/stack/bin/hstack.mjs');
     const observer = join(root, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs');
@@ -227,6 +230,17 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     await writeFile(launcher, witness === 'moving' ? 'const = malformedStack;\n' : `
       import assert from 'node:assert/strict';
       assert.equal(process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO, process.cwd());
+      if (process.argv[3] === 'start') {
+        await import(${JSON.stringify(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)});
+        const { withStackEnv } = await import(${JSON.stringify(new URL('../../stack/stack_environment.mjs', import.meta.url).href)});
+        const { spawnSync } = await import('node:child_process');
+        await withStackEnv({ stackName: process.argv[4], reconcileDaemonRuntimeState: false, fn: async ({ env }) => {
+          const runner = spawnSync(process.execPath, ['-p', 'process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO'],
+            { env, encoding: 'utf8' });
+          assert.equal(runner.status, 0, runner.stderr);
+          assert.equal(runner.stdout.trim(), process.cwd(), 'named runner must inherit the worker-selected tooling');
+        } });
+      }
       if (['start','daemon'].includes(process.argv[3])) console.log(${JSON.stringify(witness)} + ' ' + process.argv.slice(3).join(' '));
     `);
     await writeFile(observer, '');
@@ -256,6 +270,7 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
   await select('replacement');
   const run = invocation => {
     const result = execFileAsync('bash', ['-c', invocation.command ?? invocation], { env: { ...process.env,
+      HAPPIER_STACK_REPO_DIR: fixture.path('inherited-source'),
       NODE_OPTIONS: `--import=${join(target.repoDir, 'apps/stack/bin/hstack.mjs')}` } });
     if (invocation.input) result.child.stdin.end(invocation.input);
     return result;

@@ -825,7 +825,7 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
   const sourceDir = getRepoDir(rootDir, env);
   const flushRequiredTargets = async (targets, requiredTargets) => {
     if (!requiredTargets.length) return;
-    const sync = await ensureDevTargetSyncProject({ stackBaseDir: baseDir, sourceDir,
+    const sync = await ensureDevTargetSyncProject({ stackBaseDir: baseDir, stackName, sourceDir,
       targets, requiredTargets, ownerId: process.pid,
       allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
     for (const target of requiredTargets) {
@@ -851,7 +851,7 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
         // The replacement's supervisor flushes these targets before it can
         // start; do that wait while the incumbent still serves (reload 201
         // waited ~10 min here after retirement). Its own flush then converges.
-        await flushRequiredTargets(placement.config?.targets ?? [], (placement.targetPlans ?? [])
+        await flushRequiredTargets(placement.syncTargets, (placement.targetPlans ?? [])
           .filter(plan => Object.values(plan.services ?? {}).some(Boolean)).map(plan => plan.target));
       }
     }

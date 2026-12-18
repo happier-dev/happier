@@ -1376,6 +1376,19 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets sync-service stop
 Detached mode does not leave a Stack or Node wrapper running. Mutagen's daemon owns the live
 sessions. `start` resumes and checks each configured synchronization session; it does not install
 dependencies or build outputs. Command and service preflight own executable/dependency readiness.
+
+In 0.3 development, prepare the routing producer's mirror before starting a named Stack
+from a private checkout on a dev target. Run this from the tooling checkout with the
+named Stack's source path and its selected worker names:
+
+```bash
+node ./apps/stack/scripts/repo_local.mjs dev-targets sync-service start --detached \
+  --stack=QA_STACK --repo=/absolute/path/to/checkout --targets=WORKER
+```
+
+Use the same scope with `sync-service status` to check readiness. If the Server and daemon
+are placed on different workers, pass both names as a comma-separated list.
+
 In 0.3 development, command-only and captured-build workers synchronize on demand through the
 forced barrier before dispatch. Their source endpoints use Mutagen's `no-watch` mode. Runtime
 service hosts and configured QA service pools keep watching, even when they also run commands.
@@ -1412,12 +1425,9 @@ unknown paths, and roots that reappear locally remain untouched and keep the tar
 inspection.
 A configured Windows mirror remains sync-only because the native automatic execution launcher does
 not select Windows. `status` reports synchronization transport separately from command readiness.
-When Stack starts, it renders synchronization from every
-configured target—even when only a subset runs commands or services—detects the equivalent
-independent project, borrows it, and shows
-the same synchronization activity in the TUI without pausing, resuming, replacing, or terminating
-it. Stopping Stack therefore leaves independent synchronization active. `sync-service stop` pauses
-and releases that independent project so a later Stack generation can own its lifecycle again.
+Stack startup borrows the routing producer's project and shows synchronization activity in the TUI.
+Stopping Stack leaves synchronization active. The routing producer can pause and release a project
+with `sync-service stop` and an explicit absolute `HAPPIER_STACK_SYNC_SOURCE_DIR`.
 
 ## What starts automatically
 

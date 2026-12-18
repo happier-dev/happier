@@ -2126,6 +2126,12 @@ controller-only reference checkouts and are ignored before scanning; absolute or
 out-of-tree links there cannot prevent worker synchronization. Other source links
 retain Mutagen's portable symbolic-link behavior. Apply source-policy changes with
 `hstack dev-targets sync-service start --detached` through the routing producer.
+Before starting a named Stack from a private checkout on a dev target, use
+`hstack dev-targets sync-service start --detached --stack=NAME --repo=ABSOLUTE_SOURCE --targets=TARGET`.
+Use the checkout configured as the Stack's source and list each placed target.
+The routing producer prepares that checkout's worker mirror. The Stack borrows
+it on startup. To inspect the same mirror, use `sync-service status` with the
+same `--stack`, `--repo`, and `--targets`.
 Independent sync release, including
 `dev-targets sync-service stop`, requires an explicit absolute
 `HAPPIER_STACK_SYNC_SOURCE_DIR` for the checkout being retired, even for the primary

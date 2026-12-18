@@ -1,7 +1,7 @@
 import './utils/env/env.mjs';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseArgs } from './utils/cli/args.mjs';
@@ -341,6 +341,7 @@ async function main() {
     explicitStack: kv.has('--stack') || flags.has('--stack') });
   const executorRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
   const commandRepoRoot = kv.get('--repo') ? resolve(kv.get('--repo')) : executorRepoRoot;
+  const scopedSyncService = command === 'sync-service' && commandRepoRoot !== executorRepoRoot;
 
   if (wantsHelp(wrapperArgs, { flags }) || !command) {
     printResult({
@@ -369,8 +370,8 @@ async function main() {
         '  hstack dev-targets capacity show NAME [--stack=NAME]',
         '  hstack dev-targets capacity set NAME shared|dedicated [--shared-cpus=N --shared-memory-gib=N --dedicated-cpus=N --dedicated-memory-gib=N] [--force] [--stack=NAME]',
         '  hstack dev-targets sync NAME [--stack=NAME]',
-        '  hstack dev-targets sync-service start [--detached] [--stack=NAME]',
-        '  hstack dev-targets sync-service status [--stack=NAME]',
+        '  hstack dev-targets sync-service start [--detached] [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
+        '  hstack dev-targets sync-service status [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service stop [--stack=NAME]',
         '  hstack dev-targets exec NAME|auto [--cwd=PATH] [--env=KEY=VALUE]... [--flush] [--tty] [--stack=NAME] -- COMMAND [ARG...]',
         '  hstack dev-targets ssh NAME [--stack=NAME]',
@@ -431,7 +432,7 @@ async function main() {
     ? await loadDevTargetExecutionConfig({ stackName, env: process.env })
     : await loadDevTargetsConfig({ path, env: process.env, allowMissing: !process.env.HAPPIER_EXEC_CONFIG_PATH });
   if (command === 'exec') path = loaded.path;
-  if (commandRepoRoot !== executorRepoRoot) {
+  if (commandRepoRoot !== executorRepoRoot && !scopedSyncService) {
     if (!['placement', 'status', 'sync', 'path', 'list', 'show'].includes(command)
       || (command === 'placement' && positionals[1] === 'set' && positionals[2] !== 'commands')) {
       throw new Error('[dev-targets] --repo scopes command placement and mirror inspection/synchronization only');
@@ -713,18 +714,34 @@ async function main() {
   if (command === 'sync-service') {
     const { inspectDevTargetSyncService, startDevTargetSyncService, stopDevTargetSyncService, waitForDevTargetSyncMonitor } = await import('./utils/dev_targets/sync_service.mjs');
     const action = String(positionals[1] ?? 'status').trim().toLowerCase();
-    const stackBaseDir = dirname(loaded.path);
-    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    let stackBaseDir = dirname(loaded.path);
+    let config = loaded.config;
+    let env = process.env;
+    if (scopedSyncService) {
+      if (!kv.has('--stack') || !isAbsolute(kv.get('--repo')) || !['start', 'status'].includes(action)) {
+        throw new Error('[dev-targets] scoped sync-service start or status requires --stack=NAME and --repo=ABSOLUTE_SOURCE');
+      }
+      const { readStackEnvObject } = await import('./stack/stack_environment.mjs');
+      const { loadControlledRuntimeConfig, resolveControlledRuntimeSyncConfig } = await import('./utils/dev_targets/service_placement.mjs');
+      env = { ...env, ...(await readStackEnvObject(stackName)).env };
+      const controlled = await loadControlledRuntimeConfig({ stackName, sourceDir: commandRepoRoot,
+        initializeQaDaemonPlacement: false, env });
+      stackBaseDir = controlled.authority.producerStackBaseDir;
+      config = resolveControlledRuntimeSyncConfig(controlled.config, commandRepoRoot);
+    }
+    const targetNames = parseTargetNames(kv.get('--targets'));
+    const targets = targetNames?.map(name => requireTarget(config.targets, name, 'sync-service')) ?? config.targets;
     if (action === 'start') {
       if (json && !flags.has('--detached')) {
         throw new Error('[dev-targets] foreground sync monitoring streams logs and does not support --json; use --detached --json');
       }
       const result = await startDevTargetSyncService({
         stackBaseDir,
-        sourceDir: repoRoot,
-        targets: loaded.config.targets,
+        sourceDir: commandRepoRoot,
+        targets,
+        ...(scopedSyncService ? { config } : {}),
         detached: flags.has('--detached'),
-        env: process.env,
+        env,
       });
       const summary = result.statuses
         .map(({ target, status }) => `[dev-targets] ${target}\t${status.state}`)
@@ -752,8 +769,9 @@ async function main() {
     if (action === 'status') {
       const result = await inspectDevTargetSyncService({
         stackBaseDir,
-        targets: loaded.config.targets,
-        env: process.env,
+        ...(scopedSyncService ? { sourceDir: commandRepoRoot } : {}),
+        targets,
+        env,
       });
       printResult({
         json,

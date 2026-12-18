@@ -264,7 +264,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
           overlayDigest: (await readSourceRevisionDescriptor(treeRevision.descriptorPath)).overlayDigest ?? null } : revision;
         if (webRevision) {
           const { reuseSourceWebPublicationFromTarget } = await import('../../utils/dev_targets/runtime_artifact_transfer.mjs');
-          const sourceTarget = placement.config.targets.find(target => target.name === 'nl3');
+          const sourceTarget = placement.syncTargets.find(target => target.name === 'nl3');
           await reuseSourceWebPublicationFromTarget({ sourceTarget,
             destinationTarget: placement.target, repoDir, producerStackBaseDir: placement.authority.producerStackBaseDir,
             producerStackName: placement.authority.producerStackName, revision: webRevision, functionalQa: uiExportAdmission?.functionalQa, controlPreparation,

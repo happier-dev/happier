@@ -319,7 +319,7 @@ async function main() {
       })
     : null;
   const remoteSourceTargetPlans = sourceSnapshot && controlledPlacement ? resolvePreservedDaemonTargetPlans({
-    targetPlans: controlledPlacement.targetPlans, targets: controlledPlacement.config.targets,
+    targetPlans: controlledPlacement.targetPlans, targets: controlledPlacement.syncTargets,
     runtimeState: !json && !daemonRequested ? await readStackRuntimeStateFile(cleanupStackCtx.runtimeStatePath) : null,
     daemonRequested,
   }) : [];
@@ -1229,7 +1229,7 @@ async function main() {
       sourceCapturedAfter: kv.get('--source-after'),
       activeServerId: resolveStackActiveServerId({ env: daemonScopeEnv, stackName }),
       credentialPath: findExistingStackCredentialPath({ cliHomeDir, serverUrl: effectiveInternalServerUrl, env: daemonScopeEnv }),
-      cliHomeDir, targetPlans: remoteSourceTargetPlans, syncTargets: controlledPlacement.config.targets,
+      cliHomeDir, targetPlans: remoteSourceTargetPlans, syncTargets: controlledPlacement.syncTargets,
       onTargetStateChange: async ({ name, ...state }) => {
         await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: state },
           ...(state.sourceRuntimeIdentities ? { sourceRuntimeIdentities: state.sourceRuntimeIdentities } : {}),
@@ -1412,7 +1412,7 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
   const targetPlans = resolvePreservedDaemonTargetPlans({ targetPlans: placement.targetPlans.map(plan => ({ ...plan,
     services: { ...plan.services, daemon: plan.services.daemon && daemonRequested },
     ...(plan.services.daemon && daemonSnapshot ? { runtimeSnapshot: daemonSnapshot, runtimeTarget: placement.daemonRuntimeTarget } : {}) })),
-    targets: placement.config.targets,
+    targets: placement.syncTargets,
     runtimeState: !json && !daemonRequested ? await readStackRuntimeStateFile(context.runtimeStatePath) : null,
     daemonRequested });
   const daemonPlacement = localDaemonRequested ? 'local'
@@ -1487,7 +1487,7 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
       borrowedExpoProducerStackName,
       activeServerId: resolveStackActiveServerId({ env, stackName: context.stackName }), credentialPath, cliHomeDir,
       remoteServerRuntimeConfig: resolveRemoteServerRuntimeConfig({ serverComponentName, env }),
-      targetPlans, syncTargets: placement.config.targets,
+      targetPlans, syncTargets: placement.syncTargets,
       onServerDataAuthority: async ({ targetName, dataObserved }) => persistControlledServerPlacement({ stackName: context.stackName,
         sourceDir: getRepoDir(rootDir, env), targetName, dataObserved, env }),
       onTargetStateChange: async ({ name, ...state }) => {

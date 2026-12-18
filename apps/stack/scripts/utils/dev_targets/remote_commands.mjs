@@ -2779,7 +2779,11 @@ const REMOTE_STACK_ENV_FILE_KEYS = {
   daemon: 'HAPPIER_STACK_REMOTE_DAEMON_ENV_FILE',
 };
 
+// The placed source selection supplies its tooling pin in the worker launcher.
+const REMOTE_STACK_TOOLING_PIN = 'HAPPIER_STACK_COMMITTED_TOOLING_REPO';
+
 const REMOTE_STACK_PLACEMENT_ENV_KEYS = new Set([
+  REMOTE_STACK_TOOLING_PIN,
   ...Object.values(REMOTE_STACK_ENV_FILE_KEYS),
   'PATH', 'HOME', 'USERPROFILE', 'PWD', 'OLDPWD',
   'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
@@ -2975,7 +2979,7 @@ function buildRemoteStackEnvironmentCommands(target, {
     '    for (const [key, value] of selectRemoteOperatorStackEnvironment(workerEntries, excluded)) updates.push({ key, value });',
     `    if (process.platform !== "win32") await require('node:fs/promises').chmod(${JSON.stringify(stackEnvPath)}, 0o600);`,
     '  }',
-    `  await ensureEnvFileMutated({ envPath: ${JSON.stringify(stackEnvPath)}, updates, retainKeys: ${JSON.stringify(projectOperatorEnvironment ? REMOTE_STACK_RETAINED_ENV_KEYS : null)} });`,
+    `  await ensureEnvFileMutated({ envPath: ${JSON.stringify(stackEnvPath)}, updates, removeKeys: [${JSON.stringify(REMOTE_STACK_TOOLING_PIN)}], retainKeys: ${JSON.stringify(projectOperatorEnvironment ? REMOTE_STACK_RETAINED_ENV_KEYS : null)} });`,
     '}).catch(() => { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; });',
   ].join('\n');
   return {
@@ -3188,11 +3192,11 @@ function remoteStackWorkingDirectory(target, invocation) {
   return windows ? [
     "$env:NODE_OPTIONS = ''", `$stackControlRoot = node -e ${powershellNativeArgument(source)}`,
     'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
-    `if ($stackControlRoot -ne ${quote(target.repoDir)}) { $env:HAPPIER_STACK_COMMITTED_TOOLING_REPO = $stackControlRoot } else { $env:HAPPIER_STACK_COMMITTED_TOOLING_REPO = $null }`,
+    `if ($stackControlRoot -ne ${quote(target.repoDir)}) { $env:${REMOTE_STACK_TOOLING_PIN} = $stackControlRoot } else { $env:${REMOTE_STACK_TOOLING_PIN} = $null }`,
     'Set-Location -LiteralPath $stackControlRoot',
   ] : [
     'unset NODE_OPTIONS', `stackControlRoot=$(node -e ${quote(source)})`,
-    `if [ "$stackControlRoot" != ${quote(target.repoDir)} ]; then export HAPPIER_STACK_COMMITTED_TOOLING_REPO="$stackControlRoot"; else unset HAPPIER_STACK_COMMITTED_TOOLING_REPO; fi`,
+    `if [ "$stackControlRoot" != ${quote(target.repoDir)} ]; then export ${REMOTE_STACK_TOOLING_PIN}="$stackControlRoot"; else unset ${REMOTE_STACK_TOOLING_PIN}; fi`,
     'cd -- "$stackControlRoot"',
   ];
 }
@@ -3248,6 +3252,7 @@ function buildWindowsRemoteStackInitializationCommands(target, invocation, proje
     `${launcher} stack new ${powershellQuote(invocation.stackName)} --server=${powershellQuote(invocation.stackServerComponent)} --db-provider=${powershellQuote(invocation.stackDbProvider)} --repo=${powershellQuote(target.repoDir)} --no-copy-auth --non-interactive --if-missing`,
     'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
     ...projection.afterInit,
+    ...(invocation.runtimeMode === 'source-snapshot' ? [`$env:HAPPIER_STACK_REPO_DIR = ${powershellQuote(target.repoDir)}`] : []),
   ];
 }
 
@@ -3259,6 +3264,7 @@ function buildPosixRemoteStackInitializationCommands(target, invocation, project
     // it exists (a whole Stack CLI start on the host, after a reload's retirement).
     `test -f ${posixQuote(invocation.stackEnvPath)} || ${launcher} stack new ${posixQuote(invocation.stackName)} --server=${posixQuote(invocation.stackServerComponent)} --db-provider=${posixQuote(invocation.stackDbProvider)} --repo=${posixQuote(target.repoDir)} --no-copy-auth --non-interactive --if-missing`,
     ...projection.afterInit,
+    ...(invocation.runtimeMode === 'source-snapshot' ? [`export HAPPIER_STACK_REPO_DIR=${posixQuote(target.repoDir)}`] : []),
   ];
 }
 

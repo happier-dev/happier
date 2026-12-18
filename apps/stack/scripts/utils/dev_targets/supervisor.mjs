@@ -81,8 +81,8 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
     daemon: plan.services.daemon && daemonRequested,
   } })).filter(plan => plan.services.server || plan.services.daemon);
   const producerStackBaseDir = placement.authority.producerStackBaseDir;
-  const sync = await ensureDevTargetSyncProject({ stackBaseDir: producerStackBaseDir,
-    sourceDir: repoDir, targets: placement.config.targets, requiredTargets: plans.map(plan => plan.target),
+  const sync = await ensureDevTargetSyncProject({ stackBaseDir: producerStackBaseDir, stackName,
+    sourceDir: repoDir, targets: plans.map(plan => plan.target),
     ownerId: process.pid, allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
   for (const { target } of plans) {
     if (sync.unhealthyTargets.get(target.name) !== 'unhealthy') continue;
@@ -704,6 +704,7 @@ export async function startStackDevTargets(
   try {
     syncProject = await ensureDevTargetSyncProject({
       stackBaseDir: syncStackBaseDir,
+      stackName,
       sourceDir,
       targets: configuredTargets,
       requiredTargets: requiredSyncPlans.map((plan) => plan.target),

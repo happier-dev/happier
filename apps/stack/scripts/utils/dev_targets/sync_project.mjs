@@ -353,8 +353,10 @@ export async function prepareDevTargetOpenSsh({ targets, mutagenDir, env }) {
 async function ensureDevTargetSyncProjectUnlocked(
   {
     stackBaseDir,
+    stackName,
     sourceDir,
     targets,
+    config: suppliedConfig,
     requiredTargets = targets,
     preserveExistingTargets = false,
     ownerId,
@@ -377,13 +379,18 @@ async function ensureDevTargetSyncProjectUnlocked(
   // Ordinary Stack supervisors only borrow their existing producer mirrors.
   if (borrowOnly || allowIndependentBorrow || (ownerId !== INDEPENDENT_DEV_TARGET_SYNC_OWNER && !candidateProducer)) {
     const project = await readFile(runtime.projectFile, 'utf8').catch(() => null);
-    if (!project) throw new Error('[dev-targets] controlled runtime requires the producer synchronization; run hstack dev-targets sync-service start --detached');
+    if (!project) {
+      const scope = stackName && resolveMutagenRepositoryKey(sourceDir)
+        ? ` --stack=${shellQuote(stackName)} --repo=${shellQuote(sourceDir)} --targets=${requiredTargets.map(target => target.name).join(',')}`
+        : '';
+      throw new Error(`[dev-targets] controlled runtime requires the producer synchronization; run hstack dev-targets sync-service start --detached${scope}`);
+    }
     const unhealthyTargets = await inspectBorrowedIndependentDevTargetSyncProject({ requiredTargets, mutagenRuntime: runtime }, { runProcess });
     return { ...runtime, openSsh: { sshArgs: ['-F', join(runtime.opensshDir, 'config')], mutagenEnv: runtime.env }, ownership: 'borrowed',
       unhealthyTargets, projectCreated: false, release: async () => {} };
   }
   const existingProject = await readFile(runtime.projectFile, 'utf8').catch(() => null);
-  const config = (await loadDevTargetsConfig({ path: join(stackBaseDir, 'dev-targets.json') })).config;
+  const config = suppliedConfig ?? (await loadDevTargetsConfig({ path: join(stackBaseDir, 'dev-targets.json') })).config;
   // Membership is authoritative only under this existing lifecycle lock.
   // A command's pre-bootstrap snapshot can precede another pin's admission.
   if (preserveExistingTargets) targets = resolveMutagenProjectTargets(existingProject, {

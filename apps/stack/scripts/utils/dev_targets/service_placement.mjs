@@ -5,17 +5,25 @@ import { fileURLToPath } from 'node:url';
 import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
-import { getRootDir } from '../paths/paths.mjs';
+import { getRepoDir, getRootDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { assertPinnedHostMemoryFloor } from '../proc/admission_client.mjs';
+import { resolveMutagenRepositoryKey, resolveSourceReplicaDir } from './mutagen_project.mjs';
 
 // The probe runs no source from the Stack's checkout. The running tooling owns a
 // prepared, synchronized checkout; a committed source checkout has neither.
 const TOOLING_REPO_DIR = fileURLToPath(new URL('../../../../../', import.meta.url));
 
 export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl3', 'nl1', 'mac3-linux']);
+
+export function resolveControlledRuntimeSyncConfig(config, sourceDir) {
+  if (!resolveMutagenRepositoryKey(sourceDir)) return config;
+  return { ...config, targets: config.targets.map(target => ({
+    ...target, repoDir: resolveSourceReplicaDir(target.repoDir, sourceDir, target.platform),
+  })) };
+}
 
 export function resolveDefaultQaTargetNames(targets) {
   return DEFAULT_QA_TARGET_NAMES.filter(name => targets.some(target => target.name === name));
@@ -179,7 +187,8 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, env }, { logger, runCaptureResult: runCaptureResultImpl });
   const { config } = loaded;
   const local = { ...loaded, target: null, runtimeTarget: { platform: process.platform, arch: process.arch },
-    policy: { server: { mode: 'local' }, daemons: { mode: 'local' }, expo: { mode: 'local' }, commands: { mode: 'local' } }, targetPlans: [] };
+    policy: { server: { mode: 'local' }, daemons: { mode: 'local' }, expo: { mode: 'local' }, commands: { mode: 'local' } },
+    syncTargets: config.targets, targetPlans: [] };
   if (loaded.producer || env.HAPPIER_STACK_NO_DEV_TARGETS === '1') return local;
   const retained = config.runtimePlacement.server.mode === 'prefer-target' ? config.runtimePlacement.server.target : null;
   if (!retained && loaded.localPlacementReason) {
@@ -196,7 +205,6 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
   }
   const selected = qa.mode !== 'local' && qa.targets.length
     ? await selectControlledTarget({ loaded, config, qa, retained, env, logger, runCaptureResultImpl }) : null;
-  const target = selected?.target ?? null;
   const runtimeTarget = selected?.runtimeTarget ?? local.runtimeTarget;
   const daemonOverride = loaded.daemonExplicitlySet ? config.runtimePlacement.daemon : null;
   if (daemonOverride?.mode === 'local-and-targets') {
@@ -209,13 +217,20 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
       // Source preparation already admits the pinned floor on the selected worker.
       enforcePinnedFloor: daemonLaunchRequested && runtimeMode !== 'source-snapshot'
         && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1' }) : null;
+  // Host probes run using the routing checkout. Runtime workers use this
+  // checkout's admitted replica on the selected hosts.
+  const syncConfig = selected || daemon
+    ? resolveControlledRuntimeSyncConfig(config, sourceDir ?? getRepoDir(TOOLING_REPO_DIR, env))
+    : config;
+  const target = syncConfig.targets.find(candidate => candidate.name === selected?.target.name) ?? null;
+  const daemonTarget = syncConfig.targets.find(candidate => candidate.name === daemon?.target.name) ?? null;
   const policy = { server: target ? { mode: 'prefer-target', target: target.name, fallback: 'error' } : { mode: 'local' },
-    daemons: daemon ? { mode: 'prefer-target', target: daemon.target.name, fallback: 'error' } : { mode: 'local' },
+    daemons: daemonTarget ? { mode: 'prefer-target', target: daemonTarget.name, fallback: 'error' } : { mode: 'local' },
     expo: { mode: 'local' }, commands: { mode: 'local' } };
-  const serviceTargets = [target, daemon?.target].filter((candidate, index, all) => candidate && all.findIndex(other => other?.name === candidate.name) === index);
+  const serviceTargets = [target, daemonTarget].filter((candidate, index, all) => candidate && all.findIndex(other => other?.name === candidate.name) === index);
   const plans = resolveDevTargetServicePlans({ targets: serviceTargets, policy, requested: { server: true, daemon: true, expo: false } });
-  return { ...loaded, target, runtimeTarget, policy, targetPlans: plans.targets, stackBaseDir,
-    daemonTarget: daemon?.target ?? null, daemonRuntimeTarget: daemon?.runtimeTarget ?? null };
+  return { ...loaded, target, runtimeTarget, policy, syncTargets: syncConfig.targets, targetPlans: plans.targets, stackBaseDir,
+    daemonTarget, daemonRuntimeTarget: daemon?.runtimeTarget ?? null };
 }
 
 async function selectControlledTarget({ loaded, config, qa, retained, authorityLabel = 'server',

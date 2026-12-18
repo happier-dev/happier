@@ -1014,6 +1014,65 @@ test('dev-targets capacity rejects incomplete initial presets before changing co
   }
 });
 
+test('a remote Stack can borrow the routing producer’s mirror of its private checkout', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-sparse-source-sync-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourceDir = join(root, 'private checkout');
+  await mkdir(sourceDir);
+  const stackName = 'agent-qa-private';
+  const producerStackName = 'producer';
+  const target = { name: 'linux', platform: 'posix', ssh: 'linux', repoDir: '/worker/shared', cliHomeDir: '/worker/state' };
+  await mkdir(join(root, stackName));
+  await mkdir(join(root, producerStackName));
+  await writeFile(join(root, stackName, 'dev-targets.json'), JSON.stringify({
+    version: 3, targets: [target], runtimePlacement: { qa: { mode: 'prefer-target', targets: ['linux'] } },
+  }));
+  await writeFile(join(root, producerStackName, 'dev-targets.json'), JSON.stringify({ version: 3, targets: [target] }));
+
+  const sessionName = resolveMutagenSessionName('linux', sourceDir);
+  const sessions = JSON.stringify([{
+    name: sessionName, paused: false, status: 'watching', successfulCycles: 2,
+    alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true },
+  }]);
+  const { binDir } = writeFakeBin({ root, name: 'mutagen', content: [
+    '#!/bin/sh', 'if [ "$1 $2" = "sync list" ]; then', `  printf '%s\\n' '${sessions}'`, 'fi', 'exit 0', '',
+  ].join('\n') });
+  writeFakeBin({ root, name: 'ssh', content: '#!/bin/sh\nexit 0\n' });
+  const env = {
+    PATH: `${binDir}:${process.env.PATH}`, HAPPIER_STACK_STORAGE_DIR: root,
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: producerStackName,
+  };
+  const { resolveControlledRuntimePlacement } = await import('./utils/dev_targets/service_placement.mjs');
+  const { ensureDevTargetSyncProject } = await import('./utils/dev_targets/sync_project.mjs');
+  const placement = await resolveControlledRuntimePlacement({ stackName, sourceDir, env }, {
+    runCaptureResult: async () => ({
+      ok: true, out: 'HSTACK_QA_HOST={"remote":true,"platform":"linux","arch":"x64"}', err: '',
+    }),
+  });
+  const input = {
+    stackBaseDir: placement.authority.producerStackBaseDir, stackName, sourceDir,
+    targets: placement.syncTargets, requiredTargets: [placement.target], borrowOnly: true, env,
+  };
+  const scope = [`--stack=${stackName}`, `--repo=${sourceDir}`, '--targets=linux'];
+  await assert.rejects(ensureDevTargetSyncProject(input), error => {
+    assert.ok(error.message.includes(`hstack dev-targets sync-service start --detached --stack='${stackName}' --repo='${sourceDir}' --targets=linux`));
+    return true;
+  });
+  const result = await runRaw(['sync-service', 'start', '--detached', ...scope, '--json'], root, env);
+  assert.equal(result.code, 0, result.stderr);
+  const status = await run(['sync-service', 'status', ...scope], root, env);
+  assert.equal(status.state, 'ready');
+  const borrowed = await ensureDevTargetSyncProject(input);
+  assert.equal(borrowed.ownership, 'borrowed');
+  assert.equal(borrowed.unhealthyTargets.size, 0);
+  assert.equal(placement.target.repoDir, '/worker/private checkout');
+  const project = await readFile(borrowed.projectFile, 'utf8');
+  assert.ok(project.includes(`alpha: ${JSON.stringify(sourceDir)}`));
+  assert.ok(project.includes('beta: "linux:/worker/private checkout"'));
+  const shared = resolveDevTargetMutagenRuntime({ stackBaseDir: input.stackBaseDir, env });
+  await assert.rejects(readFile(shared.projectFile), { code: 'ENOENT' });
+});
+
 test('dev-targets sync-service detached owns continuous synchronization independently of Stack', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-dev-targets-sync-service-'));
   try {

@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolveDevTargetServicePlans } from './service_placement.mjs';
-import { resolveMutagenSessionName } from './mutagen_project.mjs';
+import { resolveMutagenSessionName, resolveSourceReplicaDir } from './mutagen_project.mjs';
 import { startRemovedCommandRepositoryRetirement, withCommandReplicaLifecycle } from './command_replica_retirement.mjs';
 import { renderNativeCommandPolicy } from './remote_commands.mjs';
 import { isYarnWorkspace, readWorkspacePatterns } from '../proc/workspace_package_manifests.mjs';
@@ -31,7 +31,6 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
   if (!isAbsolute(repoRoot) || dirname(resolve(repoRoot)) !== dirname(resolve(executorRepoRoot))) {
     throw new Error('[dev-targets] --repo must identify an absolute sibling checkout');
   }
-  const name = basename(repoRoot);
   const defaults = ['nl3', 'windows2-linux'].filter(name => normalized.targets.some(target => target.name === name && target.platform === 'posix'));
   // Automatic commands use workers; service placement keeps its host while
   // every sibling source gets its own directory in that host's mirror parent.
@@ -52,7 +51,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
   }).targets;
   const targets = new Map(normalized.targets.filter(target => target.platform === 'posix' && target.name !== 'mac-host')
     .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
-      repoDir: posix.join(posix.dirname(target.repoDir), name) }]));
+      repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform) }]));
   for (const { target } of services) {
     const commandTarget = targets.get(target.name);
     targets.set(target.name, { ...target,
@@ -61,7 +60,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
       hostDiskFloorBytes: commandTarget?.hostDiskFloorBytes ?? target.hostDiskFloorBytes,
       // Linked worktrees share a Git-based Stack identity and can inherit the
       // parent checkout's service configuration. Never reuse its destination.
-      repoDir: posix.join(posix.dirname(target.repoDir), name),
+      repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform),
       executorRepoDir: commandTarget?.executorRepoDir ?? target.repoDir });
   }
   return parseDevTargetsConfig({

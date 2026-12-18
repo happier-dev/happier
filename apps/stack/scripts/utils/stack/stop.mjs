@@ -9,7 +9,7 @@ import { loadDevTargetsConfig } from '../dev_targets/config.mjs';
 import { projectStackDevTargetRetirement, retireStackDevTarget } from '../dev_targets/retirement.mjs';
 import { prepareDevTargetOpenSsh, runDevTargetControlProcess } from '../dev_targets/sync_project.mjs';
 import { resolveDevTargetMutagenRuntime } from '../dev_targets/mutagen_runtime.mjs';
-import { loadControlledRuntimeConfig } from '../dev_targets/service_placement.mjs';
+import { loadControlledRuntimeConfig, resolveControlledRuntimeSyncConfig } from '../dev_targets/service_placement.mjs';
 import { stopStackQaBrowsers } from '../dev_targets/qa_browser.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { listListenPidsWithStatus } from '../net/ports.mjs';
@@ -683,10 +683,11 @@ async function stopStackWithEnvInternal({
     try {
       const loaded = runtimeMode === 'source' ? await loadDevTargetsConfig({ stackName, path: join(baseDir, 'dev-targets.json'), env })
         : await loadControlledRuntimeConfig({ stackName, sourceDir, initializeQaDaemonPlacement: false, env });
-      const target = loaded.config.targets.find(candidate => candidate.name === name);
+      const { targets } = runtimeMode === 'source' ? loaded.config : resolveControlledRuntimeSyncConfig(loaded.config, sourceDir);
+      const target = targets.find(candidate => candidate.name === name);
       if (!target) throw new Error(`[dev-targets] recorded runtime target ${name} is missing from configuration`);
       const syncRuntime = resolveDevTargetMutagenRuntime({ stackBaseDir: baseDir, sourceDir, env });
-      const prepared = await prepareDevTargetOpenSsh({ targets: loaded.config.targets, mutagenDir: syncRuntime.mutagenDir, env });
+      const prepared = await prepareDevTargetOpenSsh({ targets, mutagenDir: syncRuntime.mutagenDir, env });
       // Retirement controls the already-loaded native runtime. Source sync is
       // startup admission and must not prevent cleanup of existing processes.
       const retirement = await retireStackDevTarget({ target, sourceDir, sshArgs: prepared.sshArgs, env: syncRuntime.env,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { basename, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDevTargetExecutionPolicy } from './config.mjs';
 import { isExecutionHostWorkspaceId } from '../execution_host/workspace_config.mjs';
@@ -26,6 +26,11 @@ export function resolveMutagenRepositoryKey(sourceDir = DEV_TARGET_SYNC_EXECUTOR
   return source === resolve(DEV_TARGET_SYNC_EXECUTOR_REPO)
     ? ''
     : createHash('sha256').update(source).digest('hex').slice(0, 20);
+}
+
+export function resolveSourceReplicaDir(repoDir, sourceDir, platform) {
+  const remotePath = platform === 'windows' ? win32 : posix;
+  return remotePath.join(remotePath.dirname(repoDir), basename(resolve(sourceDir)));
 }
 
 export { DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS, DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
