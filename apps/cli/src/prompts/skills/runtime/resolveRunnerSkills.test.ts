@@ -12,6 +12,7 @@ import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolv
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { ensureSkillSessionDirHttp } from '@/daemon/controlClient';
+import * as persistence from '@/persistence';
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,6 +96,41 @@ async function fixture(platform?: NodeJS.Platform) {
   return { home, directory, input, artifacts, store, readIds };
 }
 describe('runner skill resolution', () => {
+  it('releases a detached Skill directory when currentness is lost after the daemon write', async () => {
+    const f = await fixture();
+    const ownerKey = 'runs/withdrawn-skill-owner';
+    const controlToken = 'detached-skill-test';
+    const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine',
+      stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken, skillStore: f.store });
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const target = { pid: process.pid, httpPort: Number(new URL(url).port), controlToken };
+    const state = vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ ...target,
+      startedAt: Date.now(), startedWithCliVersion: 'test' });
+    let isCurrent = true;
+    let writtenSkill = '';
+    try {
+      const result = await resolveRunnerSkills({ ...f.input, ownerKey, isCurrent: () => isCurrent }, {
+        artifacts: f.artifacts,
+        ensureSessionDir: async content => {
+          const materialized = await ensureSkillSessionDirHttp(content, { target });
+          writtenSkill = join(materialized.skillsRoot, 'sample', 'SKILL.md');
+          expect(await readFile(writtenSkill, 'utf8')).toContain('name: sample');
+          isCurrent = false;
+          return materialized;
+        },
+      });
+      expect(result).toMatchObject({ unavailable: true, unavailableReason: 'scope-retired' });
+      expect(result.delivery).toBeUndefined();
+      expect(writtenSkill).not.toBe('');
+      await expect(readFile(writtenSkill, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      state.mockRestore();
+      await app.close();
+      await f.store.releaseSkillSessionDirs(ownerKey);
+    }
+  });
+
   it('delivers first-party skills according to each concurrent hosted Session policy', async () => {
     vi.stubEnv('HAPPIER_BUILD_FEATURES_DENY', '');
     const actualFetch = globalThis.fetch;

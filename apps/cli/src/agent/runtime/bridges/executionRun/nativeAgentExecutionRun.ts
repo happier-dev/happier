@@ -552,6 +552,10 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 throw createExecutionRunCodedError('requester_account_context_unavailable',
                     'Requester account context is unavailable for detached Run skills.');
             }
+            if (runnerSkills.unavailableReason === 'skill_rules_changed') {
+                throw createExecutionRunCodedError(runnerSkills.unavailableReason,
+                    'Skill rules changed while preparing the detached Run.');
+            }
             const excludedSkills = new Set(params.capabilitySelection?.skills?.forceExcludeSkillIds ?? []);
             const explicitlyIncludedSkills = (params.capabilitySelection?.skills?.forceIncludeSkillIds ?? [])
                 .filter(skillId => !excludedSkills.has(skillId));

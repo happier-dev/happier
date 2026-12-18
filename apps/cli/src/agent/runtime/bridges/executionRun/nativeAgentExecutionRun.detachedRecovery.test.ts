@@ -4,6 +4,8 @@ import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     AgentRuntime, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
@@ -464,9 +466,10 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
 
 it.each([
     ['refuses an explicitly selected skill whose admitted Artifact content is unavailable',
-        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0],
-    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1],
-] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens) => {
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false],
+    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false],
+    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true],
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules) => {
     const lifetime = new AbortController();
     const runId = `detached-skill-${expectedCode ?? 'fallback'}`;
     const agentId = 'opencode';
@@ -474,12 +477,15 @@ it.each([
         occurrenceId: runId, isCurrent: () => !lifetime.signal.aborted };
     const requesterCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`, encryption: null };
     const settings = accountSettingsParse({});
+    const projectRef = { serverId: 'home', projectKey: 'skill-project' };
+    const organizationKey = { kind: 'project-organization' as const, ...projectRef };
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
         scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
         promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
             record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: 'library',
-                target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
+                target: withdrawRules ? { t: 'project', projectKey: projectRef.projectKey } : { t: 'allMachines' },
+                enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
         serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true });
     const resolveAccountSettingsSnapshot = Object.assign(async () => snapshot,
@@ -493,12 +499,34 @@ it.each([
         body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
             { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillMd).toString('base64') },
         ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    const artifactReads = vi.spyOn(axios, 'post').mockImplementation(async () => {
-        if (!skillReadable) throw new Error('artifact boundary unavailable');
+    let artifactReads = 0;
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const { pathname } = new URL(url);
+        if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200,
+            data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+        if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return projectAccountRowReadResponse([
+            { key: organizationKey, revision: 1, content: { t: 'plain', v: { key: organizationKey, value: { label: 'Skill Project' } } } },
+        ], body);
+        if (pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Home post: ${pathname}`);
+        artifactReads += 1;
+        if (withdrawRules) {
+            await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: {
+                status: 'ready', diagnostics: [], tombstones: [],
+                rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [] } } }],
+            } });
+        } else if (!skillReadable) throw new Error('artifact boundary unavailable');
         return { status: 200, data: { items: [{ artifactId: 'library', ok: true, artifact, recipientCensus: null }] } };
     });
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(url);
+        if (pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+            const catalog = snapshot.promptLibraryCatalog;
+            if (catalog?.status !== 'ready') throw new Error('Missing prompt rows');
+            return { status: 200, data: { status: 'listed', rows: [
+                ...catalog.rows.map(({ record, revision }) => ({ key: record.key, revision, content: { t: 'plain', v: record } })),
+                { key: 'skill-usage', revision: 1, content: { t: 'plain', v: { key: 'skill-usage', value: { v: 1, lastUsedAt: {} } } } },
+            ] } };
+        }
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         throw new Error(`Unexpected Home read: ${pathname}`);
@@ -534,7 +562,8 @@ it.each([
         createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
             permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
             directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
-            ...(capabilitySelection ? { capabilitySelection } : {}), agent,
+            ...(capabilitySelection ? { capabilitySelection } : {}),
+            ...(withdrawRules ? { projectContext: { projectRef } } : {}), agent,
         }),
     });
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
@@ -545,8 +574,8 @@ it.each([
         if (expectedCode) await expect(provision).rejects.toMatchObject({ code: expectedCode });
         else await expect(provision).resolves.toMatchObject({ runtimeId: runId });
         expect(opens).toHaveLength(expectedOpens);
-        expect(artifactReads).toHaveBeenCalledOnce();
-        if (!expectedCode) return;
+        expect(artifactReads).toBe(1);
+        if (!expectedCode || withdrawRules) return;
         const reopen = async (readable: boolean, resumeRuntimeId?: string) => {
             skillReadable = readable;
             const next = openRun();
@@ -564,7 +593,7 @@ it.each([
     } finally {
         for (const next of reopened) await next.dispose();
         await host.dispose();
-        artifactReads.mockRestore();
+        post.mockRestore();
         homeReads.mockRestore();
         featureHttp.mockRestore();
         resetServerFeaturesClientForTests();

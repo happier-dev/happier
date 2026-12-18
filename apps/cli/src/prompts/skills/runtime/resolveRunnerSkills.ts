@@ -16,7 +16,8 @@ import { resolveSkillPlanKindV1 } from '@happier-dev/protocol/prompts/library/sk
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
 import { readAccountPluginSkills } from '../library/readAccountPluginSkills';
-import { ensureSkillSessionDirHttp } from '@/daemon/controlClient';
+import { ensureSkillSessionDirHttp, releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
+import { logger } from '@/ui/logger';
 import { SkillOwnerKeySchema, skillOwnerKind, type EnsureSkillSessionDirResult } from '../store/skillStore';
 import { SkillSessionStartupIdentitySchema } from '../store/controlRoutes';
 import { createRealpathNormalizer, realpathReachRules } from '@/mcp/servers/createRealpathNormalizer';
@@ -267,7 +268,16 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
         items: delivered().map(item => ({ skillId: item.skillId, name: item.name, digest: item.digest,
           ...(contents.get(item.skillId)!.item.sourceFolderName ? { sourceFolderName: contents.get(item.skillId)!.item.sourceFolderName } : {}),
           files: projectPromptBundleActionEntriesV1(contents.get(item.skillId)!.body.entries) })), nativeDisables }));
-      await current();
+      try {
+        await current();
+      } catch (error) {
+        if (detached) {
+          await releaseSkillSessionDirsHttp(input.ownerKey).catch(() => {
+            logger.debug('[skills] Detached Run skill cleanup failed after preparation was refused');
+          });
+        }
+        throw error;
+      }
       const failures = new Set(result.failed.map(item => item.skillId));
       for (const item of plan.items) if (failures.has(item.skillId)) { item.state = 'unavailable'; item.reason = 'materialize_failed'; }
       return { reach, selectedIds, appliedSelection: SessionSkillSelectionV1Schema.parse(selection.skills ?? {}), plan, indexItems: [],
