@@ -152,13 +152,14 @@ describe("W25-A Automation reply handoff SQL & concurrency cost contracts", () =
             where: { id: ACCOUNT_ID },
             select: { seq: true },
         });
-        const releaseReplies = Promise.withResolvers<void>();
+        let releaseReplies!: () => void;
+        const heldReplies = new Promise<void>((resolve) => { releaseReplies = resolve; });
         const dispatchedRunIds: string[] = [];
         const worker = startAutomationReplyHandoffWorker({
             dispatch: async (request) => {
                 const { handoff } = AutomationReplyHandoffDispatchRequestV1Schema.parse(request);
                 dispatchedRunIds.push(handoff.runId);
-                await releaseReplies.promise;
+                await heldReplies;
                 return {
                     kind: "settled",
                     settlement: { kind: "accepted" },
@@ -173,7 +174,7 @@ describe("W25-A Automation reply handoff SQL & concurrency cost contracts", () =
                 where: { accountId: ACCOUNT_ID, replyHandoffState: "handingOff", replyHandoffAttempt: 1 },
             })).toBe(count);
         } finally {
-            releaseReplies.resolve();
+            releaseReplies();
             await worker.stop();
         }
 
