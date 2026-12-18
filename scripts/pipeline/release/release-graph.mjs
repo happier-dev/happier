@@ -337,7 +337,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
       ...node.deps.filter((id) => node.id !== docker.id || (id === validate.id
         ? resumedIds ? admitted.resumeDockerProducts?.includes('cli') : buildDevBox
         : resumedIds ? admitted.resumeDockerProducts?.includes('server') : buildRelay)),
-      ...(publishesBeforeIssueAdvance(node) || (localIos && node.id === ios.id) ? [snapshot.id] : []),
+      ...(publishesBeforeIssueAdvance(node) ? [snapshot.id] : []),
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
       ...(smokeConsumers.includes(node) ? [sourceBinarySmoke.id] : []),
       ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),

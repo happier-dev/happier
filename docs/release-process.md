@@ -505,7 +505,8 @@ unrelated labels and never comments or closes issues.
 
 The hosted dev coordinator delegates iOS build and submit to a child release
 and records its run URL. The Mac coordinator builds iOS and submits the IPA
-in the parent operation when submission is selected. Other dev products can
+in the parent operation when submission is selected. The build can start while
+the issue snapshot runs. Submission waits for the snapshot attempt. Other dev products can
 complete while iOS is running. On both hosts, TestFlight runs independently
 using the original IPA build number and app version.
 
@@ -895,8 +896,10 @@ build number and app version. An EAS submission ID identifies a submission.
 
 A successful dispatch proves only that reconciliation was requested, not that
 Apple processed or distributed the build. Attachment errors remain failures in
-the follow-up run: a relationship 404 is reconciled against the current build
-and app groups, and an absent group is not silently treated as success. Recover
+the follow-up run. Distribution requires Apple to report the build as `VALID`.
+After a relationship 404, reconciliation checks the exact build and group again.
+If Apple still reports processing or the relationship remains unavailable, it
+uses the remaining configured processing time. A missing group fails immediately. Recover
 an uploaded local IPA with its build number and app version; an EAS submission
 id is not an EAS build id.
 

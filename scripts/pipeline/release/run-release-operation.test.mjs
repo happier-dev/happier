@@ -331,6 +331,16 @@ test('publication waits for the issue snapshot even when no binary publication i
   assert.ok(!dev.find(({ id }) => id === 'cli:build-darwin-arm64').deps.includes('issues:snapshot'));
 });
 
+test('the Mac can build dev iOS while the issue snapshot runs, but submission waits', () => {
+  const sourceSha = 'a'.repeat(40);
+  const graph = planGraph({ environment: 'dev', sourceSha, devHeadSha: sourceSha,
+    deployTargets: ['ui'], uiExpoAction: 'native_submit', desktopMode: 'none' },
+  { host: { mode: 'local', platform: 'darwin' } });
+  assert.ok(graph.some(({ id }) => id === 'issues:snapshot'));
+  assert.deepEqual(graph.find(({ id }) => id === 'mobile:build-ios').deps, []);
+  assert.ok(graph.find(({ id }) => id === 'mobile:submit-ios').deps.includes('issues:snapshot'));
+});
+
 test('a failed issue snapshot or label update leaves publication and the production tail successful', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-issue-failure-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
