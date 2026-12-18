@@ -2,13 +2,20 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
 import { createRootLayoutFeaturesResponse, createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import {
+    configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+    installDisconnectedServerSocketBoundary,
+} from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { encodeBase64 } from '@/encryption/base64';
 
 vi.mock('@/utils/web/reactDomCjs', async () =>
     (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
@@ -146,11 +153,16 @@ describe('first-run custom Home address connection', () => {
         }
     });
 
-    it('keeps the onboarding return after signing in to the first Home', async () => {
+    it('signs in and stores credentials for the chosen Home when another signed-out Home is focused', async () => {
         omitDefaultHome();
         const homeUrl = 'https://first-home.example.test';
         const homeId = 'srv_first_home';
+        const otherUrl = 'https://other-home.example.test';
         const features = createRootLayoutFeaturesResponse({
+            homeConnectionDescriptor: {
+                v: 1, homeServerIdentityId: homeId, canonicalServerUrl: homeUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: homeUrl }],
+            },
             capabilities: {
                 server: { canonicalServerUrl: homeUrl },
                 serverIdentity: { serverIdentityId: homeId },
@@ -160,50 +172,103 @@ describe('first-run custom Home address connection', () => {
                 },
             },
         });
-        const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
-        runtimeFetchMock.mockImplementation(async (input) => {
+        const accountId = 'account-a';
+        const token = createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'sign-in-a' });
+        const recoverySecret = new Uint8Array(32).fill(13);
+        const redemption = createDeferred<void>();
+        const authenticatedFeatures = createDeferred<void>();
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: recoverySecret, homeId, accountId,
+        });
+        runtimeFetchMock.mockImplementation(async (input, init?: RequestInit) => {
             const url = new URL(String(input));
             if (url.origin !== homeUrl) return new Response(null, { status: 404 });
             switch (url.pathname) {
                 case '/health': return Response.json({ status: 'ok' });
                 case '/v1/features': return Response.json(features);
-                case '/v1/auth/challenge': return Response.json({
-                    challengeId: 'first-home-challenge',
-                    nonce: 'nonce',
-                    issuedAt: new Date().toISOString(),
-                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                case '/v1/features/authenticated':
+                    await authenticatedFeatures.promise;
+                    return new Headers(init?.headers).get('authorization') === `Bearer ${token}`
+                        ? Response.json(features) : new Response(null, { status: 401 });
+                case '/v1/auth/challenge': return Response.json(keyChallengeV2Fixture({
                     audience: { origin: homeUrl, serverIdentityId: homeId },
-                });
-                case '/v1/auth': return Response.json({ token });
+                }));
+                case '/v1/auth':
+                    await redemption.promise;
+                    return Response.json({ token });
                 case '/v1/auth/ping': return Response.json({});
-                case '/v1/account/encryption': return Response.json({ mode: 'e2ee', updatedAt: 0 });
+                case '/v1/account/encryption': return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                case '/v1/account/encryption/currentness': return Response.json(currentness);
                 default: return new Response(null, { status: 404 });
             }
         });
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const { AuthProvider } = await import('@/auth/context/AuthContext');
-        const { getActiveServerSnapshot, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        const { AuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const {
+            adoptHomeProfile,
+            getActiveServerSnapshot,
+            resetServerProfilesRuntimeForTests,
+            resolveServerProfileScopeId,
+            setActiveServerId,
+        } = await import('@/sync/domains/server/serverProfiles');
         const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
         resetServerProfilesRuntimeForTests();
-        expect(getActiveServerSnapshot().serverUrl).toBe('');
+        const otherHome = await adoptHomeProfile({
+            descriptor: {
+                v: 1,
+                homeServerIdentityId: 'srv_other_home',
+                canonicalServerUrl: otherUrl,
+                revision: 1,
+                endpoints: [{ kind: 'https', url: otherUrl }],
+            },
+            source: 'manual',
+            descriptorAuthority: 'current_connection_observation',
+        });
+        const otherHomeScopeId = resolveServerProfileScopeId(otherHome);
+        await setActiveServerId(otherHome.id, { scope: 'device' });
+        expect(getActiveServerSnapshot().serverId).toBe(otherHomeScopeId);
         await vi.waitFor(() => expect(readUsableHomeServerIds()).toEqual([]));
         const abandon = vi.fn();
-        const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
-            layout="portrait" initialStepId="connect_home" initialServerUrl={homeUrl}
-            authEntryOptions={authEntryOptions} onAbandonAuthentication={abandon} /></AuthProvider>);
+        const socket = installDisconnectedServerSocketBoundary(
+            configureConnectedServerSocketBoundaryWithoutInitialCurrentness, { serverUrl: homeUrl, token },
+        );
         try {
-            await typeAndConnect(screen);
-            await vi.waitFor(() => expect(screen.findByTestId('welcome-scan-existing-home')).not.toBeNull());
-            await screen.pressByTestIdAsync('welcome-scan-existing-home');
-            await screen.pressByTestIdAsync('welcome-home-key');
-            await act(async () => { screen.findByTestId('restore-manual-secret-input')?.props.onChangeText('A'.repeat(43)); });
-            await screen.pressByTestIdAsync('restore-manual-submit');
-            await vi.waitFor(() => expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).toContain(homeUrl + '/v1/auth'));
-            await vi.waitFor(() => expect(getActiveServerSnapshot().serverId).toBe(homeId));
-            await flushHookEffects({ cycles: 3, turns: 3 });
-            expect(abandon).not.toHaveBeenCalled();
+            const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
+                layout="portrait" initialStepId="connect_home"
+                authEntryOptions={authEntryOptions} onAbandonAuthentication={abandon} /></AuthProvider>);
+            try {
+                await typeAndConnect(screen, homeUrl);
+                await vi.waitFor(() => expect(screen.findByTestId('welcome-scan-existing-home')).not.toBeNull());
+                await screen.pressByTestIdAsync('welcome-scan-existing-home');
+                await screen.pressByTestIdAsync('welcome-home-key');
+                await act(async () => screen.changeTextByTestId(
+                    'restore-manual-secret-input', encodeBase64(recoverySecret, 'base64url'),
+                ));
+                await screen.pressByTestIdAsync('restore-manual-submit');
+                const readSubmitBusy = () => (
+                    screen.findHostByTestId('restore-manual-submit')?.props.accessibilityState?.busy ?? false
+                );
+                expect(readSubmitBusy()).toBe(true);
+                redemption.resolve();
+                await vi.waitFor(() => expect(readSubmitBusy()).toBe(false));
+                expect(screen.findByTestId('restore-manual-secret-error')).toBeNull();
+                expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId })).toMatchObject({ token });
+                expect(await TokenStorage.getCredentialsForServerUrl(otherUrl, { serverId: otherHomeScopeId })).toBeNull();
+                const retainedKeyDraft = screen.findByTestId('restore-manual-secret-reveal') !== null;
+                expect(retainedKeyDraft, 'key sign-in settles while authenticated features are still pending').toBe(false);
+                authenticatedFeatures.resolve();
+                await vi.waitFor(() => expect(getActiveServerSnapshot().serverId).toBe(homeId));
+                await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: { token } }));
+                await flushHookEffects({ cycles: 3, turns: 3 });
+                expect(abandon).not.toHaveBeenCalled();
+            } finally {
+                redemption.resolve();
+                authenticatedFeatures.resolve();
+                await screen.unmount();
+            }
         } finally {
-            await screen.unmount();
+            socket.dispose();
             vi.unstubAllEnvs();
         }
     });

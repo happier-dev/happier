@@ -9,7 +9,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { CurtainProbe, startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { readHomeShownUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { storage } from '@/sync/domains/state/storage';
@@ -25,6 +26,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
 import { HomeRecoveryAuthenticationFlow } from './HomeRecoveryAuthenticationFlow';
+import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
 
 installTokenStorageWebPlatformMocks();
 installTerminalRouteCommonModuleMocks();
@@ -46,17 +48,23 @@ afterEach(async () => {
 
 async function createRecoveryHome(entryGate?: Promise<void>) {
     const fixture = createDirectoryHttpFixture();
-    const state = { healthReady: true, featureReady: true, entryReady: true, entryRefusal: null as object | null, requests: [] as URL[] };
+    const state = {
+        transportReady: true, featureReady: true, featureIdentityId: fixture.home.homeServerIdentityId,
+        entryReady: true, entryRefusal: null as object | null, requests: [] as URL[],
+    };
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         state.requests.push(url);
         if (url.origin !== fixture.home.canonicalServerUrl) return new Response('{}', { status: 404 });
-        // The real explicit-Home request owner admits HTTP through its health probe.
-        if (url.pathname === '/health') {
-            if (!state.healthReady) throw new TypeError('Network request failed');
-            return Response.json({ status: 'ok' });
-        }
+        if (!state.transportReady) throw new TypeError('Network request failed');
+        if (url.pathname === '/health') return Response.json({ status: 'ok' });
         if (url.pathname === '/v1/features' && !state.featureReady) return Response.json({ invalid: true });
+        if (url.pathname === '/v1/features' && state.featureIdentityId !== fixture.home.homeServerIdentityId) {
+            return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                server: { canonicalServerUrl: fixture.home.canonicalServerUrl },
+                serverIdentity: { serverIdentityId: state.featureIdentityId },
+            } }));
+        }
         if (url.pathname === '/v1/auth/entry' && !state.entryReady) return Response.json({ v: 999 });
         if (url.pathname === '/v1/auth/entry' && state.entryRefusal) return Response.json(state.entryRefusal);
         if (url.pathname === '/v1/auth/entry') await entryGate;
@@ -158,6 +166,18 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         expect(screen.findAllByTestId('home-auth-key_challenge-login-keyed')).toHaveLength(0);
     });
 
+    it('reports the saved Home as incompatible when public features name another Home', async () => {
+        const { selected, state, focused } = await createRecoveryHome();
+        state.featureIdentityId = 'srv_different_home';
+        state.entryRefusal = { v: 1, scope: { kind: 'home' }, state: 'denied', reason: 'entry_not_available', autoRedirect: null };
+        const catalog = await renderHook(() => useExactSavedHomeAuthenticationCatalog(selected));
+
+        await vi.waitFor(() => expect(catalog.getCurrent().state).toBe('unavailable'));
+        expect(catalog.getCurrent()).toMatchObject({ incompatible: true, actions: [], transport: null });
+        expect(catalog.getCurrent().refusal).toBeUndefined();
+        expect(getActiveServerSnapshot()).toEqual(focused);
+    });
+
     it('offers a way back when a recovery link names a Home absent from this device', async () => {
         const screen = await renderRecovery('missing-profile');
         const card = screen.findByType(SurfaceStateCard);
@@ -196,16 +216,15 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         expect(screen.findAllByType(HomeAuthenticationFlow)).toHaveLength(0);
     });
 
-    it('shows an unavailable saved Home after its failed health check and recovers on Retry', async () => {
+    it('reports an unreachable saved Home and offers Retry without changing focus', async () => {
         const { selected, state, focused } = await createRecoveryHome();
-        state.healthReady = false;
+        state.transportReady = false;
         const screen = await renderRecovery(selected.id);
         await vi.waitFor(() => expect(screen.findByTestId('home-recovery-authentication-unavailable')).not.toBeNull());
-        expect(state.requests.filter(url => url.origin === selected.serverUrl).map(url => url.pathname))
-            .toContain('/health');
         expect(screen.findAllByType(HomeAuthenticationFlow)).toHaveLength(0);
+        expect(getActiveServerSnapshot()).toEqual(focused);
 
-        state.healthReady = true;
+        state.transportReady = true;
         await screen.pressByTestIdAsync('home-recovery-authentication-unavailable-action');
         await vi.waitFor(() => expect(screen.findByTestId('home-auth-key_challenge-login-keyed')).not.toBeNull());
         expect(getActiveServerSnapshot()).toEqual(focused);

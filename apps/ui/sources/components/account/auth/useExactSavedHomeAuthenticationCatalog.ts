@@ -2,10 +2,8 @@ import * as React from 'react';
 
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal, type HomeAuthEntryFetchResult } from '@/auth/entry/authEntryClient';
-import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
-import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { fireAndForget } from '@/utils/system/fireAndForget';
+import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 
 import { createUsableAuthEntryObservation, type UsableAuthEntryObservation } from './useAuthEntryOptions';
 
@@ -27,13 +25,13 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
 type EntryTarget = Readonly<{
     canonicalServerUrl: string;
     homeServerIdentityId: string;
-    scopeId: string;
     attempt: number;
 }>;
 type EntryObservation = Readonly<{
     target: EntryTarget;
     transport: HomeAuthTransport | null;
     entry: HomeAuthEntryFetchResult;
+    featuresSnapshot: ServerFeaturesSnapshot | null;
 }>;
 
 const NO_ACTIONS: AuthenticationActions = [];
@@ -49,13 +47,12 @@ export function useExactSavedHomeAuthenticationCatalog(
     profile: ServerProfile | null,
 ): ExactSavedHomeAuthenticationCatalog {
     const homeServerIdentityId = profile?.serverIdentityId?.trim() || null;
-    const scopeId = profile && homeServerIdentityId ? resolveServerProfileScopeId(profile) : null;
     const canonicalServerUrl = homeServerIdentityId ? profile?.canonicalServerUrl ?? profile?.serverUrl ?? null : null;
-    const snapshot = useServerFeaturesSnapshotForServerId(scopeId, { enabled: Boolean(scopeId) });
     const [attempt, setAttempt] = React.useState(0);
-    const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId && scopeId
-        ? { canonicalServerUrl, homeServerIdentityId, scopeId, attempt }
-        : null, [attempt, canonicalServerUrl, homeServerIdentityId, scopeId]);
+    const consumedRetryAttempt = React.useRef(0);
+    const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId
+        ? { canonicalServerUrl, homeServerIdentityId, attempt }
+        : null, [attempt, canonicalServerUrl, homeServerIdentityId]);
     const [observation, setObservation] = React.useState<EntryObservation | null>(null);
 
     React.useEffect(() => {
@@ -73,15 +70,23 @@ export function useExactSavedHomeAuthenticationCatalog(
                 return;
             }
             close = acquired.close;
-            const entry = await fetchHomeAuthEntry({
+            const requestTarget = {
                 endpointUrl: target.canonicalServerUrl,
-                serverId: target.scopeId,
+                serverId: target.homeServerIdentityId,
                 ...acquired.transport,
                 signal,
-            });
-            if (!signal.aborted) setObservation({ target, transport: acquired.transport, entry });
+            };
+            const force = target.attempt > consumedRetryAttempt.current;
+            consumedRetryAttempt.current = target.attempt;
+            // Public auth discovery belongs to the acquired Home. Its own credential write
+            // refreshes the signed feature view without invalidating these sign-in methods.
+            const [featuresSnapshot, entry] = await Promise.all([
+                probeServerFeaturesAtUrl({ ...requestTarget, force }),
+                fetchHomeAuthEntry(requestTarget),
+            ]);
+            if (!signal.aborted) setObservation({ target, transport: acquired.transport, entry, featuresSnapshot });
         })().catch(() => {
-            if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' } });
+            if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null });
         });
         return () => {
             controller.abort();
@@ -90,32 +95,30 @@ export function useExactSavedHomeAuthenticationCatalog(
     }, [target]);
 
     const retry = React.useCallback(() => {
-        if (scopeId) {
-            fireAndForget(retryServerFeaturesSnapshot({ serverId: scopeId }), {
-                tag: 'useExactSavedHomeAuthenticationCatalog.retryFeatures',
-            });
-        }
         setAttempt((value) => value + 1);
-    }, [scopeId]);
+    }, []);
 
     const current = observation?.target === target ? observation : null;
     const entry = current?.entry;
+    const snapshot = current?.featuresSnapshot;
     const projection = entry?.kind === 'ready' && entry.projection.state === 'ready' ? entry.projection : null;
-    const features = snapshot.status === 'ready' ? snapshot.features : null;
+    const features = snapshot?.status === 'ready' ? snapshot.features : null;
+    const observedHomeServerIdentityId = features?.capabilities.serverIdentity.serverIdentityId;
+    const identityConflict = observedHomeServerIdentityId != null && observedHomeServerIdentityId !== homeServerIdentityId;
     // Older Homes without contextual auth entry still use the released feature catalog.
     const usable = React.useMemo(() => features && (projection || entry?.kind === 'unsupported')
         ? createUsableAuthEntryObservation({ features, entryProjection: projection, authEntryUnavailable: false })
         : null, [entry?.kind, features, projection]);
-    if (!target || snapshot.status === 'error' || snapshot.status === 'unsupported' || current?.transport === null
+    if (!target || snapshot?.status === 'error' || snapshot?.status === 'unsupported' || current?.transport === null || identityConflict
         || (features && entry && !usable)) {
         return {
             state: 'unavailable',
             actions: NO_ACTIONS,
             transport: null,
             keyChallengeV2Available: false,
-            incompatible: snapshot.status === 'unsupported' || entry?.kind === 'incompatible'
+            incompatible: identityConflict || snapshot?.status === 'unsupported' || entry?.kind === 'incompatible'
                 || (entry?.kind === 'ready' && entry.projection.state === 'update_required'),
-            refusal: entry ? readHomeAuthEntryRefusal(entry) : undefined,
+            refusal: entry && !identityConflict ? readHomeAuthEntryRefusal(entry) : undefined,
             retry,
         };
     }
