@@ -92,3 +92,37 @@ describe('W79 Flow #27 finiteTransferEncryption per-chunk AAD cost contract', ()
     }
   });
 });
+
+it('opens each finite chunk after one alphabet scan and refuses noncanonical padding', async () => {
+  const encryption = createFiniteTransferEncryption({ randomBytes: deterministicRandomBytes,
+    sealAes256GcmBytes, openAes256GcmBytes });
+  const recipient = await encryption.createFiniteTransferRecipient();
+  const context = {
+    homeId: 'home', accountId: 'requester', transferId: 'finite-canonical', grantId: 'grant', direction: 'upload' as const,
+  };
+  const plaintext = new Uint8Array(16_385).fill(0x42);
+  const totalChunks = 3;
+  const sender = await encryption.startFiniteTransfer({
+    context, manifest: { transferId: context.transferId, totalChunks, sizeBytes: totalChunks * plaintext.length },
+    recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+  });
+  const receiver = await encryption.openFiniteTransfer({ context, manifest: sender.manifest, recipient });
+  const frames = await Promise.all(Array.from({ length: totalChunks }, (_, sequence) => sender.sealChunk(sequence, plaintext)));
+  const scan = vi.spyOn(RegExp.prototype, 'exec');
+  let opened: Uint8Array[];
+  let scannedFrames: string[];
+  try {
+    opened = await Promise.all(frames.map((frame, sequence) => receiver.openChunk(sequence, frame)));
+    scannedFrames = scan.mock.calls.map(([input]) => input).filter(input => frames.includes(input));
+  } finally { scan.mockRestore(); }
+  for (const bytes of opened) expect(Buffer.from(bytes)).toEqual(Buffer.from(plaintext));
+
+  const frame = frames[0]!;
+  expect(frame.endsWith('==')).toBe(true);
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const last = alphabet.indexOf(frame[frame.length - 3]!);
+  const noncanonical = `${frame.slice(0, -3)}${alphabet[last | 1]}==`;
+  expect(Buffer.from(noncanonical, 'base64')).toEqual(Buffer.from(frame, 'base64'));
+  await expect(receiver.openChunk(0, noncanonical)).rejects.toThrow('Invalid finite transfer encoding');
+  expect(scannedFrames).toEqual(frames);
+});

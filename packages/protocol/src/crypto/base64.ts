@@ -82,7 +82,18 @@ export function encodeBase64(bytes: Uint8Array, variant: Base64Variant = 'base64
 
 /** Every branch allocates fresh ArrayBuffer-backed bytes (never a SharedArrayBuffer view). */
 export function decodeBase64(base64: string, variant: Base64Variant = 'base64'): Uint8Array<ArrayBuffer> {
-  const normalized = normalizeBase64ForDecoding(base64, variant);
+  return decodeNormalizedBase64(normalizeBase64ForDecoding(base64, variant));
+}
+
+/** Enforce decoded length and canonical padded spelling before allocating the output. */
+export function decodeCanonicalPaddedBase64(base64: string, minimumBytes: number, maximumBytes: number): Uint8Array<ArrayBuffer> | null {
+  if (base64.length > Math.ceil(maximumBytes / 3) * 4) return null;
+  const length = readCanonicalPaddedBase64DecodedLength(base64);
+  if (length === null || length < minimumBytes || length > maximumBytes) return null;
+  return decodeNormalizedBase64(base64);
+}
+
+function decodeNormalizedBase64(normalized: string): Uint8Array<ArrayBuffer> {
   const nativeBytes = Uint8Array as typeof Uint8Array & {
     fromBase64?: (input: string) => Uint8Array<ArrayBuffer>;
   };

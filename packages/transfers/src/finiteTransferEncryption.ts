@@ -1,4 +1,4 @@
-import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
   decodeEncryptedDataKeyEnvelopeV1Base64,
@@ -54,12 +54,6 @@ export type FiniteTransferRecipient = Readonly<{
   recipientPublicKeyBase64: string;
   keyPair: XWingDraft11Recipient;
 }>;
-
-function requireCanonicalBase64Length(value: string, minimum: number, maximum = minimum): void {
-  if (value.length > Math.ceil(maximum / 3) * 4) throw new Error('Invalid finite transfer encoding');
-  const length = readCanonicalPaddedBase64DecodedLength(value);
-  if (length === null || length < minimum || length > maximum) throw new Error('Invalid finite transfer encoding');
-}
 
 export function isFiniteTransferRecipientPublicKeyBase64(value: string): boolean {
   return value.length === FINITE_TRANSFER_RECIPIENT_PUBLIC_KEY_BASE64_LENGTH
@@ -181,8 +175,8 @@ export function createFiniteTransferEncryption(runtime: Readonly<{
         },
         async openChunk(sequence: number, payloadBase64: string): Promise<Uint8Array> {
           const aad = admission.chunkAad(sequence);
-          requireCanonicalBase64Length(payloadBase64, CHUNK_OVERHEAD_BYTES, MAX_WIRE_CHUNK_BYTES);
-          const chunk = decodeBase64(payloadBase64);
+          const chunk = decodeCanonicalPaddedBase64(payloadBase64, CHUNK_OVERHEAD_BYTES, MAX_WIRE_CHUNK_BYTES);
+          if (chunk === null) throw new Error('Invalid finite transfer encoding');
           if (chunk[0] !== CHUNK_TAG) throw new Error('Invalid finite transfer chunk format');
           const nonce = chunk.subarray(1, CHUNK_HEADER_BYTES);
           const ciphertext = chunk.subarray(CHUNK_HEADER_BYTES);
