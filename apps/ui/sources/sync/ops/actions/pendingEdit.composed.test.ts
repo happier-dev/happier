@@ -18,6 +18,15 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { readActionApprovalReview } from '@/components/approvals/actionApprovalReview';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import {
+    assertSessionInputAdmissionReceiptForRequest,
+    buildProtectedSessionInputTextRecordV1,
+    buildTrustedHostSessionInputAdmissionV1,
+    readSessionInputRequest,
+    requiresAuthenticatedMachineAdmissionForSessionInput,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -83,14 +92,19 @@ const { createPendingMessageComposerDocumentOwner } = await import('@/components
 const { createUiClientActionReverseHandler } = await import('./clientActionReverseDispatch');
 const { createClientActionReverseDispatcher } = await import('../../../../../cli/src/session/actions/clientActionReverseDispatch');
 let serverId: string;
+let serverIdentityId: string;
 const path = '/v2/sessions/pending-edit-session/pending/queued-input';
 
 beforeEach(async () => {
     await homes.reset();
     await loadSyncSingletonForTests();
-    // The Home's identity is its canonical scope: Sessions and Accounts carry that id, as for an adopted Home.
+    // Session and Account state is keyed by the saved Home profile. Protocol identity
+    // is always read through its canonical resolver, even when this adopted fixture's
+    // profile id currently equals its portable identity.
     serverId = resolveServerProfileScopeIdForIdentifier(await homes.addHome({ name: 'Pending Home', serverUrl: 'https://pending-edit.test',
         serverIdentityId: 'srv_pending_edit', accountId: 'pending-owner' }));
+    serverIdentityId = resolvePortableServerIdentityForRoutingId(serverId) ?? (() => { throw new Error('Expected portable Pending Home identity'); })();
+    expect(serverIdentityId).toBe('srv_pending_edit');
     const scope = { serverId, accountId: 'pending-owner' };
     storage.getState().activateProfileScope(scope);
     await storage.getState().activateSettingsScope(scope);
@@ -124,6 +138,127 @@ beforeEach(async () => {
 afterEach(async () => { prepareGate?.resolve(undefined); await standardCleanup(); await homes.reset(); });
 
 describe('Pending content edit Action composition', () => {
+    it('reauthors a same-account UI Action Pending edit without retaining its machine-only action cause', async () => {
+        const actionCause = materializeActionRequestAttributionV1({
+            requestRef: 'queued-input',
+            requester: { serverId: serverIdentityId, accountId: 'pending-owner' },
+            persona: { serverId: serverIdentityId, sessionId: 'pending-edit-session' },
+            origin: null,
+        });
+        const originalAdmission = buildTrustedHostSessionInputAdmissionV1('ui', actionCause);
+        const originalRequest = {
+            ...originalAdmission.request,
+            permission: { requestedPermissionCeiling: 'safe-yolo' as const },
+            replyIntent: { mode: 'wait' as const },
+        };
+        expect(requiresAuthenticatedMachineAdmissionForSessionInput(originalRequest)).toBe(true);
+        storage.getState().upsertPendingMessage('pending-edit-session', {
+            id: 'queued-input', localId: 'queued-input', text: 'Before', source: 'server_pending', deliveryStatus: 'accepted',
+            pendingOutboxScope: { serverId, accountId: 'pending-owner' }, createdAt: 1, updatedAt: 1,
+            rawRecord: buildProtectedSessionInputTextRecordV1({
+                text: 'Before',
+                admission: { ...originalAdmission, request: originalRequest },
+                meta: { finding: { id: 'finding-1' } },
+            }),
+        });
+
+        const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'Edited Finding brief', structuredInput: { v: 1 },
+        }, { surface: 'ui', authority: 'present_user', serverId });
+
+        expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(patchBodies).toHaveLength(1);
+        const patch = patchBodies[0];
+        if (!patch || typeof patch !== 'object') throw new Error('Expected Pending PATCH body');
+        const content = Reflect.get(patch, 'content');
+        if (!content || typeof content !== 'object' || Reflect.get(content, 't') !== 'plain') throw new Error('Expected plain Pending content');
+        const record = Reflect.get(content, 'v');
+        if (!record || typeof record !== 'object') throw new Error('Expected Pending raw record');
+        const request = readSessionInputRequest(Reflect.get(record, 'meta'));
+        expect(request).toMatchObject({
+            v: 1,
+            producer: 'happierApp',
+            caller: { kind: 'host' },
+            permission: { requestedPermissionCeiling: 'safe-yolo' },
+            replyIntent: { mode: 'wait' },
+        });
+        expect(request?.actionRequestAttributionV1).toBeUndefined();
+        expect(request).not.toBeNull();
+        expect(requiresAuthenticatedMachineAdmissionForSessionInput(request!)).toBe(false);
+        expect(() => assertSessionInputAdmissionReceiptForRequest({
+            request: request!,
+            inputAdmissionReceipt: {
+                v: 1,
+                issuer: 'authenticatedAccount',
+                actorAccountId: 'pending-owner',
+                sessionRelationship: 'owner',
+                verifiedPresentUser: true,
+            },
+        })).not.toThrow();
+    });
+
+    it.each([
+        {
+            name: 'a foreign Action requester',
+            requester: { serverId: () => serverIdentityId, accountId: 'other-account' },
+        },
+        {
+            name: 'a cross-Home Action requester',
+            requester: { serverId: () => 'other-home', accountId: 'pending-owner' },
+        },
+        {
+            name: 'a different Session persona',
+            requester: { serverId: () => serverIdentityId, accountId: 'pending-owner' },
+            persona: { serverId: () => serverIdentityId, sessionId: 'other-session' },
+        },
+        {
+            name: 'an independent machine-only source context',
+            requester: { serverId: () => serverIdentityId, accountId: 'pending-owner' },
+            sourceSession: { sourceSessionId: 'source-session', sourceTurnId: 'source-turn', via: 'action' as const },
+        },
+    ])('refuses to rewrite Pending input with $name', async ({ requester, persona, sourceSession }) => {
+        const actionCause = materializeActionRequestAttributionV1({
+            requestRef: 'queued-input',
+            requester: { serverId: requester.serverId(), accountId: requester.accountId },
+            persona: persona
+                ? { serverId: persona.serverId(), sessionId: persona.sessionId }
+                : { serverId: serverIdentityId, sessionId: 'pending-edit-session' },
+            origin: null,
+        });
+        const originalAdmission = buildTrustedHostSessionInputAdmissionV1('ui', actionCause);
+        const originalRequest = sourceSession
+            ? {
+                ...originalAdmission.request,
+                // Source correlations belong only to the machine-admitted
+                // Session producer; a happierApp request with this field is
+                // intentionally rejected by the Protocol schema.
+                producer: 'sessionAction' as const,
+                sourceSession,
+            }
+            : originalAdmission.request;
+        expect(requiresAuthenticatedMachineAdmissionForSessionInput(originalRequest)).toBe(true);
+        const rawRecord = buildProtectedSessionInputTextRecordV1({
+            text: 'Before',
+            admission: { ...originalAdmission, request: originalRequest },
+        });
+        expect(readSessionInputRequest(rawRecord.meta)).not.toBeNull();
+        storage.getState().upsertPendingMessage('pending-edit-session', {
+            id: 'queued-input', localId: 'queued-input', text: 'Before', source: 'server_pending', deliveryStatus: 'accepted',
+            pendingOutboxScope: { serverId, accountId: 'pending-owner' }, createdAt: 1, updatedAt: 1,
+            rawRecord,
+        });
+
+        const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'Edited source-shaped input', structuredInput: { v: 1 },
+        }, { surface: 'ui', authority: 'present_user', serverId });
+
+        expect(result).toMatchObject({ ok: false, errorCode: 'session_input_untrusted_assertion' });
+        expect(patchBodies).toEqual([]);
+        expect(storage.getState().sessionPending['pending-edit-session']?.messages).toMatchObject([
+            { localId: 'queued-input', text: 'Before' },
+        ]);
+    });
+
     it.each([false, true])('keeps the target-issued upload descriptor in the edited Pending content (retained=%s)', async retained => {
         const envelope = { kind: 'attachments.v1' as const, payload: { attachments: [{
             id: 'tray-file', name: 'notes.txt', path: '.happier/uploads/messages/input/issued-notes.txt',

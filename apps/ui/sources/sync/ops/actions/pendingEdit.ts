@@ -5,6 +5,7 @@ import type { SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@h
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
+import { HappyError } from '@/utils/errors/errors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 /** All ingress shares the existing prepare, Pending content writer and custody settlement owners. */
@@ -60,6 +61,10 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
       return { status: 'accepted', localId: admission.localId, structuredInput: admission.structuredInput, settlement } satisfies SessionPendingEditResultV1;
     } catch (error) {
       if (!accepted) await abandon().catch(() => undefined);
+      // The Pending writer's typed refusal is already the public Action
+      // contract. Do not let the generic executor classify it as an unknown
+      // exception after this adapter has established no PATCH occurred.
+      if (error instanceof HappyError && error.code) return failure(error.code);
       throw error;
     }
   });

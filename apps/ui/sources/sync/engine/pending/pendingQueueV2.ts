@@ -58,6 +58,13 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, SessionPendingMessageComposer
 import { HAPPIER_SKILL_MENTIONS_METADATA_KEY, HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY, hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { readSessionInputContextDisplayTextV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import {
+    buildTrustedHostSessionInputAdmissionV1,
+    readSessionInputRequest,
+    requiresAuthenticatedMachineAdmissionForSessionInput,
+    SESSION_MESSAGE_PROVENANCE_META_KEY,
+    withSessionInputRequest,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema, type SessionStoredMessageContent, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -87,6 +94,7 @@ import {
 import { log } from '@/log';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import {
     isPendingOutboxProjectionForIdentity,
     isPendingOutboxProjectionInScope,
@@ -554,6 +562,66 @@ function isPendingDiscardedIdOccupied(sessionId: string, pendingId: string): boo
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * A person editing their own queued direct UI Send authors new bytes, so the
+ * Account receipt for the replacement cannot attest the prior machine-only
+ * Action cause. Retain the direct-send semantics that Home can reconstruct;
+ * leave every other protected source-shaped request untouched and refused.
+ */
+function reauthorPendingEditDirectUiInput(
+    rawRecord: RawRecord,
+    params: Readonly<{ sessionId: string; localId: string; outboxScope: ServerAccountScope }>,
+): RawRecord {
+    const request = readSessionInputRequest(rawRecord.meta);
+    const actionCause = request?.actionRequestAttributionV1;
+    if (!actionCause) return rawRecord;
+
+    const serverIdentityId = resolvePortableServerIdentityForRoutingId(params.outboxScope.serverId);
+    if (
+        request.v !== 1
+        || request.producer !== 'happierApp'
+        || request.caller?.kind !== 'host'
+        || !serverIdentityId
+        || actionCause.requestRef !== params.localId
+        || actionCause.requester?.serverId !== serverIdentityId
+        || actionCause.requester.accountId !== params.outboxScope.accountId
+        || actionCause.persona.serverId !== serverIdentityId
+        || actionCause.persona.sessionId !== params.sessionId
+        || actionCause.origin !== null
+    ) {
+        throw new HappyError('Pending input assertion cannot be reauthored', false, {
+            code: 'session_input_untrusted_assertion',
+        });
+    }
+
+    const { actionRequestAttributionV1: _actionCause, ...withoutActionCause } = request;
+    if (requiresAuthenticatedMachineAdmissionForSessionInput(withoutActionCause)) {
+        throw new HappyError('Pending input assertion cannot be reauthored', false, {
+            code: 'session_input_untrusted_assertion',
+        });
+    }
+
+    const admission = buildTrustedHostSessionInputAdmissionV1('ui');
+    const reauthoredRequest = {
+        ...admission.request,
+        permission: request.permission,
+        ...(request.replyIntent ? { replyIntent: request.replyIntent } : {}),
+    };
+    if (requiresAuthenticatedMachineAdmissionForSessionInput(reauthoredRequest)) {
+        throw new HappyError('Pending input assertion cannot be reauthored', false, {
+            code: 'session_input_untrusted_assertion',
+        });
+    }
+
+    return {
+        ...rawRecord,
+        meta: {
+            ...withSessionInputRequest(isPlainObject(rawRecord.meta) ? rawRecord.meta : null, reauthoredRequest),
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance,
+        },
+    };
 }
 
 /**
@@ -3194,6 +3262,11 @@ export async function updatePendingMessageV2(params: {
             session,
         });
     })(), params.structuredInput, text);
+    rawRecord = reauthorPendingEditDirectUiInput(rawRecord, {
+        sessionId,
+        localId,
+        outboxScope: params.outboxScope,
+    });
 
     let acceptedComposerAdmissionTemplate: PendingMessageComposerAdmissionAcceptedFactV1 | undefined;
     if (params.preparedComposerAdmission) {
