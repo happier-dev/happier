@@ -23,15 +23,25 @@ async function fixture(
     run: LocalInferenceService['run'] = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } })),
     access: 'owner' | 'edit' | 'comment' | 'view' = 'owner',
     operation?: PluginActionOperationContextV1,
+    coveringLock?: 'full' | 'content',
 ) {
     const work = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'],
         nodes: { frame: { kind: 'frame', title: 'Preview', children: [] } },
         frames: { frame: { frameId: 'frame', frameRevision: 5, styles: {}, stylesheet: '',
-            layerTree: { roots: ['subject'], nodes: { subject: {
-                kind: 'element', namespace: 'html', tag: 'img', children: [],
-                attributes: { alt: 'Subject' }, styles: { 'object-fit': 'cover' }, assetId: original.assetId,
-            } } } } },
+            layerTree: {
+                roots: [coveringLock ? 'group' : 'subject'],
+                nodes: {
+                    ...(coveringLock ? { group: {
+                        kind: 'element', namespace: 'html', tag: 'div', children: ['subject'],
+                        attributes: { 'data-design-lock': coveringLock }, styles: {},
+                    } } : {}),
+                    subject: {
+                        kind: 'element', namespace: 'html', tag: 'img', children: [],
+                        attributes: { alt: 'Subject' }, styles: { 'object-fit': 'cover' }, assetId: original.assetId,
+                    },
+                },
+            } } },
         viewports: [], themeModes: [], assets: [original.assetId],
     });
     const header = { kind: work.kind, title: 'Preview' };
@@ -141,6 +151,48 @@ it('registers a daemon Action that saves the cutout and restores the original wi
         }, { accountScope, surface: 'ui' });
         expect(writes).toHaveLength(3);
         expect(JSON.parse(decodeDesignPackageV1(writes[2]!).snapshot).frames.frame.layerTree.nodes.subject.assetId).toBe(cutout.assetId);
+    } finally { await kit.dispose(); }
+});
+
+it('refuses an image under a full lock before entering local inference', async () => {
+    const update = vi.fn();
+    const infer = vi.fn<LocalInferenceService['run']>(async (_input, options) => {
+        options?.onProgress?.({ phase: 'needs_download' });
+        return { image: { mimeType: 'image/png', bytes: cutout.bytes } };
+    });
+    const { kit, run, writes, homes } = await fixture(infer, 'owner', { update }, 'full');
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
+            { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({
+            code: 'design_layer_locked', details: { nodeId: 'subject' },
+        });
+        expect(homes).toEqual([{ action: 'artifact.get', serverId: ref.serverId }]);
+        expect(writes).toHaveLength(0);
+        expect(run).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+    } finally { await kit.dispose(); }
+});
+
+it('saves the cutout under a content-only lock and preserves the covering lock', async () => {
+    const { kit, run, writes, homes } = await fixture(undefined, 'owner', undefined, 'content');
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
+            { requesterAccount: accountScope, surface: 'ui' })).resolves.toMatchObject({
+            revision: { headerVersion: 1, bodyVersion: 6 },
+        });
+        expect(run).toHaveBeenCalledOnce();
+        expect(homes).toEqual([
+            { action: 'artifact.get', serverId: ref.serverId },
+            { action: 'artifact.update', serverId: ref.serverId },
+        ]);
+        expect(writes).toHaveLength(1);
+        const packed = decodeDesignPackageV1(writes[0]!);
+        const saved = DesignWorkV1Schema.parse(JSON.parse(packed.snapshot));
+        expect(saved.frames.frame?.layerTree.nodes).toMatchObject({
+            group: { attributes: { 'data-design-lock': 'content' } },
+            subject: { assetId: cutout.assetId },
+        });
+        expect(packed.assets.get(cutout.assetId)?.bytes).toEqual(new Uint8Array(cutout.bytes));
     } finally { await kit.dispose(); }
 });
 

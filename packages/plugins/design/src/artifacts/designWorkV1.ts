@@ -517,6 +517,20 @@ export function isDesignLayerEditLocked(lock: DesignLayerLock | undefined, chang
     return lock === 'full' || (lock === 'content' && !changesContent);
 }
 
+function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesContent: boolean) {
+    if (isDesignLayerEditLocked(designLayerLockFor(tree, id), changesContent)) {
+        throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
+    }
+}
+
+type DesignLayerEditForLock = Pick<Extract<DesignLayerEditV1, { op: 'set_attributes' }>, 'op' | 'attributes'>
+    | { op: Exclude<DesignLayerEditV1['op'], 'set_attributes'> };
+
+function designLayerEditChangesContent(edit: DesignLayerEditForLock) {
+    return edit.op === 'set_text' || edit.op === 'set_asset'
+        || (edit.op === 'set_attributes' && Object.keys(edit.attributes).every(name => contentAttributes.has(name)));
+}
+
 function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly DesignLayerEditV1[],
     revision: number, options?: DesignLayerEditOptions, modes?: ReadonlyMap<string, DesignTokenModeV1>, assets?: readonly string[],
     workParameters?: readonly DesignParameterV1[]) {
@@ -536,10 +550,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
 
     function checkLock(id: string | null, allowsContent = false) {
         if (allowLocked || id === null) return;
-        const lock = designLayerLockFor(tree, id);
-        if (isDesignLayerEditLocked(lock, allowsContent)) {
-            throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
-        }
+        assertDesignLayerUnlocked(tree, id, allowsContent);
     }
     function checkSubtree(rootId: string, layers: DesignLayerTreeV1) {
         if (allowLocked) return;
@@ -670,8 +681,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
 
     for (const edit of operations) {
         if ('nodeId' in edit && edit.op !== 'duplicate') {
-            checkLock(edit.nodeId, edit.op === 'set_text' || edit.op === 'set_asset'
-                || (edit.op === 'set_attributes' && Object.keys(edit.attributes).every(name => contentAttributes.has(name))));
+            checkLock(edit.nodeId, designLayerEditChangesContent(edit));
         }
         switch (edit.op) {
             case 'set_text': {
@@ -864,6 +874,16 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
         work: nextWork,
         inverse,
     };
+}
+
+/** Admit the asset edit on the opened Work before the replacement bytes are available. */
+export function prepareDesignWorkAssetReplacement(work: DesignWorkV1, frameId: string, nodeId: string, revision: number) {
+    const frame = work.frames[frameId];
+    if (!frame) invalidEdit('The selected frame is missing.');
+    const edit = { op: 'set_asset', nodeId } as const;
+    assertDesignLayerUnlocked(frame.layerTree, nodeId, designLayerEditChangesContent(edit));
+    return (assetId: string, assets: DesignWorkV1['assets']) =>
+        editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId }], revision, { allowLocked: true });
 }
 
 /** A restored scene is a new Artifact head, including any reintroduced frames. */

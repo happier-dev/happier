@@ -5,7 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { designId } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, encodeDesignPackageV1, prepareDesignWorkMedia } from '../artifacts/designPackageV1.js';
-import { DesignLayerEditV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { prepareDesignWorkAssetReplacement } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { conflict, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent, saveDesignPackageContent } from './designActions.js';
 
@@ -46,6 +46,7 @@ export const designBackgroundRemovalActions = {
             if (!source) {
                 throw new PluginError({ code: 'design_invalid_edit', message: 'Select an image with an asset in this Design Work.' });
             }
+            const replaceAsset = prepareDesignWorkAssetReplacement(work, frameId, nodeId, artifact.revision.bodyVersion + 1);
             const { signal, operation } = context;
             const { image } = await localInference.run({
                 task: 'background-removal', input: { image: { mimeType: source.mime, bytes: source.bytes } },
@@ -64,8 +65,7 @@ export const designBackgroundRemovalActions = {
             signal.throwIfAborted();
             const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
             const prepared = prepareDesignWorkMedia(work, media, { assets: [cutout], faces: [] });
-            const edit = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId, assetId: cutout.assetId });
-            const next = editDesignWorkLayers(prepared.snapshot, frameId, [edit], artifact.revision.bodyVersion + 1);
+            const next = replaceAsset(cutout.assetId, prepared.snapshot.assets);
             const saved = await saveDesignPackageContent(context, artifact, encodeDesignPackageV1({
                 snapshot: JSON.stringify(next.work), assets: [...prepared.assets.values()], fontFaces: prepared.fontFaces,
             }), undefined, ref.serverId);
