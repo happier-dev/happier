@@ -2013,6 +2013,54 @@ test('startLocalDaemonWithAuth does not require a second CLI build when dist/ind
   }
 });
 
+test('startLocalDaemonWithAuth settles a typed Home profile not_authenticated refusal as sign-in-required without starting the daemon', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-profile-refusal-'));
+  try {
+    const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
+    const cliDir = join(tmp, 'apps', 'cli');
+    const cliBin = await writeStubHappyCli({ cliDir });
+    // The real CLI refuses `server set` with this typed envelope and exit 1 when the
+    // profile's Home endpoint refresh has no profile credential (serverProfiles.ts).
+    const distIndexPath = join(cliDir, 'dist', 'index.mjs');
+    await writeFile(distIndexPath,
+      `if (process.argv[2] === 'server' && process.argv[3] === 'set') {\n` +
+      `  console.log(JSON.stringify({ v: 1, ok: false, kind: 'server_set', error: { code: 'not_authenticated' } }));\n` +
+      `  process.exit(1);\n` +
+      `}\n` + await readFile(distIndexPath, 'utf-8'), 'utf-8');
+    writeStubCliDistBuildManifest(cliDir);
+    await writeFile(join(tmp, 'package.json'), '{}\n', 'utf-8');
+    runGit(['init'], tmp);
+    runGit(['config', 'user.email', 'test@example.com'], tmp);
+    runGit(['config', 'user.name', 'Test User'], tmp);
+    runGit(['add', '.'], tmp);
+    runGit(['commit', '-m', 'init'], tmp);
+
+    const cliHomeDir = join(tmp, 'stack', 'cli');
+    await mkdir(cliHomeDir, { recursive: true });
+    await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
+    await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
+    const env = buildDaemonDistGuardEnv({
+      HAPPIER_STACK_CLI_BUILD: '0',
+      HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '1500',
+      HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
+    });
+
+    const result = await startLocalDaemonWithAuth({
+      cliBin, cliHomeDir, internalServerUrl, publicServerUrl,
+      isShuttingDown: () => false, forceRestart: true, allowSignInRequired: true,
+      env, stackName: 'dev', cliIdentity: 'default',
+    });
+
+    assert.equal(result?.ok, false);
+    assert.equal(result?.reason, 'sign-in-required');
+    assert.equal(result?.cause?.code, 'not_authenticated', 'the typed profile refusal passes through unchanged');
+    assert.equal(result?.cause?.phase, 'home-profile');
+    assert.equal(existsSync(join(cliHomeDir, 'daemon.state.json')), false, 'no daemon starts against an unreconciled profile');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test('source daemon starts its immutable generation despite an incomplete shared-dist publication', { skip: process.platform !== 'linux' }, async (t) => {
   // This temporary publisher and caller model independent, uncharged work,
   // not a lock-only waiter inside the public runner's charged envelope.

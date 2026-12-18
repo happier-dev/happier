@@ -1315,6 +1315,15 @@ test(`control tunnel recovery with a real serving runtime (${recovery})`, { time
 });
 }
 
+test('--no-daemon plans no daemon role for an inherited failed remote daemon', () => {
+  const target = { name: 'windows2', platform: 'posix', ssh: 'windows2-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
+  const serverPlan = { target, services: { server: true, expo: false, daemon: false } };
+  const plans = resolvePreservedDaemonTargetPlans({ targetPlans: [serverPlan], targets: [target], daemonRequested: false,
+    runtimeState: { remoteTargets: { [target.name]: { services: { server: true, daemon: true }, status: 'failed' } } } });
+  assert.deepEqual(plans.map(plan => [plan.target.name, plan.services.daemon, plan.preserveDaemon === true]),
+    [[target.name, false, false]]);
+});
+
 test('preserved remote daemon reconnects its original endpoint to a moved local server without replacing native custody', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-preserved-daemon-forward-' });
   const target = { name: 'linux3', platform: 'posix', ssh: 'linux3-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
@@ -4771,8 +4780,10 @@ test(`remote ${scenario} refusal preserves producer facts and settles without li
   const settled = new Promise(resolve => { observed = resolve; });
   let releaseRetry;
   const retryGate = new Promise(resolve => { releaseRetry = resolve; });
+  // A signed-out profile (not_authenticated) settles as daemon sign-in-required at the
+  // daemon owner and never reaches this lifecycle refusal path; other Home refusals do.
   const refusal = scenario === 'home-profile'
-    ? { code: 'not_authenticated', phase: 'home-profile', retryable: false }
+    ? { code: 'server_identity_unavailable', phase: 'home-profile', retryable: false }
     : { code: 'ESHAREDDBMIGRATIONSMISSING', phase: 'server_start', retryable: false,
     sourceStack: 'repo-dev-a1cc5e0671', missingMigrations: ['20261029120000_missing'] };
   const emitter = new URL('../../runtime/shared/source_reload_refusal.mjs', import.meta.url).href;
@@ -4794,7 +4805,7 @@ test(`remote ${scenario} refusal preserves producer facts and settles without li
          import {run} from ${JSON.stringify(processOwner)};
          let failure = Object.assign(new Error('migration refused'), ${JSON.stringify(refusal)});
          if (${JSON.stringify(scenario)} === 'home-profile') {
-           try { await run(process.execPath, ['-e', 'console.log(JSON.stringify({v:1,ok:false,kind:"server_set",error:{code:"not_authenticated"}}));process.exitCode=1'],
+           try { await run(process.execPath, ['-e', 'console.log(JSON.stringify({v:1,ok:false,kind:"server_set",error:{code:"server_identity_unavailable"}}));process.exitCode=1'],
              { stdio: 'ignore', captureFailureDiagnostic: true }); }
            catch (error) { failure = classifyStackServerProfileFailure(error); }
          }

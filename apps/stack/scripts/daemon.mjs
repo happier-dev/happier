@@ -2379,6 +2379,9 @@ export async function startLocalDaemonWithAuth({
           });
         } catch (error) {
           const refusal = classifyStackServerProfileFailure(error);
+          // A signed-out profile is the daemon's sign-in state, not a lifecycle failure:
+          // the caller's server keeps serving and the typed cause stays visible.
+          if (refusal?.code === 'not_authenticated' && allowSignInRequired) return refusal;
           if (refusal) throw refusal;
           if (error?.code === 'ETIMEDOUT') {
             const timeoutError = new Error(
@@ -2401,6 +2404,7 @@ export async function startLocalDaemonWithAuth({
         });
       }
     }
+    return null;
     };
 
   // Join source publication before any CLI child, including profile
@@ -2408,13 +2412,14 @@ export async function startLocalDaemonWithAuth({
   // admission; preserve the live daemon without invoking the missing runner.
   // Release this lease before shutdown; the existing final start lease still
   // prevents another generation from reaching the new child.
+  let profileSignInRefusal = null;
   if (guardSourceCliDistRestart) {
     let profileAdmissionComplete = false;
     try {
       await withSourcePublicationLease(async () => {
         await assertSourcePublicationCurrent();
         profileAdmissionComplete = true;
-        await reconcileServerProfile();
+        profileSignInRefusal = await reconcileServerProfile();
       });
     } catch (error) {
       // Profile failures are not source admission failures; keep them observable.
@@ -2431,7 +2436,11 @@ export async function startLocalDaemonWithAuth({
       throw error;
     }
   } else {
-    await reconcileServerProfile();
+    profileSignInRefusal = await reconcileServerProfile();
+  }
+  if (profileSignInRefusal) {
+    console.warn(`${profileSignInRefusal.message}\n[local] daemon: sign-in required; it was not started.`);
+    return { ok: false, started: false, reason: 'sign-in-required', cause: profileSignInRefusal };
   }
 
   if (distCheck.generationAdmissionRequired && distCheck.current !== true) {

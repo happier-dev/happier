@@ -240,11 +240,13 @@ export function planRequiresRemoteCliWorkspacePreparation(plan) {
 // --no-daemon declines new execution, but an already retained remote Machine
 // still needs this controller's transport. Consume custody rather than choosing
 // another placement or treating the configured target as proof of execution.
+// A daemon that failed or stopped retains nothing, so --no-daemon plans no daemon for it.
 export function resolvePreservedDaemonTargetPlans({ targetPlans, targets, runtimeState, daemonRequested }) {
   if (daemonRequested) return targetPlans;
   const plans = targetPlans.map(plan => ({ ...plan, services: { ...plan.services, daemon: false } }));
   for (const [name, state] of getStackRuntimePendingRemoteTargets(runtimeState)) {
-    if (state.services?.daemon !== true || (state.serviceStatus?.daemon ?? state.status) === 'stopped') continue;
+    if (state.services?.daemon !== true
+      || ['stopped', 'failed'].includes(state.serviceStatus?.daemon ?? state.status)) continue;
     let plan = plans.find(candidate => candidate.target.name === name);
     if (!plan) {
       const target = targets.find(candidate => candidate.name === name);
