@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol";
 import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from "@happier-dev/protocol/automations/automationTriggerDefinition";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 import type { AutomationSessionLifecycleEvent } from "@happier-dev/protocol/automations/automationSessionLifecycle";
 
@@ -133,7 +134,7 @@ export async function createSessionLifecycleTrigger(params: Awaited<ReturnType<t
         ...(params.filter === undefined ? {} : { filter: params.filter }),
     };
     const lifecycle = encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition));
-    const triggerId = randomUUID();
+    const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
     return await db.automationTrigger.create({
         data: {
             id: triggerId,
