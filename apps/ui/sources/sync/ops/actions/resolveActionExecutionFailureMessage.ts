@@ -336,7 +336,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (isMachineUnreachableFailureCode(code)) {
         return t('errors.daemonUnavailableBody');
     }
-    if (code === 'upstream_error' || code === 'service_unavailable') return t('errors.serverError');
+    // A Home answer outside its named refusals (5xx, 408, 429) is the Home's own failure; the code stays in details.
+    if (code === 'upstream_error' || code === 'service_unavailable' || code === 'home_unknown') return t('errors.serverError');
     if (code === 'command_failed') return t('workflows.problem.commandFailed');
     const discussionCode = typeof code === 'string' && code.startsWith('discussion')
         ? DiscussionErrorCodeV1Schema.safeParse(code) : null;
