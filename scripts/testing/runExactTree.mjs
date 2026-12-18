@@ -98,19 +98,25 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount }) 
 
 export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal,
   groups = vitestCommands(component, tests, command), onCount = () => {} }) {
-  const started = Date.now();
-  const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
-  if (!vitest) onCount(null);
-  const status = vitest
-    ? await runVitest({ phase, cwd, scratch, groups, env, signal, onCount })
-    : await run(command[0], command.slice(1), { cwd, env, signal });
-  if (status !== expected) {
-    const detail = `expected exit ${expected}, received ${status}`;
-    if (vitest) throw testVerdictError(phase, 'unrelated-failure', detail);
-    throw new Error(`${phase} ${detail}`);
+  const started = performance.now();
+  let status;
+  let verdict = '';
+  try {
+    const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
+    if (!vitest) onCount(null);
+    status = vitest
+      ? await runVitest({ phase, cwd, scratch, groups, env, signal, onCount })
+      : await run(command[0], command.slice(1), { cwd, env, signal });
+    if (status !== expected) {
+      const detail = `expected exit ${expected}, received ${status}`;
+      if (vitest) throw testVerdictError(phase, 'unrelated-failure', detail);
+      throw new Error(`${phase} ${detail}`);
+    }
+    if (vitest) verdict = ` verdict=${status === 1 ? 'valid-red' : 'green'}`;
+  } finally {
+    const exit = status === undefined ? '' : ` exit=${status}`;
+    console.log(`[exact-tree] ${phase}${exit} tests=${seconds(performance.now() - started)}s${verdict}`);
   }
-  const verdict = vitest ? ` verdict=${status === 1 ? 'valid-red' : 'green'}` : '';
-  console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s${verdict}`);
 }
 
 function readWorkerRequest() {

@@ -195,6 +195,31 @@ test('Playwright setup leaves the redacted shared build failure in exact-tree ou
   assert.doesNotMatch(result.stderr, /fixture-credential|earlier progress|unrelated stdout/);
 });
 
+test('exact test failures retain payload time and the original outcome', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const { repo } = fixture(t);
+  const observations = [];
+  const input = { cwd: repo, env: process.env, onCount: count => observations.push(count) };
+  await assert.rejects(runTest({ ...input, phase: 'GREEN', expected: 0, tests: [],
+    command: [process.execPath, '-e', 'process.exitCode = 4'] }), /expected exit 0, received 4/u);
+
+  const file = 'setup.test.mjs';
+  const runner = join(repo, 'vitest.mjs');
+  // Substitute the Vitest executable at its process and reporter boundary.
+  writeFileSync(runner, `import { writeFileSync } from 'node:fs';
+    writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({ testResults: [], setupFailure: true }));
+    process.exitCode = 1;
+  `);
+  await assert.rejects(runTest({ ...input, phase: 'RED', expected: 1, tests: [file],
+    command: [process.execPath, runner, 'run', file] }), { code: 'exact-tree-test-setup-failed' });
+
+  assert.deepEqual(observations, [null, 0]);
+  const lines = log.mock.calls.map(call => call.arguments[0]);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^\[exact-tree\] GREEN exit=4 tests=\d+\.\d+s$/u);
+  assert.match(lines[1], /^\[exact-tree\] RED tests=\d+\.\d+s$/u);
+});
+
 test('named CLI tests collect both unit and source integration files and judge RED across the whole selection', async t => {
   const component = 'apps/cli';
   const { repo, base } = fixture(t, { component });
