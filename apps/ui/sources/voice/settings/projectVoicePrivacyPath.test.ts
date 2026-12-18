@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readLocalConversationVoiceSettings, voiceSettingsDefaults, voiceSettingsParse, writeLocalConversationVoiceSettings, writeVoiceDiagnosticsSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { OPENAI_REALTIME_DEFAULT_SETTINGS } from '../../../../../packages/plugins/openai/src/protocol/voice/settings';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 import { projectVoicePrivacyPath, projectVoiceStackPrivacy, type VoicePrivacyRow } from './projectVoicePrivacyPath';
 import { buildLocalVoiceConversationSteps } from './pipeline/voicePipelineSteps';
 
@@ -69,6 +70,14 @@ describe('projectVoicePrivacyPath', () => {
     expect(row(path.rows, 'audio')?.note).toBe(t('settingsVoice.pages.privacy.servicePolicy'));
     expect(stops(row(path.rows, 'reads'))).toEqual(['OpenAI or the selected custom Provider']);
     expect(row(path.rows, 'replies')).toBeUndefined();
+  });
+
+  it('does not claim Happier Voice audio stays on this device', () => {
+    const path = projectVoicePrivacyPath({ voice: voiceSettingsParse({ providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID }), machine: MACHINE });
+    const hosted = t('settingsVoice.pages.dictation.hostedTitle');
+    expect(stops(row(path.rows, 'audio'))).toEqual([t('settingsVoice.pages.privacy.pathThisDevice'), hosted]);
+    expect(row(path.rows, 'audio')?.note).toBe(t('settingsVoice.pages.privacy.servicePolicy'));
+    expect(stops(row(path.rows, 'reads'))).toEqual([hosted]);
   });
 
   it('says separately where reply text goes when speech leaves differently from audio', () => {
