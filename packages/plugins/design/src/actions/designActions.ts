@@ -10,6 +10,7 @@ import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } fr
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designCheckHint } from './designActionIds.js';
+import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
 import {
     decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
@@ -677,16 +678,24 @@ export const designActions = {
         }
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
-        const works = await Promise.all(results.map(async (result, index) => {
-            const workTitle = batch.output === 'per-row'
-                ? result.title ?? (results.length === 1 ? title : `${title} — Item ${index + 1}`)
-                : title;
+        const create = async (result: typeof results[number], workTitle: string) => {
             const saved = await createDesignWork(context, { title: workTitle, projectKey, projectSourceId,
                 work: result.work, media: result.media });
             return { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision,
                 title: workTitle, frames: result.frames };
+        };
+        if (batch.output !== 'per-row') return { works: [await create(results[0]!, title)] };
+
+        const settled = await Promise.all(results.map(async (result, rowIndex) => {
+            const workTitle = result.title ?? (results.length === 1 ? title : `${title} — Item ${rowIndex + 1}`);
+            try {
+                const work = await create(result, workTitle);
+                return { work, outcome: { rowIndex, title: workTitle, status: 'created' as const, ref: work.ref, revision: work.revision } };
+            } catch (error) {
+                return { outcome: settleDesignBulkWriteFailure(rowIndex, workTitle, error) };
+            }
         }));
-        return { works };
+        return { works: settled.flatMap(row => row.work ? [row.work] : []), outcomes: settled.map(row => row.outcome) };
     }),
     [ids.duplicate]: action(ids.duplicate, 'Duplicate Design work', z.strictObject({
         ref: designArtifactRef, title: z.string().min(1), revision: revision.optional(), destination: z.literal('personal').optional(),

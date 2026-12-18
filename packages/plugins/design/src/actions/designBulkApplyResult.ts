@@ -1,0 +1,32 @@
+import { z } from 'zod/v4';
+import {
+    ActionFailureCauseV1Schema, isPluginError,
+} from '@happier-dev/plugin-sdk/errors';
+import { CanvasArtifactRefV1Schema, ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+
+const row = { rowIndex: z.number().int().nonnegative(), title: z.string().min(1) };
+const failure = z.strictObject({
+    code: z.string().min(1),
+    message: z.string().optional(),
+    details: z.json().optional(),
+    cause: z.optional(ActionFailureCauseV1Schema),
+});
+const outcome = z.union([
+    z.strictObject({ ...row, status: z.literal('created'), ref: CanvasArtifactRefV1Schema, revision: ArtifactRevisionV1Schema }),
+    z.strictObject({ ...row, status: z.enum(['failed', 'unknown']), failure }),
+]);
+
+export const DesignBulkRowOutcomesSchema = z.array(outcome);
+export type DesignBulkRowOutcome = z.infer<typeof outcome>;
+
+/** A lost write acknowledgement may conceal a saved Work. Only a settled refusal can be retried. */
+export function settleDesignBulkWriteFailure(rowIndex: number, title: string, reason: unknown): Exclude<DesignBulkRowOutcome, { status: 'created' }> {
+    const error = isPluginError(reason) ? reason : undefined;
+    const code = error?.code ?? 'action_outcome_unknown';
+    return { rowIndex, title, status: error?.data?.effectAttempted === false ? 'failed' : 'unknown', failure: {
+        code,
+        ...(error?.message ? { message: error.message } : {}),
+        ...(error?.details === undefined ? {} : { details: error.details }),
+        ...(error?.data?.failureCause === undefined ? {} : { cause: error.data.failureCause }),
+    } };
+}

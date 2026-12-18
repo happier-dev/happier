@@ -103,11 +103,10 @@ export function projectPluginActionFailure(result: Readonly<{
     const correlation = isJsonObject(result.data) ? result.data : {};
     const requestId = result.requestId ?? readPluginErrorRequestIdV1({ details: author.details })
         ?? (typeof correlation.requestId === 'string' ? correlation.requestId : undefined);
-    const detailsEffect = isJsonObject(author.details) ? author.details.effectAttempted : undefined;
-    const effectAttempted = result.effectAttempted ?? (typeof correlation.effectAttempted === 'boolean' ? correlation.effectAttempted
-        : typeof detailsEffect === 'boolean' ? detailsEffect : undefined);
+    const { diagnostics, effectAttempted: authoredEffectAttempted, ...payload } = author;
+    // Only the typed Action result or its author envelope can report an effect.
+    const effectAttempted = result.effectAttempted ?? (result.data === undefined || result.data === null ? undefined : authoredEffectAttempted);
     const actionHandlerInvocation = result.actionHandlerInvocation ?? readPluginActionFailureHandlerInvocation({ ...result, message: result.message ?? result.code });
-    const { diagnostics, ...payload } = author;
     return createPluginSurfaceActionFailure(result.code, result.code, {
         ...payload,
         ...readPluginSurfaceHostApiFailureMetadata(author.details),

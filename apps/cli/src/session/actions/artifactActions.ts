@@ -116,7 +116,7 @@ export function createCliArtifactActions(params: Readonly<{
           let content: ArtifactWriteContent;
           if ('uploadHandle' in input) {
             const binary = args.context.artifactBinaryTransfer?.consume?.(input);
-            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable', effectAttempted: false };
             content = { binary };
           } else {
             content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };

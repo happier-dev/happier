@@ -578,6 +578,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 message.error.retryable,
                 {
                     ...(message.error.details === undefined ? {} : { details: message.error.details }),
+                    ...(message.error.effectAttempted === undefined ? {} : { effectAttempted: message.error.effectAttempted }),
                     ...(message.error.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: message.error.actionHandlerInvocation }),
                     ...(message.error.remediation === undefined ? {} : { remediation: message.error.remediation }),
                     ...(message.error.failureCause === undefined ? {} : { failureCause: message.error.failureCause }),

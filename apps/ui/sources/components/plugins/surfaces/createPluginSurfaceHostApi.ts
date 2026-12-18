@@ -205,13 +205,14 @@ export function createPluginSurfaceHostApiPluginErrorData(
     return {
         name: 'PluginError',
         ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
+        ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
         ...(metadata?.remediation === undefined ? {} : { remediation: metadata.remediation }),
         code,
         ...(message === undefined ? {} : { message }),
         // A coarse wrapper code says nothing about whether an effect entered.
         retryable: metadata?.retryable ?? false,
-        ...(metadata && (metadata.details !== undefined || metadata.effectAttempted !== undefined || metadata.layer !== undefined || metadata.phase !== undefined || metadata.requestId !== undefined) ? { details: {
-            ...(metadata.details && typeof metadata.details === 'object' && !Array.isArray(metadata.details) ? metadata.details : {}),
+        ...(metadata?.details !== undefined ? { details: metadata.details } :
+            metadata && (metadata.effectAttempted !== undefined || metadata.layer !== undefined || metadata.phase !== undefined || metadata.requestId !== undefined) ? { details: {
             ...(metadata.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
             ...(metadata.requestId === undefined ? {} : { requestId: metadata.requestId }),
             ...(metadata.layer === undefined ? {} : { layer: metadata.layer }),
@@ -281,12 +282,14 @@ export async function settlePluginSurfaceHostApiRequest(
             : PluginUiHostApiResponseEnvelopeV1Schema.parse({ ...base, kind: 'result', payload });
     } catch (error) {
         if (isPluginError(error)) {
+            const author = readPluginActionFailureAuthorPayload(error.data);
             return settleError({
-                ...readPluginActionFailureAuthorPayload(error.data),
+                ...author,
                 code: error.code, message: error.message, retryable: error.retryable,
                 requestId: readPluginErrorRequestIdV1(error) ?? request.requestId,
-                ...(isJsonObject(error.details)
-                    && typeof error.details.effectAttempted === 'boolean' ? { effectAttempted: error.details.effectAttempted } : {}),
+                ...(author.effectAttempted === undefined && request.method !== 'executeAction' && request.method !== 'admitAction'
+                    && isJsonObject(error.details) && typeof error.details.effectAttempted === 'boolean'
+                    ? { effectAttempted: error.details.effectAttempted } : {}),
                 ...readPluginSurfaceHostApiFailureMetadata(error.details),
                 diagnostics: error.diagnostics?.map(diagnostic => diagnostic.code) ?? [],
             });

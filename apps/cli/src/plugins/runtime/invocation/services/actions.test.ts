@@ -2351,7 +2351,7 @@ describe('plugin invocation ActionsService', () => {
         const pluginPermissionGrantAction: NonNullable<ActionExecutorDeps['pluginPermissionGrantAction']> = vi.fn(async () => {
             throw createActionExecuteFailureError({
                 ok: false, errorCode: 'credential_scope_denied', error: 'Manage is required',
-                details: { requiredRole: 'manage' }, failureCause,
+                details: { requiredRole: 'manage' }, failureCause, effectAttempted: false,
             });
         });
         const actionExecutor = createPermissionActionExecutor(pluginPermissionGrantAction);
@@ -2380,7 +2380,7 @@ describe('plugin invocation ActionsService', () => {
         ])).rejects.toMatchObject({
             code: 'credential_scope_denied',
             details: { requiredRole: 'manage' },
-            data: { failureCause, details: { requiredRole: 'manage' } },
+            data: { failureCause, details: { requiredRole: 'manage' }, effectAttempted: false },
         });
         expect(pluginPermissionGrantAction).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'plugins.permissions.grants.request',

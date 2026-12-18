@@ -61,6 +61,13 @@ describe('createPluginSurfaceHostApi', () => {
         }
     });
 
+    it.each(['item-7', null, ['item-7'], { itemId: 'review-7' }])(
+        'preserves the authored refusal contract details without injecting host metadata (%j)', details => {
+            const data = createPluginSurfaceHostApiPluginErrorData('credential_scope_denied', [], undefined,
+                { details, requestId: 'host-request' });
+            expect(data.details).toEqual(details);
+        });
+
     it('holds a pending installed-plugin call until connection settlement, without polling or repeating its effect', async () => {
         let connecting = true;
         let available = false;

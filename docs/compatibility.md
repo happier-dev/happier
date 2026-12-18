@@ -11957,6 +11957,9 @@ after dispatch as unknown, rather than reconstructing it from an error code.
 New development producers and strict readers load together; older strict
 development readers may refuse an extended result safely. Released V1
 approval history and the failure envelope's wire epoch are unchanged.
+The 0.3 mounted Host API carries the same evidence in its existing typed
+refusal. The hosted reader accepts the field the host already sends and
+preserves it beside the author's opaque details, as the native reader does.
 
 Canceling an approved but unclaimed V2 request preserves its approval decision
 and settles it as `failed`, with `approval_canceled` and `effectAttempted: false`.

@@ -2,6 +2,7 @@
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactActionInputSchemasV1, openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -26,7 +27,7 @@ const revision = { headerVersion: 1, bodyVersion: 4 };
 
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
 async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
-  actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean }) {
+  actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean; templateApply?: boolean }) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -38,6 +39,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
     if (id === 'discussion.list') return emptyDiscussions;
     if (id === DESIGN_ACTION_IDS.templateApply) {
       applied.push(input);
+      if (actions?.templateApply) return actions.dispatch(id, input as JsonValue);
       return {
         works: [
           {
@@ -351,6 +353,66 @@ describe('Design Fill', () => {
       { title: 'First slide', values: { headline: 'First slide' } },
       { title: 'Final slide', values: { headline: 'Final slide' } },
     ] })]);
+  });
+
+  it.each(['studio', 'touch'] as const)('Bulk (%s): keeps saved Works and retries only a refused row through the Action', async chrome => {
+    const work = createFillTemplate();
+    work.assets = [];
+    work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
+    const attempts: unknown[] = [];
+    const saved: unknown[] = [];
+    let templateAttempts = 0;
+    const kit = await mountKit(chrome, draft => Object.assign(draft, work), {
+      templateApply: true,
+      async dispatch(id, input) {
+        expect(id).toBe(DESIGN_ACTION_IDS.templateApply);
+        templateAttempts += 1;
+        if (templateAttempts === 2) {
+          throw new PluginError({ code: 'approval_canceled', message: 'Approval was withdrawn.', effectAttempted: false });
+        }
+        return designActions[DESIGN_ACTION_IDS.templateApply].run(input, {
+          accountScope: { serverId: 'home', accountId: 'designer' },
+          services: { actions: { async execute(action: string, value: unknown) {
+            if (action === 'artifact.get') {
+              return { artifact: { artifactId: 'kit', revision, body: JSON.stringify(work), header: { kind: work.kind, title: 'Launch kit' } } };
+            }
+            if (action !== 'artifact.create') throw new Error(action);
+            const { header } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+            attempts.push(header.title);
+            if (header.title === 'Refused' && !attempts.slice(0, -1).includes('Refused')) {
+              throw new PluginError({ code: 'artifact_blob_stage_unavailable', message: 'Upload expired.', effectAttempted: false });
+            }
+            saved.push(header.title);
+            if (header.title === 'Unconfirmed') throw new PluginError({ code: 'artifact_content_unavailable' });
+            return { artifactId: `saved-${saved.length}`, revision };
+          } } },
+        } as unknown as PluginAccountActionContext) as Promise<JsonValue>;
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
+      'headline\nSaved\nRefused\nUnconfirmed');
+    await kit.press('Use rows');
+    await kit.press('One Work per row');
+    await kit.press('Create 3 designs');
+
+    expect(saved).toEqual(['Saved', 'Unconfirmed']);
+    expect(kit.host.textContent).toContain('1 design created');
+    expect(kit.host.textContent).toContain('Row 2');
+    expect(kit.host.textContent).toContain('Upload expired.');
+    expect(kit.host.textContent).toContain('Row 3');
+    expect(kit.host.textContent).toContain('Check Design Home');
+    await kit.press('Retry 1 failed row');
+    expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
+    expect(kit.host.textContent).toContain('Approval was withdrawn.');
+    await kit.press('Retry 1 failed row');
+    expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed', 'Refused']);
+    expect(saved).toEqual(['Saved', 'Unconfirmed', 'Refused']);
+    expect(kit.host.textContent).toContain('2 designs created');
+    expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+    expect(kit.onCreatedWork).not.toHaveBeenCalled();
   });
 
   it('starts a manual Bulk draft and hands its parameter keys to Side Chat', async () => {

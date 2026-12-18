@@ -3,7 +3,7 @@ import type {
     PluginUiJsonValueV1,
     PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { PLUGIN_UI_HOST_METHODS_V1 } from '@happier-dev/protocol/plugins/ui';
+import { PLUGIN_UI_HOST_METHODS_V1, PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
 import type {
     PluginUiHostMethodV1,
     PluginUiResourceSubscriptionEventV1,
@@ -19,6 +19,7 @@ import { createContext, runInContext } from 'node:vm';
 
 import { createPluginHostedWebHostApiBridgeHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
+import { createPluginSurfaceHostApiError } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
 import { createPluginSurfaceContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { resolvePluginUiTranslationBundle } from '@/sync/domains/plugins/ui/i18n';
@@ -130,11 +131,40 @@ function connectClient(input: Readonly<{
     handleRequest?: (request: PluginUiHostApiRequestEnvelopeV1) => PluginUiJsonValueV1 | Promise<PluginUiJsonValueV1>;
     withPushChannel?: boolean;
     methods?: readonly PluginUiHostMethodV1[];
+    observeReply?: (payload: PluginUiJsonValueV1) => void;
 }>) {
     return connectHostedWebActionClient({ ...input, requestSurface, identity, methods: input.methods ?? PLUGIN_UI_HOST_METHODS_V1 });
 }
 
 describe('hosted-web surface context over the real bridge and public client (§3.2, §3.3)', () => {
+    it.each([false, true, undefined])('carries the effect evidence of a hosted Action refusal (%s)', async effectAttempted => {
+        const reply = Promise.withResolvers<PluginUiJsonValueV1>();
+        const { client, handler } = await connectClient({
+            surface: createHostSurface({ themeProfileIndex: 0, locale: 'en' }),
+            methods: ['executeAction'],
+            withPushChannel: true,
+            observeReply(payload) {
+                if (payload && typeof payload === 'object' && !Array.isArray(payload)
+                    && 'method' in payload && payload.method === 'executeAction') reply.resolve(payload);
+            },
+            handleRequest: () => createPluginSurfaceHostApiError('approval_canceled', [], undefined, {
+                details: 'owner-supplied detail',
+                ...(effectAttempted === undefined ? {} : { effectAttempted }),
+            }),
+        });
+        onTestFinished(() => handler.dispose());
+
+        const result = client.executeAction({ pluginId: requestSurface.pluginId, localId: 'work/fill' }, {}).catch((error: unknown) => error);
+        expect(PluginUiHostApiWireEnvelopeV1Schema.safeParse(await reply.promise).success).toBe(true);
+        const failure = await result;
+        expect(failure).toMatchObject({ code: 'approval_canceled', details: 'owner-supplied detail' });
+        if (effectAttempted === undefined) {
+            expect(failure).not.toHaveProperty('data.effectAttempted');
+        } else {
+            expect(failure).toMatchObject({ data: { effectAttempted } });
+        }
+    });
+
     it('opens a Project page and dispatches its qualified Action over the installed bridge', async () => {
         const projectKey = 'pricing-project';
         const action = { pluginId: requestSurface.pluginId, localId: 'work/list' };

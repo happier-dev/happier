@@ -106,6 +106,7 @@ import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifac
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { errorMessage, failureText, presentDesignActionFailure, readDesignHandoff } from './designMessages.js';
+import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
@@ -1678,7 +1679,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
 
   /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
-  async function createFromTemplate(request: DesignFillCreateRequest) {
+  async function createFromTemplate(request: DesignFillCreateRequest, retry = false) {
     if (repo) {
       try {
         await enqueue(async (_snapshot, refuse) => {
@@ -1712,6 +1713,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(projectKey ? { projectKey } : {}),
       }, options);
       if (awaitingApproval(result, 'design')) return;
+      if (request.output === 'per-row' && isRecord(result) && 'outcomes' in result) {
+        const outcomes = DesignBulkRowOutcomesSchema.parse(result.outcomes);
+        if (retry || outcomes.some(outcome => outcome.status !== 'created')) return outcomes;
+      }
       const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
       const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
       if (typeof created !== 'string') throw new Error('The new design could not be opened.');
@@ -1721,6 +1726,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
+      if (retry) {
+        return request.rows.map((row, rowIndex) => settleDesignBulkWriteFailure(rowIndex, row.title ?? request.title, error));
+      }
     }
   }
   async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {

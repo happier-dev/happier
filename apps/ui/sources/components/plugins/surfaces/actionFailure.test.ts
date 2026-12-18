@@ -93,14 +93,25 @@ it.each(['plugin', 'client'] as const)('preserves %s refusal evidence and author
 
 import { settlePluginSurfaceHostApiRequest } from './createPluginSurfaceHostApi';
 import { PluginError } from '@happier-dev/plugin-sdk';
-it('keeps a thrown typed refusal through the shared physical-transport settlement', async () => {
+const opaqueDetails = { effectAttempted: false };
+it.each([
+    ['direct', { details: opaqueDetails }],
+    ['authored', { data: { details: opaqueDetails } }],
+] as const)('does not turn %s opaque details into evidence of an unattempted Action', (_placement, payload) => {
+    const refusal = projectPluginActionFailure({ code: 'artifact_blob_stage_unavailable', ...payload });
+    expect(refusal.details).toEqual(opaqueDetails);
+    expect(refusal).not.toHaveProperty('effectAttempted');
+});
+
+it.each(['executeAction', 'readResource'] as const)('keeps a thrown typed refusal through settlement for %s', async method => {
     const response = await settlePluginSurfaceHostApiRequest({ version: 1, requestId: typedRefusal.requestId,
-        method: 'executeAction', surface: { pluginId: 'acme.preview', contributionId: 'preview', surfaceId: 'surface',
+        method, surface: { pluginId: 'acme.preview', contributionId: 'preview', surfaceId: 'surface',
             placement: 'sessionPane', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } },
         () => { throw new PluginError({ code: typedRefusal.errorCode, message: typedRefusal.error,
-            details: { requestId: typedRefusal.requestId, effectAttempted: false },
+            details: { requestId: typedRefusal.requestId, effectAttempted: false }, effectAttempted: true,
             failureCause: typedRefusal.failureCause, remediation: typedRefusal.remediation }); });
     expect(response).toMatchObject({ kind: 'error', requestId: typedRefusal.requestId, payload: {
         code: typedRefusal.errorCode, failureCause: typedRefusal.failureCause, remediation: typedRefusal.remediation,
+        effectAttempted: true, details: { requestId: typedRefusal.requestId, effectAttempted: false },
     } });
 });

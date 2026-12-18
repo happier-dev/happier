@@ -23,6 +23,20 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
+it('settles a missing binary upload as an Artifact creation refusal before writing', async () => {
+    fixture = await createPlainArtifactHomeFixture('https://create-missing-upload.test');
+    account = await captureLazyActionAccountContext(fixture.home.id);
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const result = await createUiArtifactAction(account)({
+        actionId: 'artifact.create',
+        input: { artifactId, header: { title: 'Design' }, uploadHandle: '22222222-2222-4222-8222-222222222222' },
+        context: { surface: 'ui', authority: 'present_user', serverId: fixture.home.id, runtimeAccountId: account.accountId },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'artifact_blob_stage_unavailable', effectAttempted: false });
+    expect(fixture.requests.filter(request => request.method === 'POST' && request.path.startsWith('/v1/artifacts'))).toEqual([]);
+    expect(fixture.boundary.read(artifactId)).toBeNull();
+});
+
 it.each(['session', 'workspace'] as const)('publishes a present user copy from the captured %s and retains private file provenance', async sourceKind => {
     fixture = await createPlainArtifactHomeFixture('https://file-publication-ui.test');
     account = await captureLazyActionAccountContext(fixture.home.id);

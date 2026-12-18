@@ -404,6 +404,7 @@ function executorFailure(
         ...readPluginActionFailureAuthorPayload({
             ...(details?.success ? { details: details.data } : {}),
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+            ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),
         }),
     });
 }
