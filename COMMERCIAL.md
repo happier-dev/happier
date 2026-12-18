@@ -2,7 +2,8 @@
 
 The apps, CLI, daemon, protocol, SDKs and plugins are MIT: do anything the MIT
 License allows. This page is about the server (`apps/server` and
-`packages/relay-server`), which is under the
+`packages/relay-server`) and the hosted voice bridge
+(`packages/voice-realtime-bridge`), which are under the
 [Functional Source License](legal/LICENSING.md). The licence text decides; the
 examples below explain how we read it.
 

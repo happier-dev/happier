@@ -219,5 +219,9 @@ installing: those packages select the native binary for the current host.
 ## Licence of contributions
 
 By contributing, you agree that your contribution is licensed under the licence
-of the folder it changes: MIT everywhere, and FSL-1.1-MIT in `apps/server` and
-`packages/relay-server`. See [legal/LICENSING.md](legal/LICENSING.md).
+of the folder it changes: MIT everywhere, and FSL-1.1-MIT in the folders that
+have their own FSL `LICENSE` file. See [legal/LICENSING.md](legal/LICENSING.md).
+
+New code that only the server or Happier Cloud runs belongs in a folder under
+FSL-1.1-MIT from its first commit. Code that the apps, CLI or daemon need stays
+MIT, and MIT code must never import FSL code.

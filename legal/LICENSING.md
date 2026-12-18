@@ -1,7 +1,8 @@
 # Licensing
 
 Happier's source is public. Most of it is open source under the MIT License.
-The server is source-available under the Functional Source License.
+The server and the hosted voice bridge are source-available under the
+Functional Source License.
 
 ## How it works
 
@@ -15,6 +16,8 @@ keeps its original licence.
 | everything not listed below | MIT | Apps (iOS, Android, web, desktop), CLI, daemon, protocol, SDKs, plugins, website, docs |
 | [`apps/server`](../apps/server/LICENSE) | FSL-1.1-MIT | The Happier server |
 | [`packages/relay-server`](../packages/relay-server/LICENSE) | FSL-1.1-MIT | The server runner and its packaged server |
+| [`packages/voice-realtime-bridge`](../packages/voice-realtime-bridge/LICENSE) | FSL-1.1-MIT | The hosted voice bridge (added 18 December 2026) |
+| [`deploy/voice-realtime-bridge`](../deploy/voice-realtime-bridge/LICENSE) | FSL-1.1-MIT | Its deployment files (added 18 December 2026) |
 
 ## What the Functional Source License means
 
@@ -32,13 +35,14 @@ the term. We call the server "source-available" or "Fair Source".
 ## When this started
 
 The server folders are under the FSL from the commit that added this file
-(17 December 2026). Everything published before that commit was published
+(17 December 2026), and the voice bridge folders from 18 December 2026.
+Everything published before those commits was published
 under the MIT License and stays available under it.
 
 ## Contributions
 
 A contribution is licensed under the licence of the folder it changes: MIT
-everywhere, FSL-1.1-MIT in the two server folders. See
+everywhere, FSL-1.1-MIT in the folders listed above. See
 [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## Names and logos

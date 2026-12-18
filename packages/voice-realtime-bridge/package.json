@@ -2,6 +2,7 @@
   "name": "@happier-dev/voice-realtime-bridge",
   "version": "0.0.0",
   "private": true,
+  "license": "FSL-1.1-MIT",
   "type": "module",
   "bin": {
     "happier-voice-realtime-bridge": "./dist/serve.js"
