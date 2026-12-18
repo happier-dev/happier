@@ -35,6 +35,7 @@ import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/de
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowAgentRevision, storeWorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
 import { storeNewSessionAutomationHandoffSeed } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
@@ -560,6 +561,14 @@ beforeEach(async ({ onTestFinished }) => {
         const runResponse = await runActionBoundary?.handle(new URL(String(input)), init);
         if (runResponse) return runResponse;
         const path = new URL(String(input)).pathname;
+        if ((init?.method ?? 'GET') === 'GET' && path === '/v1/machines/machine-1/access') {
+            const machine = runActionBoundary?.machine ?? createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a',
+                machine: createMachineFixture({ id: 'machine-1', accessClass: 'full' }) });
+            return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
+                machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+                canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+            }));
+        }
         const automationResponse = await editorAutomations.handle(new URL(String(input)), init);
         if (automationResponse) return automationResponse;
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
@@ -6953,7 +6962,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled,
             screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityHint).toBe(false);
         await pressRunStart(screen);
-        expect(runStartSpy).toHaveBeenCalledTimes(1);
+        const startProblem = () => screen.findAllByType(WorkflowRunComposer)[0]?.props.startProblem;
+        await waitForHomeGovernance(() => {
+            expect(runStartSpy.mock.calls.length > 0 || startProblem() != null).toBe(true);
+        });
+        expect(runStartSpy, JSON.stringify(startProblem())).toHaveBeenCalledTimes(1);
         // Session is the canonical default; the controller omits it on the wire.
         expect(runStartSpy.mock.calls[0]?.[0].executionTarget).toBeUndefined();
         expect(runStartSpy.mock.calls[0]?.[1]).toMatchObject({ externalActionTarget: {
