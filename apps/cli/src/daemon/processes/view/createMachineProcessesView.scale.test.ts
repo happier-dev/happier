@@ -7,6 +7,8 @@ import { createLeftBehindPass } from '../leftBehind/leftBehindPass';
 import { createMachineProcessesView } from './createMachineProcessesView';
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
+import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
+import { createLocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import { createLocalServiceEndpointEnricher } from '@/daemon/local/services/inventory/endpoint';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
@@ -90,7 +92,7 @@ it('returns private custody rows on a 10,000-process host before unrelated HTTP 
     }
 });
 
-it('visits zero unrelated retained rows on equal and changed detail ticks on a 10,000-process host', async () => {
+it('keeps summary-only history and port work at zero and shares one selected read with overlapping detail on a 10,000-process host', async () => {
     vi.useFakeTimers(); vi.setSystemTime(100_000);
     const intervalMs = 2000;
     const scope = '123456789abc';
@@ -142,16 +144,21 @@ it('visits zero unrelated retained rows on equal and changed detail ticks on a 1
             network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
     }) }, historyStore });
-    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind, machineVitals: sampler,
+    let portReads = 0;
+    const localServiceRoutes = createLocalServiceInventoryRoutes({ registry: createLocalServiceInventoryRegistry(),
+        ensureFreshSnapshot: async () => { portReads++; },
+    });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind, machineVitals: sampler, localServiceRoutes,
         platform: 'linux', selfPid: 100, bootTimeMs: 0, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const controller = new AbortController();
-    const request = { kind: 'detail' as const, machineId: 'm', sessionId: 's' };
+    const request = { kind: 'summary' as const, machineId: 'm', sessionIds: ['s'] };
     const requester = { accountId: 'a', custodianAccountId: 'a' };
+    const sortedPids = () => targetedReads.splice(0).sort((a, b) => a - b);
     try {
         await sampler.start();
         const initial = await view.watchScoped(request, requester, controller.signal);
-        if (!initial.changed) throw new Error('Expected initial detail');
-        expect(initial.answer).toMatchObject({ total: { processCount: 2, cpuPercent: { reason: 'warming' } } });
+        if (!initial.changed) throw new Error('Expected initial summary');
+        expect(initial.answer).toMatchObject({ sessions: [{ result: { total: { processCount: 2, cpuPercent: { reason: 'warming' } } } }] });
         const discoveryCount = enumerations;
         countVisits = true;
         const warming = view.watchScoped({ ...request, cursor: initial.cursor }, requester, controller.signal);
@@ -159,18 +166,44 @@ it('visits zero unrelated retained rows on equal and changed detail ticks on a 1
         void warming.then(result => { measured = result; });
         await vi.advanceTimersByTimeAsync(0);
         expect(measured).toBeUndefined();
-        expect(targetedReads).toContain(101);
-        expect(visits).toBe(0);
+        expect(sortedPids()).toEqual([100, 101, 102]);
         await vi.advanceTimersByTimeAsync(intervalMs);
         const known = await warming;
-        expect(known).toMatchObject({ answer: { total: { cpuPercent: { state: 'known', value: 0 } } } });
-        if (!known.changed) throw new Error('Expected known CPU on the second observation');
-        const changed = view.watchScoped({ ...request, cursor: known.cursor }, requester, controller.signal);
+        expect(known).toMatchObject({ answer: { sessions: [{ result: { total: { cpuPercent: { state: 'known', value: 0 } } } }] } });
+        if (!known.changed) throw new Error('Expected the settled summary');
+        expect(sortedPids()).toEqual([100, 101, 102]);
+        const summary = view.watchScoped({ ...request, cursor: known.cursor }, requester, controller.signal);
+        let settled = false;
+        void summary.then(() => { settled = true; });
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect(settled).toBe(false);
+        expect(sortedPids()).toEqual([100, 101, 102]);
+        expect(visits).toBe(0);
+        expect(portReads).toBe(0);
+        expect(localServiceRoutes.watcherCount()).toBe(0);
+
+        const detail = { kind: 'detail' as const, machineId: 'm', sessionId: 's' };
+        const root = await view.watchScoped(detail, requester, controller.signal);
+        if (!root.changed || root.answer.kind !== 'detail' || root.answer.state !== 'live'
+            || !root.answer.sessionOwner?.root) throw new Error('Expected the Session root for selection');
+        const { ref } = root.answer.sessionOwner.root;
+        const selected = { ...detail, process: { ref } };
+        const opened = await view.watchScoped(selected, requester, controller.signal);
+        if (!opened.changed || opened.answer.kind !== 'detail' || opened.answer.state !== 'live')
+            throw new Error('Expected the selected Process Detail');
+        // If summary ticks appended history, the selected row would expose that prefix here.
+        expect(opened.answer.process?.history).toBeUndefined();
+        const overlap = view.watchScoped({ ...selected, cursor: opened.cursor }, requester, controller.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(localServiceRoutes.watcherCount()).toBe(1);
         rss = 4;
         await vi.advanceTimersByTimeAsync(intervalMs);
-        expect(await changed).toMatchObject({ answer: { total: { memoryBytes: { state: 'known', value: 32768 } } } });
+        expect(await summary).toMatchObject({ answer: { sessions: [{ result: { total: { memoryBytes: { state: 'known', value: 32768 } } } }] } });
+        expect(await overlap).toMatchObject({ answer: { process: { row: { ref },
+            history: [expect.objectContaining({ memoryBytes: 16_384, cpuPercent: 0 })] } } });
+        expect(sortedPids()).toEqual([100, 101, 102]);
         expect(visits).toBe(0);
         expect(enumerations).toBe(discoveryCount);
-        expect([...new Set(targetedReads)].sort((a, b) => a - b)).toEqual([100, 101, 102]);
+        expect(localServiceRoutes.watcherCount()).toBe(0);
     } finally { controller.abort(); view.dispose(); leftBehind.dispose(); await sampler.stop(); }
 });

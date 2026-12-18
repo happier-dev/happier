@@ -13,6 +13,28 @@ export type ProcessOwnerRootSource = readonly HappierProcessRoot[] | Readonly<{
     requesterFor(owner: ProcessOwnerRef): ProcessOwnerRequester | null;
 }>;
 
+/** Requester inheritance follows the linked Session even when the owner ID is unchanged. */
+export function processOwnerRequesterKey(owner: ProcessOwnerRef, ownerKey = processOwnerKey(owner)): string {
+    const sessionId = 'sessionId' in owner ? owner.sessionId : undefined;
+    return sessionId === undefined ? `u:${ownerKey}` : `s:${ownerKey.length}:${ownerKey}:${sessionId}`;
+}
+
+export function createProcessRequesterRootSource(
+    byOwner: ReadonlyMap<string, readonly HappierProcessRoot[]>,
+    resolve: (owner: ProcessOwnerRef, roots: ProcessOwnerRootSource) => ProcessOwnerRequester | null,
+) {
+    const requesters = new Map<string, ProcessOwnerRequester | null>();
+    const source = { byOwner, requesterFor(owner: ProcessOwnerRef, ownerKey?: string): ProcessOwnerRequester | null {
+        const key = processOwnerRequesterKey(owner, ownerKey);
+        const previous = requesters.get(key);
+        if (previous !== undefined) return previous;
+        const requester = resolve(owner, source);
+        requesters.set(key, requester);
+        return requester;
+    } };
+    return source;
+}
+
 /** Projects admitted lifecycle attribution from this read's roots, never a second ownership store. */
 export function resolveProcessOwnerRequester(
     owner: ProcessOwnerRef, roots: ProcessOwnerRootSource, context: ProcessOwnerRequesterContext,

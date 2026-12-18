@@ -18,7 +18,8 @@ import { readProcessOwnershipBootTimeMs } from '../roots/listHappierProcessRoots
 import type { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import type { createLeftBehindPass } from '../leftBehind/leftBehindPass';
 import { equalProcessStart, processOwnerKey } from '../ownership/types';
-import { createProcessMetrics } from './processMetrics';
+import { createProcessRequesterRootSource, processOwnerRequesterKey } from '../ownership/resolveProcessOwnerRequester';
+import { createProcessMetrics, type ProcessMetrics } from './processMetrics';
 import { decodeProcessRef, processRef } from './processRef';
 import { indexProcessDiscovery, indexProcessPorts, processEnvironmentReadKey, projectMachineProcesses, resolveMachineProcessesUnavailableReason, type ProcessEnvironmentReadTarget, type ProcessRequester, type ReadProcessRequesterIdentities, type ProcessesProjectionInput, type ProcessesProjectionOptions, type ProcessOwnershipRead, type ProcessRequesterDisplayIdentities } from './projectMachineProcesses';
 
@@ -54,7 +55,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     let releaseLive: ((rearming: boolean) => void) | undefined;
     let unsubscribeSampling: (() => void) | undefined;
     let metricError: MachineProcessesScopedUnavailableReasonV1 | undefined;
-    let discovery: ReturnType<typeof indexProcessDiscovery> | undefined;
+    type Discovery = ReturnType<typeof indexProcessDiscovery>;
+    let discovery: Discovery | undefined;
+    const currentMetrics = new Map<number, ProcessMetrics>();
     let discoveryIdentities: Promise<ProcessRequesterDisplayIdentities> | undefined;
     // One grant-list read per retained discovery serves the broad and scoped watches alike.
     const readDiscoveryIdentities: ReadProcessRequesterIdentities | undefined = options.readRequesterIdentities
@@ -82,15 +85,33 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     // Native daemon handles support unref; shared UI ambient types also expose numeric handles.
     let metricExpiry: (ReturnType<typeof setTimeout> & Readonly<{ unref?: () => void }>) | undefined;
     const clearMetrics = () => { metrics.reset(); currentMetrics.clear(); metricError = undefined; };
+    function matchMetricAttribution(previous: Discovery | undefined, next: Discovery | undefined) {
+        if (!previous || !next) return () => false;
+        const previousRoots = createProcessRequesterRootSource(previous.byOwner, options.requesterForOwner);
+        const nextRoots = createProcessRequesterRootSource(next.byOwner, options.requesterForOwner);
+        return (pid: number, metric: ProcessMetrics) => {
+            const before = previous.ownership.get(pid);
+            const after = next.ownership.get(pid);
+            if (!before || !after || processRef(pid, after.start) !== metric.ref) return false;
+            if (!before.owner || !after.owner) return before.owner === after.owner;
+            return processOwnerRequesterKey(before.owner) === processOwnerRequesterKey(after.owner)
+                && previousRoots.requesterFor(before.owner)?.accountId === nextRoots.requesterFor(after.owner)?.accountId;
+        };
+    }
     const retainDiscovery = (read: ProcessOwnershipRead) => {
         if (read !== latestRead) {
-            discovery = read.status === 'ok' ? indexProcessDiscovery(read) : undefined;
+            const next = read.status === 'ok' ? indexProcessDiscovery(read) : undefined;
+            if (currentMetrics.size > 0) {
+                const matches = matchMetricAttribution(discovery, next);
+                for (const [pid, metric] of currentMetrics) {
+                    if (matches(pid, metric)) continue;
+                    currentMetrics.delete(pid);
+                    metrics.retire(pid, metric.ref);
+                }
+            }
+            discovery = next;
             discoveryIdentities = undefined;
             scopes.clear();
-            for (const [pid, metric] of currentMetrics) {
-                const next = discovery?.ownership.get(pid);
-                if (!next || processRef(pid, next.start) !== metric.ref) currentMetrics.delete(pid);
-            }
         }
         latestRead = read;
         latestMetricAtMs = read.status === 'ok' ? read.snapshot.capturedAtMs : undefined;
@@ -142,16 +163,33 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             try { return await requester.canReadEnvironment!(target) ? key : null; }
             catch { return null; }
         }))).filter((key): key is string => key !== null));
+        const retained = read === latestRead;
+        const indexed = retained ? discovery : watched && read.status === 'ok' ? indexProcessDiscovery(read) : undefined;
+        let visibleMetrics: ProcessesProjectionOptions['metrics'];
+        let readHistory: ProcessesProjectionOptions['history'];
+        if (watched && retained) {
+            visibleMetrics = currentMetrics;
+            if (request.view === 'tree') {
+                readHistory = ref => read === latestRead ? metrics.history(request.historySince, [ref])[ref] : undefined;
+            }
+        } else if (watched) {
+            // The finite census can see a new attribution before the retained watch does.
+            const matches = matchMetricAttribution(discovery, indexed);
+            visibleMetrics = new Map([...currentMetrics].filter(([pid, metric]) => !metric.identityUnavailable && matches(pid, metric)));
+            const ref = request.detailToken;
+            const identity = ref ? decodeProcessRef(ref) : undefined;
+            if (ref && identity && visibleMetrics.get(identity.pid)?.ref === ref) {
+                const history = metrics.history(request.historySince, [ref])[ref]?.slice();
+                readHistory = key => key === ref ? history : undefined;
+            }
+        }
         return projectMachineProcesses(read, request, requester, { ...options, readableEnvironments, allProcessesVisible: options.allProcessesVisible(),
             confirmed: options.leftBehind.confirmed(), ports: facts.ports ?? ports, bootTimeMs,
-            ...(read === latestRead && discovery ? { discovery } : {}),
-            ...(watched ? { metrics: read === latestRead ? currentMetrics
-                : new Map([...currentMetrics].filter(([, metric]) => !metric.identityUnavailable)),
-                ...(request.view === 'tree' ? { history: (ref: string) => metrics.history(request.historySince, [ref])[ref] } : {}), capturedAtMs: latestMetricAtMs } : {}) },
+            ...(indexed ? { discovery: indexed } : {}),
+            ...(watched ? { metrics: visibleMetrics, history: readHistory, capturedAtMs: latestMetricAtMs } : {}) },
             // Only the retained discovery has a retirement; a finite read of its own census asks Home each time.
-            read === latestRead ? readDiscoveryIdentities : options.readRequesterIdentities);
+            retained ? readDiscoveryIdentities : options.readRequesterIdentities);
     };
-    let currentMetrics = new Map<number, import('./processMetrics').ProcessMetrics>();
     const notify = () => { for (const listener of listeners) listener(); };
     const discover = () => {
         if (disposed || ticking || !discoveryDirty || !listeners.size) return;
@@ -184,19 +222,20 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         } catch { /* Inventory failure cannot manufacture process evidence or start a competing scanner. */ }
     }
     const demandedPids = (demand: ScopedDemand, scope: Scope) => demand.kind === 'detail' ? scope.candidates : scope.sessionMembers;
-    const hasAdmittedScope = (demand: ScopedDemand) => demand.scopes.some(scope =>
+    const hasLiveProcessInScope = (demand: ScopedDemand) => demand.scopes.some(scope =>
         scope.discovery === discovery && demandedPids(demand, scope).some(pid => scope.discovery.ownership.has(pid)));
     function syncWatchDemand() {
-        const hasMetricsDemand = broadListeners.size > 0 || [...demands.values()].some(hasAdmittedScope);
-        if (hasMetricsDemand && !releaseLive) {
+        // An admitted park uses the existing cadence to discover work while empty.
+        const hasSamplingDemand = broadListeners.size > 0 || demands.size > 0;
+        if (hasSamplingDemand && !releaseLive) {
             releaseLive = options.machineVitals.demandWatch('summary', options.machineVitals.observation()?.sampledAt ?? -1);
-        } else if (!hasMetricsDemand && releaseLive) {
+        } else if (!hasSamplingDemand && releaseLive) {
             releaseLive(!disposed);
             releaseLive = undefined;
         }
         const hasPortDemand = [...detailListeners].some(listener => {
             const demand = demands.get(listener);
-            return broadListeners.has(listener) || !!demand && hasAdmittedScope(demand);
+            return broadListeners.has(listener) || !!demand && hasLiveProcessInScope(demand);
         });
         if (hasPortDemand && !portsController && options.localServiceRoutes) {
             portsController = new AbortController();
@@ -227,7 +266,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                     // A long-lived equal scoped watch still needs periodic ownership discovery.
                     const refreshDue = vitals.state === 'reporting'
                         && Date.now() - ownership.snapshot.capturedAtMs >= MACHINE_WATCH_WINDOW_MS
-                        && [...demands.values()].some(hasAdmittedScope);
+                        && demands.size > 0;
                     if (refreshDue) {
                         const read = await captureWatch('fresh', () => !disposed && !controller.signal.aborted && listeners.size > 0);
                         if (disposed || controller.signal.aborted || !listeners.size) return;

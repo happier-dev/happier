@@ -688,11 +688,13 @@ it('keeps scoped admissions and known CPU across ticks, drill-in and Back, and p
         expect(empty.answer).toMatchObject({ state: 'empty' });
         const emptyController = new AbortController();
         const emptyPark = view.watchScoped({ ...request, cursor: empty.cursor }, bystander, emptyController.signal);
+        const emptyCensuses = censuses();
         try {
             await vi.advanceTimersByTimeAsync(intervalMs * 2);
-            expect(sampler.observation()).toBeNull();
+            expect(censuses()).toBe(emptyCensuses);
             expect(selectedPids).toEqual([]);
-        } finally { emptyController.abort(); await emptyPark; }
+        } finally { emptyController.abort(); }
+        expect(await emptyPark).toEqual({ changed: false });
 
         readCeiling.mockClear();
         let current = await watch(custodian);
@@ -900,6 +902,156 @@ it('keeps scoped admissions and known CPU across ticks, drill-in and Back, and p
         expect((await waitWhileOff).answer).toMatchObject({ state: 'live', total: { processCount: 2 } });
         expect(selectedPids.length).toBeGreaterThan(readsWhileOff);
     } finally { cancellation.abort(); view.dispose(); leftBehind.dispose(); await sampler.stop(); }
+});
+
+function createScopedDiscoveryFixture() {
+    const intervalMs = 2_000;
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const scope = '123456789abc';
+    const makeSession = (pid: number, happySessionId: string, accountId: string) => ({
+        pid, happySessionId, processStartTimeMs: pid, ownerCreatedAtMs: pid,
+        requesterWorkAttributionV1: { ...authority, accountId },
+    });
+    let tracked = makeSession(101, 'first', 'member-a');
+    let native: { pid: number; ppid: number; sessionMarker?: string }[] = [{ pid: 101, ppid: 100 }];
+    let cpuTimeUs = 0;
+    let discoveries = 0;
+    const selected: number[][] = [];
+    boundary.read.mockImplementation(async ({ pids }) => {
+        if (pids) selected.push([...pids].sort((a, b) => a - b));
+        else discoveries++;
+        return { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+            rows: [{ pid: 100, ppid: 1 }, ...native].filter(row => !pids || pids.includes(row.pid))
+                .map(row => ({ pid: row.pid, ppid: row.ppid, start: { startTimeMs: row.pid }, name: 'fixture',
+                    principal: { kind: 'uid' as const, value: '1000' }, memory: { bytes: row.pid, kind: 'rss' as const },
+                    cpuTimeUs: pids && row.pid !== 100 ? cpuTimeUs : null,
+                    ...('sessionMarker' in row ? { ownerTag: `v1.${scope}.session.${row.sessionMarker}` } : {}),
+                })) };
+    });
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: scope,
+        listRoots: snapshot => listHappierProcessRoots({ snapshot, selfPid: 100, platform: 'darwin',
+            daemonScopeKey: scope, trackedSessions: [tracked] }),
+    });
+    const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
+        monitoring: { mode: 'while_viewing', intervalMs } }), monotonicMs: Date.now, readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 2, memoryTotalBytes: 2_000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: true, busyPct: 0 },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+            network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false,
+        requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: 'custodian' }),
+    });
+    return { selected, intervalMs, sampler, view, authority, makeSession,
+        discoveries: () => discoveries,
+        setTracked(session: typeof tracked) { tracked = session; },
+        setNative(rows: typeof native) { native = rows; },
+        setCpu(cpu: number) { cpuTimeUs = cpu; },
+        async stop() { view.dispose(); leftBehind.dispose(); await sampler.stop(); },
+    };
+}
+
+it('retires scoped metrics when discovery reassigns the same native birth to a different Session and requester', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(100_000);
+    const fixture = createScopedDiscoveryFixture();
+    const { sampler, view, authority, intervalMs } = fixture;
+    const first = { accountId: 'member-a', custodianAccountId: 'custodian' };
+    const second = { accountId: 'member-b', custodianAccountId: 'custodian' };
+    const request = { ...authority, kind: 'detail' as const, sessionId: 'first' };
+    const controller = new AbortController();
+    try {
+        await sampler.start();
+        const opened = await view.watchScoped(request, first);
+        if (!opened.changed || opened.answer.kind !== 'detail' || opened.answer.state !== 'live'
+            || !opened.answer.sessionOwner?.root) throw new Error('Expected the original requester’s live Session root');
+        const { ref } = opened.answer.sessionOwner.root;
+        const selected = { ...request, process: { ref } };
+        const before = await view.watchScoped(selected, first);
+        if (!before.changed) throw new Error('Expected a selection cursor');
+        const warming = view.watchScoped({ ...selected, cursor: before.cursor }, first, controller.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        const warmed = await warming;
+        if (!warmed.changed) throw new Error('Expected the first history sample');
+        fixture.setCpu(200_000);
+        const history = view.watchScoped({ ...selected, cursor: warmed.cursor }, first, controller.signal);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        const measured = await history;
+        expect(measured).toMatchObject({ answer: { process: { row: { pid: 101, ref, cpuPercent: { state: 'known', value: 5 } },
+            history: expect.arrayContaining([expect.objectContaining({ cpuPercent: 5 })]) } } });
+        if (!measured.changed) throw new Error('Expected the old live cursor');
+        const oldPark = view.watchScoped({ ...selected, cursor: measured.cursor }, first, controller.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        // Reconcile the current runner under its new Session ownership. The census
+        // still returns the exact same PID and birth through the real roots resolver.
+        fixture.setTracked(fixture.makeSession(101, 'second', second.accountId));
+        const finite = await view.get({ machineId: authority.machineId, ref }, second);
+        expect.soft(finite).toMatchObject({ row: { pid: 101, ref }, owner: { kind: 'session', sessionId: 'second' } });
+        expect.soft(finite.row?.cpuPercent).toBeUndefined();
+        expect.soft(finite.history).toBeUndefined();
+        invalidateProcessLaunchDiscovery();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await oldPark).toMatchObject({ answer: { state: 'empty' } });
+        const requestNew = { ...selected, sessionId: 'second' };
+        expect(await view.watchScoped(requestNew, first)).toMatchObject({ answer: { state: 'empty' } });
+        const reopened = await view.watchScoped(requestNew, second);
+        expect.soft(reopened).toMatchObject({ answer: { state: 'live', process: { row: { pid: 101, ref, cpuPercent: { state: 'warming' } } } } });
+        if (!reopened.changed || reopened.answer.kind !== 'detail' || reopened.answer.state !== 'live')
+            throw new Error('Expected the incoming requester’s live row');
+        expect.soft(reopened.answer.process?.history).toBeUndefined();
+        fixture.setCpu(400_000);
+        const next = view.watchScoped({ ...requestNew, cursor: reopened.cursor }, second, controller.signal);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect(await next).toMatchObject({ answer: { process: { row: { ref, cpuPercent: { state: 'warming' } },
+            history: [expect.objectContaining({ memoryBytes: 101 })] } } });
+    } finally { controller.abort(); await fixture.stop(); }
+});
+
+it.each([false, true])('rediscovers detached Session work after the last PID exits with concurrent Vitals=%s', async withVitals => {
+    vi.useFakeTimers(); vi.setSystemTime(100_000);
+    const fixture = createScopedDiscoveryFixture();
+    const { sampler, view, authority, intervalMs, selected } = fixture;
+    const requester = { accountId: 'member-a', custodianAccountId: 'custodian' };
+    const request = { ...authority, kind: 'summary' as const, sessionIds: ['first'] };
+    const controller = new AbortController();
+    const endVitals = withVitals ? sampler.demand('summary') : undefined;
+    try {
+        await sampler.start();
+        const opened = await view.watchScoped(request, requester);
+        if (!opened.changed) throw new Error('Expected the live summary');
+        expect(opened).toMatchObject({ answer: { sessions: [{ result: { state: 'live', total: { processCount: 1 } } }] } });
+        const exiting = view.watchScoped({ ...request, cursor: opened.cursor }, requester, controller.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        fixture.setNative([]);
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        const empty = await exiting;
+        expect(empty).toMatchObject({ answer: { sessions: [{ result: { state: 'empty' } }] } });
+        if (!empty.changed) throw new Error('Expected the exit publication');
+        const readsAfterExit = selected.length;
+        const beforeDetached = fixture.discoveries();
+        const awaitingDetached = view.watchScoped({ ...request, cursor: empty.cursor }, requester, controller.signal);
+        let result: Awaited<typeof awaitingDetached> | undefined;
+        void awaitingDetached.then(value => { result = value; });
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(selected).toHaveLength(readsAfterExit);
+        expect(fixture.discoveries()).toBe(beforeDetached);
+        // Detached lifetime is discovered from native evidence. It has no launch
+        // notification and the detached worker has no parent chain to its Session.
+        fixture.setTracked(fixture.makeSession(102, 'first', requester.accountId));
+        fixture.setNative([{ pid: 102, ppid: 100 }, { pid: 103, ppid: 1, sessionMarker: 'first' }]);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        expect.soft(fixture.discoveries()).toBe(beforeDetached + 1);
+        expect.soft(result).toMatchObject({ changed: true, answer: { sessions: [{ result: { state: 'live',
+            total: { processCount: 2, memoryBytes: { value: 205 } } } }] } });
+        expect.soft(selected.slice(readsAfterExit)).toEqual([[100, 102, 103]]);
+        const afterRelease = { discoveries: fixture.discoveries(), samples: selected.length };
+        controller.abort();
+        await awaitingDetached;
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS + intervalMs);
+        expect({ discoveries: fixture.discoveries(), samples: selected.length }).toEqual(afterRelease);
+    } finally { controller.abort(); endVitals?.(); await fixture.stop(); }
 });
 
 it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_unreadable', 'principal_null', 'principal_changed', 'external_principal_changed', 'external_self_principal_null'] as const)('reconciles a %s PID through the recipient watch projection', async observation => {

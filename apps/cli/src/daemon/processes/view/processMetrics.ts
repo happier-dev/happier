@@ -106,6 +106,10 @@ export function createProcessMetrics() {
                 return [[key, delta]];
             }));
         },
+        retire(pid: number, ref: string) {
+            cpu.retire(pid);
+            histories.delete(ref);
+        },
         reset() { cpu.reset(); histories.clear(); },
     };
 }

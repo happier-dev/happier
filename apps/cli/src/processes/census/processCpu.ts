@@ -30,5 +30,8 @@ export function createProcessCpuSampler() {
       for (const pid of readers.keys()) if (!observed.has(pid)) readers.delete(pid);
     }
     return rates;
-  }, reset() { readers.clear(); } };
+  },
+    retire(pid: number) { readers.delete(pid); },
+    reset() { readers.clear(); },
+  };
 }

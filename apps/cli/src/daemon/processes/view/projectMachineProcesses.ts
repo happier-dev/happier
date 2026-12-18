@@ -1,7 +1,7 @@
 import type { MachineProcessesAnswerV1, MachineProcessesTotalsV1, OwnerRowV1, ProcessRowV1, LeftBehindRowV1, AppGroupRowV1, SessionProcessTotalV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import { equalProcessStart, processOwnerKey, type ProcessOwnerRef, type HappierProcessRoot } from '../ownership/types';
-import type { ProcessOwnerRootSource } from '../ownership/resolveProcessOwnerRequester';
+import { createProcessRequesterRootSource, type ProcessOwnerRootSource } from '../ownership/resolveProcessOwnerRequester';
 import { resolveProcessOwnershipLevel } from '../ownership/levelRules';
 import type { LeftBehindItem } from '../leftBehind/leftBehindTracker';
 import { compareProcessPrincipals } from '@/processes/ownership/principal';
@@ -181,17 +181,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     const { index, ownership, byOwner } = options.discovery ?? indexProcessDiscovery(read);
     const principal = index.byPid.get(options.selfPid ?? process.pid)?.principal ?? null;
     const queryLower = request.query?.trim().toLocaleLowerCase() ?? '';
-    const requesterByOwner = new Map<string, ProcessRequesterIdentity | null>();
-    const rootSource = { byOwner, requesterFor(owner: ProcessOwnerRef, ownerKey = processOwnerKey(owner)): ProcessRequesterIdentity | null {
-        // The association can differ across generations of a non-Session owner.
-        const sessionId = 'sessionId' in owner ? owner.sessionId : undefined;
-        const key = sessionId === undefined ? `u:${ownerKey}` : `s:${ownerKey.length}:${ownerKey}:${sessionId}`;
-        const previous = requesterByOwner.get(key);
-        if (previous !== undefined) return previous;
-        const identity = options.requesterForOwner(owner, rootSource);
-        requesterByOwner.set(key, identity);
-        return identity;
-    } };
+    const rootSource = createProcessRequesterRootSource(byOwner, options.requesterForOwner);
     const redactedCommandByPid = new Map<number, string | undefined>();
     const redactedAncestorCommandByPid = new Map<number, string>();
     const readRedactedCommand = (target: ProcessCensusRow): string | undefined => {
