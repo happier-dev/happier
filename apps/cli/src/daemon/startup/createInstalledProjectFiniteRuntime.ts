@@ -1,4 +1,5 @@
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import type { ApiClient } from '@/api/api';
 import type { StoredCredentials } from '@/persistence';
@@ -221,7 +222,12 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       } : undefined;
     const { createWorkspaceSyncWorkerPreparation } = await import('@/workspaces/sync/workspaceSyncPreparation');
     return { ...ports, ...accountAccess, ...nativeRuntime(runtimeCurrent, accountAccess.accountId, observationServerIdentityId),
-      ...(publishRequesterObservation ? { publishMachineServiceObservation: publishRequesterObservation } : {}),
+      ...(requester && publishRequesterObservation ? {
+        publishMachineServiceObservation: publishRequesterObservation,
+        publishSetupSettlement: (settlement: Parameters<NonNullable<ProjectFiniteActionRuntime['publishSetupSettlement']>>[0]) => publishRequesterObservation({ kind: 'projectSetupSettled',
+          serverId: requester.accountAuthorization.binding.serverIdentityId, machineId: registeredMachineId, occurredAt: Date.now(),
+          settlement: { ...settlement, workspace: workspaceAddressFromRefV1(settlement.workspace) } }),
+      } : {}),
       ...(!requester ? { resolveSecretEnvironment: async (bindings, signal) => {
         if (!bindings) return undefined;
         const [{ bootstrapAccountSettingsContext }, { createInvocationSavedSecretOperationContextV1 }] = await Promise.all([

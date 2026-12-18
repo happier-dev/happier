@@ -22,6 +22,9 @@ export type HostActionOperationExecute = (context: Readonly<{
   actionRequestId?: string;
   resumeActionRequest?: true;
   signal: AbortSignal;
+  /** Transfer the existing admitted requester lifetime to this invocation's terminal finalizer. */
+  retainRequesterOperation?: (authorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>,
+    release: () => Promise<void>) => void;
   /** Earlier compatible invocation selected by this host's operation owner. */
   earlierActiveResult?: Promise<ActionExecuteResult>;
   requesterWorkAttributionV1?: import('@happier-dev/protocol/machines/requesterWorkAttributionV1').RequesterWorkAttributionV1;

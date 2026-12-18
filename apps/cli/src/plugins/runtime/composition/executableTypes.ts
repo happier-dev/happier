@@ -142,7 +142,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     readPluginOccurrenceId(pluginId: string): PluginRuntimeOccurrenceId | null;
     isPluginOccurrenceCurrent(
         pluginId: string,
-        occurrenceId: PluginRuntimeOccurrenceId,
+        occurrenceId: string,
     ): boolean;
     readPluginSourceCustody?(pluginId: string): PluginSourceCustody | null;
     /** Exact daemon-admitted sources for a background child; this does not activate them. */

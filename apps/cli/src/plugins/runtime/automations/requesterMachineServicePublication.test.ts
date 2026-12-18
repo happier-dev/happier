@@ -1,5 +1,6 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import fastify from 'fastify';
@@ -33,9 +34,15 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { admitRequesterAccountActionContext, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitRequesterAccountActionContext, prepareApiTokenDeploymentAccountProjection, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { updateSettings } from '@/persistence';
+import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { runDeploymentBackupV1 } from '@happier-dev/deployments';
+import nacl from 'tweetnacl';
+import { updateSettings, encodeRequesterCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { decodeBase64 } from '@/api/encryption';
@@ -179,11 +186,15 @@ async function subscribeToRetainedRunnerCheckoutRemoval(broker: StablePluginEven
     return { delivery: observed.promise, close };
 }
 
-it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Project removal through action.invoke',
-    'Account plugin observation', 'API token plugin observation'] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
+it.each([
+    'backup', 'backup Action-index refusal', 'backup receiver', 'backup receiver agent', 'backup receiver mcp retained',
+    'Project setup', 'Project removal', 'Project removal through action.invoke',
+    'Account plugin observation', 'API token plugin observation',
+] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
     const tokenObservation = kind === 'API token plugin observation';
     const pluginObservation = kind === 'Account plugin observation' || tokenObservation;
-    const backup = kind === 'backup' || kind === 'backup receiver';
+    const receiver = kind === 'backup receiver' || kind === 'backup receiver agent' || kind === 'backup receiver mcp retained';
+    const backup = kind === 'backup' || kind === 'backup Action-index refusal' || receiver;
     const projectRemoval = kind === 'Project removal' || kind === 'Project removal through action.invoke';
     const eventId = backup || pluginObservation ? 'backup-succeeded' : projectRemoval ? 'worktree-removed' : 'project-setup-finished';
     const rootActionId = backup ? 'deployments.backups.run' : projectRemoval
@@ -201,12 +212,15 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
     const socket = await createRequesterCurrentnessSocketHarness();
     const app = fastify();
     const origin = 'http://requester-native-publication.test';
-    const requesterCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`,
+    // The refusal admits another requester; a healthy Account/Home index
+    // remains ready across reconnect and must not be invalidated by this fixture.
+    const requesterAccountId = kind === 'backup Action-index refusal' ? 'requester-refusal' : 'requester';
+    const requesterCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.fixture`,
         encryption: null };
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(authorizationActionId), async () =>
         ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true }));
     app.get('/v1/account/profile', async request => ({ id:
-        request.headers.authorization === `Bearer ${requesterCredentials.token}` ? 'requester' : 'custodian' }));
+        request.headers.authorization === `Bearer ${requesterCredentials.token}` ? requesterAccountId : 'custodian' }));
     const currentness = { mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
     app.get(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async () => currentness);
@@ -235,8 +249,12 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
     app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
-    app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async request => {
+    let indexReads = 0;
+    app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async (request, reply) => {
         expect(request.headers.authorization).toBe(`Bearer ${requesterCredentials.token}`);
+        indexReads += 1;
+        // Home HTTP is the genuine boundary; the native completion and E3 failure owners remain real.
+        if (kind === 'backup Action-index refusal') return reply.code(403).send({ error: 'forbidden' });
         return { v: 1, rows: [] };
     });
     const published: unknown[] = [];
@@ -271,8 +289,15 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
         }] });
     });
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    // Feature discovery uses Fetch; the Fastify adapter above redirects Axios only.
+    const featureResponse = FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } } });
+    const featureFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        expect(url).toBe(`${origin}/v1/features`);
+        return Response.json(featureResponse);
+    });
     let fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
-    let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+    let requester: Pick<RequesterAccountActionContext, 'authorization' | 'dispose'> | null = null;
     let tokenCustody: Awaited<ReturnType<typeof prepareApiTokenDeploymentAccountProjection>> = null;
     try {
         await updateSettings(settings => ({ ...settings, activeServerId: configuration.activeServerId }));
@@ -299,7 +324,7 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
         const input = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,
             targetLinkId: 'target', deploymentId: 'deployment', expectedRevision: 1, configRevision: 1 };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
-            accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+            accountId: requesterAccountId, custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
             ...(tokenObservation ? { principalId: 'requester', credentialId: 'token',
                 grant: API_TOKEN_FULL_GRANT_V1 } : { authentication: { kind: 'account', tokenEpoch: 0 } }),
             serverIdentityId: 'home', machineId: 'machine', installationId,
@@ -309,7 +334,18 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
                 deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.run', input) } : {}),
             requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
         } });
-        if (!tokenObservation) requester = await admitRequesterAccountActionContext({ authorization, credentials: requesterCredentials,
+        if (kind === 'backup receiver mcp retained') {
+            // Real sealed foreign requester ingress produces retainForOperation; no synthetic private facet.
+            const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
+                credentials: encodeRequesterCredentials(requesterCredentials),
+                installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+            requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
+                machineId: 'machine', installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
+                serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin, isCurrent: async () => true,
+                isRetainedCustodyCurrent: async () => true,
+                createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()) });
+            expect(readRequesterAccountActionContext(requester?.authorization)?.retainForOperation).toBeTypeOf('function');
+        } else if (!tokenObservation) requester = await admitRequesterAccountActionContext({ authorization, credentials: requesterCredentials,
             serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin, isCurrent: async () => true });
         if (!tokenObservation && !requester) throw new Error('Requester admission failed');
         if (pluginObservation) {
@@ -362,33 +398,96 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
             } })).resolves.toEqual({ results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }] });
         } else if (!requester) {
             throw new Error('Requester admission failed');
-        } else if (kind === 'backup receiver') {
+        } else if (receiver) {
             isolated.machineSocket = createApiMachineSocketFixture();
             const client = new ApiMachineClient('custodian', { id: 'machine', encryptionMode: 'plain', metadata: null,
                 metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+            const started = createDeferred();
+            const complete = createDeferred();
+            const admission = kind !== 'backup receiver';
             try {
-                expect(await client.runActionOperation({ actionId: rootActionId, input,
-                    context: { surface: 'cli', serverId: 'home', actionRequestId: 'original-request',
+                const accepted = await client.runActionOperation({ actionId: rootActionId, input,
+                    context: { surface: kind === 'backup receiver agent' ? 'agent' : kind === 'backup receiver mcp retained' ? 'mcp' : 'cli',
+                        serverId: 'home', actionRequestId: 'original-request',
                         externalActionExecutionAuthorization: requester.authorization,
-                        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'machine',
+                        machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'custodian', machineId: 'machine',
                             installationId, role: 'use', encryptionMode: 'plain' } },
-                    execute: async operation => ({ ok: true, result: { kind: 'verified',
-                        operationId: operation.operationAcceptance!.operationId, manifests: [] } }),
-                })).toMatchObject({ ok: true });
-                await requester.dispose();
-                requester = null;
+                    execute: async operation => {
+                        if (!admission) return { ok: true, result: { kind: 'verified',
+                            operationId: operation.operationAcceptance!.operationId, manifests: [] } };
+                        const snapshotId = 'a'.repeat(64), treeId = 'b'.repeat(64), checksum = 'c'.repeat(64);
+                        // Hold only native process IO. The real backup evidence owner produces the terminal result.
+                        const result = await runDeploymentBackupV1({ environmentId: 'environment', signal: operation.signal,
+                            configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
+                                occurrenceId: 'storage', config: { bucket: 'recovery' },
+                                credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+                                sources: [{ kind: 'dump', sourceId: 'main', service: 'db', consistency: 'logical' }],
+                                ownership: { environmentId: 'environment', prefix: 'environment' }, retention: { kind: 'keepEverything' } },
+                            data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'DATABASE_NAME' } }],
+                            access: { repository: 's3:https://storage.invalid/recovery', passwordFilePath: '/run/secrets/password',
+                                credentialFiles: [], environmentVariableNames: [] },
+                            execute: async request => {
+                                if (request.argv.includes('backup')) {
+                                    started.resolve(); await complete.promise;
+                                    return { kind: 'completed', exitCode: 0, stdoutTruncated: false,
+                                        stdout: JSON.stringify({ message_type: 'summary', snapshot_id: snapshotId,
+                                            total_bytes_processed: 123, total_files_processed: 1 }),
+                                        producer: { exitCode: 0, checksumSha256: checksum } };
+                                }
+                                const value = request.argv.includes('config') ? { id: 'd'.repeat(64), version: 2 }
+                                    : request.argv.includes('snapshots') ? [{ id: snapshotId, tree: treeId,
+                                        hostname: 'happier-env-environment', time: '2026-10-30T19:00:00Z', paths: ['/db.dump'],
+                                        tags: ['happier', 'env:environment', 'kind:dump', 'src:main'] }]
+                                    : request.argv.includes('blob') ? { nodes: [{ name: 'db.dump', type: 'file', size: 123 }] } : null;
+                                if (value === null && !request.argv.includes('dump')) throw new Error('Unexpected native backup command');
+                                return { kind: 'completed', exitCode: 0, stdoutTruncated: false,
+                                    stdout: value === null ? '' : JSON.stringify(value),
+                                    ...(request.argv.includes('dump') ? { stdoutChecksumSha256: checksum, stdoutBytes: 123 } : {}) };
+                            } });
+                        return { ok: true, result: { ...result, operationId: operation.operationAcceptance!.operationId } };
+                    },
+                });
+                expect(accepted).toMatchObject({ ok: true });
+                if (admission) {
+                    expect(accepted).toMatchObject({ result: { status: 'accepted' } });
+                    // Subject completion also releases this wait if preparation fails before native IO.
+                    const scope = { accountId: requesterAccountId, machineId: 'machine' };
+                    const operation = client.findActionOperationByRequestIdentity(scope, rootActionId, 'original-request');
+                    if (!operation) throw new Error('Missing admitted backup operation');
+                    const terminal = client.waitForActionOperationCompletion(scope, operation.operationId);
+                    await Promise.race([started.promise, terminal]);
+                    expect(published).toEqual([]);
+                    await requester.dispose(); requester = null;
+                    complete.resolve();
+                    await terminal;
+                    expect(client.findActionOperationByRequestIdentity(scope, rootActionId, 'original-request'))
+                        .toMatchObject({ state: 'succeeded', result: { kind: 'verified', operationId: operation.operationId,
+                            manifests: [{ environmentId: 'environment', sourceId: 'main' }] } });
+                } else { await requester.dispose(); requester = null; }
                 await vi.waitFor(() => expect(published).toHaveLength(1));
-            } finally { await client.shutdown(); isolated.machineSocket = null; }
+            } finally { complete.resolve(); await client.shutdown(); isolated.machineSocket = null; }
+        } else if (kind === 'backup Action-index refusal') {
+            const readsBeforePublication = indexReads;
+            await expect(publishRequesterMachineServiceObservation({ publisherCredentials: { token: 'custodian' },
+                authorization: requester.authorization, observation: { kind: 'backup', serverId: 'home', machineId: 'machine',
+                    environmentId: 'environment', operationId: 'native-backup', state: 'succeeded', errorCode: null, occurredAt: Date.now() },
+            })).rejects.toMatchObject({ ok: false, code: 'automation_event_host_evidence_unavailable',
+                errorCode: 'automation_event_host_evidence_unavailable', error: 'automation_event_host_evidence_unavailable' });
+            expect(indexReads).toBeGreaterThan(readsBeforePublication);
+            // The configured Event remains admitted by its own Home route. The
+            // shared assertion below requires one configured Event under the requester.
         } else if (kind === 'backup') await publishRequesterMachineServiceObservation({ publisherCredentials: { token: 'custodian' },
             authorization: requester.authorization, observation: { kind: 'backup', serverId: 'home', machineId: 'machine',
                 environmentId: 'environment', operationId: 'native-backup', state: 'succeeded', errorCode: null, occurredAt: Date.now() } });
         else {
+            const projectRequester = readRequesterAccountActionContext(requester.authorization);
+            if (!projectRequester) throw new Error('Requester Account context is unavailable for Project admission');
             const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: requester.authorization,
                 serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin, target: authorization.binding.target,
-                installationId, privateKey: decodeBase64(installation.privateKey, 'base64url'), isCurrent: requester.isCurrent });
+                installationId, privateKey: decodeBase64(installation.privateKey, 'base64url'), isCurrent: projectRequester.isCurrent });
             if (!carrier?.requesterHttpProjection) throw new Error('Requester HTTP admission failed');
             const ingress = { signal: new AbortController().signal, callerInputAuthorization: carrier,
-                machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'machine',
+                machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'custodian', machineId: 'machine',
                     installationId, role: 'use' as const, encryptionMode: 'plain' as const }, verifyMachineAdmissionCurrent: async () => true };
             let nextId = 0;
             const operationRuntime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
@@ -478,6 +577,7 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
         tokenCustody?.dispose();
         await requester?.dispose();
         await fixture?.dispose();
+        featureFetch.mockRestore();
         restoreHttp(); await socket.close(); await app.close();
     }
 });

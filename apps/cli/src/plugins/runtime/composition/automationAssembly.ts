@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwnerOptions } from '@/daemon/automation/mcpEventActivation';
 import type { McpEventHistoryGapSource } from '@/mcp/events/declaredMachineMcpEvents';
 import { buildMcpEventSourceIdentity } from '@/mcp/events/sep3415EventSourceIdentity';
@@ -470,7 +471,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                     sourceSelectorId: definition.sourceSelectorId, state: 'observing', code: 'none',
                     nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0 },
             });
-            if ('ok' in result && result.ok === false) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+            if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
         });
         reportedNativePresenceRevisions.set(entry.owner, projection.revision);
     }
@@ -563,7 +564,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                             definitions: definitions.map(definition => ({ automationId: definition.automationId,
                                 triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId })) },
                     });
-                    if ('ok' in result && result.ok === false) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+                    if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
                 });
             }
         },

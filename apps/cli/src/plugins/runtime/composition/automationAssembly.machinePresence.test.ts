@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
+import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import type { Sep3415CheckpointStore, Sep3415ClientTransport } from '@/mcp/events/sep3415EventObserver';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -13,7 +18,7 @@ import { assembleAutomationRuntime } from './automationAssembly';
 
 afterEach(() => vi.restoreAllMocks());
 
-it('observes native presence and recovers retained facts at adoption and reconnect without replacing occurrence history', async () => {
+it.each(['status report', 'admission'] as const)('preserves native %s refusal after adoption and reconnect without replacing occurrence history', async consumer => {
     const admitted = ingestCanonicalPluginManifest(PLUGIN_MANIFEST, {
         manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
     });
@@ -26,9 +31,10 @@ it('observes native presence and recovers retained facts at adoption and reconne
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: caller.machineId,
         identity: { version: 1, installationId: 'installation', createdAt: 1,
             publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') } });
+    let admissionAccountModeChanged = false;
     vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
         data: String(url).endsWith('/v1/account/profile') ? { id: 'presence-owner' }
-            : createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) }));
+            : createAccountEncryptionCurrentnessFixture({ mode: admissionAccountModeChanged ? 'e2ee' : 'plain' }) }));
     const binding = { v: 1 as const, automationId: 'presence', triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
         triggerRevision: 1, triggerKind: 'pluginEvent' as const, eventRef: { pluginId, localId: 'machine-offline' },
         sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
@@ -40,9 +46,11 @@ it('observes native presence and recovers retained facts at adoption and reconne
             definition: { v: 1, sourceInstanceId: 'presence-source', sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
                 displayLabel: 'Producer', filter: null, maximumObservationAgeMs: null } }) };
     let catalogReads = 0;
+    let catalogRevision = 7;
     const reports: unknown[] = [];
     const admissions: unknown[] = [];
     let presenceRevision = 1;
+    let loseInstallationAfterCatalog = false;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         if (String(url).endsWith('/source-status/report')) {
             reports.push(body);
@@ -54,7 +62,8 @@ it('observes native presence and recovers retained facts at adoption and reconne
                 continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 0, contentKeyFingerprint: null } } } };
         }
         catalogReads++;
-        return { status: 200, data: { kind: 'page', revision: '7',
+        if (loseInstallationAfterCatalog) vi.mocked(installation.readCurrentMachineInstallation).mockResolvedValue(null);
+        return { status: 200, data: { kind: 'page', revision: String(catalogRevision),
             eventDeclarationRelease: { release: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
             definitions: [definition], nextCursor: null } };
     });
@@ -84,9 +93,11 @@ it('observes native presence and recovers retained facts at adoption and reconne
     const readsBeforeFact = catalogReads;
     await assembly.admitMachinePresenceOccurrences([]);
     expect(catalogReads).toBe(readsBeforeFact);
+    // A changed catalog retains the same source status. E3 suppresses its acknowledged zero-delta report.
+    catalogRevision += 1;
     assembly.invalidateSourceDefinitions();
     await assembly.refreshSourceDefinitions();
-    expect(reports).toEqual([expect.objectContaining(expected), expect.objectContaining(expected)]);
+    expect(reports).toEqual([expect.objectContaining(expected)]);
     await assembly.replayMachinePresence();
     expect(admissions).toEqual([]);
     presenceRevision = 2;
@@ -95,6 +106,23 @@ it('observes native presence and recovers retained facts at adoption and reconne
     // A restarted owner adopts the existing definition after the producer's
     // offline transition. Recovery must not wait for another invalidation.
     await assemble().refreshActivatedPlugin();
+    expect(admissions).toHaveLength(2);
+    // Status publication needs the installation proof. Admission must retain
+    // the Account mode that opened the adopted definition. Each genuine
+    // boundary refusal passes through its real E3 consumer unchanged.
+    const failureCode = consumer === 'status report' ? 'automation_event_publisher_proof_unavailable'
+        : 'automation_event_host_evidence_unavailable';
+    const expectedFailure = { ok: false, code: failureCode, errorCode: failureCode, error: failureCode };
+    if (consumer === 'status report') {
+        loseInstallationAfterCatalog = true;
+        await expect(assemble().refreshActivatedPlugin()).rejects.toMatchObject(expectedFailure);
+    } else {
+        admissionAccountModeChanged = true;
+        await expect(assembly.admitMachinePresenceOccurrences([{ v: 1, serverId: 'home', machineId: 'producer',
+            transition: 'offline', revision: 3, occurredAt: 3, definitions: [{ automationId: binding.automationId,
+                triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
+                sourceSelectorId: binding.sourceSelectorId }] }])).rejects.toMatchObject(expectedFailure);
+    }
     expect(admissions).toHaveLength(2);
 });
 
@@ -160,11 +188,14 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
 });
 
 it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled so the SEP-3415 observer never advances its cursor', async () => {
-    const admitted = ingestCanonicalPluginManifest(PLUGIN_MANIFEST, {
-        manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
+    const sourceConfig = McpSep3415AutomationEventSourceConfigV1Schema.parse({ serverId: 'mcp-srv', eventName: 'issue.created' });
+    const declared = declareMachineMcpEvents({
+        sources: [{ id: sourceConfig.serverId, title: 'MCP Issues', descriptors: [{ name: sourceConfig.eventName, delivery: ['poll'] }] }],
+        cliRoot: '/virtual/mcp-events', version: '1.0.0', readHistoryGapTransport: () => null,
+        acknowledgeHistoryGap: async () => { throw new Error('No history gap expected'); },
     });
-    if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
-    const pluginId = admitted.manifest.id;
+    if (!declared) throw new Error('MCP Event declaration refused');
+    const pluginId = declared.module.manifest.id;
     const caller = { pluginId, machineId: 'observer', materializationId: 'services' };
     const keys = tweetnacl.sign.keyPair();
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: caller.machineId,
@@ -175,14 +206,16 @@ it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled 
             : createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) }));
     const triggerId = AutomationTriggerIdSchema.parse('22222222-2222-4222-8222-222222222222');
     const binding = { v: 1 as const, automationId: 'mcp-auto', triggerId,
-        triggerRevision: 1, triggerKind: 'pluginEvent' as const, eventRef: { pluginId, localId: 'machine-offline' },
+        triggerRevision: 1, triggerKind: 'pluginEvent' as const, eventRef: { pluginId, localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName) },
         sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
+    const declaration = declared.module.manifest.contributes.events?.find(event => event.id === binding.eventRef.localId);
+    if (!declaration || declaration.kind !== 'event' || !declaration.payloadSchema) throw new Error('Missing canonical MCP Event payload schema');
     const definition = { automationId: binding.automationId, triggerId: binding.triggerId,
         triggerRevision: binding.triggerRevision, eventRef: binding.eventRef, sourceSelectorId: binding.sourceSelectorId,
         sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
-        payloadSchema: { type: 'object', additionalProperties: true },
+        payloadSchema: declaration.payloadSchema,
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
-            definition: { v: 1, sourceInstanceId: 'mcp-source', sourceConfig: { v: 1, serverId: 'mcp-srv', eventName: 'issue.created' },
+            definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig,
                 displayLabel: 'MCP Issue', filter: null, maximumObservationAgeMs: null } }) };
     let admitCalls = 0;
     let transientUnavailable = true;
@@ -206,81 +239,84 @@ it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled 
     });
     const cursors = new Map<string, string | null>();
     let pollCalls = 0;
+    const transport = {
+        listEvents: async () => ({ events: [] }),
+        pollEvents: async () => {
+            pollCalls += 1;
+            if (pollCalls === 1) {
+                return {
+                    events: [{
+                        eventId: 'evt-transient-1',
+                        name: 'issue.created',
+                        timestamp: '2026-12-09T21:00:00.000Z',
+                        data: { id: 1 },
+                        cursor: 'cur-1',
+                    }],
+                    cursor: 'cur-1',
+                    hasMore: false,
+                    nextPollMs: 10,
+                };
+            }
+            if (pollCalls === 2) {
+                transientUnavailable = false;
+                return {
+                    events: [{
+                        eventId: 'evt-transient-1',
+                        name: 'issue.created',
+                        timestamp: '2026-12-09T21:00:00.000Z',
+                        data: { id: 1 },
+                        cursor: 'cur-1',
+                    }],
+                    cursor: 'cur-1',
+                    hasMore: false,
+                    nextPollMs: 60_000,
+                };
+            }
+            return { events: [], cursor: 'cur-1', hasMore: false, nextPollMs: 60_000 };
+        },
+    } satisfies Sep3415ClientTransport;
+    const transports = new Map<string, Sep3415ClientTransport>();
+    const checkpointStore = {
+        loadCursor: async (subId) => cursors.get(subId) ?? null,
+        saveCursor: async (subId, cursor) => { cursors.set(subId, cursor); },
+    } satisfies Sep3415CheckpointStore;
     const assembly = assembleAutomationRuntime({
         credentials: { token: 'token', encryption: null },
-        activationTargets: [{ provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
-            manifestPath: '/virtual/services/plugin.json', daemonEntryPath: '/virtual/services/daemon.js',
-            sourceSpec: { kind: 'package', locator: '@happier-dev/plugins-machine-services', trustPolicy: 'local_trusted', installPolicy: 'copy' },
-            activationEvents: [], manifest: admitted.manifest }],
+        activationTargets: declared.contributes.activationTargets,
         activatedPluginIds: new Set([pluginId]), resolveCurrentMaterialization: () => caller,
         readPluginOccurrenceId: () => 'occurrence',
         readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' }),
         resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
         revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-        mcpEvents: {
-            resolveTransport: () => ({
-                listEvents: async () => ({ events: [] }),
-                pollEvents: async () => {
-                    pollCalls += 1;
-                    if (pollCalls === 1) {
-                        return {
-                            events: [{
-                                eventId: 'evt-transient-1',
-                                name: 'issue.created',
-                                timestamp: '2026-12-09T21:00:00.000Z',
-                                data: { id: 1 },
-                                cursor: 'cur-1',
-                            }],
-                            cursor: 'cur-1',
-                            hasMore: false,
-                            nextPollMs: 10,
-                        };
-                    }
-                    if (pollCalls === 2) {
-                        transientUnavailable = false;
-                        return {
-                            events: [{
-                                eventId: 'evt-transient-1',
-                                name: 'issue.created',
-                                timestamp: '2026-12-09T21:00:00.000Z',
-                                data: { id: 1 },
-                                cursor: 'cur-1',
-                            }],
-                            cursor: 'cur-1',
-                            hasMore: false,
-                            nextPollMs: 60_000,
-                        };
-                    }
-                    return { events: [], cursor: 'cur-1', hasMore: false, nextPollMs: 60_000 };
-                },
-            }),
-            checkpointStore: {
-                loadCursor: async (subId) => cursors.get(subId) ?? null,
-                saveCursor: async (subId, cursor) => { cursors.set(subId, cursor); },
+        // Only the MCP network transport and checkpoint persistence are replaced.
+        // Declaration, adopted definitions, demand, admission and cursor decisions stay real.
+        mcpEventDemand: {
+            connectServer: async () => ({ client: new Client({ name: 'event14-mcp-boundary', version: '1.0.0' }),
+                transport, close: async () => {} }),
+            registerTransport: (serverId, connected) => {
+                transports.set(serverId, connected);
+                return () => { transports.delete(serverId); };
             },
+            bindCheckpointStore: () => checkpointStore,
+        },
+        mcpEvents: {
+            resolveTransport: serverId => transports.get(serverId) ?? null,
+            checkpointStore,
         },
     });
     try {
         await assembly.refreshActivatedPlugin();
-        await assembly.reconcileMcpEventSubscriptions([{
-            subscriptionId: triggerId,
-            serverId: 'mcp-srv',
-            eventName: 'issue.created',
-            mode: 'poll',
-            pollIntervalMs: 10,
-            enabled: true,
-        }]);
 
         // First poll: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
         await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1));
         if (admitCalls === 1) {
-            expect(cursors.get(triggerId)).toBeUndefined();
+            expect([...cursors.values()]).toEqual([]);
         }
 
         // Second poll after Home recovers: same eventId is re-admitted (not deduplicated) and cursor advances to 'cur-1'.
         await vi.waitFor(() => {
             expect(admitCalls).toBe(2);
-            expect(cursors.get(triggerId)).toBe('cur-1');
+            expect([...cursors.values()]).toEqual(['cur-1']);
         });
     } finally {
         await assembly.disposeMcpEventObserver();

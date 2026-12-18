@@ -2186,6 +2186,44 @@ describe("Automation Event admission", () => {
         });
     });
 
+    it("refuses an unadopted definition at the signed plain Event route without publishing a Run", async () => {
+        await seed();
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
+        const event = input({ occurrenceId: "unadopted-plain-definition" });
+        const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse({
+            v: 1,
+            caller: {
+                pluginId: caller.pluginId, occurrenceId: caller.occurrenceId, sourceCustody: caller.sourceCustody,
+                materialization: { pluginId: caller.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID },
+            },
+            input: {
+                ...event,
+                definitions: [{ automationId: SECOND_AUTOMATION_ID, triggerId: SECOND_TRIGGER_ID,
+                    triggerRevision: 1, sourceSelectorId: SECOND_SOURCE_SELECTOR_ID }],
+            },
+            hostEvidence: await plainHostEvidence(),
+        });
+        const app = createAuthenticatedTestApp();
+        registerAutomationEventRoutes(app as never);
+        try {
+            const response = await app.inject({
+                method: "POST", url: path, payload: body,
+                headers: { "x-test-user-id": ACCOUNT_ID,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ body, keyPair, path }) },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(AutomationEventAdmitHttpResultV1Schema.parse(response.json()).results).toEqual([
+                { kind: "skipped", reason: "definitionRetired", checkpointSafe: true },
+            ]);
+            expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("rejoins committed plain evidence before current definition retirement while rejecting net-new work", async () => {
         await seed();
         const originalInput = input({ occurrenceId: "plain-rejoin-before-retirement" });

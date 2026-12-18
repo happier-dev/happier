@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { MachineServiceObservationV1, ProjectScriptFailedObservationV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -51,6 +53,7 @@ export async function publishRequesterMachineServiceObservation(input: Readonly<
                 revalidateCallerOccurrence: revalidateOccurrence,
             });
             const execute = createCliActionDeps({ credentials: requester.credentials, token: requester.credentials.token,
+                ...resolveSessionMetadataCryptoFromCredentials(requester.credentials),
                 sessionId: '', serverId: input.authorization.binding.serverIdentityId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
                 automationEventPublisher: { credentials: input.publisherCredentials, requesterOperation },
                 resolveAuthenticatedAccountId: async () => input.authorization.binding.accountId,
@@ -83,10 +86,10 @@ export async function publishRequesterMachineServiceObservation(input: Readonly<
                             triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }] } }),
                 ));
                 for (const result of results) {
-                    if ('ok' in result && !result.ok) throw new Error(result.errorCode);
+                    if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
                 }
             }
-            if ('ok' in completion && !completion.ok) throw new Error(completion.errorCode);
+            if (isActionExecuteFailure(completion)) throw createActionExecuteFailureError(completion);
         } finally { await lease.release(); }
     });
 }

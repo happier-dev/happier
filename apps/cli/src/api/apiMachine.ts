@@ -2185,12 +2185,22 @@ export class ApiMachineClient {
             resolveAccountId: async () => await this.getAccountId(),
             ...(this.lifecycleDependencies.onProjectOperationInspection
                 ? { onInspection: this.lifecycleDependencies.onProjectOperationInspection } : {}),
-            onBackupOutcome: (payload, scope) => {
-                // Account-scoped broker facts must stay with the connection Account.
+            onBackupOutcome: (payload, scope, authorization) => {
+                // The admitted ingress can finish before deferred publication.
+                const release = authorization ? readRequesterAccountActionContext(authorization)?.retain() : undefined;
                 void this.getAccountId().then(async accountId => {
-                    if (accountId !== scope.accountId) return;
-                    await this.publishMachineResourceOutcome(payload);
-                }).catch(error => logger.warn('Backup outcome event publication failed', error));
+                    // Account-scoped broker facts stay with the connection Account.
+                    if (accountId === scope.accountId) {
+                        await this.publishMachineResourceOutcome(payload);
+                        return;
+                    }
+                    if (!authorization) return;
+                    const { publishRequesterMachineServiceObservation } = await import('@/plugins/runtime/automations/requesterMachineServicePublication');
+                    await publishRequesterMachineServiceObservation({ publisherCredentials: { token: this.token }, authorization,
+                        observation: { ...payload, serverId: authorization.binding.serverIdentityId } });
+                }).catch(error => logger.warn('Backup outcome event publication failed', error))
+                    .finally(() => release?.())
+                    .catch(error => logger.warn('Backup outcome requester release failed', error));
             },
             publishSnapshot: actionOperationPublisher,
             supportsCoreCancellation: (actionId, input) => {

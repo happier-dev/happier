@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, BackupOutcomeEventV1ProtocolSchema, MachinePressureEventV1ProtocolSchema,
     type HostEventEnvelope } from '@happier-dev/plugin-sdk/events';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
-import { createMachineOutcomeEventSourceAdapter } from './machineOutcomeEvents.js';
+import { createMachineOutcomeEventSourceAdapter, machineOutcomeEvents } from './machineOutcomeEvents.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
 const pluginId = 'happier.machine.services';
@@ -116,7 +117,8 @@ it.each([true, false].flatMap(associated => [false, true].map(nativeUnavailable 
         return { dispose() {} };
     } } as unknown as BackgroundServiceContext['services']['events']['host'];
     const context = { signal: new AbortController().signal, services: { actions: {
-        execute: async () => ({ ok: false, errorCode: 'automation_event_host_evidence_unavailable' }),
+        // SDK Actions reject with PluginError; host ActionExecuteFailure envelopes do not cross this boundary.
+        execute: async () => { throw new PluginError({ code: 'automation_event_host_evidence_unavailable' }); },
     } } } as unknown as BackgroundServiceContext;
     const adapter = createMachineOutcomeEventSourceAdapter(host, () => 200, nativeUnavailable ? context : undefined);
     const selected = { ...definition('worktree-removed'), sourceConfig: { v: 1, serverId: 'home', machineId: 'machine' } };
@@ -157,7 +159,10 @@ it('projects each matched settled run and pressure transition once, retains arri
     const host = { subscribe(target: { eventId: string }, callback: typeof listener) { if (target.eventId === MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1) listener = callback; return { dispose() { disposed = true; } }; } } as unknown as BackgroundServiceContext['services']['events']['host'];
     const adapter = createMachineOutcomeEventSourceAdapter(host, () => 200);
     const definitions = ['backup-failed', 'backup-succeeded', 'machine-pressure-changed', 'worktree-removed'].map(definition);
-    const context = { signal: new AbortController().signal } as BackgroundServiceContext;
+    // The retained-outcome Action transport supplies the empty initial snapshot; the summary reader stays real.
+    const context = { signal: new AbortController().signal, services: { actions: {
+        execute: async () => ({ status: 'ready', outcomes: [], unavailableMachineIds: [] }),
+    } } } as unknown as BackgroundServiceContext;
     const observe = async (definition: PluginCheckpointedEventSourceDefinitionV1) => {
         const decoded = adapter.decode(definition);
         if (!decoded) throw new Error('Expected valid source');

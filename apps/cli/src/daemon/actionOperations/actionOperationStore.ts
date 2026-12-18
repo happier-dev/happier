@@ -1,5 +1,6 @@
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { canAdvanceActionOperationSnapshotV1, canResumeDeploymentTeardownOperationV1, ActionOperationFailureV1ReadSchema,
   ActionOperationSnapshotV1Schema, projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type {
@@ -91,6 +92,8 @@ type CreateActionOperationInput = Readonly<{
   deploymentChildIdentity?: string;
   deploymentTokenOrigin?: DeploymentTokenOperationOrigin;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  /** Existing admitted root, retained in host memory only for terminal publication. */
+  requesterOperationAuthorization?: ExternalActionExecutionAuthorizationV1;
 }>;
 
 type ListActionOperationsInput = ActionOperationQueryScope & Readonly<{
@@ -147,7 +150,8 @@ export function createActionOperationStore(options?: Readonly<{
   settledRetentionLimit?: number;
   settledRetentionMs?: number;
   onSnapshot?: (snapshot: ActionOperationSnapshotV1) => void;
-  onBackupOutcome?: (outcome: BackupOutcomeEventV1, scope: ActionOperationScope) => void;
+  onBackupOutcome?: (outcome: BackupOutcomeEventV1, scope: ActionOperationScope,
+    authorization?: ExternalActionExecutionAuthorizationV1) => void;
   /** Undefined is an in-memory host; null means the installed host could not open its receipts. */
   projectOpenReceiptPersistence?: ProjectOpenReceiptPersistence | null;
 }>) {
@@ -167,6 +171,7 @@ export function createActionOperationStore(options?: Readonly<{
   const invocationMetadata = new Map<string, RetainedInvocationInput & Readonly<{ deploymentChildIdentity?: string;
     deploymentTokenOrigin?: DeploymentTokenOperationOrigin; requesterWorkAttributionV1?: RequesterWorkAttributionV1;
     backupInput?: DeploymentBackupOperation['input']; backupTargetKey?: string; retainedTeardown?: RetainedTeardownExecution;
+    requesterOperationAuthorization?: ExternalActionExecutionAuthorizationV1;
     creationContinuationResult?: ManagedCreationContinuationResult;
     setupRestartResult?: RetainedProjectOpenReceipt['setupRestartResult'];
     setupRestartRuntimeId?: string;
@@ -240,7 +245,13 @@ export function createActionOperationStore(options?: Readonly<{
     if (!previous || isTerminal(previous)) return;
     const outcome = projectBackupOutcome(snapshot);
     if (outcome) {
-      try { options?.onBackupOutcome?.(outcome, snapshot.scope); }
+      const metadata = invocationMetadata.get(snapshot.operationId);
+      const authorization = metadata?.requesterOperationAuthorization;
+      if (metadata && authorization) {
+        const { requesterOperationAuthorization: _authorization, ...settledMetadata } = metadata;
+        invocationMetadata.set(snapshot.operationId, settledMetadata);
+      }
+      try { options?.onBackupOutcome?.(outcome, snapshot.scope, authorization); }
       catch { /* Observation cannot change the retained backup result. */ }
     }
   };
@@ -560,9 +571,15 @@ export function createActionOperationStore(options?: Readonly<{
         cancellation: input.cancellation,
         ...(input.domainRef ? { domainRef: input.domainRef } : {}),
       });
+      const authorization = input.requesterOperationAuthorization;
+      const publicationAuthorization = input.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && authorization
+        && authorization.binding.accountId === input.scope.accountId
+        && authorization.binding.machineId === input.scope.machineId
+        && authorization.binding.requestId === input.requestId ? authorization : undefined;
       snapshots.set(input.operationId, snapshot);
       retainInvocation(snapshot, { inputIdentity: input.inputIdentity,
         ...(input.preparedInput !== undefined ? { preparedInput: input.preparedInput } : {}),
+        ...(publicationAuthorization ? { requesterOperationAuthorization: publicationAuthorization } : {}),
         ...(input.deploymentChildIdentity ? { deploymentChildIdentity: input.deploymentChildIdentity } : {}),
         ...(input.deploymentTokenOrigin ? { deploymentTokenOrigin: Object.freeze({ ...input.deploymentTokenOrigin }) } : {}),
         ...(attribution ? { requesterWorkAttributionV1: attribution } : {}) });
@@ -623,6 +640,13 @@ export function createActionOperationStore(options?: Readonly<{
     },
 
     /** The running owner's prepared operand; the admitted intent identity is unchanged. */
+    updateRequesterOperationAuthorization(operationId: string, authorization: ExternalActionExecutionAuthorizationV1): void {
+      const metadata = invocationMetadata.get(operationId);
+      // Creation already bound this private facet to the admitted backup invocation.
+      // Operation retention changes its lifetime, never its signed identity.
+      if (metadata?.requesterOperationAuthorization) invocationMetadata.set(operationId,
+        { ...metadata, requesterOperationAuthorization: authorization });
+    },
     retainPreparedInput(operationId: string, preparedInput: string): void {
       const current = snapshots.get(operationId), metadata = invocationMetadata.get(operationId);
       if (current && !isTerminal(current) && metadata) retainInvocation(current, { ...metadata, preparedInput });
