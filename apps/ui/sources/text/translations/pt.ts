@@ -4419,6 +4419,7 @@ export const pt: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "Não foi possível confirmar a resposta enviada pela notificação. Revise as solicitações pendentes antes de responder novamente.",
         permissionActionReviewUnavailable: "Não foi possível abrir o Home e a conta desta resposta. Verifique a conexão e o login nas Configurações e, depois, as solicitações pendentes.",
+        quickPromptSendFailed: "Não foi possível enviar a ação rápida. Verifique a conexão e tente novamente.",
       actions: {
             reviewPendingRequests: "Revisar solicitações pendentes",
             questionReply: "Responder",
@@ -4426,6 +4427,8 @@ export const pt: TranslationStructure = {
         allow: 'Permitir',
         deny: 'Negar',
         answer: 'Responder',
+
+        viewDiff: "Ver diff",
       },
       activity: {
         defaultSessionTitle: 'Sessão',
@@ -4446,6 +4449,8 @@ export const pt: TranslationStructure = {
         default: 'Padrão',
         permissionRequests: 'Solicitações de permissão',
         userActionRequests: 'Solicitações de ação',
+
+        machine: 'Alertas de máquina',
       },
     },
 
@@ -7479,6 +7484,8 @@ export const pt: TranslationStructure = {
           sendAndOpen: "Enviar e abrir sessão",
           queue: "Enfileirar",
           hint: "Mantenha pressionado para escolher como enviar",
+
+          longPressToSendHint: "Mantenha pressionado para enviar",
       },
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Selecionado.`,
@@ -11313,6 +11320,53 @@ settingsSession: {
 	  },
 
     machine: {
+        notifications: {
+            title: 'Notificações das máquinas',
+            strictLocalOnlyTitle: 'Apenas local rigoroso',
+            strictLocalOnlyOnSubtitle: 'Apenas o estado da tarefa e resumos de uma linha chegam ao relay. Diffs e logs brutos ficam nesta máquina; abra uma conexão direta para inspecioná-los.',
+            strictLocalOnlyOffSubtitle: 'Os payloads das notificações incluem prévias normais e detalhes das ferramentas.',
+            longPressTitle: 'Exigir toque longo para enviar',
+            longPressOnSubtitle: 'O botão de enviar exige uma pressão deliberada, então um toque acidental nunca envia texto.',
+            longPressOffSubtitle: 'Um único toque no botão de enviar envia o texto.',
+
+            shareTelemetryTitle: 'Compartilhar a telemetria da máquina',
+
+            shareTelemetrySubtitle: 'Envia o uso de CPU, a inibição de suspensão e a última interação com a tela no batimento desta máquina. Desativado por padrão.',
+            appearanceTitle: 'Aparência das notificações',
+            tintTitle: 'Cor de destaque',
+            tintBlue: 'Azul profundo',
+            tintAmber: 'Âmbar',
+            tintViolet: 'Violeta',
+            tintGreen: 'Verde',
+            tintRose: 'Rosa',
+            vibrationTitle: 'Padrão de vibração',
+            vibrationShort: 'Uma vibração curta',
+            vibrationDoubleLong: 'Duas vibrações longas',
+            vibrationNone: 'Sem vibração',
+            soundTitle: 'Som',
+            soundDefault: 'Som padrão',
+            soundNone: 'Silencioso',
+            quickPromptsTitle: 'Ações rápidas ao concluir',
+            quickPromptsSubtitle: 'Exibidas como ações de um toque na notificação de conclusão e reutilizadas como próximo passo sugerido no resumo.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Ação rápida ' + index,
+            quickPromptPlaceholder: 'ex.: Executar os testes',
+            telemetryTitle: 'Estado ao vivo',
+            telemetryCpu: 'Uso de CPU',
+            telemetrySleep: 'Inibição de suspensão',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Ativo (' + provider + '), sem expiração',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Ativo (' + provider + '), ' + minutes + ' min restantes',
+            telemetrySleepExpired: 'Acordado — garantia encerrada',
+            sleepExpiryExplanation: 'Quando a janela garantida termina, a inibição de suspensão continua sem garantia enquanto o daemon está em execução. Estenda abaixo para definir uma nova garantia.',
+            sleepNoExpiryExplanation: 'Nenhuma janela garantida está definida, então o daemon mantém este computador acordado até parar. Estender abaixo define uma janela garantida.',
+            telemetrySleepInactive: 'Inativa',
+            telemetryLastInteraction: 'Última interação com a tela',
+            interactionJustNow: 'Agora mesmo',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => 'há ' + minutes + ' min',
+            unknown: 'Desconhecido',
+            extendSleepOneHour: 'Manter acordado por mais 1 hora',
+            extendSleepTwoHours: 'Manter acordado por mais 2 horas',
+            sleepExtendFailed: 'Não foi possível ampliar a janela de atividade',
+        },
     offlineUnableToSpawn:
       "Inicializador desativado enquanto a máquina está offline",
     offlineHelp:

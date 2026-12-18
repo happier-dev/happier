@@ -510,6 +510,7 @@ import {
     buildQuotaSnapshotScopeKey,
     consumeQuotaRecoveryCredit,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaSnapshotStore';
+import { usePendingNotificationQuickPromptAutoSend } from '@/activity/notifications/runtime/usePendingNotificationQuickPromptAutoSend';
 
 const sessionSubmitPort = createSyncBackedSubmitPort(sync);
 const SESSION_COMPOSER_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[] = [
@@ -1543,6 +1544,11 @@ export const SessionView = React.memo((props: SessionViewProps) => {
     const stableSessionForLoadedView = session;
     const stableSessionForHeader = session;
     const isDataReady = useIsDataReady();
+    usePendingNotificationQuickPromptAutoSend({
+        sessionId,
+        sessionPresent: Boolean(session),
+        isDataReady,
+    });
     const { theme } = useUnistyles();
     const explicitRouteServerId = (routeHydrationState?.serverId ?? props.routeServerId ?? '').trim();
     const currentSessionRouteServerId =

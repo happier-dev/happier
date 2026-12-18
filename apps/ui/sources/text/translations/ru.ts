@@ -4254,6 +4254,7 @@ export const ru: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "Не удалось подтвердить ответ, отправленный из уведомления. Проверьте ожидающие запросы, прежде чем отвечать снова.",
         permissionActionReviewUnavailable: "Не удалось открыть Home и аккаунт этого ответа. Проверьте соединение и вход в настройках, затем ожидающие запросы.",
+        quickPromptSendFailed: "Не удалось отправить быстрый запрос. Проверьте подключение и повторите попытку.",
       actions: {
             reviewPendingRequests: "Проверить ожидающие запросы",
             questionReply: "Ответить",
@@ -4261,6 +4262,8 @@ export const ru: TranslationStructure = {
         allow: 'Разрешить',
         deny: 'Отклонить',
         answer: 'Ответить',
+
+        viewDiff: "Показать diff",
       },
       activity: {
         defaultSessionTitle: "Сессия",
@@ -4281,6 +4284,8 @@ export const ru: TranslationStructure = {
         default: 'По умолчанию',
         permissionRequests: 'Запросы разрешений',
         userActionRequests: 'Запросы действий',
+
+        machine: 'Уведомления машины',
       },
     },
 
@@ -7354,6 +7359,9 @@ export const ru: TranslationStructure = {
             sendAndOpen: "Отправить и открыть сессию",
             queue: "В очередь",
             hint: "Удерживайте, чтобы выбрать способ отправки",
+
+            longPressToSendHint: "Удерживайте, чтобы отправить",
+
         },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Выбрано.`,
@@ -11099,6 +11107,53 @@ settingsSession: {
 	  },
 
     machine: {
+        notifications: {
+            title: 'Уведомления машин',
+            strictLocalOnlyTitle: 'Строго локально',
+            strictLocalOnlyOnSubtitle: 'На релей передаются только статус задачи и однострочные сводки. Диффы и необработанные журналы остаются на этой машине; откройте прямое подключение, чтобы их просмотреть.',
+            strictLocalOnlyOffSubtitle: 'В уведомлениях есть обычные превью и сведения об инструментах.',
+            longPressTitle: 'Требовать долгое нажатие для отправки',
+            longPressOnSubtitle: 'Кнопка отправки срабатывает только при удержании, поэтому случайное нажатие не отправит текст.',
+            longPressOffSubtitle: 'Одно нажатие на кнопку отправки отправляет текст.',
+
+            shareTelemetryTitle: 'Делиться телеметрией машины',
+
+            shareTelemetrySubtitle: 'Отправляет загрузку ЦП, блокировку сна и время последнего взаимодействия с экраном в пульсе этой машины. По умолчанию выключено.',
+            appearanceTitle: 'Вид уведомлений',
+            tintTitle: 'Акцентный цвет',
+            tintBlue: 'Глубокий синий',
+            tintAmber: 'Янтарный',
+            tintViolet: 'Фиолетовый',
+            tintGreen: 'Зелёный',
+            tintRose: 'Розовый',
+            vibrationTitle: 'Шаблон вибрации',
+            vibrationShort: 'Одна короткая вибрация',
+            vibrationDoubleLong: 'Две длинные вибрации',
+            vibrationNone: 'Без вибрации',
+            soundTitle: 'Звук',
+            soundDefault: 'Звук по умолчанию',
+            soundNone: 'Без звука',
+            quickPromptsTitle: 'Быстрые действия при завершении',
+            quickPromptsSubtitle: 'Показываются как действия в уведомлении о завершении и используются как предложенный следующий шаг в сводке.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Быстрое действие ' + index,
+            quickPromptPlaceholder: 'например, Запустить тесты',
+            telemetryTitle: 'Текущее состояние',
+            telemetryCpu: 'Загрузка ЦП',
+            telemetrySleep: 'Блокировка сна',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Активно (' + provider + '), без срока',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Активно (' + provider + '), осталось ' + minutes + ' мин',
+            telemetrySleepExpired: 'Не спит — гарантия истекла',
+            sleepExpiryExplanation: 'Когда гарантированное окно заканчивается, блокировка сна продолжает действовать без гарантии, пока демон работает. Продлите ниже, чтобы задать новую гарантию.',
+            sleepNoExpiryExplanation: 'Гарантированное окно не задано, поэтому демон не даёт компьютеру заснуть до своей остановки. Продление ниже задаст гарантированное окно.',
+            telemetrySleepInactive: 'Не активно',
+            telemetryLastInteraction: 'Последнее взаимодействие с экраном',
+            interactionJustNow: 'Только что',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + ' мин назад',
+            unknown: 'Неизвестно',
+            extendSleepOneHour: 'Не давать заснуть ещё 1 час',
+            extendSleepTwoHours: 'Не давать заснуть ещё 2 часа',
+            sleepExtendFailed: 'Не удалось продлить окно бодрствования',
+        },
     offlineUnableToSpawn: "Запуск отключён: машина офлайн",
     offlineHelp:
       "• Убедитесь, что компьютер онлайн\n• Выполните `happier daemon status` для диагностики\n• Используете последнюю версию CLI? Выполните `happier self update`",

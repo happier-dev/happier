@@ -5,6 +5,7 @@
 import type {
     MachineUpdateMetadataRequest,
     MachineUpdateMetadataResponse,
+    MachineSleepInhibitionExtendResponseV1,
     SpawnSessionResult,
 } from '@happier-dev/protocol';
 import { BugReportSessionDiagnosticsSchema, type BugReportLogSelection } from '@happier-dev/protocol';
@@ -823,6 +824,23 @@ export async function machineStopDaemon(
         payload: {},
         serverId: options?.serverId ?? null,
     });
+}
+
+/**
+ * Extend the machine's guaranteed keep-awake window (sleep inhibition).
+ */
+export async function machineExtendSleepInhibition(
+    machineId: string,
+    minutes: number,
+    options?: Readonly<{ serverId?: string | null }>,
+): Promise<MachineSleepInhibitionExtendResponseV1['sleepInhibition']> {
+    const response = await machineRpcWithServerScope<MachineSleepInhibitionExtendResponseV1, { minutes: number }>({
+        machineId,
+        method: RPC_METHODS.DAEMON_SLEEP_INHIBITION_EXTEND,
+        payload: { minutes },
+        serverId: options?.serverId ?? null,
+    });
+    return response.sleepInhibition;
 }
 
 export type MachineStopSessionResult =

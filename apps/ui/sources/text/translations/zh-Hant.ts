@@ -4003,6 +4003,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     notifications: {
         permissionActionNeedsReview: "無法確認從通知傳送的回覆。請先檢查待處理請求，再次回覆。",
         permissionActionReviewUnavailable: "無法開啟此回覆對應的 Home 和帳戶。請在設定中檢查連線與登入狀態，再檢查待處理請求。",
+        quickPromptSendFailed: "無法傳送快速操作。請檢查網路連線後重試。",
         actions: {
             reviewPendingRequests: "檢查待處理請求",
             questionReply: "回覆",
@@ -4010,6 +4011,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             allow: '允許',
             deny: '拒絕',
             answer: '回答',
+
+            viewDiff: "查看差異",
         },
         activity: {
             defaultSessionTitle: '工作階段',
@@ -4030,6 +4033,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             default: '預設',
             permissionRequests: '權限請求',
             userActionRequests: '操作請求',
+
+            machine: '機器通知',
         },
     },
 
@@ -6308,6 +6313,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             sendAndOpen: "傳送並開啟工作階段",
             queue: "加入佇列",
             hint: "長按選擇傳送方式",
+
+            longPressToSendHint: "長按傳送",
+
         },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。已選擇。`,
@@ -9264,6 +9272,53 @@ settingsSession: {
 	    },
 
     machine: {
+        notifications: {
+            title: '機器通知',
+            strictLocalOnlyTitle: '嚴格僅本機',
+            strictLocalOnlyOnSubtitle: '只有任務狀態和單行摘要會到達中繼。差異和原始日誌保留在此機器上；開啟直接連線即可查看。',
+            strictLocalOnlyOffSubtitle: '通知承載內容包含一般預覽和工具詳細資料。',
+            longPressTitle: '傳送需長按',
+            longPressOnSubtitle: '傳送按鈕需要刻意按住，因此誤觸不會傳送文字。',
+            longPressOffSubtitle: '輕點一次傳送按鈕即可傳送。',
+
+            shareTelemetryTitle: '共用機器遙測',
+
+            shareTelemetrySubtitle: '隨此機器的訊號傳送 CPU 使用率、休眠抑制和最後螢幕互動時間。預設關閉。',
+            appearanceTitle: '通知外觀',
+            tintTitle: '強調色',
+            tintBlue: '深藍色',
+            tintAmber: '琥珀色',
+            tintViolet: '紫色',
+            tintGreen: '綠色',
+            tintRose: '玫瑰色',
+            vibrationTitle: '振動模式',
+            vibrationShort: '一次短振動',
+            vibrationDoubleLong: '兩次長振動',
+            vibrationNone: '不振動',
+            soundTitle: '聲音',
+            soundDefault: '預設聲音',
+            soundNone: '靜音',
+            quickPromptsTitle: '完成快速操作',
+            quickPromptsSubtitle: '在完成通知中顯示為一鍵操作，並作為摘要中的建議下一步重複使用。',
+            quickPromptLabel: ({ index }: { index: number }) => '快速操作 ' + index,
+            quickPromptPlaceholder: '例如：執行測試',
+            telemetryTitle: '即時狀態',
+            telemetryCpu: 'CPU 使用率',
+            telemetrySleep: '休眠抑制',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => '已啟用（' + provider + '），無到期時間',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => '已啟用（' + provider + '），還剩 ' + minutes + ' 分鐘',
+            telemetrySleepExpired: '保持喚醒 — 保證已結束',
+            sleepExpiryExplanation: '保證時段結束後，守護程序執行期間休眠抑制會繼續生效但不再有保證。在下方延長可設定新的保證時段。',
+            sleepNoExpiryExplanation: '未設定保證時段，守護程序會一直保持此電腦喚醒，直到它停止。在下方延長會設定一個保證時段。',
+            telemetrySleepInactive: '未啟用',
+            telemetryLastInteraction: '最後螢幕互動',
+            interactionJustNow: '剛剛',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + ' 分鐘前',
+            unknown: '未知',
+            extendSleepOneHour: '再保持喚醒 1 小時',
+            extendSleepTwoHours: '再保持喚醒 2 小時',
+            sleepExtendFailed: '無法延長保持喚醒時段',
+        },
         tmux: {
             overrideTitle: '覆蓋帳戶預設值',
             overrideEnabledSubtitle: '此裝置的新工作階段使用自己的終端宿主。',

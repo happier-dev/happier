@@ -108,6 +108,7 @@ import {
 import { registerMachineSessionGoalRpcHandlers } from './rpcHandlers.sessionGoals';
 import { registerMachineServerWorkRpcHandlers } from './rpcHandlers.serverWork';
 import { registerMachineNotificationRpcHandlers } from './rpcHandlers.notifications';
+import { registerMachineSleepInhibitionRpcHandlers } from './rpcHandlers.sleepInhibition';
 import type { PushNotificationClient } from '../pushNotifications';
 import type { DaemonServerWorkScheduler } from '@/daemon/serverWork';
 import type {
@@ -420,6 +421,7 @@ export function registerMachineRpcHandlers(params: Readonly<{
   if (params.deps?.pushNotifications) {
     registerMachineNotificationRpcHandlers({ rpcHandlerManager, pushNotifications: params.deps.pushNotifications });
   }
+  registerMachineSleepInhibitionRpcHandlers({ rpcHandlerManager });
   const { spawnSession, stopSession, requestShutdown, resolveSpawnSessionByNonce, abandonSpawnSessionByNonce } = handlers;
   const stopSessionConfirmed = async (sessionId: string): Promise<boolean> => (
     normalizeMachineStopSessionResult(await stopSession(sessionId)).status === 'stopped'

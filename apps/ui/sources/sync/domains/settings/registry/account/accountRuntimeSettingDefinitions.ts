@@ -1,4 +1,4 @@
-import { AcpCatalogSettingsV1Schema, BackendTargetRefSchema, LlmTaskRunnerConfigV1Schema, buildSettingArtifacts, defineSettingDefinitions } from '@happier-dev/protocol';
+import { AcpCatalogSettingsV1Schema, BackendTargetRefSchema, LlmTaskRunnerConfigV1Schema, MachineProfilesV1Schema, buildSettingArtifacts, defineSettingDefinitions } from '@happier-dev/protocol';
 import { z } from 'zod';
 import { isAgentId } from '@/agents/registry/registryCore';
 
@@ -64,6 +64,31 @@ function buildSessionTmuxOverrideSummaryProperties(value: unknown): Record<strin
         useTmuxCount,
         isolatedCount,
         customTmpDirCount,
+    };
+}
+
+function buildMachineProfilesSummaryProperties(value: unknown): Record<string, number> {
+    const profiles = value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.values(value as Record<string, unknown>)
+        : [];
+
+    let strictLocalOnlyCount = 0;
+    let requireLongPressToSendCount = 0;
+    let quickPromptCount = 0;
+
+    for (const entry of profiles) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const record = entry as Record<string, unknown>;
+        if (record.privacyMode === 'strict_local_only') strictLocalOnlyCount += 1;
+        if (record.requireLongPressToSend === true) requireLongPressToSendCount += 1;
+        if (Array.isArray(record.completionQuickPrompts)) quickPromptCount += record.completionQuickPrompts.length;
+    }
+
+    return {
+        profileCount: profiles.length,
+        strictLocalOnlyCount,
+        requireLongPressToSendCount,
+        quickPromptCount,
     };
 }
 
@@ -236,6 +261,20 @@ export const ACCOUNT_RUNTIME_SETTING_DEFINITIONS = defineSettingDefinitions({
         default: null,
         description: 'Optional TMUX_TMPDIR override for isolated tmux server',
         storageScope: 'account',
+    },
+    machineProfilesV1: {
+        schema: MachineProfilesV1Schema,
+        default: {},
+        description: 'Per-machine privacy mode, notification appearance, and completion quick prompts',
+        storageScope: 'account',
+        analytics: {
+            trackCurrentState: true,
+            trackChanges: true,
+            valueKind: 'count',
+            privacy: 'count_only',
+            identityScope: 'person',
+            serializeCurrentProperties: buildMachineProfilesSummaryProperties,
+        },
     },
     installablesPolicyByMachineId: {
         schema: InstallablesPolicyByMachineIdSchema,

@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from './translations/en';
 import { ru } from './translations/ru';
+
+// Default-language assertions must not depend on the host machine's locale
+// (Windows CI can resolve `Intl` to ja-JP). Device-locale resolution itself is
+// covered by i18n.deviceLocales.test.ts.
+vi.mock('./deviceLocales', () => ({
+    getDeviceLocales: () => [{ languageCode: 'en', languageScriptCode: null }],
+}));
+
 import { hasTranslation, setPreferredLanguageFromSettings, t, tLoose } from './i18n';
 
 describe('text/i18n', () => {

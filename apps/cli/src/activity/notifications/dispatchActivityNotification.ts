@@ -1,9 +1,15 @@
 import {
+  buildCompletionNotificationSummaryV1,
+  readNotificationReadyQuickPrompts,
+  resolveMachineProfileV1,
   resolveNotificationChannelsV1FromAccountSettings,
   type AccountSettings,
+  type MachineProfileV1,
+  type NotificationReadyQuickPromptV1,
 } from '@happier-dev/protocol';
 
 import { logger } from '@/ui/logger';
+import { readSettings } from '@/persistence';
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import {
   sendExpoPushActivityNotificationAsync,
@@ -11,6 +17,7 @@ import {
 } from './sendExpoPushActivityNotification';
 import { sendWebhookActivityNotificationAsync } from './sendWebhookActivityNotification';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { readCompletionWorkingTreeStats } from './readCompletionWorkingTreeStats';
 
 function isTopicEnabled(channel: {
   enabled: boolean;
@@ -37,6 +44,65 @@ function isTopicEnabled(channel: {
 const recentDispatchesByKey = new Map<string, number>();
 const DEFAULT_NOTIFICATION_DEDUPE_WINDOW_MS = 60_000;
 const DEFAULT_NOTIFICATION_DEDUPE_MAX_ENTRIES = 1_000;
+
+function readQuickPromptsFromMachineProfile(
+  profile: Pick<MachineProfileV1, 'completionQuickPrompts'>,
+): readonly NotificationReadyQuickPromptV1[] {
+  return readNotificationReadyQuickPrompts(
+    profile.completionQuickPrompts.map((prompt) => ({ label: prompt, prompt })),
+  );
+}
+
+async function resolveLocalMachineNotificationContext(
+  settings: AccountSettings | null | undefined,
+): Promise<Readonly<{ machineId: string | null; machineProfile: MachineProfileV1 }>> {
+  let machineId: string | null = null;
+  try {
+    const localSettings = await readSettings();
+    machineId = typeof localSettings.machineId === 'string' ? localSettings.machineId.trim() || null : null;
+  } catch {
+    machineId = null;
+  }
+  return {
+    machineId,
+    machineProfile: resolveMachineProfileV1(settings?.machineProfilesV1, machineId),
+  };
+}
+
+/**
+ * Ready notifications carry the three-line completion summary. The daemon
+ * already holds the turn text and can cheaply ask the SCM backend for
+ * working-tree totals, so no extra model call is needed and the notification
+ * stays correct while offline.
+ */
+async function enrichReadyNotificationEvent(
+  event: ActivityNotificationEvent,
+  machineProfile: MachineProfileV1,
+): Promise<ActivityNotificationEvent> {
+  if (event.topic !== 'ready') return event;
+  const quickPrompts = readNotificationReadyQuickPrompts(
+    event.quickPrompts ?? readQuickPromptsFromMachineProfile(machineProfile),
+  );
+  const workingTreeStats = !event.completionSummary && event.workingDirectory
+    ? await readCompletionWorkingTreeStats(event.workingDirectory)
+    : null;
+  const completionSummary = event.completionSummary ?? buildCompletionNotificationSummaryV1({
+    assistantText: event.assistantPreviewText,
+    filesChanged: workingTreeStats?.filesChanged ?? null,
+    linesAdded: workingTreeStats?.linesAdded ?? null,
+    linesRemoved: workingTreeStats?.linesRemoved ?? null,
+    nextAction: quickPrompts[0] ?? null,
+  });
+  if (event.completionSummary && event.quickPrompts) {
+    return event;
+  }
+  return {
+    ...event,
+    quickPrompts,
+    completionSummary,
+  };
+}
+
 
 function notificationDedupeKey(event: ActivityNotificationEvent): string | null {
   if (event.topic === 'connected_service_account_switch') {
@@ -152,15 +218,17 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
   const nowMs = (params.nowMs ?? (() => Date.now()))();
   const dedupeWindowMs = params.dedupeWindowMs ?? DEFAULT_NOTIFICATION_DEDUPE_WINDOW_MS;
   const dedupeMaxEntries = normalizeDedupeMaxEntries(params.dedupeMaxEntries);
+  const { machineId, machineProfile } = await resolveLocalMachineNotificationContext(params.settings);
+  const event = await enrichReadyNotificationEvent(params.event, machineProfile);
   const duplicateSuppressed = isSuppressedDuplicate({
-    event: params.event,
+    event,
     nowMs,
     dedupeWindowMs,
     maxEntries: dedupeMaxEntries,
   });
   let attemptedChannels = 0;
   let deliveredChannels = 0;
-  const eligibleChannelCount = channels.filter((channel) => isTopicEnabled(channel, params.event.topic)).length;
+  const eligibleChannelCount = channels.filter((channel) => isTopicEnabled(channel, event.topic)).length;
   if (duplicateSuppressed && eligibleChannelCount > 0) {
     return {
       attemptedChannels: 0,
@@ -170,17 +238,19 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
   }
 
   for (const channel of channels) {
-    if (!isTopicEnabled(channel, params.event.topic)) continue;
+    if (!isTopicEnabled(channel, event.topic)) continue;
     attemptedChannels += 1;
     try {
       if (channel.kind === 'expo_push') {
         if (!params.expoPushSender) continue;
         await sendExpoPushActivityNotificationAsync({
           channel,
-          event: params.event,
+          event,
           sender: params.expoPushSender,
+          machineId,
+          machineProfile,
           suppressIfComputerFocused: params.settings?.notificationsSettingsV1?.mutePhoneWhenComputerFocused === true
-            && (params.event.topic === 'ready' || params.event.topic === 'permission_request' || params.event.topic === 'user_action_request'),
+            && (event.topic === 'ready' || event.topic === 'permission_request' || event.topic === 'user_action_request'),
         });
         deliveredChannels += 1;
         continue;
@@ -188,9 +258,10 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
 
       await sendWebhookActivityNotificationAsync({
         channel,
-        event: params.event,
+        event,
         settingsSecretsReadKeys: params.settingsSecretsReadKeys,
         nowMs: () => nowMs,
+        machineProfile,
       });
       deliveredChannels += 1;
     } catch (error) {
@@ -200,7 +271,7 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
 
   if (deliveredChannels > 0) {
     recordDeliveredNotificationForDedupe({
-      event: params.event,
+      event,
       nowMs,
       dedupeWindowMs,
       maxEntries: dedupeMaxEntries,

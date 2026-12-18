@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PUSH_NOTIFICATION_ACTION_IDS, PUSH_NOTIFICATION_CATEGORY_IDS } from '@happier-dev/protocol';
+import { PUSH_NOTIFICATION_ACTION_IDS, PUSH_NOTIFICATION_CATEGORY_IDS, resolveReadyQuickPromptCategoryId } from '@happier-dev/protocol';
 import type { ExpoNotificationsModule } from '@/utils/platform/loadExpoNotifications';
 import { configureNotificationCategories } from './configureNotificationCategories';
 import { initializeNotificationBackgroundTask, resetNotificationBackgroundTaskStateForTests } from './notificationBackgroundTaskState';
@@ -32,12 +32,56 @@ describe('notification category platform contract', () => {
         expect([...registered.keys()].sort()).toEqual([
             'existing-category',
             PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1,
+            PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestStrictV1,
             PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1,
             PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices1V1,
             PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices2V1,
             PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices3V1,
             PUSH_NOTIFICATION_CATEGORY_IDS.questionTextV1,
         ].sort());
+    });
+
+    it('serializes overlapping registration passes so neither drops the other', async () => {
+        let registered = new Map<string, unknown>();
+        const setCategory = vi.fn<ExpoNotificationsModule['setNotificationCategoryAsync']>().mockImplementation(async (identifier, actions) => {
+            const snapshot = new Map(registered);
+            await Promise.resolve();
+            snapshot.set(identifier, { identifier, actions });
+            registered = snapshot;
+            return { identifier, actions };
+        });
+
+        await Promise.all([
+            configureNotificationCategories({ setNotificationCategoryAsync: setCategory }, 'ios'),
+            configureNotificationCategories({ setNotificationCategoryAsync: setCategory }, 'ios'),
+        ]);
+
+        expect(registered.has(PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1)).toBe(true);
+        expect(registered.has(PUSH_NOTIFICATION_CATEGORY_IDS.questionTextV1)).toBe(true);
+    });
+
+    it('registers strict permissions without a diff action and one category per configured quick-prompt set', async () => {
+        const setCategory = vi.fn<ExpoNotificationsModule['setNotificationCategoryAsync']>()
+            .mockImplementation(async (identifier, actions) => ({ identifier, actions }));
+        const prompts = [{ label: 'Run tests', prompt: 'Run the tests' }, { label: 'Commit', prompt: 'Commit the work' }];
+
+        await configureNotificationCategories({ setNotificationCategoryAsync: setCategory }, 'android', {
+            quickPromptSets: [prompts, prompts],
+        });
+
+        const strict = setCategory.mock.calls.find(([category]) => category === PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestStrictV1)?.[1];
+        expect(strict?.map((action) => action.identifier)).toEqual([
+            PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1,
+            PUSH_NOTIFICATION_ACTION_IDS.permissionDenyV1,
+        ]);
+
+        const categoryId = resolveReadyQuickPromptCategoryId(prompts)!;
+        const quickPromptCalls = setCategory.mock.calls.filter(([category]) => category === categoryId);
+        expect(quickPromptCalls).toHaveLength(1);
+        expect(quickPromptCalls[0]?.[1]).toEqual([
+            expect.objectContaining({ identifier: PUSH_NOTIFICATION_ACTION_IDS.readyQuickPrompt1V1, buttonTitle: 'Run tests' }),
+            expect.objectContaining({ identifier: PUSH_NOTIFICATION_ACTION_IDS.readyQuickPrompt2V1, buttonTitle: 'Commit' }),
+        ]);
     });
 
     it('waits for native registration and reports a failed category update', async () => {
@@ -68,6 +112,7 @@ describe('notification category platform contract', () => {
         expect(setCategory.mock.calls[0]?.[1]).toEqual([
             expect.objectContaining({ identifier: PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1, options: { opensAppToForeground: true, isAuthenticationRequired: true } }),
             expect.objectContaining({ identifier: PUSH_NOTIFICATION_ACTION_IDS.permissionDenyV1, options: { opensAppToForeground: true, isAuthenticationRequired: true, isDestructive: true } }),
+            expect.objectContaining({ identifier: PUSH_NOTIFICATION_ACTION_IDS.permissionViewDiffV1, options: { opensAppToForeground: true } }),
         ]);
         await initializeNotificationBackgroundTask('ios', () => ({ registerNotificationBackgroundTask: async () => true }));
         setCategory.mockClear();
@@ -76,6 +121,7 @@ describe('notification category platform contract', () => {
         expect(permissions?.map((action) => action.options)).toEqual([
             { opensAppToForeground: false, isAuthenticationRequired: true },
             { opensAppToForeground: false, isAuthenticationRequired: true, isDestructive: true },
+            { opensAppToForeground: true },
         ]);
         expect(setCategory.mock.calls.find(([category]) => category === PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1)?.[1]).toEqual([
             expect.objectContaining({ identifier: PUSH_NOTIFICATION_ACTION_IDS.userActionOpenV1, options: { opensAppToForeground: true } }),

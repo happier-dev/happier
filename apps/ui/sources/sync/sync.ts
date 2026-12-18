@@ -2717,6 +2717,26 @@ class Sync {
             }
         }
 
+        // A restored or concurrently hydrated session row can exist before its data key is
+        // bound. Building the outbound record would throw "encryption not found" after the
+        // caller has already consumed its intent (for example a notification quick prompt).
+        // Reuse the canonical route hydration owner to bind the key before sending.
+        if (session.encryptionMode !== 'plain' && !this.encryption.getSessionEncryption(sessionId)) {
+            let hydration: EnsureSessionVisibleForRouteResult;
+            try {
+                hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true });
+            } catch (error) {
+                storage.getState().clearSessionOptimisticThinking(sessionId);
+                throw error;
+            }
+            session = storage.getState().sessions[sessionId] ?? session;
+            if (session.encryptionMode !== 'plain' && !this.encryption.getSessionEncryption(sessionId)) {
+                storage.getState().clearSessionOptimisticThinking(sessionId);
+                throwForFailedSessionRouteHydration(hydration);
+                throw new Error(`Session ${sessionId} encryption not found`);
+            }
+        }
+
         this.markSessionLiveTailIntent(sessionId);
         storage.getState().markSessionOptimisticThinking(sessionId);
 

@@ -74,8 +74,8 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
       'Review branch',
-      'The branch is ready to review.',
-      { sessionId: 'session-1' },
+      'Working-tree size unavailable\nDone: The branch is ready to review.\nNext: review the result',
+      expect.objectContaining({ sessionId: 'session-1' }),
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -142,7 +142,7 @@ describe('dispatchActivityNotificationAsync', () => {
     const payload = JSON.parse(String(init.body));
     expect(payload.content).toEqual({
       title: 'Deploy fix',
-      body: 'Gemini is waiting for your command',
+      body: 'Working-tree size unavailable\nDone: Turn completed\nNext: review the result',
     });
   });
 

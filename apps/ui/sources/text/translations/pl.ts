@@ -4333,6 +4333,7 @@ export const pl: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "Nie udało się potwierdzić odpowiedzi wysłanej z powiadomienia. Sprawdź oczekujące prośby, zanim odpowiesz ponownie.",
         permissionActionReviewUnavailable: "Nie udało się otworzyć Home i konta tej odpowiedzi. Sprawdź połączenie i logowanie w Ustawieniach, a następnie oczekujące prośby.",
+        quickPromptSendFailed: "Nie udało się wysłać szybkiej akcji. Sprawdź połączenie i spróbuj ponownie.",
       actions: {
             reviewPendingRequests: "Sprawdź oczekujące prośby",
             questionReply: "Odpowiedz",
@@ -4340,6 +4341,8 @@ export const pl: TranslationStructure = {
         allow: 'Zezwól',
         deny: 'Odmów',
         answer: 'Odpowiedz',
+
+        viewDiff: "Zobacz diff",
       },
     activity: {
         defaultSessionTitle: "Sesja",
@@ -4360,6 +4363,8 @@ export const pl: TranslationStructure = {
         default: 'Domyślne',
         permissionRequests: 'Prośby o uprawnienia',
         userActionRequests: 'Prośby o działanie',
+
+        machine: 'Powiadomienia maszyny',
       },
     },
 
@@ -7371,6 +7376,8 @@ export const pl: TranslationStructure = {
           sendAndOpen: "Wyślij i otwórz sesję",
           queue: "Dodaj do kolejki",
           hint: "Przytrzymaj, aby wybrać sposób wysłania",
+
+          longPressToSendHint: "Przytrzymaj, aby wysłać",
       },
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Wybrano.`,
@@ -11205,6 +11212,53 @@ settingsSession: {
 	  },
 
     machine: {
+        notifications: {
+            title: 'Powiadomienia maszyn',
+            strictLocalOnlyTitle: 'Ściśle lokalnie',
+            strictLocalOnlyOnSubtitle: 'Do przekaźnika trafiają tylko status zadania i jednolinijkowe podsumowania. Diffy i surowe dzienniki pozostają na tej maszynie; otwórz bezpośrednie połączenie, aby je sprawdzić.',
+            strictLocalOnlyOffSubtitle: 'Ładunki powiadomień zawierają zwykłe podglądy i szczegóły narzędzi.',
+            longPressTitle: 'Wymagaj długiego naciśnięcia do wysłania',
+            longPressOnSubtitle: 'Przycisk wysyłania wymaga świadomego przytrzymania, więc przypadkowe dotknięcie nie wyśle tekstu.',
+            longPressOffSubtitle: 'Jedno naciśnięcie przycisku wysyłania wysyła tekst.',
+
+            shareTelemetryTitle: 'Udostępniaj telemetrię maszyny',
+
+            shareTelemetrySubtitle: 'Wysyła użycie CPU, blokadę uśpienia i czas ostatniej interakcji z ekranem w sygnale tej maszyny. Domyślnie wyłączone.',
+            appearanceTitle: 'Wygląd powiadomień',
+            tintTitle: 'Kolor akcentu',
+            tintBlue: 'Głęboki niebieski',
+            tintAmber: 'Bursztynowy',
+            tintViolet: 'Fioletowy',
+            tintGreen: 'Zielony',
+            tintRose: 'Różowy',
+            vibrationTitle: 'Wzór wibracji',
+            vibrationShort: 'Jedna krótka wibracja',
+            vibrationDoubleLong: 'Dwie długie wibracje',
+            vibrationNone: 'Bez wibracji',
+            soundTitle: 'Dźwięk',
+            soundDefault: 'Dźwięk domyślny',
+            soundNone: 'Bez dźwięku',
+            quickPromptsTitle: 'Szybkie działania po zakończeniu',
+            quickPromptsSubtitle: 'Pokazywane jako jednodotykowe działania w powiadomieniu o zakończeniu i używane jako sugerowany następny krok w podsumowaniu.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Szybka akcja ' + index,
+            quickPromptPlaceholder: 'np. Uruchom testy',
+            telemetryTitle: 'Bieżący stan',
+            telemetryCpu: 'Użycie CPU',
+            telemetrySleep: 'Blokada uśpienia',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Aktywne (' + provider + '), bez terminu',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Aktywne (' + provider + '), pozostało ' + minutes + ' min',
+            telemetrySleepExpired: 'Czuwanie — gwarancja zakończona',
+            sleepExpiryExplanation: 'Gdy gwarantowane okno się kończy, blokada uśpienia trwa bez gwarancji, dopóki demon działa. Przedłuż poniżej, aby ustawić nową gwarancję.',
+            sleepNoExpiryExplanation: 'Nie ustawiono gwarantowanego okna, więc demon utrzymuje ten komputer w czuwaniu do zatrzymania. Przedłużenie poniżej ustawia gwarantowane okno.',
+            telemetrySleepInactive: 'Nieaktywna',
+            telemetryLastInteraction: 'Ostatnia interakcja z ekranem',
+            interactionJustNow: 'Przed chwilą',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + ' min temu',
+            unknown: 'Nieznane',
+            extendSleepOneHour: 'Nie pozwalaj usnąć przez kolejną godzinę',
+            extendSleepTwoHours: 'Nie pozwalaj usnąć przez kolejne 2 godziny',
+            sleepExtendFailed: 'Nie udało się przedłużyć okna czuwania',
+        },
     offlineUnableToSpawn: "Launcher wyłączony, gdy maszyna jest offline",
     offlineHelp:
       "• Upewnij się, że komputer jest online\n• Uruchom `happier daemon status`, aby zdiagnozować\n• Czy używasz najnowszej wersji CLI? Uruchom `happier self update`",

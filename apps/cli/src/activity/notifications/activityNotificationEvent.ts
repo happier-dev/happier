@@ -1,3 +1,8 @@
+import type {
+  CompletionNotificationSummaryV1,
+  NotificationReadyQuickPromptV1,
+} from '@happier-dev/protocol';
+
 export type ActivityNotificationEvent =
   | Readonly<{
     topic: 'ready';
@@ -5,6 +10,10 @@ export type ActivityNotificationEvent =
     sessionTitle?: string | null;
     waitingForCommandLabel: string;
     assistantPreviewText?: string | null;
+    /** Session workspace the turn ran in; used only to count working-tree changes. */
+    workingDirectory?: string | null;
+    completionSummary?: CompletionNotificationSummaryV1 | null;
+    quickPrompts?: readonly NotificationReadyQuickPromptV1[];
   }>
   | Readonly<{
     topic: 'permission_request';

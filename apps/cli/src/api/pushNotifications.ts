@@ -14,10 +14,15 @@ import {
 import {
     collectExpoPushTokensMarkedUnregistered,
     getExpoErrorCode,
+    MACHINE_APPEARANCE_TINTS,
     NotificationQuestionAnswerV1Schema,
     PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS,
     PUSH_NOTIFICATION_CATEGORY_IDS,
+    readNotificationReadyQuickPrompts,
+    resolveMachineAppearanceColor,
     resolveNotificationQuestionCategoryId,
+    resolveReadyQuickPromptCategoryId,
+    type MachineAppearanceTint,
     type PushNotificationTestResult,
 } from '@happier-dev/protocol'
 
@@ -73,20 +78,42 @@ function resolvePushRequestKindFromPushData(data: Record<string, unknown> | unde
 
 function resolveCategoryIdFromPushData(data: Record<string, unknown> | undefined): string | undefined {
     const kind = resolvePushRequestKindFromPushData(data)
-    if (kind === 'permission') return PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1
+    if (kind === 'permission') {
+        return data?.strictLocalOnly === true
+            ? PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestStrictV1
+            : PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1
+    }
     if (kind === 'user_action') {
         const question = NotificationQuestionAnswerV1Schema.safeParse(data?.questionAnswerV1);
         if (question.success) return resolveNotificationQuestionCategoryId(question.data);
         return PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1;
     }
-    return undefined
+    return resolveReadyQuickPromptCategoryId(
+        readNotificationReadyQuickPrompts(data?.readyQuickPromptsV1),
+    ) ?? undefined
 }
 
 function resolveAndroidChannelIdFromPushData(data: Record<string, unknown> | undefined): string | undefined {
+    // Per-machine presentation owns vibration and sound, so the machine channel
+    // wins over the semantic request channel whenever the sender supplied one.
+    const machineChannelId = typeof data?.machineNotificationChannelId === 'string'
+        ? data.machineNotificationChannelId.trim()
+        : ''
+    if (machineChannelId) return machineChannelId
     const kind = resolvePushRequestKindFromPushData(data)
     if (kind === 'permission') return PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.permissionRequestsV1
     if (kind === 'user_action') return PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.userActionRequestsV1
     return undefined
+}
+
+function resolveNotificationSoundFromPushData(data: Record<string, unknown> | undefined): 'default' | null {
+    return data?.machineNotificationSound === 'none' ? null : 'default'
+}
+
+function resolveAndroidNotificationColorFromPushData(data: Record<string, unknown> | undefined): string | undefined {
+    const tint = data?.machineTint
+    if (typeof tint !== 'string' || !(MACHINE_APPEARANCE_TINTS as readonly string[]).includes(tint)) return undefined
+    return resolveMachineAppearanceColor(tint as MachineAppearanceTint)
 }
 
 function sanitizeNotificationSubtitle(raw: string): string {
@@ -445,6 +472,8 @@ export class PushNotificationClient {
             const scopedData = accountId ? { ...callerData, accountId } : callerData
             const categoryId = resolveCategoryIdFromPushData(data)
             const channelId = resolveAndroidChannelIdFromPushData(data)
+            const sound = resolveNotificationSoundFromPushData(data)
+            const color = resolveAndroidNotificationColorFromPushData(data)
             const subtitle = categoryId ? resolveIosSubtitleFromPushData(data) : undefined
 
             // Create messages for all tokens
@@ -456,10 +485,11 @@ export class PushNotificationClient {
                     title,
                     body,
                     data: withServerUrlInPushData({ baseUrl, data: scopedData }),
-                    sound: 'default',
+                    sound,
                     priority: 'high',
                     categoryId,
                     channelId,
+                    ...(color ? { color } : {}),
                     androidActionPresentationV1: token.androidActionPresentationV1 === true,
                     subtitle,
                     badge: badgeCount ?? undefined,

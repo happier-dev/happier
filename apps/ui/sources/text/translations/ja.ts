@@ -4600,13 +4600,16 @@ localTailscale: {
   notifications: {
       permissionActionNeedsReview: "通知から送信した応答を確認できませんでした。再度応答する前に、保留中のリクエストを確認してください。",
       permissionActionReviewUnavailable: "この応答のHomeとアカウントを開けませんでした。設定で接続とサインインを確認してから、保留中のリクエストを確認してください。",
+      quickPromptSendFailed: "クイックアクションを送信できませんでした。接続を確認してから再試行してください。",
     actions: {
           reviewPendingRequests: "保留中のリクエストを確認",
           questionReply: "返信",
           questionPlaceholder: "回答",
-      allow: "許可",
-      deny: "拒否",
+      allow: "許可 (Yes)",
+      deny: "拒否 (No)",
       answer: "回答",
+
+      viewDiff: "差分を見る",
     },
     activity: {
       defaultSessionTitle: "セッション",
@@ -4627,6 +4630,8 @@ localTailscale: {
       default: "デフォルト",
       permissionRequests: "権限リクエスト",
       userActionRequests: "操作リクエスト",
+
+      machine: "マシン通知",
     },
   },
 
@@ -7629,6 +7634,8 @@ localTailscale: {
           sendAndOpen: "送信してセッションを開く",
           queue: "キューに追加",
           hint: "長押しして送信方法を選択",
+
+          longPressToSendHint: "長押しで送信",
       },
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。選択中。`,
@@ -11436,6 +11443,53 @@ settingsSession: {
 	  },
 
     machine: {
+        notifications: {
+            title: 'マシンの通知',
+            strictLocalOnlyTitle: '厳格なローカルのみ',
+            strictLocalOnlyOnSubtitle: 'タスクの状態と1行の要約だけがリレーに届きます。差分と生ログはこのマシンに残ります。直接接続して確認してください。',
+            strictLocalOnlyOffSubtitle: '通知ペイロードには通常のプレビューとツールの詳細が含まれます。',
+            longPressTitle: '送信に長押しを必須にする',
+            longPressOnSubtitle: '送信ボタンは意図的な長押しになり、誤タップでテキストが送信されることはありません。',
+            longPressOffSubtitle: '送信ボタンを1回タップすると送信します。',
+
+            shareTelemetryTitle: 'マシンのテレメトリを共有',
+
+            shareTelemetrySubtitle: 'CPU使用率、スリープ抑止、最後の画面操作をこのマシンのハートビートで送信します。既定ではオフです。',
+            appearanceTitle: '通知の外観',
+            tintTitle: 'アクセントカラー',
+            tintBlue: 'ディープブルー',
+            tintAmber: 'アンバー',
+            tintViolet: 'バイオレット',
+            tintGreen: 'グリーン',
+            tintRose: 'ローズ',
+            vibrationTitle: '振動パターン',
+            vibrationShort: '短い振動1回',
+            vibrationDoubleLong: '長い振動2回',
+            vibrationNone: '振動なし',
+            soundTitle: 'サウンド',
+            soundDefault: 'デフォルトのサウンド',
+            soundNone: 'サイレント',
+            quickPromptsTitle: '完了時のクイック操作',
+            quickPromptsSubtitle: '完了通知のワンタップ操作として表示され、要約の推奨する次のステップとしても使われます。',
+            quickPromptLabel: ({ index }: { index: number }) => 'クイック操作 ' + index,
+            quickPromptPlaceholder: '例：テストを実行',
+            telemetryTitle: 'リアルタイム状態',
+            telemetryCpu: 'CPU 使用率',
+            telemetrySleep: 'スリープ抑止',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => '有効（' + provider + '）、期限なし',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => '有効（' + provider + '）、残り' + minutes + '分',
+            telemetrySleepExpired: '起きたまま — 保証終了',
+            sleepExpiryExplanation: '保証期間が終わっても、デーモンの動作中は保証なしでスリープ抑止が続きます。下から延長すると新しい保証期間を設定できます。',
+            sleepNoExpiryExplanation: '保証期間が設定されていないため、デーモンが停止するまでこのコンピューターを起きたままにします。下から延長すると保証期間を設定できます。',
+            telemetrySleepInactive: '無効',
+            telemetryLastInteraction: '最後の画面操作',
+            interactionJustNow: 'たった今',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + '分前',
+            unknown: '不明',
+            extendSleepOneHour: 'あと1時間スリープさせない',
+            extendSleepTwoHours: 'あと2時間スリープさせない',
+            sleepExtendFailed: 'スリープ抑止の期間を延長できませんでした',
+        },
     launchNewSessionInDirectory: "ディレクトリで新しいセッションを起動",
     offlineUnableToSpawn: "マシンがオフラインのためランチャーは無効です",
     offlineHelp:

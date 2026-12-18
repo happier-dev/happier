@@ -4100,6 +4100,7 @@ export const ca: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "No s’ha pogut confirmar la resposta enviada des de la notificació. Revisa les sol·licituds pendents abans de tornar a respondre.",
         permissionActionReviewUnavailable: "No s’han pogut obrir el Home i el compte d’aquesta resposta. Comprova la connexió i l’inici de sessió a Configuració i, després, les sol·licituds pendents.",
+        quickPromptSendFailed: "No s’ha pogut enviar l’acció ràpida. Comprova la connexió i torna-ho a provar.",
         actions: {
             reviewPendingRequests: "Revisa les sol·licituds pendents",
             questionReply: "Respon",
@@ -4107,6 +4108,8 @@ export const ca: TranslationStructure = {
             allow: 'Permetre',
             deny: 'Denegar',
             answer: 'Respondre',
+
+            viewDiff: "Veure diferència",
         },
         activity: {
             defaultSessionTitle: 'Sessió',
@@ -4127,6 +4130,8 @@ export const ca: TranslationStructure = {
             default: 'Per defecte',
             permissionRequests: 'Sol·licituds de permís',
             userActionRequests: 'Sol·licituds d’acció',
+
+            machine: 'Alertes de màquina',
         },
     },
 
@@ -6976,6 +6981,9 @@ deps: {
             sendAndOpen: "Envia i obre la sessió",
             queue: "Posa a la cua",
             hint: "Mantén premut per triar com enviar",
+
+            longPressToSendHint: "Manteniu premut per enviar",
+
         },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Seleccionat.`,
@@ -10506,6 +10514,53 @@ settingsSession: {
 	    },
 
       machine: {
+          notifications: {
+              title: 'Notificacions de les màquines',
+              strictLocalOnlyTitle: 'Només local estricte',
+              strictLocalOnlyOnSubtitle: 'Només l’estat de la tasca i els resums d’una línia arriben al relay. Els diffs i els registres sense processar es queden en aquesta màquina; obre una connexió directa per inspeccionar-los.',
+              strictLocalOnlyOffSubtitle: 'Les càrregues de notificació inclouen les previsualitzacions normals i els detalls de les eines.',
+              longPressTitle: 'Requereix una premuda llarga per enviar',
+              longPressOnSubtitle: 'El botó d’enviar requereix una premuda deliberada, així que un toc accidental no envia mai text.',
+              longPressOffSubtitle: 'Un sol toc al botó d’enviar envia el text.',
+
+              shareTelemetryTitle: 'Comparteix la telemetria de la màquina',
+
+              shareTelemetrySubtitle: 'Envia l’ús de CPU, la inhibició de suspensió i l’última interacció amb la pantalla amb el batec d’aquesta màquina. Desactivat per defecte.',
+              appearanceTitle: 'Aparença de les notificacions',
+              tintTitle: 'Color d’accent',
+              tintBlue: 'Blau profund',
+              tintAmber: 'Ambre',
+              tintViolet: 'Violeta',
+              tintGreen: 'Verd',
+              tintRose: 'Rosa',
+              vibrationTitle: 'Patró de vibració',
+              vibrationShort: 'Una vibració curta',
+              vibrationDoubleLong: 'Dues vibracions llargues',
+              vibrationNone: 'Sense vibració',
+              soundTitle: 'So',
+              soundDefault: 'So predeterminat',
+              soundNone: 'Silenciós',
+              quickPromptsTitle: 'Accions ràpides en completar',
+              quickPromptsSubtitle: 'Es mostren com a accions d’un toc a la notificació de finalització i es reutilitzen com a següent pas suggerit al resum.',
+              quickPromptLabel: ({ index }: { index: number }) => 'Acció ràpida ' + index,
+              quickPromptPlaceholder: 'p. ex. Executa les proves',
+              telemetryTitle: 'Estat en directe',
+              telemetryCpu: 'Ús de CPU',
+              telemetrySleep: 'Inhibició de suspensió',
+              telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Actiu (' + provider + '), sense caducitat',
+              telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Actiu (' + provider + '), queden ' + minutes + ' min',
+              telemetrySleepExpired: 'Despert — garantia finalitzada',
+              sleepExpiryExplanation: 'Quan acaba la finestra garantida, la inhibició de suspensió continua sense garantia mentre el dimoni s’executa. Amplia-la a sota per establir una nova garantia.',
+              sleepNoExpiryExplanation: 'No hi ha cap finestra garantida, així que el dimoni manté aquest equip despert fins que s’atura. Ampliar a sota estableix una finestra garantida.',
+              telemetrySleepInactive: 'Inactiva',
+              telemetryLastInteraction: 'Última interacció amb la pantalla',
+              interactionJustNow: 'Ara mateix',
+              interactionMinutesAgo: ({ minutes }: { minutes: number }) => 'fa ' + minutes + ' min',
+              unknown: 'Desconegut',
+              extendSleepOneHour: 'Mantén despert 1 hora més',
+              extendSleepTwoHours: 'Mantén despert 2 hores més',
+              sleepExtendFailed: 'No s’ha pogut ampliar la finestra d’activitat',
+          },
           offlineUnableToSpawn: 'El llançador està desactivat mentre la màquina està fora de línia',
           offlineHelp: '• Assegura\'t que l\'ordinador estigui en línia\n• Executa `happier daemon status` per diagnosticar\n• Fas servir l\'última versió del CLI? Executa `happier self update`',
           launchNewSessionInDirectory: 'Inicia una nova sessió al directori',

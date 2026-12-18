@@ -257,6 +257,9 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'machine.machineGroup',
         'machine.tools.installablesTitle',
         'machine.windows.title',
+        // "Violet" and "Rose" are the French colour names, not untranslated fallbacks.
+        'machine.notifications.tintViolet',
+        'machine.notifications.tintRose',
         'markdown.codeLabel',
         'markdown.diffLabel',
         'memorySearchSettings.backfill.title',

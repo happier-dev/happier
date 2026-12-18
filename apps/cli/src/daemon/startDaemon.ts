@@ -57,7 +57,7 @@ import { buildTrackedSpawnOptions, isTerminalPresentationHostable, resolveDaemon
 import { logger } from '@/ui/logger';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { startCaffeinate, stopCaffeinate } from '@/integrations/caffeinate';
+import { startSleepInhibition, stopSleepInhibition } from '@/integrations/sleepInhibition';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import {
@@ -1867,9 +1867,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       process.exit(0);
     }
 
-    // Start caffeinate
-    const caffeinateStarted = startCaffeinate();
-    if (caffeinateStarted) {
+    // Start sleep inhibition through the canonical platform owner.
+    const sleepInhibitionStarted = startSleepInhibition().active;
+    if (sleepInhibitionStarted) {
       logger.debug('[DAEMON RUN] Sleep prevention enabled');
     }
 
@@ -9517,7 +9517,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
       await stopDirectPeerServer();
       await stopControlServer();
-          await stopCaffeinate();
+          await stopSleepInhibition();
           if (daemonLockHandle) {
             await releaseDaemonLock(daemonLockHandle);
           }

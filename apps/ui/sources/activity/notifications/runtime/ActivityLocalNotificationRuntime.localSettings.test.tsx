@@ -5,7 +5,6 @@ import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storage';
 import { Platform } from 'react-native';
-import { PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS } from '@happier-dev/protocol';
 import * as profiles from '@/sync/domains/server/serverProfiles';
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
@@ -84,9 +83,7 @@ describe('ActivityLocalNotificationRuntime local settings subscriptions', () => 
                 sessionId: 'channel-session', requestId: requestKind, occurrenceId: `${requestKind}-occurrence`, requestKind,
                 toolName: requestKind === 'permission' ? 'Bash' : 'AskUserQuestion', toolArgs: {},
             }); });
-            const channelId = requestKind === 'permission'
-                ? PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.permissionRequestsV1
-                : PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.userActionRequestsV1;
+            const channelId = 'happier.machineNotifications.v1.short.default';
             expect(native.schedule.mock.calls.at(-1)?.[0]).toMatchObject({
                 content: { data: { accountId: 'account-1', kind: requestKind, occurrenceId: `${requestKind}-occurrence` } },
                 trigger: platform === 'android' ? { channelId } : null,

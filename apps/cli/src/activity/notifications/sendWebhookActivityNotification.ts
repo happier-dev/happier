@@ -4,6 +4,8 @@ import {
   buildActivityWebhookPayload,
   decryptSecretValueWithKeysV1,
   hasConfiguredSecretStringValue,
+  isStrictLocalOnlyMachineProfile,
+  type MachineProfileV1,
   type WebhookNotificationChannelV1,
 } from '@happier-dev/protocol';
 
@@ -24,10 +26,13 @@ export async function sendWebhookActivityNotificationAsync(params: Readonly<{
   event: ActivityNotificationEvent;
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   nowMs?: () => number;
+  machineProfile?: MachineProfileV1 | null;
 }>): Promise<void> {
+  const strictLocalOnly = params.machineProfile ? isStrictLocalOnlyMachineProfile(params.machineProfile) : false;
   const built = buildActivityNotificationContent(params.event, {
     readyIncludeMessageText: params.channel.readyIncludeMessageText !== false,
     requestIncludeMessageText: params.channel.requestIncludeMessageText !== false,
+    machineProfile: params.machineProfile,
   });
   const payload = buildActivityWebhookPayload({
     channelId: params.channel.id,
@@ -39,14 +44,14 @@ export async function sendWebhookActivityNotificationAsync(params: Readonly<{
     },
     session: params.event.sessionId ? {
       sessionId: params.event.sessionId,
-      title: params.event.sessionTitle ?? null,
+      title: strictLocalOnly ? built.title : (params.event.sessionTitle ?? null),
     } : null,
     request: params.event.topic === 'permission_request' || params.event.topic === 'user_action_request'
       ? {
         requestId: params.event.requestId,
         kind: params.event.topic === 'user_action_request' ? 'user_action' : 'permission',
-        toolName: params.event.toolName,
-        toolDetails: built.toolDetails ?? null,
+        toolName: strictLocalOnly ? 'redacted' : params.event.toolName,
+        toolDetails: strictLocalOnly ? null : (built.toolDetails ?? null),
       }
       : null,
     metadata: built.data,

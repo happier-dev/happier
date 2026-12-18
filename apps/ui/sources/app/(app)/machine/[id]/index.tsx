@@ -33,6 +33,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { MultiTextInput, type MultiTextInputHandle } from '@/components/ui/forms/MultiTextInput';
 import { DetectedClisList } from '@/components/machines/DetectedClisList';
+import { MachineNotificationProfileSection } from '@/components/settings/machines/notifications/MachineNotificationProfileSection';
 import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import {
@@ -1184,6 +1185,15 @@ export default function MachineDetailScreen() {
                             />
                         ) : null}
                     </ItemGroup>
+                )}
+
+                {/* Machine notification profile + live telemetry */}
+                {!!machineId && (
+                    <MachineNotificationProfileSection
+                        machineId={machineId}
+                        daemonState={machine?.daemonState ?? null}
+                        serverId={activeServerId}
+                    />
                 )}
 
                 {/* Detected CLIs */}

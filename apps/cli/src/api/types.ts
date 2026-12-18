@@ -37,6 +37,7 @@ import {
   MachineInstallationPublicKeySchema,
   MachineInstallationProofV1Schema,
   MachineReplacementReasonSchema,
+  MachineTelemetryV1Schema,
 } from '@happier-dev/protocol'
 import { SESSION_PERMISSION_MODES, createSessionPermissionModeSchema } from '@happier-dev/protocol'
 import { SessionStoredMessageContentSchema, type SessionStoredMessageContent } from '@happier-dev/protocol'
@@ -380,6 +381,7 @@ export const DaemonStateSchema = lazySchema(() => z.object({
   keptDueAtMs: z.number().nullable().optional(),
   providerSettingsV1: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
   providerSettingsSourceV1: z.object({ pid: z.number().int().positive(), cliVersion: z.string(), startedAt: z.number() }).optional(),
+  telemetryV1: MachineTelemetryV1Schema.optional(),
   shutdownRequestedAt: z.number().optional(),
   shutdownSource:
     z.union([

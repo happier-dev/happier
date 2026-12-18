@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, type View as RNView } from 'react-native';
+import { Pressable, View, type View as RNView } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { SearchableListSelector } from '@/components/ui/forms/SearchableListSelector';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -8,6 +8,9 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { t } from '@/text';
 import { MachineCliGlyphs } from '@/components/sessions/new/components/MachineCliGlyphs';
+import { MachineTelemetryBadges } from '@/components/machines/MachineTelemetryBadges';
+import { resolveMachineAppearanceColor, resolveMachineProfileV1 } from '@happier-dev/protocol';
+import { useSetting } from '@/sync/domains/state/storage';
 import { resolveMachinePickerPresence } from './resolveMachinePickerPresence';
 import { buildMachineSelectionBuckets } from './machineSelection/buildMachineSelectionBuckets';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -84,6 +87,11 @@ export function MachineSelector({
 }: MachineSelectorProps) {
     const { theme } = useUnistyles();
     const [dropdownOpen, setDropdownOpen] = React.useState(false);
+    const machineProfilesV1 = useSetting('machineProfilesV1');
+    const resolveMachineTint = React.useCallback((machine: Machine) => {
+        const profile = resolveMachineProfileV1(machineProfilesV1, machine.id);
+        return resolveMachineAppearanceColor(profile.appearance.tint);
+    }, [machineProfilesV1]);
 
     const searchPlaceholder = searchPlaceholderProp ?? t('newSession.machinePicker.searchPlaceholder');
     const recentSectionTitle = recentSectionTitleProp ?? t('newSession.machinePicker.recentTitle');
@@ -170,12 +178,12 @@ export function MachineSelector({
                 <Icon
                     name={iconName}
                     size={20}
-                    color={theme.colors.text.secondary}
+                    color={resolveMachineTint(machine)}
                 />
             ),
             rightElement: renderFavoriteToggle(machine, isFavorite),
         };
-    }, [disableOfflineMachines, getMachineOptionTestID, renderFavoriteToggle, theme.colors.text.secondary]);
+    }, [disableOfflineMachines, getMachineOptionTestID, renderFavoriteToggle, resolveMachineTint]);
 
     const dropdownItems = React.useMemo(() => {
         const favoriteItems = showFavorites
@@ -265,11 +273,11 @@ export function MachineSelector({
                 getItemId: (machine) => machine.id,
                 getItemTitle: (machine) => machine.metadata?.displayName || machine.metadata?.host || machine.id,
                 getItemSubtitle: undefined,
-                getItemIcon: () => (
+                getItemIcon: (machine) => (
                     <Icon
                         name="desktop"
                         size={24}
-                        color={theme.colors.text.secondary}
+                        color={resolveMachineTint(machine)}
                     />
                 ),
                 getRecentItemIcon: () => (
@@ -298,14 +306,19 @@ export function MachineSelector({
                     : undefined,
                 ...(showCliGlyphs ? {
                     getItemStatusExtra: (machine: Machine) => (
-                        <MachineCliGlyphs
-                            machineId={machine.id}
-                            serverId={serverId}
-                            isOnline={isMachineOnline(machine)}
-                            autoDetect={autoDetectCliGlyphs}
-                        />
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <MachineTelemetryBadges daemonState={machine.daemonState} />
+                            <MachineCliGlyphs
+                                machineId={machine.id}
+                                serverId={serverId}
+                                isOnline={isMachineOnline(machine)}
+                                autoDetect={autoDetectCliGlyphs}
+                            />
+                        </View>
                     ),
-                } : {}),
+                } : {
+                    getItemStatusExtra: (machine: Machine) => <MachineTelemetryBadges daemonState={machine.daemonState} />,
+                }),
                 formatForDisplay: (machine) => machine.metadata?.displayName || machine.metadata?.host || machine.id,
                 parseFromDisplay: (text) => {
                     return visibleMachines.find(m =>

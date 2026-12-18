@@ -8,7 +8,7 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { PrimaryCircleIconButton } from '@/components/ui/buttons/PrimaryCircleIconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { describeMotionSpring, resolveMotionPresentation } from '@/components/ui/motion';
-import { hapticsLight } from '@/components/ui/theme/haptics';
+import { hapticsError, hapticsLight } from '@/components/ui/theme/haptics';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -130,6 +130,11 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     onSend: (options?: AgentInputSendIntentOptions) => void;
     sendMenuItems?: readonly AgentInputSendMenuItem[];
     onStop?: () => void;
+    /**
+     * Machine profile opt-in: sending is a deliberate hold. A plain tap must not
+     * commit composer text, so it only signals the required gesture.
+     */
+    requireLongPressToSend?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const sendMenuAnchorRef = React.useRef<View>(null);
@@ -173,6 +178,10 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         : null;
 
     const submitPress = React.useCallback(() => {
+        if (props.requireLongPressToSend && hasSendIntent) {
+            void hapticsError();
+            return;
+        }
         hapticsLight();
         if (hasSendIntent) {
             props.onSend();
@@ -181,7 +190,16 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         } else if (showStopWhenEmpty) {
             props.onStop?.();
         }
-    }, [hasSendIntent, props.micPressHandler, props.onSend, props.onStop, showStopWhenEmpty]);
+    }, [hasSendIntent, props.micPressHandler, props.onSend, props.onStop, props.requireLongPressToSend, showStopWhenEmpty]);
+
+    const submitLongPress = React.useCallback(() => {
+        if (props.requireLongPressToSend && hasSendIntent) {
+            hapticsLight();
+            props.onSend();
+            return;
+        }
+        openSendMenu();
+    }, [hasSendIntent, openSendMenu, props.onSend, props.requireLongPressToSend]);
 
     if (armedContinuation) {
         const mark = armedContinuation.markAgentId ? (
@@ -254,9 +272,11 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                         )
                 }
                 accessibilityHint={
-                    (!props.hasSendableContent && !props.micPressHandler && !showStopWhenEmpty)
-                        ? t('session.inputPlaceholder')
-                        : sendMenuEnabled ? t('agentInput.sendOptions.hint') : undefined
+                    (props.requireLongPressToSend && hasSendIntent)
+                        ? t('agentInput.sendOptions.longPressToSendHint')
+                        : (!props.hasSendableContent && !props.micPressHandler && !showStopWhenEmpty)
+                            ? t('session.inputPlaceholder')
+                            : sendMenuEnabled ? t('agentInput.sendOptions.hint') : undefined
                 }
                 accessibilityState={{
                     disabled,
@@ -264,15 +284,22 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                 }}
                 hitSlop={SUBMIT_HIT_SLOP}
                 onPress={submitPress}
-                onLongPress={sendMenuEnabled ? openSendMenu : undefined}
+                onLongPress={props.requireLongPressToSend && hasSendIntent ? submitLongPress : (sendMenuEnabled ? openSendMenu : undefined)}
                 onHoverIn={sendMenuEnabled ? () => setSendTooltipOpen(true) : undefined}
                 onHoverOut={() => setSendTooltipOpen(false)}
                 onFocus={sendMenuEnabled ? () => setSendTooltipOpen(true) : undefined}
                 onBlur={() => setSendTooltipOpen(false)}
-                accessibilityActions={sendMenuEnabled ? [{ name: 'longpress', label: t('agentInput.sendOptions.title') }] : undefined}
-                onAccessibilityAction={sendMenuEnabled ? (event) => {
-                    if (event.nativeEvent.actionName === 'longpress') openSendMenu();
-                } : undefined}
+                accessibilityActions={props.requireLongPressToSend && hasSendIntent
+                    ? [{ name: 'longpress', label: props.submitAccessibilityLabel ?? t('common.send') }]
+                    : (sendMenuEnabled ? [{ name: 'longpress', label: t('agentInput.sendOptions.title') }] : undefined)}
+                onAccessibilityAction={(event) => {
+                    if (event.nativeEvent.actionName !== 'longpress') return;
+                    if (props.requireLongPressToSend && hasSendIntent) {
+                        submitLongPress();
+                        return;
+                    }
+                    if (sendMenuEnabled) openSendMenu();
+                }}
             >
                 {props.hasSendableContent ? (
                     <Icon

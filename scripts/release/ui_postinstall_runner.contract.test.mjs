@@ -46,7 +46,6 @@ test('ui postinstall distinguishes a workspace junction from an installed packag
       npm_execpath: 'D:\\hostedtoolcache\\yarn.js',
     },
     execPath: 'C:\\hostedtoolcache\\node.exe',
-    platform: 'win32',
     realpathSync: () => uiWorkspace,
     spawnSync: (command, args, options) => {
       spawnCalls.push({ command, args, options });
@@ -67,6 +66,85 @@ test('ui postinstall distinguishes a workspace junction from an installed packag
       stdio: 'inherit',
     },
   }]);
+});
+
+test('ui postinstall resolves the committed entry point from package.json postinstall:real', async () => {
+  const { runUiPostinstall } = require(uiPostinstallRunnerPath);
+  const uiPackageJson = JSON.parse(await readFile(uiPackagePath, 'utf8'));
+  const postinstallReal = String(uiPackageJson?.scripts?.['postinstall:real'] ?? '');
+  const match = /^node\s+(\S+)$/.exec(postinstallReal);
+  assert.ok(match, 'apps/ui should define postinstall:real as a node script');
+  const resolvedScript = resolve(repoRoot, 'apps', 'ui', match[1]);
+
+  const spawnCalls = [];
+  const uiWorkspace = join(repoRoot, 'apps', 'ui');
+  const env = { HAPPIER_INSTALL_SCOPE: 'ui,protocol' };
+  const status = runUiPostinstall({
+    cwd: uiWorkspace,
+    env,
+    execPath: 'C:\\hostedtoolcache\\node.exe',
+    realpathSync: () => uiWorkspace,
+    spawnSync: (command, args, options) => {
+      spawnCalls.push({ command, args, options });
+      return { status: 0 };
+    },
+  });
+
+  assert.equal(status, 0);
+  assert.deepEqual(spawnCalls, [{
+    command: 'C:\\hostedtoolcache\\node.exe',
+    args: [resolvedScript],
+    options: {
+      cwd: uiWorkspace,
+      env,
+      stdio: 'inherit',
+    },
+  }], 'a checkout install must not depend on a globally available yarn or npm executable');
+  assert.equal(resolvedScript, uiPostinstallPath);
+});
+
+test('ui postinstall follows postinstall:real changes instead of a hardcoded script path', async () => {
+  const { runUiPostinstall } = require(uiPostinstallRunnerPath);
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-ui-postinstall-real-'));
+  try {
+    const uiWorkspace = join(fixtureRoot, 'apps', 'ui');
+    await mkdir(join(uiWorkspace, 'tools'), { recursive: true });
+    const alternateScript = join(uiWorkspace, 'tools', 'alternate.mjs');
+    await writeFile(alternateScript, '', 'utf8');
+    await writeFile(join(uiWorkspace, 'package.json'), JSON.stringify({
+      name: '@happier-dev/app',
+      private: true,
+      scripts: {
+        'postinstall:real': 'node ./tools/alternate.mjs --flag',
+      },
+    }), 'utf8');
+
+    const spawnCalls = [];
+    const env = { HAPPIER_INSTALL_SCOPE: 'ui,protocol' };
+    const status = runUiPostinstall({
+      cwd: uiWorkspace,
+      env,
+      execPath: 'C:\\hostedtoolcache\\node.exe',
+      realpathSync: () => uiWorkspace,
+      spawnSync: (command, args, options) => {
+        spawnCalls.push({ command, args, options });
+        return { status: 0 };
+      },
+    });
+
+    assert.equal(status, 0);
+    assert.deepEqual(spawnCalls, [{
+      command: 'C:\\hostedtoolcache\\node.exe',
+      args: [alternateScript, '--flag'],
+      options: {
+        cwd: uiWorkspace,
+        env,
+        stdio: 'inherit',
+      },
+    }]);
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
 });
 
 test('ui postinstall keeps filtered patch directories on the target node_modules volume', async () => {

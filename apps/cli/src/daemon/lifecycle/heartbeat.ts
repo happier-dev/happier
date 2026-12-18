@@ -1,5 +1,7 @@
 import { readFileSync } from 'fs';
 
+import { resolveMachineProfileV1 } from '@happier-dev/protocol';
+
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { readDaemonState, writeDaemonStateIfLockOwned } from '@/persistence';
@@ -25,6 +27,8 @@ import { cleanupPidSessionResources } from '../sessions/cleanupPidSessionResourc
 import { createOnChildExited } from '../sessions/onChildExited';
 import { readSessionMarkerForPid } from '../sessionRegistry';
 import { readProcessRunState } from '../processRunState';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { sampleMachineTelemetryV1 } from './machineTelemetry';
 import {
   isTrackedSessionRunnerCurrent,
   isValidProcessCommandHash,
@@ -101,6 +105,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   isShuttingDown?: () => boolean;
   readSessionRunnerProcessIdentity?: ReadSessionRunnerProcessIdentity;
   requestSelfRestart?: RequestDaemonSelfRestart;
+  sampleMachineTelemetry?: typeof sampleMachineTelemetryV1;
 }>): NodeJS.Timeout {
   const {
     pidToTrackedSession,
@@ -115,6 +120,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
     isShuttingDown,
     readSessionRunnerProcessIdentity,
     requestSelfRestart = requestDaemonSelfRestart,
+    sampleMachineTelemetry = sampleMachineTelemetryV1,
   } = params;
   const readSessionRunnerProcessIdentityForHeartbeat =
     readSessionRunnerProcessIdentity ?? readSessionRunnerProcessIdentityDefault;
@@ -369,6 +375,38 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         if (!writeDaemonStateIfLockOwned(updatedState)) {
           requestShutdown('exception', 'Daemon lifecycle lock ownership changed before heartbeat publication.');
           return;
+        }
+        // Publish machine telemetry only for a machine whose profile explicitly
+        // opted in. The same heartbeat proves the daemon is alive, so the
+        // machine list badge and the phone command target one current
+        // observation. Turning sharing off clears any previously shared
+        // snapshot; a failed publish must not stop local liveness.
+        const apiMachine = getApiMachineForSessions();
+        if (apiMachine) {
+          const machineId = typeof fileState.machineId === 'string' ? fileState.machineId.trim() : '';
+          const shareTelemetry = machineId.length > 0 && resolveMachineProfileV1(
+            getActiveAccountSettingsSnapshot()?.settings?.machineProfilesV1,
+            machineId,
+          ).shareMachineTelemetry === true;
+          if (shareTelemetry) {
+            const telemetryV1 = await sampleMachineTelemetry();
+            await apiMachine.updateDaemonState((state) => ({
+              ...(state ?? { status: 'running' }),
+              status: state?.status ?? 'running',
+              telemetryV1,
+            })).catch((error) => {
+              logger.debug('[DAEMON RUN] Failed to publish machine telemetry', error);
+            });
+          } else {
+            await apiMachine.updateDaemonState((state) => {
+              if (!state) return { status: 'running' };
+              if (!Object.prototype.hasOwnProperty.call(state, 'telemetryV1')) return state;
+              const { telemetryV1: _removed, ...rest } = state;
+              return rest;
+            }).catch((error) => {
+              logger.debug('[DAEMON RUN] Failed to clear shared machine telemetry', error);
+            });
+          }
         }
         if (process.env.DEBUG) {
           logger.debug(

@@ -4192,6 +4192,7 @@ export const zhHans: TranslationStructure = {
   notifications: {
       permissionActionNeedsReview: "无法确认从通知发送的回复。请先查看待处理请求，再次回复。",
       permissionActionReviewUnavailable: "无法打开此回复对应的 Home 和账户。请在设置中检查连接和登录状态，然后查看待处理请求。",
+      quickPromptSendFailed: "无法发送快捷操作。请检查网络连接后重试。",
     actions: {
           reviewPendingRequests: "查看待处理请求",
           questionReply: "回复",
@@ -4199,6 +4200,8 @@ export const zhHans: TranslationStructure = {
       allow: '允许',
       deny: '拒绝',
       answer: '回答',
+
+      viewDiff: "查看差异",
     },
     activity: {
       defaultSessionTitle: "会话",
@@ -4219,6 +4222,8 @@ export const zhHans: TranslationStructure = {
       default: '默认',
       permissionRequests: '权限请求',
       userActionRequests: '操作请求',
+
+      machine: '机器通知',
     },
   },
 
@@ -7143,6 +7148,8 @@ export const zhHans: TranslationStructure = {
           sendAndOpen: "发送并打开会话",
           queue: "加入队列",
           hint: "长按选择发送方式",
+
+          longPressToSendHint: "长按发送",
       },
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。已选择。`,
@@ -10837,6 +10844,53 @@ settingsSession: {
 	  },
 
     machine: {
+        notifications: {
+            title: '机器通知',
+            strictLocalOnlyTitle: '严格仅本地',
+            strictLocalOnlyOnSubtitle: '只有任务状态和单行摘要会到达中继。差异和原始日志保留在此机器上；打开直接连接即可查看。',
+            strictLocalOnlyOffSubtitle: '通知载荷包含常规预览和工具详情。',
+            longPressTitle: '发送需长按',
+            longPressOnSubtitle: '发送按钮需要刻意按住，因此误触不会发送文本。',
+            longPressOffSubtitle: '轻点一次发送按钮即可发送。',
+
+            shareTelemetryTitle: '共享机器遥测',
+
+            shareTelemetrySubtitle: '随此机器的心跳发送 CPU 使用率、休眠抑制和最后屏幕交互时间。默认关闭。',
+            appearanceTitle: '通知外观',
+            tintTitle: '强调色',
+            tintBlue: '深蓝色',
+            tintAmber: '琥珀色',
+            tintViolet: '紫色',
+            tintGreen: '绿色',
+            tintRose: '玫瑰色',
+            vibrationTitle: '振动模式',
+            vibrationShort: '一次短振动',
+            vibrationDoubleLong: '两次长振动',
+            vibrationNone: '不振动',
+            soundTitle: '声音',
+            soundDefault: '默认声音',
+            soundNone: '静音',
+            quickPromptsTitle: '完成快捷操作',
+            quickPromptsSubtitle: '在完成通知中显示为一键操作，并作为摘要中的建议下一步复用。',
+            quickPromptLabel: ({ index }: { index: number }) => '快捷操作 ' + index,
+            quickPromptPlaceholder: '例如：运行测试',
+            telemetryTitle: '实时状态',
+            telemetryCpu: 'CPU 使用率',
+            telemetrySleep: '休眠抑制',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => '已启用（' + provider + '），无到期时间',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => '已启用（' + provider + '），还剩 ' + minutes + ' 分钟',
+            telemetrySleepExpired: '保持唤醒 — 保障已结束',
+            sleepExpiryExplanation: '保障时段结束后，守护进程运行期间休眠抑制会继续生效但不再有保障。在下方延长可设置新的保障时段。',
+            sleepNoExpiryExplanation: '未设置保障时段，守护进程会一直保持此电脑唤醒，直到它停止。在下方延长会设置一个保障时段。',
+            telemetrySleepInactive: '未启用',
+            telemetryLastInteraction: '最后屏幕交互',
+            interactionJustNow: '刚刚',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + ' 分钟前',
+            unknown: '未知',
+            extendSleepOneHour: '再保持唤醒 1 小时',
+            extendSleepTwoHours: '再保持唤醒 2 小时',
+            sleepExtendFailed: '无法延长保持唤醒时段',
+        },
     launchNewSessionInDirectory: "在目录中启动新会话",
     offlineUnableToSpawn: "设备离线时无法启动",
     offlineHelp:

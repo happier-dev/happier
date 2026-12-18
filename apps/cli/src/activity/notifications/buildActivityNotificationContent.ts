@@ -1,5 +1,14 @@
 import { summarizeToolInputForNotification } from '@happier-dev/protocol';
 import { buildReadyNotificationContent, redactBugReportSensitiveText } from '@happier-dev/protocol';
+import {
+  buildCompletionNotificationSummaryBody,
+  buildStrictLocalOnlyNotificationBody,
+  isStrictLocalOnlyMachineProfile,
+  readNotificationReadyQuickPrompts,
+  resolveMachineNotificationChannelId,
+  STRICT_LOCAL_ONLY_NOTIFICATION_TITLE,
+  type MachineProfileV1,
+} from '@happier-dev/protocol';
 
 import { readSafeOauthProviderErrorCode } from '../../cloud/safeOauthProviderError';
 import { resolveConnectedServiceProviderDisplayName } from '../../daemon/connectedServices/descriptors/connectedAccountDescriptors';
@@ -90,11 +99,28 @@ function formatUsageSide(label: string, usage: Readonly<{ label: string | null; 
   return `${label}: ${meterLabel ? `${meterLabel} ` : ''}${pct}% remaining`;
 }
 
+function buildMachinePresentationData(
+  profile: MachineProfileV1 | null | undefined,
+  machineId: string | null | undefined,
+): Record<string, unknown> {
+  const id = typeof machineId === 'string' ? machineId.trim() : '';
+  const data: Record<string, unknown> = id ? { machineId: id } : {};
+  if (!profile) return data;
+  return {
+    ...data,
+    machineNotificationChannelId: resolveMachineNotificationChannelId(profile),
+    machineNotificationSound: profile.appearance.sound,
+    machineTint: profile.appearance.tint,
+  };
+}
+
 export function buildActivityNotificationContent(
   event: ActivityNotificationEvent,
   options: Readonly<{
     readyIncludeMessageText: boolean;
     requestIncludeMessageText?: boolean;
+    machineId?: string | null;
+    machineProfile?: MachineProfileV1 | null;
   }>,
 ): Readonly<{
   title: string;
@@ -102,6 +128,9 @@ export function buildActivityNotificationContent(
   data: Record<string, unknown>;
   toolDetails?: string | null;
 }> {
+  const strictLocalOnly = options.machineProfile ? isStrictLocalOnlyMachineProfile(options.machineProfile) : false;
+  const machinePresentation = buildMachinePresentationData(options.machineProfile, options.machineId);
+
   if (event.topic === 'ready') {
     const content = buildReadyNotificationContent({
       sessionTitle: event.sessionTitle,
@@ -111,11 +140,36 @@ export function buildActivityNotificationContent(
       includeMessageText: options.readyIncludeMessageText,
       messageText: event.assistantPreviewText,
     });
+    const quickPrompts = readNotificationReadyQuickPrompts(event.quickPrompts);
+    if (strictLocalOnly) {
+      return {
+        title: STRICT_LOCAL_ONLY_NOTIFICATION_TITLE,
+        body: buildStrictLocalOnlyNotificationBody({
+          status: 'completed',
+          summaryText: options.readyIncludeMessageText ? event.assistantPreviewText : null,
+        }),
+        data: {
+          sessionId: event.sessionId,
+          strictLocalOnly: true,
+          ...(quickPrompts.length > 0 ? { readyQuickPromptsV1: quickPrompts } : {}),
+          ...machinePresentation,
+        },
+      };
+    }
+    const completionSummary = event.completionSummary
+      ? {
+        ...event.completionSummary,
+        whatDone: options.readyIncludeMessageText ? event.completionSummary.whatDone : 'Turn completed',
+      }
+      : null;
     return {
       title: content.title,
-      body: content.body,
+      body: completionSummary ? buildCompletionNotificationSummaryBody(completionSummary) : content.body,
       data: {
         sessionId: event.sessionId,
+        ...(quickPrompts.length > 0 ? { readyQuickPromptsV1: quickPrompts } : {}),
+        ...(completionSummary ? { completionSummaryV1: completionSummary } : {}),
+        ...machinePresentation,
       },
     };
   }
@@ -138,8 +192,9 @@ export function buildActivityNotificationContent(
     ].filter((part): part is string => part !== null);
     const usageClause = usageParts.length > 0 ? ` ${usageParts.join('. ')}.` : '';
     const reasonSentence = buildSwitchReasonSentence(event.reason, serviceDisplayName);
+    const fallbackTitle = `${serviceDisplayName} account switched`;
     return {
-      title: event.sessionTitle ?? `${serviceDisplayName} account switched`,
+      title: strictLocalOnly ? fallbackTitle : (event.sessionTitle ?? fallbackTitle),
       body: `${reasonSentence}${accountClause ? ` Account changed${accountClause}.` : ''}${usageClause}`,
       data: {
         topic: event.topic,
@@ -171,8 +226,13 @@ export function buildActivityNotificationContent(
     const resetAccount = redactNotificationText(event.profileId) ?? 'selected account';
     const resetPool = redactNotificationText(event.groupId) ?? 'account pool';
     const action = sanitizeNotificationAction(event.action);
+    const fallbackTitle = event.topic === 'connected_service_quota_recovered'
+      ? `${serviceDisplayName} quota recovered`
+      : `${serviceDisplayName} quota blocked`;
     return {
-      title: automaticReset ? `${serviceDisplayName} reset credit used` : event.sessionTitle ?? (event.topic === 'connected_service_quota_recovered' ? `${serviceDisplayName} quota recovered` : `${serviceDisplayName} quota blocked`),
+      title: automaticReset
+        ? `${serviceDisplayName} reset credit used`
+        : (strictLocalOnly ? fallbackTitle : (event.sessionTitle ?? fallbackTitle)),
       body: automaticReset ? `Happier automatically used a reset credit for ${resetAccount} in pool ${resetPool}.` : event.topic === 'connected_service_quota_recovered'
         ? `Quota is available again for ${serviceDisplayName}.`
         : `Waiting for quota availability for ${serviceDisplayName}.`,
@@ -206,8 +266,11 @@ export function buildActivityNotificationContent(
       ? `${serviceDisplayName} account ${profileLabel} needs to be reconnected before Happier can use it again.${reasonClause}`
       : `${serviceDisplayName} account ${profileLabel} could not be refreshed. Happier will retry automatically.${reasonClause}`;
     const action = sanitizeNotificationAction(event.action);
+    const fallbackTitle = event.status === 'reconnect_required'
+      ? `${serviceDisplayName} account needs reconnect`
+      : `${serviceDisplayName} account refresh failed`;
     return {
-      title: event.sessionTitle ?? (event.status === 'reconnect_required' ? `${serviceDisplayName} account needs reconnect` : `${serviceDisplayName} account refresh failed`),
+      title: strictLocalOnly ? fallbackTitle : (event.sessionTitle ?? fallbackTitle),
       body,
       data: {
         topic: event.topic,
@@ -227,6 +290,23 @@ export function buildActivityNotificationContent(
 
   if (event.topic === 'permission_request' || event.topic === 'user_action_request') {
     const kind = event.topic === 'user_action_request' ? 'user_action' : 'permission';
+    if (strictLocalOnly) {
+      const status = kind === 'user_action' ? 'input_waiting' : 'approval_waiting';
+      return {
+        title: STRICT_LOCAL_ONLY_NOTIFICATION_TITLE,
+        body: buildStrictLocalOnlyNotificationBody({ status }),
+        data: {
+          sessionId: event.sessionId,
+          requestId: event.requestId,
+          ...(event.occurrenceId ? { occurrenceId: event.occurrenceId } : {}),
+          type: kind === 'user_action' ? 'user_action_request' : 'permission_request',
+          kind,
+          strictLocalOnly: true,
+          ...machinePresentation,
+        },
+        toolDetails: null,
+      };
+    }
     const toolDetails = options.requestIncludeMessageText === false ? null : typeof event.toolDetails === 'string' && event.toolDetails.trim()
       ? event.toolDetails.trim()
       : summarizeToolInputForNotification(event.toolName, event.toolInput);
@@ -244,7 +324,7 @@ export function buildActivityNotificationContent(
     return {
       title: built.title,
       body: built.body,
-      data: built.data,
+      data: { ...built.data, ...machinePresentation },
       toolDetails,
     };
   }

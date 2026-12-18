@@ -4301,6 +4301,7 @@ export const es: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "No se pudo confirmar la respuesta enviada desde la notificación. Revisa las solicitudes pendientes antes de volver a responder.",
         permissionActionReviewUnavailable: "No se pudieron abrir el Home y la cuenta de esta respuesta. Revisa la conexión y el inicio de sesión en Ajustes y, después, las solicitudes pendientes.",
+        quickPromptSendFailed: "No se pudo enviar la acción rápida. Revisa tu conexión y vuelve a intentarlo.",
       actions: {
             reviewPendingRequests: "Revisar solicitudes pendientes",
             questionReply: "Responder",
@@ -4308,6 +4309,8 @@ export const es: TranslationStructure = {
         allow: 'Permitir',
         deny: 'Denegar',
         answer: 'Responder',
+
+        viewDiff: "Ver diferencias",
       },
       activity: {
         defaultSessionTitle: 'Sesión',
@@ -4328,6 +4331,8 @@ export const es: TranslationStructure = {
         default: 'Predeterminado',
         permissionRequests: 'Solicitudes de permisos',
         userActionRequests: 'Solicitudes de acción',
+
+        machine: 'Avisos de máquina',
       },
     },
 
@@ -7349,6 +7354,8 @@ export const es: TranslationStructure = {
           sendAndOpen: "Enviar y abrir sesión",
           queue: "Poner en cola",
           hint: "Mantén pulsado para elegir cómo enviar",
+
+          longPressToSendHint: "Mantén pulsado para enviar",
       },
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Seleccionado.`,
@@ -11207,6 +11214,53 @@ settingsSession: {
 	  },
 
     machine: {
+        notifications: {
+            title: 'Notificaciones de máquinas',
+            strictLocalOnlyTitle: 'Solo local estricto',
+            strictLocalOnlyOnSubtitle: 'Solo el estado de la tarea y los resúmenes de una línea llegan al relay. Los diffs y registros sin procesar se quedan en esta máquina; abre una conexión directa para inspeccionarlos.',
+            strictLocalOnlyOffSubtitle: 'Las cargas de notificación incluyen vistas previas normales y detalles de herramientas.',
+            longPressTitle: 'Requerir pulsación larga para enviar',
+            longPressOnSubtitle: 'El botón de enviar requiere una pulsación deliberada, así que un toque accidental nunca envía texto.',
+            longPressOffSubtitle: 'Un solo toque en el botón de enviar envía el texto.',
+
+            shareTelemetryTitle: 'Compartir la telemetría de la máquina',
+
+            shareTelemetrySubtitle: 'Envía el uso de CPU, la inhibición de suspensión y la última interacción con la pantalla en el latido de esta máquina. Desactivado por defecto.',
+            appearanceTitle: 'Aspecto de las notificaciones',
+            tintTitle: 'Color de acento',
+            tintBlue: 'Azul profundo',
+            tintAmber: 'Ámbar',
+            tintViolet: 'Violeta',
+            tintGreen: 'Verde',
+            tintRose: 'Rosa',
+            vibrationTitle: 'Patrón de vibración',
+            vibrationShort: 'Una vibración corta',
+            vibrationDoubleLong: 'Dos vibraciones largas',
+            vibrationNone: 'Sin vibración',
+            soundTitle: 'Sonido',
+            soundDefault: 'Sonido predeterminado',
+            soundNone: 'Silencio',
+            quickPromptsTitle: 'Acciones rápidas al completar',
+            quickPromptsSubtitle: 'Se muestran como acciones de un toque en la notificación de finalización y se reutilizan como siguiente paso sugerido en el resumen.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Acción rápida ' + index,
+            quickPromptPlaceholder: 'p. ej., Ejecutar las pruebas',
+            telemetryTitle: 'Estado en vivo',
+            telemetryCpu: 'Uso de CPU',
+            telemetrySleep: 'Inhibición de suspensión',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Activo (' + provider + '), sin caducidad',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Activo (' + provider + '), quedan ' + minutes + ' min',
+            telemetrySleepExpired: 'Despierto — garantía finalizada',
+            sleepExpiryExplanation: 'Cuando termina la ventana garantizada, la inhibición de suspensión continúa sin garantía mientras el daemon se ejecuta. Amplíala abajo para establecer una nueva garantía.',
+            sleepNoExpiryExplanation: 'No hay una ventana garantizada, así que el daemon mantiene este equipo despierto hasta que se detenga. Ampliar abajo establece una ventana garantizada.',
+            telemetrySleepInactive: 'Inactiva',
+            telemetryLastInteraction: 'Última interacción con la pantalla',
+            interactionJustNow: 'Ahora mismo',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => 'hace ' + minutes + ' min',
+            unknown: 'Desconocido',
+            extendSleepOneHour: 'Mantener despierto 1 hora más',
+            extendSleepTwoHours: 'Mantener despierto 2 horas más',
+            sleepExtendFailed: 'No se pudo ampliar el periodo de actividad',
+        },
     offlineUnableToSpawn:
       "El lanzador está deshabilitado mientras la máquina está desconectada",
     offlineHelp:
