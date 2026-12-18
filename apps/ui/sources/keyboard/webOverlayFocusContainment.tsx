@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { findLast } from '@/utils/findLast';
 import { findFirstWebFocusableElement, isEligibleFocusTarget, listWebFocusableElements } from './webFocusableElements';
 
 import {
@@ -12,18 +13,20 @@ import {
 
 const overlayTabHandlers = new WeakMap<HTMLElement, (event: KeyboardEvent) => void>();
 
+function getContainingWebOverlay(target: Element | null): HTMLElement | null {
+    for (let element = target; element; element = element.parentElement) {
+        if (element instanceof HTMLElement && overlayTabHandlers.has(element)) return element;
+    }
+    return null;
+}
+
 /** Retained portal inputs can be DOM descendants of an overlay without sharing its React tree. */
 export function forwardWebOverlayTab(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.key !== 'Tab' || event.isComposing) return;
     if (!(event.target instanceof HTMLElement)) return;
 
-    for (let element: HTMLElement | null = event.target; element; element = element.parentElement) {
-        const handleKeyDown = overlayTabHandlers.get(element);
-        if (handleKeyDown) {
-            handleKeyDown(event);
-            return;
-        }
-    }
+    const container = getContainingWebOverlay(event.target);
+    if (container) overlayTabHandlers.get(container)?.(event);
 }
 
 export type WebOverlayFocusContainmentOptions = Readonly<{
@@ -155,7 +158,7 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
         preMutationFocusReturnRef,
     ]);
 
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         if (!options.active || typeof document === 'undefined') return;
 
         const handleKeyDown = (event: KeyboardEvent) => {
@@ -189,15 +192,66 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
 
         const container = options.containerRef.current;
         if (container) overlayTabHandlers.set(container, handleKeyDown);
+        const stopWatchingFocusRemoval = container ? watchFocusedDescendantRemoval(container) : undefined;
 
         // Bubble phase: a control that uses Tab itself (a code editor indenting) handles it on its own element
         // first and prevents it; only a Tab nothing claimed moves focus, and only that one is contained.
         document.addEventListener('keydown', handleKeyDown);
         return () => {
+            stopWatchingFocusRemoval?.();
             if (container) overlayTabHandlers.delete(container);
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, [options.active, options.containerRef]);
+}
+
+function watchFocusedDescendantRemoval(container: HTMLElement): () => void {
+    let target: Element | null = null;
+    const focusPath = new Set<Node>();
+    const observer = new MutationObserver((mutations) => {
+        if (!target || target.isConnected) return;
+        observer.disconnect();
+        target = null;
+        const removal = mutations.find(({ target: parent, removedNodes }) =>
+            container.contains(parent) && Array.from(removedNodes).some(node => focusPath.has(node)),
+        );
+        focusPath.clear();
+        // The browser falls back to the document when a focused row vanishes. Keep a
+        // focus move by the person or a newer overlay, and let closing overlays return focus.
+        const focused = document.activeElement;
+        if (!container.isConnected || isWithinInertSubtree(container)
+            || (focused && focused !== document.body && focused !== document.documentElement)) return;
+        const focusable = listWebFocusableElements(container);
+        // Prefer a surviving control in the next row, then the closest earlier control.
+        // The removed branch's siblings locate those controls without scanning on each focus move.
+        const nextSibling = removal?.nextSibling;
+        const previousSibling = removal?.previousSibling;
+        const next = nextSibling && container.contains(nextSibling) ? nextSibling : null;
+        const previous = previousSibling && container.contains(previousSibling) ? previousSibling : null;
+        const neighbor = (next && focusable.find(element => next.contains(element)))
+            ?? (previous && findLast(focusable, element => previous.contains(element)
+                || (previous.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING) !== 0))
+            ?? (next && focusable.find(element =>
+                (next.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0));
+        if (!focusElement(neighbor ?? focusable[0])) focusElement(container);
+    });
+    const watchFocus = () => {
+        observer.disconnect();
+        focusPath.clear();
+        const focused = document.activeElement;
+        target = focused !== container && getContainingWebOverlay(focused) === container ? focused : null;
+        // Only changes along the focused control's ancestor chain can detach it.
+        for (let node = target; node && node !== container && node.parentElement; node = node.parentElement) {
+            focusPath.add(node);
+            observer.observe(node.parentElement, { childList: true });
+        }
+    };
+    document.addEventListener('focusin', watchFocus);
+    watchFocus();
+    return () => {
+        document.removeEventListener('focusin', watchFocus);
+        observer.disconnect();
+    };
 }
 
 function takePreMutationFocusReturnTarget(ref: FocusReturnMutableRef | null): FocusReturnTarget {
