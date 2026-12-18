@@ -112,6 +112,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       externalActionTarget: { kind: 'machine', machineId, project } };
     expect(await executor.execute('workflow.run.start', { runId, source: { kind: 'repo', workflow } },
       { ...person, actionRequestId: 'start' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(storedRequest).toMatchObject({ preview: { hostReviewedChildren: { children: [] } } });
     available = false;
     const approved = await executor.execute('approval.request.decide', { artifactId: 'repo-review', decision: 'approve' },
       { ...person, actionRequestId: 'decision' });
