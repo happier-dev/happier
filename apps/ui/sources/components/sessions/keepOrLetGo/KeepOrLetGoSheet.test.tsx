@@ -6,6 +6,7 @@ import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/co
 
 import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainSessionByIdResponseFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import * as serverRuntime from '@/sync/domains/server/serverRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { SESSION_LEAVING_PAGE_LIMIT } from '@/sync/api/session/apiSessionLeaving';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -537,6 +538,31 @@ describe('KeepOrLetGoSheet', () => {
         });
         await flush();
         expect(progress()).toBe('Step 2 of 2');
+    });
+
+    it('adds one plan subscriber to the footer and shares its HTTP read', async () => {
+        leavingPayload = seedSessions(sessionIds(2));
+        const subscriptions = vi.spyOn(serverRuntime, 'subscribeActiveServer');
+        try {
+            const withoutPlans = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+            await vi.waitFor(() => expect(withoutPlans.findByTestId('keep-or-let-go-export')).not.toBeNull());
+            expect(planReads()).toBe(0);
+            const baseline = subscriptions.mock.calls.length;
+            await withoutPlans.unmount();
+
+            subscriptions.mockClear();
+            plansEnabled = true;
+            resetServerFeaturesClientForTests();
+            resetLeavingSessionsResourceForTests();
+            const withPlans = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+            await vi.waitFor(() => expect(withPlans.getTextContent()).toContain('3 of 50 pins used'));
+            expect(planReads()).toBe(1);
+            // Each plan reader keeps one demand subscription and one data subscription on the active Home.
+            expect(subscriptions.mock.calls.length - baseline).toBe(2);
+            await withPlans.unmount();
+        } finally {
+            subscriptions.mockRestore();
+        }
     });
 
     it('shows the pins used under the walk and re-reads them after a Keep', async () => {

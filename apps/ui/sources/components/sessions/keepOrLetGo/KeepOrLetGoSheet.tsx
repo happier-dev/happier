@@ -263,32 +263,33 @@ function selectLongerHistory({ data }: AccountPlanEntry): string | null {
         : t('keepOrLetGo.planKeepsFor', { plan: longer.name, period: formatRetentionPeriod(days) });
 }
 
-/** What a Keep costs: the pins used of the plan's limit. A plan without a limit has nothing to run out of. */
-function KeepPinsUsed() {
-    const used = useAccountPlan(selectPinsUsed);
-    const limit = useAccountPlan(selectPinLimit);
-    if (used === null || limit === null) return null;
-    return (
-        <Text testID="keep-or-let-go-pins" style={stylesheet.message}>
-            {t('keepOrLetGo.pinsUsed', { used: formatPinLimit(used), limit: formatPinLimit(limit) })}
-        </Text>
-    );
-}
+const selectKeepFootPlan = (entry: AccountPlanEntry) => ({
+    used: selectPinsUsed(entry),
+    limit: selectPinLimit(entry),
+    longerHistory: selectLongerHistory(entry),
+});
 
-function LongerHistory() {
-    const line = useAccountPlan(selectLongerHistory);
-    return line ? <Text testID="keep-or-let-go-longer-history" style={stylesheet.message}>{` · ${line}`}</Text> : null;
+function KeepFootWithPlan({ view }: Readonly<{ view: LeavingSessionsView }>) {
+    const plan = useAccountPlan(useShallow(selectKeepFootPlan));
+    return <KeepFoot view={view} plan={plan} />;
 }
 
 /** Under the walk (lab sp2 "Keep or let go"): the pins a Keep spends, and the ways to have these sessions without one. */
-function KeepFoot(props: Readonly<{ view: LeavingSessionsView; plansEnabled: boolean }>) {
-    const { sessions, serverId } = props.view;
+function KeepFoot({ view, plan }: Readonly<{
+    view: LeavingSessionsView;
+    plan?: ReturnType<typeof selectKeepFootPlan>;
+}>) {
+    const { sessions, serverId } = view;
     const exportThese = React.useCallback(() => {
         showExportSheet({ initialScope: 'sessions', serverId, sessionIds: sessions.map(({ id }) => id) });
     }, [serverId, sessions]);
     return (
         <View style={stylesheet.foot}>
-            {props.plansEnabled ? <KeepPinsUsed /> : null}
+            {plan && plan.used !== null && plan.limit !== null ? (
+                <Text testID="keep-or-let-go-pins" style={stylesheet.message}>
+                    {t('keepOrLetGo.pinsUsed', { used: formatPinLimit(plan.used), limit: formatPinLimit(plan.limit) })}
+                </Text>
+            ) : null}
             <View style={stylesheet.footExport}>
                 <TextLinkButton
                     presentation="inline"
@@ -297,7 +298,9 @@ function KeepFoot(props: Readonly<{ view: LeavingSessionsView; plansEnabled: boo
                     onPress={exportThese}
                     testID="keep-or-let-go-export"
                 />
-                {props.plansEnabled ? <LongerHistory /> : null}
+                {plan?.longerHistory ? (
+                    <Text testID="keep-or-let-go-longer-history" style={stylesheet.message}>{` · ${plan.longerHistory}`}</Text>
+                ) : null}
             </View>
         </View>
     );
@@ -563,7 +566,9 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
             progress={walking ? { decided, total: items.length } : undefined}
         >
             {body}
-            {walking && view && !preview ? <KeepFoot view={view} plansEnabled={plansEnabled} /> : null}
+            {walking && view && !preview ? (
+                plansEnabled ? <KeepFootWithPlan view={view} /> : <KeepFoot view={view} />
+            ) : null}
         </KeepOrLetGoFrame>
     );
 }
