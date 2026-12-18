@@ -14796,4 +14796,63 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
       restoreEnv();
     }
   });
+
+  it('restores turnSteerOutcomeUncertain when a follow-up steer after an uncertain steer is rejected before acceptance', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    try {
+      await runtime.startOrLoad({});
+      runtime.beginTurn();
+      const promptPromise = (runtime as unknown as {
+        sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+      }).sendPromptWithMeta({ text: 'first step', localId: 'local-uncertain-chain-u1' });
+      void promptPromise.catch(() => undefined);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+      const u1MessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+
+      // Steer #1 fails ambiguously (network error).
+      client.sessionPromptAsync.mockRejectedValueOnce(new Error('network error'));
+      await expect(runtime.steerPrompt('uncertain steer 1', { localId: 'local-uncertain-chain-u2' }))
+        .rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+
+      // Steer #2 receives a confirmed 409 rejection; rollback must restore Steer #1's uncertainty flag.
+      client.sessionPromptAsync.mockRejectedValueOnce(
+        new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'),
+      );
+      await expect(runtime.steerPrompt('rejected steer 2', { localId: 'local-uncertain-chain-u3' }))
+        .rejects.toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
+
+      // Original reply completed; Steer #1 never appeared in history. Turn must still settle cleanly.
+      client.sessionMessagesList.mockResolvedValue([
+        { info: { id: u1MessageId, role: 'user', sessionID: 'ses_1', time: { created: 99 } }, parts: [{ type: 'text', text: 'first step' }] },
+        { info: { id: 'msg_a1', role: 'assistant', parentID: u1MessageId, sessionID: 'ses_1', finish: 'stop', time: { created: 100, completed: 110 } }, parts: [{ type: 'text', text: 'Original finished' }] },
+      ]);
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      await runtime.cancel().catch(() => {});
+      await runtime.reset().catch(() => {});
+      restoreEnv();
+    }
+  });
 });

@@ -4814,6 +4814,7 @@ export function createOpenCodeServerRuntime(params: {
             turnTerminalAssistantIdsBeforeLatestSteer: new Set(turnTerminalAssistantIdsBeforeLatestSteer),
             turnPreSteerUserMessageIds: new Set(turnPreSteerUserMessageIds),
             turnSteerAwaitingResponse,
+            turnSteerOutcomeUncertain,
             idleSignalSeen,
             idleSignalSeenViaControlPlane,
             turnTerminalAssistantEvidenceSeen,
@@ -4870,6 +4871,7 @@ export function createOpenCodeServerRuntime(params: {
             turnTerminalAssistantIdsBeforeLatestSteer = previousSteerSnapshot.turnTerminalAssistantIdsBeforeLatestSteer;
             turnPreSteerUserMessageIds = previousSteerSnapshot.turnPreSteerUserMessageIds;
             turnSteerAwaitingResponse = previousSteerSnapshot.turnSteerAwaitingResponse;
+            turnSteerOutcomeUncertain = previousSteerSnapshot.turnSteerOutcomeUncertain;
             idleSignalSeen = idleSignalSeen || previousSteerSnapshot.idleSignalSeen;
             idleSignalSeenViaControlPlane = idleSignalSeenViaControlPlane || previousSteerSnapshot.idleSignalSeenViaControlPlane;
             turnTerminalAssistantEvidenceSeen = turnTerminalAssistantEvidenceSeen || previousSteerSnapshot.turnTerminalAssistantEvidenceSeen;

@@ -112,7 +112,6 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       const isAlreadyOnline = (targetSession as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline?.() === true;
       if (isAlreadyOnline && retryAttempt < 1) {
         const timer = setTimeout(() => {
-          controller.abort('retry-ready');
           triggerRetry(retryAttempt + 1);
         }, 100);
         timer.unref?.();

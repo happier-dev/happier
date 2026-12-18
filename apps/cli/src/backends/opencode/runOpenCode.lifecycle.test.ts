@@ -392,6 +392,7 @@ describe('OpenCode runner lifecycle affinity', () => {
     const blockedDeliveries: Array<{ localIds?: readonly string[] | null; reason: string; providerEffect?: string }> = [];
     let currentAgentState: AgentState = {};
     let failNextAgentStateWrite = false;
+    let agentStateWriteCalls = 0;
     let promptPostCount = 0;
     const metadataRecoveryResolver: { resolve: ((ok: boolean) => void) | null } = { resolve: null };
     let userMessageHandler: ((msg: UserMessage, info?: { pendingProviderAction?: 'send' | 'steer' | 'interrupt_and_send'; pendingRequestedAction?: unknown }) => void | Promise<void>) | undefined;
@@ -446,6 +447,7 @@ describe('OpenCode runner lifecycle affinity', () => {
             failNextAgentStateWrite = false;
             throw new Error('socket offline');
           }
+          agentStateWriteCalls += 1;
           currentAgentState = updater(currentAgentState);
         },
         waitForMetadataUpdate: async (signal) => {
@@ -580,6 +582,7 @@ describe('OpenCode runner lifecycle affinity', () => {
       });
 
       // If socket is already online when updateAgentState fails, recovery retries immediately without another metadata wake.
+      const beforeReadyRetryWrites = agentStateWriteCalls;
       failNextAgentStateWrite = true;
       (session as unknown as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline = () => true;
       streams[0]!.send({
@@ -594,6 +597,7 @@ describe('OpenCode runner lifecycle affinity', () => {
         },
       });
       await vi.waitFor(() => {
+        expect(agentStateWriteCalls).toBeGreaterThan(beforeReadyRetryWrites);
         expect(currentAgentState.capabilities).toMatchObject({
           inFlightSteerSupported: true,
           inFlightSteerAvailable: false,
